@@ -5913,6 +5913,14 @@
             "$ref": "#/components/schemas/RefusedMaterial",
             "description": "The last bundle the fetcher read and did not keep, while the one held serves; absent once a bundle is kept again.",
             "x-grpc-field": "refused_material"
+          },
+          "fetch_failed": {
+            "type": "array",
+            "description": "Each fetch of the source that failed, by the address it reads, while no fetch of that address since was kept or read again unchanged; absent when every fetch read.",
+            "items": {
+              "$ref": "#/components/schemas/FetchFailed"
+            },
+            "x-grpc-field": "fetch_failed"
           }
         },
         "required": [
@@ -5922,6 +5930,34 @@
         ],
         "additionalProperties": false,
         "x-grpc-message": "permguard.authority.v1.GetIdentitySourceResponse"
+      },
+      "FetchFailed": {
+        "type": "object",
+        "description": "A fetch of a source that failed: the address it reads, why, naming no source of another tenant and no credential, and since when.",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The address the fetch reads: a bundle endpoint, a CRL's `url`, a JWKS URL or an issuer's discovery document.",
+            "x-grpc-field": "url"
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "When it first failed for this reason, seconds.",
+            "x-grpc-field": "at"
+          },
+          "reason": {
+            "type": "string",
+            "x-grpc-field": "reason"
+          }
+        },
+        "required": [
+          "url",
+          "at",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "x-grpc-message": "permguard.authority.v1.FetchFailed"
       },
       "RefusedMaterial": {
         "type": "object",

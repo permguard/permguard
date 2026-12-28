@@ -148,7 +148,7 @@ The verification is complete: the chain, each certificate's validity, its key us
 Each certificate must be a CA within its validity, or the create or the update is refused `invalid_argument`, and the source is left as it was.
 An anchor that expires after it was accepted fails the source's fetches: the last good JWKS serves until `jwks.max_age`, then no token is issued under the source.
 Changing or removing the anchor reads the JWKS again under the new trust.
-The anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`.
+The anchor opens no address: an issuer at a private address still needs `authorityPlane.egress.allow`, as [Where the fetches go](#where-the-fetches-go) says.
 No setting turns certificate verification off.
 
 ```sh
@@ -210,6 +210,7 @@ identities:    1
 
 An `oidc` source that names a `tls.anchor` prints it as `tls.anchor:`, the SHA-256 of each certificate, as an `x509` source prints its `anchor:`.
 A `spiffe` source whose last bundle read was refused prints why, and since when, as `refused:`, while the bundle it holds serves.
+A source whose fetches fail prints each, its address, why and since when, as `fetch_failed:`, while the material it holds serves; the next fetch of that address read clears it, as [Where the fetches go](#where-the-fetches-go) says.
 
 `apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.
 
@@ -227,6 +228,58 @@ An anchor whose name constraints name a URI subtree is refused, `invalid_argumen
 Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it proves with the identities that admit it.
 A change that would leave no administrator proved by an `active` `x509` source is refused `admin_lockout`, and every change revokes the tokens of every identifier whose source or mapped identifier it changes.
 The command line has no `delete`: the API removes a retired source no identity admits.
+
+### Where the fetches go
+
+The Authority Plane reads what its sources name over the network: a `spiffe` source's bundle, the CRLs an `x509` source names by `url`, an `oidc` source's discovery document and JWKS.
+Each fetch is `https` only, but in `development`, sends no credential, follows no redirect, takes at most 10 seconds and reads at most 1 MiB.
+A destination that resolves to an address that is not public unicast is refused unless `authorityPlane.egress.allow` lists it, so a source is never a way into the operator's network.
+Such an address is a loopback, private, shared or link-local one, the cloud metadata address among them.
+None of it needs SPIFFE: an `x509` source of a private CA or of an organisation's own PKI, and an `oidc` issuer under its `tls.anchor`, are fetched the same way.
+
+A fetch that fails, its answer refused, unreachable or past its bounds, or what it read not kept, touches its own source only: the material it holds serves until its bound, then no token is issued under it.
+The source keeps the failure, `fetch_failed`, its address, why and since when it failed for that reason, naming no other tenant's source and no credential; `get` answers it from every instance of the Authority Plane.
+Its reason, and that of a create or an update whose JWKS was not read, names the address the source gives and what failed: refused by the egress rules, not resolved, no connection, no answer in time, its TLS, its status, what it answered, or the platform's egress.
+It never names the operator's egress proxy or an address a name resolved to: the warning `authority.fetch_failed` says those, in the log.
+It is recorded once for each reason, so a fetch failing again on its schedule writes nothing, and the next fetch of that address kept, or its material read again unchanged, clears it.
+`permguard_authority_fetch_failures_total` counts every failed fetch by `material`, `bundle`, `crl`, `discovery` or `jwks`, and the log says each as `authority.fetch_failed`.
+
+Where the Server reaches the Internet only through a forward proxy, `authorityPlane.egress.proxy` names it in the Server's configuration, and every fetch goes through it by HTTP `CONNECT`.
+Nothing else of Permguard uses the proxy, and `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are never read.
+
+```yaml
+authorityPlane:
+  egress:
+    allow: [ 10.20.0.0/16 ]
+    proxy:
+      url: http://proxy.corp.internal:3128
+      user: permguard
+      password_ref: egress-proxy-password
+      bypass: [ .svc.cluster.local, 10.20.0.0/16 ]
+```
+
+| Key                                        | Variable                                        | Default or meaning                                                                      |
+| ------------------------------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `authorityPlane.egress.allow`              | `PERMGUARD_AUTHORITY_EGRESS_ALLOW`              | the ranges beyond the public network a fetch may reach, such as `10.20.0.0/16`          |
+| `authorityPlane.egress.proxy.url`          | `PERMGUARD_AUTHORITY_EGRESS_PROXY_URL`          | the proxy, `http://host:port` or `https://host:port`; none when left out                |
+| `authorityPlane.egress.proxy.ca`           | `PERMGUARD_AUTHORITY_EGRESS_PROXY_CA`           | the CA certificates an `https://` proxy is verified under; the platform's roots without |
+| `authorityPlane.egress.proxy.user`         | `PERMGUARD_AUTHORITY_EGRESS_PROXY_USER`         | the user of the proxy's Basic credentials, given with `password_ref`                    |
+| `authorityPlane.egress.proxy.password_ref` | `PERMGUARD_AUTHORITY_EGRESS_PROXY_PASSWORD_REF` | a secret reference to their password                                                    |
+| `authorityPlane.egress.proxy.bypass`       | `PERMGUARD_AUTHORITY_EGRESS_PROXY_BYPASS`       | the destinations reached directly: a name, a `.suffix` or a range                       |
+| `authorityPlane.egress.proxy.resolve`      | `PERMGUARD_AUTHORITY_EGRESS_PROXY_RESOLVE`      | `local`, the default: the Server resolves a name; `proxy`: the proxy does               |
+
+The destination's TLS is verified inside the tunnel exactly as without a proxy, under the platform's roots, a `spiffe` bundle or an `oidc` source's `tls.anchor`.
+The proxy never sees the session, and a proxy that intercepts TLS fails every fetch.
+With `resolve: local` the Server resolves the destination, checks every address against the egress rules before `CONNECT`, and `CONNECT` names the address it checked, so the proxy cannot reach an address the Server did not check.
+A `502`, `503` or `504` from the proxy moves the fetch to the next checked address; any other answer, a `403` or a `407` included, fails it with the proxy's status.
+`user` and `password_ref` are sent as `Proxy-Authorization: Basic` on `CONNECT` alone, never to the destination; `password_ref` names a secret of the Server's secret store, read once at start and never logged.
+An `https://` proxy is spoken to over TLS, verified under `ca` when given; an `http://` proxy is spoken to in the clear before the tunnel, the usual case.
+
+`bypass` reaches a destination directly, as without a proxy, still under the egress rules: a name equal to the URL's host, a `.suffix` every name ending with it matches, or a range that holds every address the name resolves to.
+A cluster's own sources, such as an internal Keycloak or a SPIRE bundle endpoint on `*.svc.cluster.local`, stay reachable beside an issuer outside it.
+`resolve: proxy` is for a Server that cannot resolve external names: `CONNECT` carries the name, and the proxy's own allow list judges it, which the Server logs at `warn` when it starts, as `authority.egress_proxy_resolves` naming the proxy.
+A destination named by an address is still checked by the egress rules, and `bypass` then takes names and suffixes only: a range is refused at start.
+In the Helm chart, `authorityPlane.egress` sets these keys on the workload that runs the Authority Plane, `passwordRef` for `password_ref`.
 
 ## identities
 

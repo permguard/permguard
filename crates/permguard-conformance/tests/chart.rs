@@ -18,6 +18,8 @@
 //! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
 //! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
 //! | development      | the signing ring, the mirror and the decision log composed as the Docker all-in-one; none above |
+//! | tracing          | `host.otel` on every Host, read by the server; what a Host refuses of it at start, refused       |
+//! | egress           | `authorityPlane.egress` on the Authority Plane's Host alone; what it refuses at start, refused  |
 //!
 //! `helm` must be on the `PATH`: the CI jobs that run the workspace's tests install it.
 
@@ -5058,4 +5060,480 @@ dataPlane: { enabled: false }
         }
     }
     assert!(examined >= 8, "the rendered listeners: {examined}");
+}
+
+/// What every Host's configuration reads of `tracing`, as the server reads it: the file parsed by
+/// `ConfigFile::parse` and its `host.otel` settings, by their names.
+fn otel_settings(text: &str) -> BTreeMap<String, String> {
+    permguard_core::ConfigFile::parse(text)
+        .unwrap_or_else(|error| panic!("the server reads the configuration: {error:#}\n{text}"))
+        .settings()
+        .into_iter()
+        .filter(|(key, _)| key.starts_with("PERMGUARD_OTEL_"))
+        .collect()
+}
+
+/// Every Host configuration a render holds, by its ConfigMap's name.
+fn host_configs(rendered: &Rendered) -> Vec<(String, String)> {
+    rendered
+        .all("ConfigMap")
+        .into_iter()
+        .filter_map(|document| {
+            let text = document["data"]["config.yml"].as_str()?;
+            let name = document["metadata"]["name"].as_str()?;
+            Some((name.to_owned(), text.to_owned()))
+        })
+        .collect()
+}
+
+/// `tracing` (`req4-egress-proxy-otlp-tls.md` Part 1, SEC-071): `host.otel` in the configuration of
+/// every Host of the release, each Plane's, the groups' and the all-in-one's, under the
+/// configuration's names, read by the server as `PERMGUARD_OTEL_*`; a unit's `extraConfig` over it;
+/// nothing at all while it is off, so the server's default, no export, holds.
+#[test]
+fn tracing_is_every_hosts_host_otel_and_nothing_while_off() {
+    let tracing = "\
+tracing:
+  enabled: true
+  endpoint: https://otel-collector.observability.svc:4317
+  sampleRate: 0.25
+  tls: { ca: /etc/permguard-otel/ca.pem, cert: /etc/permguard-otel/client.pem, key: /etc/permguard-otel/client.key }
+  headersRef: otel-collector-headers
+";
+    // `headersRef` is resolved from each Host's secret store, which each one therefore names.
+    let secrets = "extraConfig: { operations: { secrets: { provider: directory, directory: /etc/permguard-secrets } } }";
+    let split = format!(
+        "{tracing}{}controlPlane:\n  {secrets}\ndataPlane:\n  {secrets}\n",
+        SHARED_PLANES
+            .replace(
+                "platformPlane:\n  enabled: true\n",
+                &format!("platformPlane:\n  enabled: true\n  {secrets}\n")
+            )
+            .replace(
+                "auditPlane:\n  enabled: true\n",
+                &format!("auditPlane:\n  enabled: true\n  {secrets}\n")
+            )
+            .replace(
+                "inventoryPlane:\n  enabled: true\n",
+                &format!("inventoryPlane:\n  enabled: true\n  {secrets}\n")
+            )
+    );
+    let all_in_one = format!(
+        "{tracing}allInOne: {{ enabled: true, tls: {{ secretName: aio-tls }}, {secrets} }}\ncontrolPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\n"
+    );
+    let expected: BTreeMap<String, String> = [
+        ("PERMGUARD_OTEL_ENABLED", "true"),
+        (
+            "PERMGUARD_OTEL_ENDPOINT",
+            "https://otel-collector.observability.svc:4317",
+        ),
+        ("PERMGUARD_OTEL_SAMPLE_RATE", "0.25"),
+        ("PERMGUARD_OTEL_TLS_CA", "/etc/permguard-otel/ca.pem"),
+        ("PERMGUARD_OTEL_TLS_CERT", "/etc/permguard-otel/client.pem"),
+        ("PERMGUARD_OTEL_TLS_KEY", "/etc/permguard-otel/client.key"),
+        ("PERMGUARD_OTEL_HEADERS_REF", "otel-collector-headers"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    let mut hosts = Vec::new();
+    for values in [split.as_str(), all_in_one.as_str()] {
+        for (name, text) in host_configs(&render(values)) {
+            let config: Value = serde_norway::from_str(&text).expect("config.yml is YAML");
+            assert!(
+                config["host"]["addr"].is_string(),
+                "{name}: the chart's own `host` stays beside `otel`: {text}"
+            );
+            assert_eq!(otel_settings(&text), expected, "{name}: {text}");
+            hosts.push(name);
+        }
+    }
+    for host in [
+        "permguard-control-plane",
+        "permguard-data-plane-default",
+        "permguard-platform-plane",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
+        "permguard-all-in-one",
+    ] {
+        assert!(hosts.iter().any(|name| name == host), "{host}: {hosts:?}");
+    }
+
+    // A unit's `extraConfig` is merged over it, as over `hostControls`.
+    let rendered = render(
+        "\
+tracing: { enabled: true, endpoint: \"http://127.0.0.1:4317\" }
+dataPlane:
+  extraConfig: { host: { otel: { enabled: \"false\" } } }
+",
+    );
+    let control = otel_settings(
+        rendered.get("ConfigMap", "permguard-control-plane")["data"]["config.yml"]
+            .as_str()
+            .expect("config.yml"),
+    );
+    assert_eq!(control["PERMGUARD_OTEL_ENABLED"], "true");
+    assert_eq!(control["PERMGUARD_OTEL_ENDPOINT"], "http://127.0.0.1:4317");
+    assert_eq!(
+        control["PERMGUARD_OTEL_SAMPLE_RATE"], "1",
+        "the default sample rate, the server's"
+    );
+    assert_eq!(
+        rendered.config("permguard-data-plane-default")["host"]["otel"]["enabled"],
+        "false"
+    );
+
+    // Off, the default: no `otel` anywhere, whatever else `tracing` states.
+    for values in [
+        "",
+        "tracing: { enabled: false, endpoint: \"https://otel:4317\", headersRef: h }\n",
+    ] {
+        for (name, text) in host_configs(&render(values)) {
+            let config: Value = serde_norway::from_str(&text).expect("config.yml is YAML");
+            assert!(config["host"]["otel"].is_null(), "{name}: {text}");
+            assert!(otel_settings(&text).is_empty(), "{name}: {text}");
+        }
+    }
+}
+
+/// What a Host refuses at start of its trace export (`req4-egress-proxy-otlp-tls.md` Part 1,
+/// Refusals, Headers, Profiles), the chart refuses at install, read as the server reads it: a unit's
+/// `extraConfig` over `tracing`, its `extraEnv` over both.
+#[test]
+fn tracing_the_host_refuses_at_start_is_refused() {
+    let on = |extra: &str| format!("tracing:\n  enabled: true\n{extra}");
+    refused(
+        &on("  endpoint: otel:4317\n"),
+        "controlPlane: the collector host.otel.endpoint (tracing.endpoint) names no scheme",
+    );
+    refused(
+        &on("  endpoint: grpc://otel:4317\n"),
+        "has the scheme `grpc`: the exporter speaks `https://`, or `http://`",
+    );
+    refused(
+        &on("  endpoint: \"https://\"\n"),
+        "is `https://` and names no host",
+    );
+    refused(
+        &on("  endpoint: http://otel:4317\n  tls: { ca: /etc/otel/ca.pem }\n"),
+        "is `http://`, reached in the clear: write the endpoint as `https://`, or remove the TLS settings",
+    );
+    refused(
+        &on("  endpoint: https://otel:4317\n  tls: { cert: /etc/otel/client.pem }\n"),
+        "host.otel.tls.cert (tracing.tls.cert) names a client certificate and host.otel.tls.key (tracing.tls.key) no key",
+    );
+    refused(
+        &on("  endpoint: https://otel:4317\n  tls: { key: /etc/otel/client.key }\n"),
+        "host.otel.tls.key (tracing.tls.key) names a client key and host.otel.tls.cert (tracing.tls.cert) no certificate",
+    );
+    // The headers are a secret of the Host's store, which must exist, and never beside the
+    // exporter's own variables.
+    refused(
+        &on("  endpoint: https://otel:4317\n  headersRef: otel-collector-headers\n"),
+        "controlPlane: host.otel.headers_ref (tracing.headersRef) is resolved from the Host's secret store, and none is configured",
+    );
+    let secrets =
+        "extraConfig: { operations: { secrets: { provider: directory, directory: /etc/s } } }";
+    let with_headers = |env: &str| {
+        on(&format!(
+            "  endpoint: https://otel:4317\n  headersRef: otel-collector-headers\ncontrolPlane:\n  {secrets}\n  extraEnv: [{env}]\ndataPlane:\n  {secrets}\n"
+        ))
+    };
+    render(&with_headers(""));
+    for variable in [
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    ] {
+        refused(
+            &with_headers(&format!("{{ name: {variable}, value: \"a=b\" }}")),
+            &format!("names the collector's headers and extraEnv sets {variable} too"),
+        );
+    }
+    refused(
+        &with_headers("{ name: PERMGUARD_SECRETS_PROVIDER, value: none }"),
+        "controlPlane: host.otel.headers_ref (tracing.headersRef) is resolved from the Host's secret store",
+    );
+    // The environment over the configuration, a unit's `extraConfig` over `tracing`.
+    refused(
+        &on(
+            "  endpoint: https://otel:4317\ndataPlane:\n  extraEnv: [{ name: PERMGUARD_OTEL_ENDPOINT, value: \"otel:4317\" }]\n",
+        ),
+        "dataPlane.groups[default]: the collector host.otel.endpoint (tracing.endpoint) names no scheme",
+    );
+    refused(
+        "dataPlane:\n  extraConfig: { host: { otel: { enabled: \"true\", endpoint: \"grpc://otel:4317\" } } }\n",
+        "dataPlane.groups[default]: the collector host.otel.endpoint (tracing.endpoint) has the scheme `grpc`",
+    );
+    // Off, nothing is read.
+    render("tracing: { enabled: false, endpoint: \"grpc://otel:4317\", tls: { cert: /x } }\n");
+    // The schema closes the values.
+    refused_by_schema(&on("  sampleRate: 2\n"), "sampleRate");
+    refused_as_unknown(&on("  insecure: true\n"), "insecure");
+    refused_as_unknown(
+        &on("  endpoint: https://otel:4317\n  tls: { skipVerify: true }\n"),
+        "skipVerify",
+    );
+}
+
+/// `otel.tls_beyond_loopback` (`req4-egress-proxy-otlp-tls.md` Part 1, Profiles, O5): a `regulated`
+/// Host, or one that adds the control, exports in the clear to a collector on loopback alone, as
+/// the server refuses at start; `production` accepts a plain collector anywhere.
+#[test]
+fn a_plain_collector_beyond_loopback_is_refused_where_otel_tls_beyond_loopback_is_in_force() {
+    let verified = chart().join("ci/image-verification.yaml");
+    let regulated = |endpoint: &str| {
+        render_with(
+            &format!(
+                "tracing: {{ enabled: true, endpoint: \"{endpoint}\" }}\ndataPlane:\n  groups:\n    - name: vault\n      selector: plane/data/*{PKCS11}"
+            ),
+            &[
+                "-f",
+                verified.to_str().expect("UTF-8"),
+                "--set",
+                "imageVerification.enabled=true,imageVerification.tokenSecret.name=gh-token",
+            ],
+        )
+    };
+    let refusal = regulated("http://otel.observability.svc:4317")
+        .err()
+        .expect("a regulated Host refuses a plain collector beyond loopback");
+    assert!(
+        refusal.contains(
+            "dataPlane.groups[vault]: the collector host.otel.endpoint (tracing.endpoint) is `http://` on `otel.observability.svc:4317`, which is not loopback, and the `regulated` profile"
+        ),
+        "{refusal}"
+    );
+    for endpoint in [
+        "http://127.0.0.1:4317",
+        "http://localhost:4317",
+        "http://[::1]:4317",
+        "https://otel.observability.svc:4317",
+    ] {
+        regulated(endpoint).unwrap_or_else(|error| panic!("{endpoint}: {error}"));
+    }
+    // Added below `regulated`, the control is in force as well.
+    refused(
+        "\
+tracing: { enabled: true, endpoint: \"http://otel.observability.svc:4317\" }
+dataPlane:
+  groups:
+    - name: billing
+      selector: plane/data/*
+      assurance: { addedControls: [otel.tls_beyond_loopback] }
+",
+        "dataPlane.groups[billing]: the collector host.otel.endpoint (tracing.endpoint) is `http://` on `otel.observability.svc:4317`, which is not loopback, and the `production` profile",
+    );
+    // `production` alone accepts it: a deployment may run a collector without TLS.
+    render("tracing: { enabled: true, endpoint: \"http://otel.observability.svc:4317\" }\n");
+}
+
+/// `authorityPlane.egress` (`req4-egress-proxy-otlp-tls.md` Part 2, SEC-070): the trust fetcher's
+/// egress rules and forward proxy in the `authorityPlane` section of the Host that runs it, the
+/// control plane's or the all-in-one's, under the configuration's names, read by the server as
+/// `PERMGUARD_AUTHORITY_EGRESS_*`; nowhere else, and nothing while nothing is stated.
+#[test]
+fn authority_egress_is_the_authority_planes_and_the_server_reads_it() {
+    use permguard_core::planes::settings::{PlaneSettingKeys, plane_settings};
+
+    let egress = "\
+authorityPlane:
+  egress:
+    allow: [10.20.0.0/16]
+    proxy:
+      url: https://proxy.corp.internal:3128
+      ca: /etc/permguard-proxy/ca.pem
+      user: permguard
+      passwordRef: egress-proxy-password
+      bypass: [.svc.cluster.local, keycloak.internal, 10.20.0.0/16]
+      resolve: local
+";
+    let secrets =
+        "extraConfig: { operations: { secrets: { provider: directory, directory: /etc/s } } }";
+    let expected = json!({
+        "allow": ["10.20.0.0/16"],
+        "proxy": {
+            "url": "https://proxy.corp.internal:3128",
+            "ca": "/etc/permguard-proxy/ca.pem",
+            "user": "permguard",
+            "password_ref": "egress-proxy-password",
+            "bypass": [".svc.cluster.local", "keycloak.internal", "10.20.0.0/16"],
+            "resolve": "local"
+        }
+    });
+    let read: BTreeMap<String, String> = [
+        ("PERMGUARD_AUTHORITY_EGRESS_ALLOW", "10.20.0.0/16"),
+        (
+            "PERMGUARD_AUTHORITY_EGRESS_PROXY_URL",
+            "https://proxy.corp.internal:3128",
+        ),
+        (
+            "PERMGUARD_AUTHORITY_EGRESS_PROXY_CA",
+            "/etc/permguard-proxy/ca.pem",
+        ),
+        ("PERMGUARD_AUTHORITY_EGRESS_PROXY_USER", "permguard"),
+        (
+            "PERMGUARD_AUTHORITY_EGRESS_PROXY_PASSWORD_REF",
+            "egress-proxy-password",
+        ),
+        (
+            "PERMGUARD_AUTHORITY_EGRESS_PROXY_BYPASS",
+            ".svc.cluster.local\nkeycloak.internal\n10.20.0.0/16",
+        ),
+        ("PERMGUARD_AUTHORITY_EGRESS_PROXY_RESOLVE", "local"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    let split = format!("{egress}controlPlane:\n  {secrets}\n");
+    let all_in_one = format!(
+        "{egress}allInOne: {{ enabled: true, tls: {{ secretName: aio-tls }}, {secrets} }}\ncontrolPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\n"
+    );
+    for (values, host) in [
+        (split.as_str(), "permguard-control-plane"),
+        (all_in_one.as_str(), "permguard-all-in-one"),
+    ] {
+        let rendered = render(values);
+        let text = rendered.get("ConfigMap", host)["data"]["config.yml"]
+            .as_str()
+            .expect("config.yml")
+            .to_owned();
+        let config: Value = serde_norway::from_str(&text).expect("config.yml is YAML");
+        assert_eq!(config["authorityPlane"]["egress"], expected, "{host}");
+        assert!(
+            config["authorityPlane"]["public"]["http"]["addr"].is_string(),
+            "{host}: the listener stays beside `egress`: {text}"
+        );
+        let file = permguard_core::ConfigFile::parse(&text)
+            .unwrap_or_else(|error| panic!("{host}: {error:#}"));
+        let settings: BTreeMap<String, String> = plane_settings(
+            file.section("authorityPlane").expect("the section"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .unwrap_or_else(|error| panic!("{host}: the Authority Plane reads its section: {error:#}"))
+        .into_iter()
+        .filter(|(key, _)| key.starts_with("PERMGUARD_AUTHORITY_EGRESS_"))
+        .collect();
+        assert_eq!(settings, read, "{host}");
+        // No other Host fetches trust material, and none names it.
+        for (name, text) in host_configs(&rendered) {
+            if name != host {
+                assert!(!text.contains("egress"), "{name}: {text}");
+            }
+        }
+    }
+    // The proxy alone, by its URL: nothing else is rendered.
+    let rendered = render(
+        "authorityPlane: { egress: { proxy: { url: \"http://proxy.corp.internal:3128\" } } }\n",
+    );
+    assert_eq!(
+        rendered.config("permguard-control-plane")["authorityPlane"]["egress"],
+        json!({ "proxy": { "url": "http://proxy.corp.internal:3128" } })
+    );
+    // Nothing stated, nothing rendered: every fetch connects directly.
+    let rendered = render("");
+    assert!(
+        rendered.config("permguard-control-plane")["authorityPlane"]["egress"].is_null(),
+        "no egress by default"
+    );
+}
+
+/// What the Authority Plane refuses at start of its egress proxy (`req4-egress-proxy-otlp-tls.md`
+/// Part 2, `egress_proxy.rs`), the chart refuses at install, as the section renders it:
+/// `extraConfig.authorityPlane.egress` over the values.
+#[test]
+fn an_egress_proxy_the_authority_plane_refuses_at_start_is_refused() {
+    let proxy =
+        |members: &str| format!("authorityPlane: {{ egress: {{ proxy: {{ {members} }} }} }}\n");
+    for member in [
+        "user: permguard",
+        "passwordRef: p",
+        "ca: /ca.pem",
+        "resolve: proxy",
+        "bypass: [.svc.cluster.local]",
+    ] {
+        let key = member.split(':').next().expect("a key");
+        refused(
+            &proxy(member),
+            &format!(
+                "controlPlane: authorityPlane.egress.proxy.{key} belongs to a proxy, and no proxy is named"
+            ),
+        );
+    }
+    refused(
+        &proxy("url: \"http://user:secret@proxy:3128\""),
+        "authorityPlane.egress.proxy.url names a user: the proxy's credentials are user and passwordRef",
+    );
+    for url in ["socks5://proxy:1080", "proxy:3128"] {
+        refused(
+            &proxy(&format!("url: \"{url}\"")),
+            "a proxy is named `http://host:port` or `https://host:port`",
+        );
+    }
+    refused(
+        &proxy("url: \"http://proxy:3128\", ca: /ca.pem"),
+        "authorityPlane.egress.proxy.ca names the CA of an `https://` proxy",
+    );
+    render(&proxy("url: \"https://proxy:3128\", ca: /ca.pem"));
+    for credentials in ["user: permguard", "passwordRef: p"] {
+        refused(
+            &proxy(&format!("url: \"http://proxy:3128\", {credentials}")),
+            "the proxy's Basic credentials are authorityPlane.egress.proxy.user and authorityPlane.egress.proxy.passwordRef, both or neither",
+        );
+    }
+    refused(
+        &proxy("url: \"http://proxy:3128\", user: \"perm:guard\", passwordRef: p"),
+        "authorityPlane.egress.proxy.user holds a `:`",
+    );
+    // The password is a secret of the Host's store, which must exist.
+    let credentials = proxy("url: \"http://proxy:3128\", user: permguard, passwordRef: p");
+    refused(
+        &credentials,
+        "controlPlane: authorityPlane.egress.proxy.passwordRef is resolved from the Host's secret store, and none is configured",
+    );
+    render(&format!(
+        "{credentials}controlPlane: {{ extraConfig: {{ operations: {{ secrets: {{ provider: directory, directory: /etc/s }} }} }} }}\n"
+    ));
+    // With `resolve: proxy` the Host resolves no name, so `bypass` takes no range.
+    for range in ["10.20.0.0/16", "10.20.0.7", "fd00::/8"] {
+        refused(
+            &proxy(&format!(
+                "url: \"http://proxy:3128\", resolve: proxy, bypass: [.svc.cluster.local, \"{range}\"]"
+            )),
+            &format!(
+                "authorityPlane.egress.proxy.bypass names the range `{range}`, and with `resolve: proxy`"
+            ),
+        );
+    }
+    render(&proxy(
+        "url: \"http://proxy:3128\", resolve: proxy, bypass: [.svc.cluster.local, keycloak.internal]",
+    ));
+    render(&proxy(
+        "url: \"http://proxy:3128\", bypass: [.svc.cluster.local, 10.20.0.0/16]",
+    ));
+    // `extraConfig` is what the section renders over the values, and is refused the same way.
+    refused(
+        "controlPlane: { extraConfig: { authorityPlane: { egress: { proxy: { url: \"http://proxy:3128\", resolve: dns } } } } }\n",
+        "controlPlane: authorityPlane.egress.proxy.resolve is \"dns\"",
+    );
+    refused(
+        "allInOne: { enabled: true, tls: { secretName: aio-tls }, extraConfig: { authorityPlane: { egress: { proxy: { user: permguard } } } } }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\n",
+        "allInOne: authorityPlane.egress.proxy.user belongs to a proxy",
+    );
+    // A release that runs no Authority Plane reads none of it.
+    render(&format!(
+        "authorityPlane: {{ enabled: false, egress: {{ proxy: {{ user: permguard }} }} }}\n{PLATFORM_PLANE}  authority: {{ identifier: \"permguard://acme.com/global/eu-west-1/platform/authority-plane\", url: \"https://ap.other.example:8443\" }}\n"
+    ));
+    // The schema closes the values.
+    refused_by_schema(
+        &proxy("url: \"http://proxy:3128\", resolve: dns"),
+        "resolve",
+    );
+    refused_as_unknown(
+        &proxy("url: \"http://proxy:3128\", password: secret"),
+        "password",
+    );
+    refused_as_unknown(
+        "authorityPlane: { egress: { deny: [10.0.0.0/8] } }\n",
+        "deny",
+    );
 }

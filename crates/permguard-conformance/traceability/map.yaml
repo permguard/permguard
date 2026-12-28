@@ -6484,6 +6484,73 @@ gate:
     tests:
       - crates/permguard-authority-plane/src/bench.rs::sec_066_a_suspended_tenant_s_workload_gets_no_token_as_its_people_get_none
       - crates/permguard-authority-plane/src/bench.rs::sec_066_a_tenant_s_workload_gets_a_token_of_its_identifier_carrying_its_tenant
+  "SEC-067":
+    tests:
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_identity_leaves_nothing_bound
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_workload_leaves_nothing_bound
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_application_leaves_nothing_bound
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_identity_source_leaves_nothing_bound_and_its_name_taken
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_identity_leaves_nothing_bound_on_postgresql
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_workload_leaves_nothing_bound_on_postgresql
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_application_leaves_nothing_bound_on_postgresql
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_067_a_deleted_identity_source_leaves_nothing_bound_and_its_name_taken_on_postgresql
+  "SEC-068":
+    tests:
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_068_two_creations_of_one_identity_name_give_one_and_a_conflict
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_068_two_creations_of_one_identity_source_name_give_one_and_a_conflict
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_068_two_creations_of_one_identity_name_give_one_and_a_conflict_on_postgresql
+      - crates/permguard-authority-plane/src/bench/names.rs::sec_068_two_creations_of_one_identity_source_name_give_one_and_a_conflict_on_postgresql
+      - crates/permguard-host/src/credential.rs::sec_068_a_plane_s_name_is_stated_or_generated_once_and_kept_on_the_volume
+      - crates/permguard-host/src/credential.rs::sec_068_a_plane_without_a_volume_to_keep_its_name_is_refused_unless_named
+      - crates/permguard-id/src/tests.rs::a_name_is_a_uuid_v7_or_a_chosen_name
+      - crates/permguard-id/src/tests.rs::a_generated_name_is_a_uuid_v7
+    gaps:
+      - "open (test): a generated name read back across an upgrade and on a second replica has no run of its own; the Plane's is proved kept on its volume and read back at a later start"
+  "SEC-069":
+    tests:
+      - crates/permguard-authority-plane/src/identity_sources/oidc/tests.rs::sec_069_a_tls_anchor_is_ca_certificates_within_their_validity
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_069_a_tls_anchor_refused_leaves_the_source_unchanged
+      - crates/permguard-authority-plane/src/fetcher/tests.rs::sec_069_an_oidc_source_reads_under_its_anchor_and_reads_again_when_it_changes
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_069_an_issuer_under_a_private_ca_is_read_by_the_source_naming_it_alone
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_069_under_its_anchor_a_server_is_verified_in_full
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_069_an_anchor_opens_no_address
+  "SEC-070":
+    tests:
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_fetch_through_connect_verifies_its_destination_end_to_end
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_proxy_presenting_its_own_certificate_for_the_destination_fails_the_fetch
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_destination_address_the_egress_rules_refuse_is_refused_before_connect
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_proxy_authorization_is_sent_on_connect_and_on_nothing_inside_the_tunnel
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_bypass_reaches_its_destinations_directly_still_under_the_egress_rules
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_with_resolve_proxy_connect_carries_the_name_the_host_never_resolved
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_proxy_answering_other_than_2xx_fails_the_fetch_with_its_status
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_proxy_unable_to_reach_one_checked_address_moves_to_the_next
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_an_oversized_or_slow_connect_answer_fails_within_its_bound
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_a_fetch_through_the_proxy_ends_within_ten_seconds
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_an_https_proxy_is_verified_under_its_ca
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_070_resolve_proxy_is_said_at_warn_when_the_fetcher_is_built
+      - crates/permguard-core/src/planes/settings/egress_proxy/tests.rs::every_refused_setting_is_refused_at_the_start_by_name_in_the_file_and_the_environment
+      - crates/permguard-core/src/planes/settings/egress_proxy/tests.rs::bypass_matches_names_suffixes_and_whole_ranges
+      - crates/permguard-core/src/planes/settings/egress_proxy/tests.rs::https_proxy_and_no_proxy_change_nothing
+  "SEC-071":
+    tests:
+      - crates/permguard-server/tests/otlp_tls.rs::sec_071_a_collector_under_the_named_ca_receives_spans_and_one_under_another_none
+      - crates/permguard-server/tests/otlp_tls.rs::sec_071_a_collector_with_the_wrong_name_receives_none
+      - crates/permguard-server/tests/otlp_tls.rs::sec_071_a_collector_asking_for_a_client_certificate_receives_spans_with_it_alone
+      - crates/permguard-server/tests/otlp_tls.rs::sec_071_the_headers_of_headers_ref_reach_the_collector_and_no_log
+      - crates/permguard-server/tests/otlp_tls.rs::sec_071_regulated_refuses_an_http_collector_off_loopback_and_production_accepts_it
+  "SEC-072":
+    tests:
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_failed_fetch_is_kept_on_its_source_once_for_each_reason_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_failed_fetch_is_kept_on_its_source_once_for_each_reason_on_postgresql
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_postgresql
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresql
+      - crates/permguard-authority-plane-server/src/fetch/tests/proxy.rs::sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves
+      - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_failed_fetch_keeps_a_bounded_reason
+      - crates/permguard-all-in-one/tests/authority_api.rs::a_failed_fetch_is_shown_the_same_over_both_and_counted
+      - crates/permguard-cli/src/authority_out.rs::a_source_prints_each_fetch_that_failed
   "ARCH-001":
     tests:
       - crates/permguard-core/tests/iam_core.rs::arch_001_community_s_extension_points_decide_with_nothing_outside_community
@@ -6560,3 +6627,10 @@ gate:
   "ARCH-014":
     tests:
       - crates/permguard-conformance/tests/authority_plane.rs::arch_014_the_external_profile_passes_against_the_managed_authority_plane_by_its_url
+  "ARCH-015":
+    tests:
+      - crates/permguard-conformance/tests/identifiers.rs::no_crate_but_permguard_id_writes_tests_or_splits_an_identifier
+      - crates/permguard-id/tests/vectors.rs::every_kind_owns_the_naming_port_and_tenants_of_the_vectors
+      - crates/permguard-id/tests/vectors.rs::a_generated_name_is_the_uuid_v7_of_its_time_and_random_bytes
+    gaps:
+      - "proven outside this repository: the six SDKs, the Enterprise portal's module and Permguard Admin each run contracts/vectors/identifiers.json in their own CI"

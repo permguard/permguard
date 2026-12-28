@@ -2622,6 +2622,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 
@@ -3389,6 +3390,7 @@ name = "permguard-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "axum",
  "axum-server",
  "base64 0.23.1",
@@ -3402,6 +3404,7 @@ dependencies = [
  "hyper-util",
  "opentelemetry",
  "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
  "permguard-authority-contract",
  "permguard-client",

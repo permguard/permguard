@@ -138,6 +138,12 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_MIRRORS_EXPIRE_AFTER,
             SETTING_MIRRORS_REVOCATION_OBJECTIVE,
             SETTING_MIRRORS_STALE_AFTER,
+            // Unset: the platform's roots verify an `https://` collector, no client certificate,
+            // no headers but the exporter's own variable (`req4-egress-proxy-otlp-tls.md`).
+            SETTING_OTEL_HEADERS_REF,
+            SETTING_OTEL_TLS_CA,
+            SETTING_OTEL_TLS_CERT,
+            SETTING_OTEL_TLS_KEY,
             // Unset: no Peer API listener, no Platform Plane named (target).
             SETTING_PEER_ADDR,
             SETTING_PEER_PUBLIC_URL,

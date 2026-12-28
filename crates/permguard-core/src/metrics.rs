@@ -403,14 +403,18 @@ pub mod labels {
         LIVENESS, "liveness", ["live", "stale", "dead"]
     );
     label!(
+        /// The trust material an Identity Source's fetch reads (`req1-iam-community.md` SEC-072).
+        MATERIAL, "material", ["bundle", "crl", "discovery", "jwks"]
+    );
+    label!(
         /// The label whose value a recording refused, for [`super::LABEL_VALUES_REFUSED`].
-        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness"]
+        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness", "material"]
     );
 
     /// Every registered label.
     pub const ALL: &[LabelName] = &[
         OUTCOME, REASON, OP, ENCODING, ACTION, SCOPE, SURFACE, ROLE, METHOD, KIND, RESULT, STATUS,
-        VERSION, SPACE, LIVENESS, LABEL,
+        VERSION, SPACE, LIVENESS, MATERIAL, LABEL,
     ];
 }
 

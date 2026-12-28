@@ -12,6 +12,7 @@
 //! | `identities_and_assignments_answer_the_same_over_both` | create, get, update, attach, detach, explain, suspend, resume, export, apply, delete |
 //! | `permissions_and_tokens_answer_the_same_over_both`   | the catalogue, its holders, an identity's tokens, `:revoke` |
 //! | `a_tenant_s_identity_source_changes_the_same_over_both` | create, disable, enable, retire, delete           |
+//! | `a_failed_fetch_is_shown_the_same_over_both_and_counted` | `fetch_failed` on `get`, the failure counted (SEC-072) |
 //! | `every_route_of_before_is_gone`                      | `404` over REST, `UNIMPLEMENTED` over gRPC              |
 //! | `a_caller_reads_its_own_identity_the_same_over_both` | `:whoami` without `identities.read`, the identity's own routes refused |
 //! | `the_client_s_calls_are_the_served_routes_over_both` | every read and change of `permguard-client`'s management level, its answers read |
@@ -69,6 +70,8 @@ struct Running {
     child: Child,
     dir: PathBuf,
     port: u16,
+    /// The Host's listener, which serves `/metrics`.
+    host: u16,
 }
 
 impl Drop for Running {
@@ -130,7 +133,12 @@ fn start(tag: &str) -> Running {
             Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
         }
     }
-    let running = Running { child, dir, port };
+    let running = Running {
+        child,
+        dir,
+        port,
+        host,
+    };
     assert!(
         seen.contains("server.started"),
         "{seen}\n{}",
@@ -1002,6 +1010,168 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
     let deleted = api.ok(200, "DELETE", &format!("{base}/app-ca"), None);
     assert_eq!(deleted["name"], "app-ca", "{deleted}");
     assert_eq!(deleted["answer"]["state"], "committed");
+}
+
+/// SEC-072 on a running Authority Plane: a source whose CRLs' addresses the egress rules refuse,
+/// one written as an address and one a name resolving to loopback, keeps each failed fetch,
+/// `fetch_failed` with its address, why and since when, which `GET` and `GetIdentitySource`
+/// answer the same, and `permguard_authority_fetch_failures_total` counts it by its material on
+/// the Host's `/metrics`. Its reason, and the answer of a create whose JWKS a name resolving to
+/// loopback refuses, never name the address the name resolved to.
+#[test]
+fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
+    const CRL: &str = "https://127.0.0.1:9/application.crl";
+    const BY_NAME: &str = "https://localhost:9/application.crl";
+    const KEYS: &str = "https://localhost:9/keys";
+    const REFUSED: &str =
+        "refused by the egress rules: an address of its host is not one they admit";
+    let running = start("fetch-failed");
+    let api = Api::of(&running);
+    let base = "/authority/v1/tenants/platform/identity-sources";
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "application CA");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let ca = params.self_signed(&key).expect("self-signed").pem();
+    api.ok(
+        201,
+        "POST",
+        base,
+        Some(json!({ "identity_source": {
+            "name": "app-ca", "type": "application", "kind": "x509",
+            "anchor": { "pem": ca }, "crl": [{ "url": CRL }, { "url": BY_NAME }],
+        } })),
+    );
+    // A create reads its JWKS once: refused, its answer says why, by the address it names.
+    let created = api.ok(
+        201,
+        "POST",
+        base,
+        Some(json!({ "identity_source": {
+            "name": "corp-idp", "type": "application", "kind": "oidc",
+            "issuer": "https://idp.acme.example",
+            "audience": "https://authority-plane.acme.example/authority/v1/token",
+            "jwks": { "url": KEYS }, "algorithms": ["ES256"],
+            "map": [{ "subject": "{name}", "permguard": format!("{POOL}/workload/{{name}}") }],
+        } })),
+    );
+    assert_eq!(
+        created["jwks"]["not_fetched"],
+        format!("{KEYS}: {REFUSED}"),
+        "{created}"
+    );
+
+    // The fetcher reads the CRL within a second of the change; the egress rules refuse a loopback
+    // address, and the source keeps why.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let got = loop {
+        let got = api.ok(200, "GET", &format!("{base}/app-ca"), None);
+        if got["fetch_failed"]
+            .as_array()
+            .is_some_and(|failed| failed.len() == 2)
+        {
+            break got;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the failed fetch was never kept: {got}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    // By their address: the address written as one first.
+    let failed = &got["fetch_failed"];
+    assert_eq!(
+        (failed[0]["url"].as_str(), failed[1]["url"].as_str()),
+        (Some(CRL), Some(BY_NAME)),
+        "{got}"
+    );
+    let by_name = failed[1]["reason"].as_str().expect("a reason");
+    assert_eq!(by_name, format!("{BY_NAME}: {REFUSED}"));
+    assert!(
+        !by_name.contains("127.0.0.1") && !by_name.contains("::1"),
+        "{by_name}"
+    );
+    let reason = failed[0]["reason"].as_str().expect("a reason");
+    assert_eq!(reason, format!("{CRL}: {REFUSED}"));
+    let over_grpc = api
+        .grpc
+        .run(
+            "GetIdentitySource",
+            api.sources()
+                .get_identity_source(proto::GetIdentitySourceRequest {
+                    tenant: "platform".to_owned(),
+                    name: "app-ca".to_owned(),
+                }),
+        )
+        .expect("the source over gRPC");
+    assert_eq!(
+        over_grpc
+            .fetch_failed
+            .iter()
+            .map(|failed| (failed.url.as_str(), failed.at, failed.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (CRL, failed[0]["at"].as_u64().expect("since when"), reason),
+            (
+                BY_NAME,
+                failed[1]["at"].as_u64().expect("since when"),
+                by_name
+            )
+        ]
+    );
+    // The client reads it the same over both, as `identity-sources get` prints it.
+    for scheme in ["https", "grpcs"] {
+        let read = permguard_client::authority::management(
+            &format!("{scheme}://localhost:{}", running.port),
+            &api.tls,
+            Box::new(Silent),
+        )
+        .expect("the management client")
+        .identity_source("platform", "app-ca")
+        .unwrap_or_else(|failure| panic!("{scheme}: {failure:?}"));
+        assert_eq!(
+            read.fetch_failed,
+            [
+                permguard_client::authority::FetchFailed {
+                    url: CRL.to_owned(),
+                    at: failed[0]["at"].as_u64().expect("since when"),
+                    reason: reason.to_owned(),
+                },
+                permguard_client::authority::FetchFailed {
+                    url: BY_NAME.to_owned(),
+                    at: failed[1]["at"].as_u64().expect("since when"),
+                    reason: by_name.to_owned(),
+                }
+            ],
+            "{scheme}"
+        );
+    }
+
+    let metrics = support::http::exchange(
+        "GET",
+        &format!("http://127.0.0.1:{}/metrics", running.host),
+        &[],
+        None,
+        None,
+    )
+    .expect("the Host's metrics");
+    assert_eq!(metrics.status, 200, "{}", metrics.body);
+    let counted = metrics
+        .body
+        .lines()
+        .find(|line| {
+            line.starts_with("permguard_authority_fetch_failures_total{")
+                && line.contains("material=\"crl\"")
+        })
+        .unwrap_or_else(|| panic!("the failure is counted: {}", metrics.body));
+    let count: f64 = counted
+        .rsplit(' ')
+        .next()
+        .and_then(|value| value.parse().ok())
+        .expect("a count");
+    assert!(count >= 1.0, "{counted}");
 }
 
 /// Its own identity (Identities and permissions; CLI `whoami`): `GET …/identities:whoami` and

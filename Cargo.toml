@@ -160,7 +160,11 @@ bytes = "1"
 # runtime.
 cryptoki = "0.12"
 opentelemetry = "0.33"
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
+# `tls-ring`: an `https://` collector spoken to over rustls on the `ring` provider, as every other
+# Permguard client (`req4-egress-proxy-otlp-tls.md` Part 1); its roots are the configuration's.
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace", "tls-ring"] }
+# The collector's gRPC service, served by the exporter's tests alone.
+opentelemetry-proto = { version = "0.33", default-features = false }
 opentelemetry_sdk = "0.33"
 prost = "0.14"
 # The PostgreSQL client of the second storage backend (iteration 03, WP-27.1). The synchronous

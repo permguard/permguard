@@ -537,6 +537,20 @@ message GetIdentitySourceResponse {
   uint64 identities = 4;
   // The last bundle the fetcher read and did not keep, while the one held serves.
   RefusedMaterial refused_material = 5;
+  // Each fetch of the source that failed, by the address it reads, while no fetch of that address
+  // since was kept or read again unchanged; none when every fetch read.
+  repeated FetchFailed fetch_failed = 6;
+}
+
+// A fetch of a source that failed: the address it reads, why, naming no source of another tenant
+// and no credential, and since when.
+message FetchFailed {
+  // The address the fetch reads: a bundle endpoint, a CRL's `url`, a JWKS URL or an issuer's
+  // discovery document.
+  string url = 1;
+  // When it first failed for this reason, seconds.
+  uint64 at = 2;
+  string reason = 3;
 }
 
 // Material the fetcher read and did not keep: why, naming no source of another tenant, and since

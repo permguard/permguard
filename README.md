@@ -588,15 +588,19 @@ In another terminal, from the checkout, tell the CLI where the partition starts 
 ```sh
 v=$PWD/.volume/all-in-one-tls
 id=permguard://cluster.local/global/local-region/platform
-permguard config set auth.client.platform $id/platform-plane      # reached at https://localhost:11443
+permguard config set auth.client.platform $id/platform-plane
+permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor $v/tls/ca.pem    # the CA the Platform and Authority Planes chain to
 permguard config set tls.ca_file $v/tls/ca.pem                    # what signed every Plane's certificate
 permguard config set control-plane.identifier $id/control-plane/default
 permguard config set data-plane.identifier $id/data-plane/default
+permguard config resolve add $id/control-plane/default https://localhost:6443
+permguard config resolve add $id/data-plane/default https://localhost:7443
 ```
 
 The CLI names every Plane by its identifier, never by its address: it asks each token for that identifier, and refuses a Plane whose certificate names another before it sends anything.
-An address comes from a `permguard config resolve` entry, `--control-endpoint` or `--data-endpoint`, or by default from the identifier itself, `https://<org>:<the kind's port>`, here `https://localhost:6443`.
+An address comes from a `permguard config resolve` entry, `--control-endpoint` or `--data-endpoint`, or by default from the identifier itself, `https://<org>:<the kind's port>`.
+The development partition's org, `cluster.local`, is not a name your system resolves, so `platform_endpoint` and the two `resolve` entries say where its Planes listen.
 The Authority, Audit and Inventory Planes are the ones the Platform Plane names, proved under `auth.client.platform_anchor`.
 
 The administrator creates a zone, once it has attached the permission to its own identity:
@@ -833,6 +837,7 @@ A workload that runs the Platform Plane or the Authority Plane takes Secrets alo
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
 `authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
+`tracing` exports every Host's traces over OTLP, `host.otel` of its configuration, and `authorityPlane.egress` names where the Authority Plane's trust fetcher may go, its `allow` list and its forward `proxy`; the chart refuses what each Host refuses of them at start.
 Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
 That is the Control Plane's signing ring, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
 Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.

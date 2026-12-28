@@ -205,9 +205,9 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
-        domain::services(&self.composition, |egress| {
+        domain::services(&self.composition, |egress, context| {
             Ok(
-                Arc::new(crate::fetch::HttpFetch::with_platform_roots(egress))
+                Arc::new(crate::fetch::HttpFetch::configured(egress, context)?)
                     as Arc<dyn permguard_authority_plane::fetcher::Fetch>,
             )
         })

@@ -146,6 +146,21 @@ pub const SETTING_OTEL_ENDPOINT: &str = "PERMGUARD_OTEL_ENDPOINT";
 /// Runtime setting key for the trace sampling ratio, `0.0`..=`1.0`.
 pub const SETTING_OTEL_SAMPLE_RATE: &str = "PERMGUARD_OTEL_SAMPLE_RATE";
 
+/// Runtime setting key for the CA certificates, one to 16 in a PEM file, an `https://` collector is
+/// verified under, alone; the platform's roots when none is named (`req4-egress-proxy-otlp-tls.md`
+/// Part 1, Trust).
+pub const SETTING_OTEL_TLS_CA: &str = "PERMGUARD_OTEL_TLS_CA";
+
+/// Runtime setting key for the certificate chain, PEM, shown to a collector that asks for one.
+pub const SETTING_OTEL_TLS_CERT: &str = "PERMGUARD_OTEL_TLS_CERT";
+
+/// Runtime setting key for the private key, PEM, of [`SETTING_OTEL_TLS_CERT`].
+pub const SETTING_OTEL_TLS_KEY: &str = "PERMGUARD_OTEL_TLS_KEY";
+
+/// Runtime setting key for the reference, in the secret store, of the headers sent to the
+/// collector: `key=value` pairs separated by commas, as `OTEL_EXPORTER_OTLP_HEADERS` writes them.
+pub const SETTING_OTEL_HEADERS_REF: &str = "PERMGUARD_OTEL_HEADERS_REF";
+
 /// Runtime setting key for the admin listen address.
 pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
 /// Where the Operations API is reached from outside, when that is not where it binds: what the
@@ -1702,6 +1717,10 @@ pub struct Config {
     otel_enabled: bool,
     otel_endpoint: String,
     otel_sample_rate: f64,
+    otel_tls_ca: Option<String>,
+    otel_tls_cert: Option<String>,
+    otel_tls_key: Option<String>,
+    otel_headers_ref: Option<SecretRef>,
     notp_max_batch_objects: u64,
     notp_max_push_objects: u64,
     notp_max_push_bytes: u64,
@@ -1934,6 +1953,10 @@ impl Default for Config {
             otel_enabled: false,
             otel_endpoint: DEFAULT_OTEL_ENDPOINT.to_owned(),
             otel_sample_rate: DEFAULT_OTEL_SAMPLE_RATE,
+            otel_tls_ca: None,
+            otel_tls_cert: None,
+            otel_tls_key: None,
+            otel_headers_ref: None,
             notp_max_batch_objects: DEFAULT_NOTP_MAX_BATCH_OBJECTS,
             notp_max_push_objects: DEFAULT_NOTP_MAX_PUSH_OBJECTS,
             notp_max_push_bytes: DEFAULT_NOTP_MAX_PUSH_BYTES,
@@ -2429,6 +2452,7 @@ impl Config {
         self.validate_key_lifecycle()?;
         self.validate_custody()?;
         self.validate_storage_connection()?;
+        self.validate_otel_settings()?;
         // Last of the rules: a configuration a specific rule refuses says that rule's reason first,
         // and the profile then judges what the remaining values amount to (WP-2.8).
         self.validate_assurance()?;
@@ -2524,7 +2548,112 @@ impl Config {
                 Control::RuntimeExperimentalForbidden
             );
         }
+        self.validate_otel_assurance()?;
         Ok(())
+    }
+
+    /// Checks the OTLP exporter's settings as the exporter's start reads them, before a span can
+    /// leave (`req4-egress-proxy-otlp-tls.md` Part 1, Refusals and Profiles): the rules
+    /// [`Self::validate`] applies to them, the assurance profile's included. The exporter calls it
+    /// when it is built, which is before the rest of the configuration is validated, so a
+    /// collector a profile refuses never receives the spans of a start that is then refused.
+    pub fn validate_otel(&self) -> Result<()> {
+        self.validate_otel_settings()?;
+        self.validate_otel_assurance()
+    }
+
+    /// The OTLP exporter's settings read together (`req4-egress-proxy-otlp-tls.md` Part 1,
+    /// Scheme, Client, Refusals): an `http://` or `https://` collector, `otel.tls` for an
+    /// `https://` one alone, a client certificate and its key together or not at all. An exporter
+    /// that is off reads none of them, so none is refused.
+    fn validate_otel_settings(&self) -> Result<()> {
+        if !self.otel_enabled {
+            return Ok(());
+        }
+        if self.otel_endpoint_in_the_clear()? {
+            let tls: Vec<&str> = [
+                (SETTING_OTEL_TLS_CA, self.otel_tls_ca.is_some()),
+                (SETTING_OTEL_TLS_CERT, self.otel_tls_cert.is_some()),
+                (SETTING_OTEL_TLS_KEY, self.otel_tls_key.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(setting, stated)| stated.then_some(setting))
+            .collect();
+            if !tls.is_empty() {
+                bail!(
+                    "`otel.tls` ({}) is set and the collector `otel.endpoint` \
+                     ({SETTING_OTEL_ENDPOINT}) is `http://`, reached in the clear: write the \
+                     endpoint as `https://`, or remove `otel.tls`",
+                    tls.join(", ")
+                );
+            }
+        }
+        match (self.otel_tls_cert.is_some(), self.otel_tls_key.is_some()) {
+            (true, false) => bail!(
+                "`otel.tls.cert` ({SETTING_OTEL_TLS_CERT}) names a client certificate and \
+                 `otel.tls.key` ({SETTING_OTEL_TLS_KEY}) no key: give both, or neither"
+            ),
+            (false, true) => bail!(
+                "`otel.tls.key` ({SETTING_OTEL_TLS_KEY}) names a client key and `otel.tls.cert` \
+                 ({SETTING_OTEL_TLS_CERT}) no certificate: give both, or neither"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `otel.tls_beyond_loopback` (`req4-egress-proxy-otlp-tls.md` Part 1, Profiles): where it is
+    /// in force, spans leave in the clear only for a collector on loopback, `localhost` or a
+    /// loopback address; anywhere else the endpoint is `https://`.
+    fn validate_otel_assurance(&self) -> Result<()> {
+        use crate::assurance::Control;
+
+        let assurance = self.assurance();
+        if !self.otel_enabled
+            || !assurance.requires(Control::OtelTlsBeyondLoopback)
+            || !self.otel_endpoint_in_the_clear()?
+        {
+            return Ok(());
+        }
+        let host = url_host(
+            self.otel_endpoint
+                .split_once("://")
+                .map_or("", |(_, rest)| rest),
+        );
+        if !is_loopback(host) {
+            bail!(
+                "the collector `otel.endpoint` ({SETTING_OTEL_ENDPOINT}) is `http://` on `{host}`, \
+                 which is not loopback, and the `{}` assurance profile sends spans in the clear to \
+                 a collector on loopback alone (`{}` is in force): write the endpoint as \
+                 `https://`",
+                assurance.profile(),
+                Control::OtelTlsBeyondLoopback
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the OTLP collector is reached in the clear, `http://`, or over TLS, `https://`;
+    /// any other endpoint refused (`req4-egress-proxy-otlp-tls.md` Part 1, Scheme). The refusal
+    /// names the scheme, never the endpoint, which may carry user information.
+    fn otel_endpoint_in_the_clear(&self) -> Result<bool> {
+        match self.otel_endpoint.split_once("://") {
+            Some(("https", rest)) if !url_host(rest).is_empty() => Ok(false),
+            Some(("http", rest)) if !url_host(rest).is_empty() => Ok(true),
+            Some((scheme @ ("http" | "https"), _)) => bail!(
+                "the collector `otel.endpoint` ({SETTING_OTEL_ENDPOINT}) is `{scheme}://` and \
+                 names no host: write `{scheme}://host:port`"
+            ),
+            Some((scheme, _)) => bail!(
+                "the collector `otel.endpoint` ({SETTING_OTEL_ENDPOINT}) has the scheme \
+                 `{scheme}`: the exporter speaks `https://`, or `http://` to a collector in the \
+                 clear"
+            ),
+            None => bail!(
+                "the collector `otel.endpoint` ({SETTING_OTEL_ENDPOINT}) names no scheme: write \
+                 `https://host:port`, or `http://host:port` for a collector in the clear"
+            ),
+        }
     }
 
     /// The drain runs inside the shutdown budget and must leave part of it: sealing the trail,
@@ -2906,19 +3035,11 @@ impl Config {
             Some(("http", rest)) if !rest.is_empty() => (true, rest),
             _ => bail!("{SETTING_STORAGE_S3_ENDPOINT} is `https://host:port`, not `{endpoint}`"),
         };
-        if in_the_clear {
-            // The host the client connects to: the URL's authority before its path, after any
-            // user information, which names no host (`http://localhost:1@10.0.0.1`, BUG-0358).
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            let host = authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host);
-            if !(self.development_mode && is_loopback(host)) {
-                bail!(
-                    "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
-                     only in development and only on a loopback address"
-                );
-            }
+        if in_the_clear && !(self.development_mode && is_loopback(url_host(rest))) {
+            bail!(
+                "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
+                 only in development and only on a loopback address"
+            );
         }
         match connection.s3_encryption.as_str() {
             "managed" => {}
@@ -4456,6 +4577,28 @@ impl Config {
         self.otel_sample_rate
     }
 
+    /// The CA certificates an `https://` collector is verified under, alone, resolved against the
+    /// working directory; `None`: the platform's roots.
+    pub fn otel_tls_ca(&self) -> Option<PathBuf> {
+        self.otel_tls_ca.as_deref().map(|path| self.resolve(path))
+    }
+
+    /// The certificate chain shown to a collector that asks for one, resolved against the working
+    /// directory.
+    pub fn otel_tls_cert(&self) -> Option<PathBuf> {
+        self.otel_tls_cert.as_deref().map(|path| self.resolve(path))
+    }
+
+    /// The private key of [`Self::otel_tls_cert`], resolved against the working directory.
+    pub fn otel_tls_key(&self) -> Option<PathBuf> {
+        self.otel_tls_key.as_deref().map(|path| self.resolve(path))
+    }
+
+    /// The reference of the headers sent to the collector, in the secret store.
+    pub fn otel_headers_ref(&self) -> Option<&SecretRef> {
+        self.otel_headers_ref.as_ref()
+    }
+
     /// Returns the most objects one NOTP batch may carry.
     pub fn notp_max_batch_objects(&self) -> u64 {
         self.notp_max_batch_objects
@@ -5057,6 +5200,10 @@ impl Config {
             SETTING_OTEL_ENABLED => b(self.otel_enabled),
             SETTING_OTEL_ENDPOINT => Some(self.otel_endpoint.clone()),
             SETTING_OTEL_SAMPLE_RATE => n(self.otel_sample_rate),
+            SETTING_OTEL_TLS_CA => self.otel_tls_ca().map(|path| path.display().to_string()),
+            SETTING_OTEL_TLS_CERT => self.otel_tls_cert().map(|path| path.display().to_string()),
+            SETTING_OTEL_TLS_KEY => self.otel_tls_key().map(|path| path.display().to_string()),
+            SETTING_OTEL_HEADERS_REF => self.otel_headers_ref.as_ref().map(|r| r.name().to_owned()),
             _ => self.declared_values.get(key).cloned(),
         }
     }
@@ -6394,6 +6541,20 @@ impl Config {
             self.otel_sample_rate = rate;
         }
 
+        for (setting, field) in [
+            (SETTING_OTEL_TLS_CA, &mut self.otel_tls_ca),
+            (SETTING_OTEL_TLS_CERT, &mut self.otel_tls_cert),
+            (SETTING_OTEL_TLS_KEY, &mut self.otel_tls_key),
+        ] {
+            if let Some(value) = settings.get(setting) {
+                *field = Some(value.trim().to_owned());
+            }
+        }
+
+        if let Some(value) = settings.get(SETTING_OTEL_HEADERS_REF) {
+            self.otel_headers_ref = Some(SecretRef::new(value.clone()));
+        }
+
         if let Some(value) = settings.get(SETTING_NOTP_COMPRESSION) {
             self.notp_compression = match value.as_str() {
                 "deflate" => true,
@@ -6896,6 +7057,16 @@ pub(crate) fn parse_bytes(value: &str) -> Result<u64> {
 /// is answered by what was written, and a host name other than `localhost` is whatever DNS says:
 /// `127.example.invalid` is not a loopback address however it starts (BUG-0358). Anything
 /// unrecognised is treated as reachable, which is the safe direction to be wrong in.
+/// The host a URL's client connects to, `rest` being the URL after its `scheme://`: its authority
+/// before its path, after any user information, which names no host (`http://localhost:1@10.0.0.1`,
+/// BUG-0358); with its port, as [`is_loopback`] reads it.
+fn url_host(rest: &str) -> &str {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
 pub(crate) fn is_loopback(address: &str) -> bool {
     let address = address.trim();
     let host = match address.rsplit_once(':') {
@@ -7124,7 +7295,11 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_NOTP_TRANSFER_TTL,
     SETTING_OTEL_ENABLED,
     SETTING_OTEL_ENDPOINT,
+    SETTING_OTEL_HEADERS_REF,
     SETTING_OTEL_SAMPLE_RATE,
+    SETTING_OTEL_TLS_CA,
+    SETTING_OTEL_TLS_CERT,
+    SETTING_OTEL_TLS_KEY,
     SETTING_PUBLIC_DISCLOSE_BUILD,
     SETTING_PUBLIC_ERROR_DETAIL,
     SETTING_PUBLIC_GRPC_ADDR,
@@ -7231,6 +7406,10 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_KEYS_KMS_CA,
     SETTING_KEYS_PKCS11_MODULE,
     SETTING_KEYS_PKCS11_PIN_REF,
+    SETTING_OTEL_TLS_CA,
+    SETTING_OTEL_TLS_CERT,
+    SETTING_OTEL_TLS_KEY,
+    SETTING_OTEL_HEADERS_REF,
     SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_KEY,
     SETTING_PUBLIC_TLS_CLIENT_AUTH,

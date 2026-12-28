@@ -18,6 +18,11 @@
 //! `material.refused`, recorded as any change of it and shown by `get`, until a bundle is kept
 //! again.
 //!
+//! A fetch that fails, its answer refused, unreachable or past its bounds, or what it read not
+//! kept, is recorded on its source the same way, `material.fetch_failed` by the address it reads,
+//! with why and since when, once for each reason ([`Authority::keep_failed`]); the next fetch of
+//! that address kept, or its material held read again unchanged, clears it (SEC-072).
+//!
 //! A create or an update of an `oidc` source that leaves it `active` with no JWKS held, its issuer,
 //! JWKS URL or algorithms new, is followed by one fetch of its JWKS, kept the same way, and its
 //! answer says what was read or why nothing was ([`FirstJwks`], `crate::fetcher::answer_jwks`).
@@ -31,7 +36,8 @@ use super::identity_sources::{IdentitySourceAnswer, JwksView, backend_failure};
 use crate::fetcher::{Due, Read};
 use crate::identity_sources::check;
 use crate::identity_sources::settings::{
-    self, Material, OidcSettings, RefusedMaterial, SpiffeSettings, X509Settings, crl_pem, pem_of,
+    self, FailedFetch, Material, OidcSettings, RefusedMaterial, SpiffeSettings, X509Settings,
+    crl_pem, pem_of,
 };
 use crate::identity_sources::{DOMAIN, IdentitySource, OIDC, SourceState, actions};
 use crate::ports::IdentitySourcesChange;
@@ -48,8 +54,29 @@ pub enum Kept {
     Stale,
     /// A bundle whose roots another source holds, or of whose chain another tenant's holds a CA
     /// (One CA, one source): the one held serves, and why is kept on the source, as a failing
-    /// fetch it is.
+    /// fetch it is, its `refused` and its `fetch_failed` of that address.
     Refused(String),
+}
+
+/// What a refusal of storing a fetch says on any wire: its sentence, never its internal detail,
+/// which the log alone carries, naming the source `key`.
+fn unkept(key: &str, refusal: &super::Refusal) -> String {
+    match refusal {
+        super::Refusal::Api(error) => {
+            if let Some(detail) = error.internal_detail() {
+                tracing::warn!(
+                    event.name = "authority.fetch_unkept",
+                    component = crate::COMPONENT,
+                    identity_source = %key,
+                    error = %error,
+                    detail = %detail,
+                    "what the fetcher read, or why it failed, could not be stored on its source"
+                );
+            }
+            error.message().to_owned()
+        }
+        super::Refusal::Denied(denial) => denial.message().to_owned(),
+    }
 }
 
 /// What follows a create or an update of a source for its JWKS (`req1-iam-community.md` Register
@@ -284,7 +311,8 @@ impl Authority {
     /// Nothing is kept when the source changed meanwhile. A bundle another source holds a root of,
     /// or a CA of whose chain another tenant's holds, is refused, and why is recorded on the
     /// source the same way, once for each reason, the bundle held serving; the next bundle kept,
-    /// or the one held read again, clears it.
+    /// or the one held read again, clears it. A failed fetch of `url` the source keeps is cleared
+    /// the same way, by what is read from `url` kept or read again unchanged (SEC-072).
     pub fn keep_fetched(
         &self,
         fetched_from: &IdentitySource,
@@ -332,11 +360,17 @@ impl Authority {
                         .map_err(|why| Failure::Refused(ChangeError::Conflict(why)))?
                     {
                         Some(material) => material,
-                        // The bundle held, read again: whatever was refused before is no longer
-                        // served.
-                        None if held_material.refused.is_some() => held_material.clone(),
+                        // The material held, read again: whatever was refused before is no longer
+                        // served, and the address answers again.
+                        None if held_material.refused.is_some()
+                            || held_material.fetch_failed.contains_key(url) =>
+                        {
+                            held_material.clone()
+                        }
                         None => return unchanged(Kept::Unchanged),
                     };
+                    let mut fetch_failed = material.fetch_failed.clone();
+                    fetch_failed.remove(url);
                     let with = |material: Material| {
                         material
                             .kept()
@@ -348,6 +382,7 @@ impl Authority {
                     };
                     let after = with(Material {
                         refused: None,
+                        fetch_failed,
                         ..material
                     })?;
                     let all: Vec<IdentitySource> = held
@@ -365,20 +400,34 @@ impl Authority {
                     if matches!(read, Read::Bundle(_))
                         && let Err(why) = check::fetched_roots(&after, &all, &self.kinds)
                     {
-                        if held_material
-                            .refused
-                            .as_ref()
-                            .is_some_and(|refused| refused.reason == why)
-                        {
-                            return unchanged(Kept::Refused(why));
-                        }
-                        let marked = with(Material {
-                            refused: Some(RefusedMaterial {
+                        // Recorded as a refused bundle and as a failed fetch of its address, each
+                        // once for its reason.
+                        let refused = match &held_material.refused {
+                            Some(refused) if refused.reason == why => None,
+                            _ => Some(RefusedMaterial {
                                 at: now,
                                 reason: why.clone(),
                             }),
-                            ..held_material
-                        })?;
+                        };
+                        let failed_reason = FailedFetch::reason_of(&why);
+                        let failed = match held_material.fetch_failed.get(url) {
+                            Some(failed) if failed.reason == failed_reason => None,
+                            _ => Some(FailedFetch {
+                                at: now,
+                                reason: failed_reason,
+                            }),
+                        };
+                        if refused.is_none() && failed.is_none() {
+                            return unchanged(Kept::Refused(why));
+                        }
+                        let mut marking = held_material;
+                        if let Some(refused) = refused {
+                            marking.refused = Some(refused);
+                        }
+                        if let Some(failed) = failed {
+                            marking.fetch_failed.insert(url.to_owned(), failed);
+                        }
+                        let marked = with(marking)?;
                         self.record_sources(
                             applying,
                             &principal,
@@ -443,7 +492,7 @@ impl Authority {
                 },
                 |_| Ok(Kept::Stored { revoked: 0 }),
             )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+            .map_err(|refusal| unkept(&key, &refusal))?;
         if let Kept::Stored { revoked } = &kept {
             tracing::info!(
                 event.name = "authority.material_fetched",
@@ -454,6 +503,111 @@ impl Authority {
             );
             self.follow_identity_sources();
         }
+        Ok(kept)
+    }
+
+    /// Records on `fetched_from`, the source as it stood when the fetch was planned, that its fetch
+    /// of `url` failed, `reason` why: its answer refused, unreachable or past its bounds, or what
+    /// it read not kept (SEC-072). A change of the sources, recorded as a security mutation with
+    /// the source whole before and after, `material.fetch_failed` of `url` holding why, within
+    /// [`settings::MAX_FAILED_FETCH_REASON`], and since when; the material held serves, and
+    /// nothing is revoked or published again, since no Host reads why a fetch failed.
+    ///
+    /// [`Kept::Stored`] once written; [`Kept::Unchanged`], writing nothing, when the source keeps
+    /// a failure of `url` for this reason already, so a fetch failing again on its schedule writes
+    /// nothing; [`Kept::Stale`] when the source changed meanwhile, is gone, or is not `active`.
+    pub fn keep_failed(
+        &self,
+        fetched_from: &IdentitySource,
+        url: &str,
+        reason: &str,
+    ) -> Result<Kept, String> {
+        let now = self.now();
+        let reference = fetched_from.reference();
+        let key = reference.key();
+        let principal = self.own.to_string();
+        let reason = FailedFetch::reason_of(reason);
+        let (kept, _) = self
+            .transact(
+                &principal,
+                DOMAIN,
+                "authority.identity-sources.fetch",
+                actions::FETCHED,
+                &Idempotency::default(),
+                &(&key, url, now, &reason),
+                &key,
+                || Ok(()),
+                |applying| {
+                    let held = self.identity_sources.all().map_err(backend_failure)?;
+                    let unchanged = |value: Kept| {
+                        Ok(Applied {
+                            revision: self.identity_sources.revision().map_err(backend_failure)?,
+                            target: Some(key.clone()),
+                            value,
+                        })
+                    };
+                    let Some(before) = held
+                        .iter()
+                        .find(|held| held.reference() == reference)
+                        .cloned()
+                    else {
+                        return unchanged(Kept::Stale);
+                    };
+                    if before.state != SourceState::Active
+                        || before.settings != fetched_from.settings
+                    {
+                        return unchanged(Kept::Stale);
+                    }
+                    let mut material = Material::of(&before)
+                        .map_err(|why| Failure::Refused(ChangeError::Invalid(why)))?;
+                    if material
+                        .fetch_failed
+                        .get(url)
+                        .is_some_and(|failed| failed.reason == reason)
+                    {
+                        return unchanged(Kept::Unchanged);
+                    }
+                    material.fetch_failed.insert(
+                        url.to_owned(),
+                        FailedFetch {
+                            at: now,
+                            reason: reason.clone(),
+                        },
+                    );
+                    let marked = IdentitySource {
+                        material: material
+                            .kept()
+                            .map_err(|why| Failure::Refused(ChangeError::Invalid(why)))?,
+                        ..before.clone()
+                    };
+                    self.record_sources(
+                        applying,
+                        &principal,
+                        &[(Some(&before), &marked)],
+                        None,
+                        &[],
+                    )?;
+                    let revision = self
+                        .identity_sources
+                        .change(
+                            Some(applying),
+                            IdentitySourcesChange {
+                                written: vec![marked],
+                                removed: Vec::new(),
+                            },
+                            &principal,
+                            now,
+                        )
+                        .map_err(backend_failure)?;
+                    Ok(Applied {
+                        revision,
+                        target: Some(key.clone()),
+                        value: Kept::Stored { revoked: 0 },
+                    })
+                },
+                |_| Ok(Kept::Stored { revoked: 0 }),
+            )
+            .map_err(|refusal| unkept(&key, &refusal))?;
         Ok(kept)
     }
 }

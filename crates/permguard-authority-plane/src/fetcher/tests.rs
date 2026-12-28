@@ -33,7 +33,13 @@ impl Fetch for Answers {
             self.0
                 .get(url)
                 .cloned()
-                .unwrap_or_else(|| Err(Refused::Failed(format!("{url}: no endpoint"))))
+                .unwrap_or_else(|| {
+                    Err(Refused::detailed(
+                        url,
+                        Failure::NoConnection,
+                        format!("{url}: no endpoint"),
+                    ))
+                })
                 .map(|body| Fetched {
                     body,
                     max_age: self.1,
@@ -87,9 +93,24 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
         "100::1",
     ] {
         let address: IpAddr = refused.parse().expect("an address");
-        assert!(
-            matches!(closed.admits(address), Err(Refused::Egress(_))),
+        let refusal = closed
+            .admits("https://idp.example/keys", address)
+            .expect_err(refused);
+        assert_eq!(
+            refusal.failure(),
+            &Failure::Egress(Rule::Address),
             "{refused}"
+        );
+        // SEC-072: the address a name resolved to is the operator's detail, never the reason.
+        assert_eq!(
+            refusal.to_string(),
+            "https://idp.example/keys: refused by the egress rules: an address of its host is \
+             not one they admit"
+        );
+        assert!(
+            refusal.detail().contains(&format!("{address} is ")),
+            "{refused}: {}",
+            refusal.detail()
         );
     }
     for public in [
@@ -101,16 +122,25 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
         "2606:4700::1111",
     ] {
         closed
-            .admits(public.parse().expect("an address"))
+            .admits(
+                "https://idp.example/keys",
+                public.parse().expect("an address"),
+            )
             .unwrap_or_else(|refused| panic!("{public} is a public address: {refused}"));
     }
     let allowed = Egress::new(vec!["10.1.0.0/16".parse().expect("a network")], false);
     allowed
-        .admits("10.1.2.3".parse().expect("an address"))
+        .admits(
+            "https://idp.example/keys",
+            "10.1.2.3".parse().expect("an address"),
+        )
         .expect("listed");
     assert!(
         allowed
-            .admits("10.2.0.1".parse().expect("an address"))
+            .admits(
+                "https://idp.example/keys",
+                "10.2.0.1".parse().expect("an address")
+            )
             .is_err()
     );
     let target = closed
@@ -124,16 +154,19 @@ fn sec_034_the_egress_rules_refuse_what_the_specification_names() {
         closed.target("https://[::1]/").expect("a literal").host,
         "::1"
     );
-    for refused in [
-        "http://spire.acme.com/bundle",
-        "ftp://spire.acme.com/bundle",
-        "https://user@spire.acme.com/bundle",
-        "https://spire.acme.com/bundle#x",
-        "https:///bundle",
+    for (refused, rule) in [
+        ("http://spire.acme.com/bundle", Rule::NotHttps),
+        ("ftp://spire.acme.com/bundle", Rule::NotHttps),
+        ("https://user@spire.acme.com/bundle", Rule::UserOrFragment),
+        ("https://spire.acme.com/bundle#x", Rule::UserOrFragment),
+        ("https://spire.acme.com:x/bundle", Rule::Port),
+        ("https:///bundle", Rule::Host),
     ] {
-        assert!(
-            matches!(closed.target(refused), Err(Refused::Egress(_))),
-            "{refused}"
+        let refusal = closed.target(refused).expect_err(refused);
+        assert_eq!(refusal.failure(), &Failure::Egress(rule), "{refused}");
+        assert_eq!(
+            refusal.to_string(),
+            format!("{refused}: refused by the egress rules: {rule}")
         );
     }
     Egress::new(Vec::new(), true)
@@ -189,7 +222,13 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
     let mut answers = Answers::default();
     answers.0.insert(
         "https://broken.example/bundle".to_owned(),
-        Err(Refused::Failed("answered 500".to_owned())),
+        Err(Refused::new(
+            "https://broken.example/bundle",
+            Failure::Status {
+                status: "500 Internal Server Error".to_owned(),
+                redirect: false,
+            },
+        )),
     );
     answers.0.insert(
         "https://working.example/bundle".to_owned(),

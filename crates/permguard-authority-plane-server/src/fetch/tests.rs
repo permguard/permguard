@@ -181,23 +181,38 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
     ] {
         let address: IpAddr = refused.parse().expect("an address");
         assert!(
-            matches!(closed.admits(address), Err(Refused::Egress(_))),
+            matches!(
+                closed.admits("https://idp.test/bundle", address),
+                Err(refusal) if refusal.failure() == &Failure::Egress(Rule::Address)
+            ),
             "{refused}"
         );
     }
     closed
-        .admits("203.0.113.7".parse().expect("an address"))
+        .admits(
+            "https://idp.test/bundle",
+            "203.0.113.7".parse().expect("an address"),
+        )
         .expect_err("for documentation, never a public address");
     closed
-        .admits("8.8.8.8".parse().expect("an address"))
+        .admits(
+            "https://idp.test/bundle",
+            "8.8.8.8".parse().expect("an address"),
+        )
         .expect("a public address");
     let allowed = Egress::new(vec!["10.1.0.0/16".parse().expect("a network")], false);
     allowed
-        .admits("10.1.2.3".parse().expect("an address"))
+        .admits(
+            "https://idp.test/bundle",
+            "10.1.2.3".parse().expect("an address"),
+        )
         .expect("listed");
     assert!(
         allowed
-            .admits("10.2.0.1".parse().expect("an address"))
+            .admits(
+                "https://idp.test/bundle",
+                "10.2.0.1".parse().expect("an address")
+            )
             .is_err()
     );
 
@@ -210,7 +225,7 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
         .fetch(&url, "application/json", &Endpoint::Web)
         .await
         .expect_err("loopback, not allowed");
-    assert!(matches!(refused, Refused::Egress(_)), "{refused}");
+    assert!(matches!(refused.failure(), Failure::Egress(_)), "{refused}");
     let by_name = HttpFetch::new(Egress::default(), web_roots(&ca))
         .fetch(
             &format!("https://localhost:{}/bundle", address.port()),
@@ -219,7 +234,14 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
         )
         .await
         .expect_err("a name that resolves to loopback");
-    assert!(matches!(by_name, Refused::Egress(_)), "{by_name}");
+    assert!(matches!(by_name.failure(), Failure::Egress(_)), "{by_name}");
+    // SEC-072: the address `localhost` resolved to is the operator's detail alone.
+    let reason = by_name.to_string();
+    assert!(
+        !reason.contains("127.0.0.1") && !reason.contains("::1"),
+        "{reason}"
+    );
+    assert!(by_name.detail().contains(" is loopback"), "{by_name:?}");
     assert_eq!(
         connections.load(Ordering::SeqCst),
         0,
@@ -233,7 +255,7 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
         )
         .await
         .expect_err("http outside development");
-    assert!(matches!(plain, Refused::Egress(_)), "{plain}");
+    assert!(matches!(plain.failure(), Failure::Egress(_)), "{plain}");
     let read = HttpFetch::new(loopback(), web_roots(&ca))
         .fetch(&url, "application/json", &Endpoint::Web)
         .await
@@ -293,8 +315,10 @@ async fn a_fetch_follows_no_redirect_and_reads_within_its_limit() {
     );
 }
 
+/// What the operator reads of `refused`, in the log: the addresses tried, the proxy and
+/// every error, where the reason a tenant reads says the address and the kind of failure alone.
 fn refused_text(refused: &Refused) -> String {
-    refused.to_string()
+    refused.detail().to_owned()
 }
 
 /// `req1-iam-community.md` Federation, the `https_spiffe` profile: the endpoint is trusted by an
@@ -581,7 +605,7 @@ async fn sec_034_a_fetch_ends_within_ten_seconds() {
         "{took:?}"
     );
     assert!(
-        matches!(&refused, Refused::Failed(why) if why.contains("within 10s")),
+        refused.failure() == &Failure::Timeout && refused.to_string().contains("within 10s"),
         "{refused}"
     );
     assert!(
@@ -716,7 +740,7 @@ async fn sec_069_an_issuer_under_a_private_ca_is_read_by_the_source_naming_it_al
     ] {
         let refused = jwks_of(&source, &fetcher).await.expect_err(why);
         assert!(
-            matches!(&refused, Refused::Failed(text) if text.contains("the TLS handshake")),
+            matches!(refused.failure(), Failure::Tls(text) if text.starts_with("the TLS handshake")),
             "{why}: {refused}"
         );
     }
@@ -803,7 +827,7 @@ async fn sec_069_an_anchor_opens_no_address() {
     let refused = jwks_of(&source, &closed)
         .await
         .expect_err("loopback, not allowed");
-    assert!(matches!(refused, Refused::Egress(_)), "{refused}");
+    assert!(matches!(refused.failure(), Failure::Egress(_)), "{refused}");
     assert_eq!(
         connections.load(Ordering::SeqCst),
         0,
@@ -819,7 +843,7 @@ async fn sec_069_an_anchor_opens_no_address() {
         )
         .await
         .expect_err("http outside development");
-    assert!(matches!(plain, Refused::Egress(_)), "{plain}");
+    assert!(matches!(plain.failure(), Failure::Egress(_)), "{plain}");
     jwks_of(
         &source,
         &HttpFetch::new(loopback(), rustls::RootCertStore::empty()),
@@ -925,9 +949,8 @@ async fn every_address_when_none_connects_the_failure_names_each() {
         )
         .await
         .expect_err("no address connects");
-    let Refused::Failed(text) = &refused else {
-        panic!("a failure, not {refused:?}");
-    };
+    assert_eq!(refused.failure(), &Failure::NoConnection, "{refused:?}");
+    let text = refused.detail();
     assert!(
         text.starts_with("https://idp.test/bundle: connecting: no address accepted a connection: "),
         "{text}"
@@ -938,6 +961,11 @@ async fn every_address_when_none_connects_the_failure_names_each() {
             "{address} in {text}"
         );
     }
+    // SEC-072: the tenant reads the address its source gives, never the ones it resolved to.
+    assert_eq!(
+        refused.to_string(),
+        "https://idp.test/bundle: no address of its host accepted a connection"
+    );
     let refused = fetcher
         .exchange_at(
             "https://idp.test/bundle",
@@ -949,8 +977,14 @@ async fn every_address_when_none_connects_the_failure_names_each() {
         .await
         .expect_err("no address at all");
     assert_eq!(
-        refused_text(&refused),
-        "https://idp.test/bundle: its host resolves to nothing"
+        (
+            refused_text(&refused).as_str(),
+            refused.to_string().as_str()
+        ),
+        (
+            "https://idp.test/bundle: its host resolves to nothing",
+            "https://idp.test/bundle: its host was not resolved"
+        )
     );
 }
 
@@ -974,7 +1008,10 @@ async fn every_address_one_the_egress_rules_refuse_refuses_the_whole_fetch() {
             )
             .await
             .expect_err("10.0.0.1 is not listed");
-        assert!(matches!(refused, Refused::Egress(_)), "{refused:?}");
+        assert!(
+            matches!(refused.failure(), Failure::Egress(_)),
+            "{refused:?}"
+        );
     }
     assert_eq!(
         connections.load(Ordering::SeqCst),
@@ -1014,3 +1051,8 @@ async fn every_address_a_failure_once_joined_is_the_fetchs_own() {
     }
     assert_eq!(after.load(Ordering::SeqCst), 0, "no other address tried");
 }
+
+// SEC-070, the fetcher through an egress proxy. Marked a test module in its own right, as the
+// repository's checks read test code by its `#[cfg(test)]`.
+#[cfg(test)]
+mod proxy;

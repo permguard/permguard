@@ -79,6 +79,7 @@ its environment (`permguard.groupPodSpec`).
 {{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
 {{- $merged := mergeOverwrite $config (deepCopy $g.extraConfig) }}
 {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
+{{- $merged = mergeOverwrite (include "permguard.tracingConfig" $ | fromYaml) $merged }}
 {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" $g.assurance | fromYaml) }}
 {{- /* The Operations API (TD-2): memberships, shipping and the drain receipt need it. */ -}}
 {{- with (include "permguard.hostListenerConfig" (dict "listener" $dp.hostListener) | fromYaml) }}

@@ -1,0 +1,30 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# An issuer of JWTs of the Compose lab (`docker-compose.lab.egress.yml`): its discovery document and
+# its JWKS, static files the lab's authority wrote under `/lab/egress/${IDP}`, served over HTTPS
+# under the issuers' private CA. The JWKS says `max-age=300`, the shortest wait the trust fetcher
+# keeps between two reads of it. nginx's own entrypoint renders `${IDP}`; every other `$` is nginx's.
+
+server {
+    listen 443 ssl;
+    ssl_certificate /lab/egress/${IDP}/server.crt;
+    ssl_certificate_key /lab/egress/${IDP}/server.key;
+    root /lab/egress/${IDP}/www;
+    default_type application/json;
+
+    location = /jwks.json {
+        add_header Cache-Control "max-age=300" always;
+    }
+    location / {
+        try_files $uri =404;
+    }
+}
+
+# What the healthcheck asks, on the loopback alone.
+server {
+    listen 127.0.0.1:8080;
+    location = /healthz {
+        return 204;
+    }
+}

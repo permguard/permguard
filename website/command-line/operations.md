@@ -315,6 +315,44 @@ A Data Plane reaches the instances of its Control Plane at the endpoints its con
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers must prove the Control Plane's identifier.
 An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the Control Plane's identifier, so the entry is corrected or removed.
 
+## Traces over OTLP
+
+A Server exports its traces over OTLP/gRPC to the collector `host.otel.endpoint` names, once `host.otel.enabled` turns the export on.
+Spans leave from a background queue: a collector that is down or refuses costs dropped spans, counted, and never a slower or failing request.
+
+| Key                     | Variable                     | Default or meaning                                                                            |
+| ----------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `host.otel.enabled`     | `PERMGUARD_OTEL_ENABLED`     | `false`: no span leaves                                                                       |
+| `host.otel.endpoint`    | `PERMGUARD_OTEL_ENDPOINT`    | `http://127.0.0.1:4317`; `https://host:port` for a collector over TLS                         |
+| `host.otel.sample_rate` | `PERMGUARD_OTEL_SAMPLE_RATE` | `1.0`: the share of traces kept, `0.0` to `1.0`                                               |
+| `host.otel.tls.ca`      | `PERMGUARD_OTEL_TLS_CA`      | 1 to 16 CA certificates in PEM that verify the collector, alone; the platform's roots without |
+| `host.otel.tls.cert`    | `PERMGUARD_OTEL_TLS_CERT`    | a client certificate chain in PEM, for a collector that asks one                              |
+| `host.otel.tls.key`     | `PERMGUARD_OTEL_TLS_KEY`     | the private key of `tls.cert`, given with it                                                  |
+| `host.otel.headers_ref` | `PERMGUARD_OTEL_HEADERS_REF` | a secret reference to the headers sent to the collector                                       |
+
+An `https://` collector is spoken to over TLS and its certificate is verified against the endpoint's host name; no setting turns verification off.
+With `tls.ca` it is verified under those CA certificates alone, never also under the platform's roots, so a collector under a private CA or an organisation's own PKI needs no public certificate and no SPIFFE.
+`tls.cert` and `tls.key` are given together or not at all, and a key that is not the certificate's is refused at start.
+`tls` beside an `http://` endpoint is refused at start, since it would be ignored.
+
+`headers_ref` names a secret of the Host's secret store, `operations.secrets`, holding `key=value` pairs separated by commas, as `OTEL_EXPORTER_OTLP_HEADERS` writes them, such as a collector's token.
+It is read once at start and never logged; it is refused beside `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, since which one wins would be a guess.
+
+```yaml
+host:
+  otel:
+    enabled: "true"
+    endpoint: "https://otel-collector.observability.svc:4317"
+    tls:
+      ca: /etc/permguard/trust/collector-ca.pem
+      cert: /etc/permguard/trust/collector-client.pem
+      key: /etc/permguard/trust/collector-client.key
+    headers_ref: otel-collector-headers
+```
+
+The `regulated` assurance profile refuses at start an `http://` collector whose host is not a loopback address or `localhost`, the control `otel.tls_beyond_loopback`; `production` and `development` accept a collector in the clear anywhere.
+In the Helm chart the `tracing` value sets these keys for every Host of the release, and its files are mounted through each workload's `extraVolumes`.
+
 ## host status and config
 
 `host status` prints the phase of the Host, every Plane and every service, with reasons, and the assurance profile with its added controls and relaxations.

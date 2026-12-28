@@ -318,7 +318,8 @@ fn setting(value: &Value) -> String {
 }
 
 /// `identity-sources get`: every setting of the source, its rules counted, an `oidc` source's
-/// JWKS in force, and the identities that admit it.
+/// JWKS in force, the bundle it refused, each of its fetches that failed, and the identities that
+/// admit it.
 pub(crate) struct SourceView(pub(crate) IdentitySourceGot);
 
 impl Terminal for SourceView {
@@ -463,6 +464,21 @@ impl Terminal for SourceView {
                 "refused",
                 &format!("{}, since {}", refused.reason, time(refused.at)),
             )?;
+        }
+        if !got.fetch_failed.is_empty() {
+            let failed: Vec<String> = got
+                .fetch_failed
+                .iter()
+                .map(|failed| {
+                    // A reason names its address first, most often: it is said once.
+                    let reason = failed
+                        .reason
+                        .strip_prefix(&format!("{}: ", failed.url))
+                        .unwrap_or(&failed.reason);
+                    format!("{}: {reason}, since {}", failed.url, time(failed.at))
+                })
+                .collect();
+            fields(out, width, "fetch_failed", &failed)?;
         }
         field(out, width, "identities", &got.identities.to_string())
     }
@@ -1122,7 +1138,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_client::authority::{
-        Assignment, IdentitySummary, Jwks, JwksKey, RefusedMaterial,
+        Assignment, FetchFailed, IdentitySummary, Jwks, JwksKey, RefusedMaterial,
     };
 
     use super::*;
@@ -1364,6 +1380,7 @@ mod tests {
                 not_fetched: None,
             }),
             refused_material: None,
+            fetch_failed: Vec::new(),
         }));
         assert_eq!(
             printed,
@@ -1417,6 +1434,7 @@ mod tests {
             identities: 0,
             jwks: None,
             refused_material: None,
+            fetch_failed: Vec::new(),
         }));
         assert_eq!(
             printed,
@@ -1471,6 +1489,7 @@ mod tests {
                 at: refused_at,
                 reason: reason.to_owned(),
             }),
+            fetch_failed: Vec::new(),
         }));
         assert_eq!(
             printed,
@@ -1486,6 +1505,63 @@ mod tests {
                  identities:    0\n",
                 time(refused_at)
             )
+        );
+    }
+
+    /// SEC-072, `req1-iam-community.md` The bundle: an endpoint or a fixed root: `get` of a source
+    /// whose fetches failed prints each, by its address, why and since when, below its rules; a
+    /// reason that names its address first says it once.
+    #[test]
+    fn a_source_prints_each_fetch_that_failed() {
+        let (first, second) = (1_798_020_000, 1_798_023_600);
+        let printed = terminal_of(&SourceView(IdentitySourceGot {
+            identity_source: IdentitySource {
+                name: "corp-pki".to_owned(),
+                kind: "x509".to_owned(),
+                r#type: Some("administration".to_owned()),
+                state: Some("active".to_owned()),
+                settings: serde_json::json!({
+                    "crl": [
+                        { "url": "https://pki.acme.com/root.crl" },
+                        { "url": "https://pki.acme.com/issuing.crl" },
+                    ],
+                    "map": [{}],
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            },
+            revision: 5,
+            identities: 2,
+            jwks: None,
+            refused_material: None,
+            fetch_failed: vec![
+                FetchFailed {
+                    url: "https://pki.acme.com/issuing.crl".to_owned(),
+                    at: first,
+                    reason: "https://pki.acme.com/issuing.crl answered 503 Service Unavailable"
+                        .to_owned(),
+                },
+                FetchFailed {
+                    url: "https://pki.acme.com/root.crl".to_owned(),
+                    at: second,
+                    reason: "https://pki.acme.com/root.crl: no complete answer within 10s"
+                        .to_owned(),
+                },
+            ],
+        }));
+        assert!(
+            printed.ends_with(&format!(
+                "rules:         1\n\
+                 fetch_failed:  https://pki.acme.com/issuing.crl: https://pki.acme.com/issuing.crl \
+                 answered 503 Service Unavailable, since {}\n\
+                 \x20              https://pki.acme.com/root.crl: no complete answer within 10s, \
+                 since {}\n\
+                 identities:    2\n",
+                time(first),
+                time(second)
+            )),
+            "{printed}"
         );
     }
 

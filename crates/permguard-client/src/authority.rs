@@ -148,7 +148,8 @@ pub struct IdentitySourceOverlap {
 }
 
 /// One Identity Source, with its tenant's revision, the identities that admit it, an `oidc`
-/// source's JWKS in force, and the last bundle the fetcher read and did not keep.
+/// source's JWKS in force, the last bundle the fetcher read and did not keep, and each of its
+/// fetches that failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceGot {
     pub identity_source: IdentitySource,
@@ -159,6 +160,20 @@ pub struct IdentitySourceGot {
     pub jwks: Option<Jwks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_material: Option<RefusedMaterial>,
+    /// Each fetch of the source that failed, by the address it reads, while no fetch of that
+    /// address since was kept or read again unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetch_failed: Vec<FetchFailed>,
+}
+
+/// A fetch of a source that failed, the material held serving: the address it reads, why,
+/// naming no source of another tenant and no credential, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchFailed {
+    pub url: String,
+    /// When it first failed for this reason, seconds.
+    pub at: u64,
+    pub reason: String,
 }
 
 /// Material the fetcher read and did not keep, the material held serving: why, and since when.
@@ -2181,6 +2196,15 @@ impl Management for GrpcAuthority {
                 at: refused.at,
                 reason: refused.reason,
             }),
+            fetch_failed: answer
+                .fetch_failed
+                .into_iter()
+                .map(|failed| FetchFailed {
+                    url: failed.url,
+                    at: failed.at,
+                    reason: failed.reason,
+                })
+                .collect(),
         })
     }
 

@@ -77,7 +77,8 @@ data:
     {{- /* The Authority Plane beside the control plane, under the public listener's TLS. */ -}}
     {{- $spaces = append $spaces "authority" }}
     {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.listenerTls" (dict "root" $ "tls" $plane.tls "kind" "authority-plane" "credential" $plane.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" $)) | fromYaml }}
-    {{- $_ := set $config "authorityPlane" $authority }}
+    {{- /* Where its trust fetcher may go: `authorityPlane.egress`. */ -}}
+    {{- $_ := set $config "authorityPlane" (mergeOverwrite $authority (include "permguard.authorityEgress" $ | fromYaml)) }}
     {{- $_ := set $config "runtime" (dict "planes" (list "authority" "control")) }}
     {{- else }}
     {{- $_ := set $config "runtime" (dict "planes" (list "control")) }}
@@ -100,6 +101,7 @@ data:
     {{- end }}
     {{- $merged := mergeOverwrite $config ($plane.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
+    {{- $merged = mergeOverwrite (include "permguard.tracingConfig" $ | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $plane | fromJson) | fromYaml) }}
     {{- with (include "permguard.hostListenerConfig" (dict "listener" ($plane.hostListener | default dict) "publicUrl" (printf "https://%s-%s-host:%d" (include "permguard.fullname" $) $component (int (dig "port" 5444 ($plane.hostListener | default dict))))) | fromYaml) }}
     {{- $merged = mergeOverwrite $merged . }}
@@ -176,7 +178,8 @@ data:
           "audit" $names.audit
           "inventory" $names.inventory) }}
     {{- if .Values.authorityPlane.enabled }}
-    {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" $aio.ports.authority "tls" (include "permguard.listenerTls" (dict "root" . "tls" $aio.tls "kind" "authority-plane" "credential" $aio.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml) }}
+    {{- $authority := include "permguard.authorityListener" (dict "port" $aio.ports.authority "tls" (include "permguard.listenerTls" (dict "root" . "tls" $aio.tls "kind" "authority-plane" "credential" $aio.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml }}
+    {{- $_ := set $config "authorityPlane" (mergeOverwrite $authority (include "permguard.authorityEgress" . | fromYaml)) }}
     {{- end }}
     {{- $config = mergeOverwrite $config (include "permguard.peerConfig" (dict "root" . "name" "all-in-one" "port" $aio.ports.peer) | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.platformConfig" . | fromYaml) }}
@@ -184,6 +187,7 @@ data:
     {{- $config = mergeOverwrite $config (include "permguard.developmentConfig" (dict "root" . "kind" "allInOne" "persists" (include "permguard.persists" (dict "root" . "plane" $aio))) | fromYaml) }}
     {{- $merged := mergeOverwrite $config ($aio.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" . | fromYaml) $merged }}
+    {{- $merged = mergeOverwrite (include "permguard.tracingConfig" . | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $aio | fromJson) | fromYaml) }}
     {{- with (include "permguard.hostListenerConfig" (dict "listener" $aio.hostListener "publicUrl" (printf "https://%s-all-in-one-host:%d" (include "permguard.fullname" .) (int $aio.hostListener.port))) | fromYaml) }}
     {{- $merged = mergeOverwrite $merged . }}

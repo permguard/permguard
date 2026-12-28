@@ -714,6 +714,28 @@ allInOne:
 #   identitySources: Identity Sources of `platform`, of type `administration`, the bundle carries
 #     beside the infrastructure's, each in the form `identity-sources apply` reads, its `type`
 #     written by the chart: the administrator's, when no infrastructure source proves people.
+#   egress: where the Authority Plane's trust fetcher, which reads the Identity Sources' bundles,
+#     CRLs, discovery documents and JWKS, may go (`req4-egress-proxy-otlp-tls.md` Part 2), rendered
+#     as `authorityPlane.egress` of the configuration of the Host that runs it, the control plane's
+#     or the all-in-one's. A unit's `extraConfig` is merged over it.
+#     allow: the ranges beyond the public network the fetcher may reach, `10.20.0.0/16` or one
+#       address; an address that is not public unicast and not listed is refused.
+#     proxy: the operator's forward proxy every fetch goes through, by HTTP `CONNECT`; nothing else
+#       of Permguard uses it, and `HTTPS_PROXY` and `NO_PROXY` are never read. The destination's TLS
+#       is verified inside the tunnel as without a proxy, so a proxy that intercepts TLS fails every
+#       fetch, and the egress rules are checked before `CONNECT`. Empty `url`, no proxy.
+#       url: `http://host:port`, or `https://host:port` for a proxy spoken to over TLS; no user.
+#       ca: the CA file, as mounted through `extraVolumes`, an `https://` proxy is verified under;
+#         the platform's roots when empty.
+#       user, passwordRef: the proxy's Basic credentials, both or neither, sent on `CONNECT` alone;
+#         `passwordRef` names a secret the Host's secret store resolves
+#         (`extraConfig.operations.secrets`), as `storage.postgresql.passwordRef` does.
+#       bypass: the destinations reached directly, still under `allow`: a name, a `.suffix` such as
+#         `.svc.cluster.local`, or a range holding every address the name resolves to.
+#       resolve: who resolves a destination's name, `local` (the Host, the default) or `proxy`, for
+#         a Host that cannot resolve external names; with `proxy` the proxy's own allow list judges a
+#         name, and `bypass` takes names and suffixes only.
+#     `templates/checks.yaml` refuses what the Authority Plane refuses at start.
 authorityPlane:
   enabled: true
   administrator:
@@ -721,6 +743,15 @@ authorityPlane:
     subject: ""
     source: ""
   identitySources: []
+  egress:
+    allow: []
+    proxy:
+      url: ""
+      ca: ""
+      user: ""
+      passwordRef: ""
+      bypass: []
+      resolve: ""
 
 # The Platform Plane: it names, from its configuration, the partition's Authority, Audit and
 # Inventory Plane and publishes them read only, `GET /.well-known/permguard-platform` and
@@ -1050,6 +1081,34 @@ logging:
   level: info
   # `json`, because a cluster's logs are read by a collector before they are read by a person.
   format: json
+
+# Traces over OTLP/gRPC, from every Host of this release (`req4-egress-proxy-otlp-tls.md` Part 1):
+# rendered as `host.otel` of each configuration, a unit's `extraConfig` merged over it. Off, nothing
+# is rendered and no span leaves. A collector that is down or refuses costs dropped spans, counted,
+# never a slower or failing request.
+#   endpoint: the collector, `https://host:port`, or `http://host:port` for one in the clear; empty,
+#     the server's default, `http://127.0.0.1:4317`, a collector beside the server in its Pod. The
+#     `regulated` profile refuses `http://` to a host other than a loopback address or `localhost`.
+#   sampleRate: the share of traces kept, 0.0 to 1.0.
+#   tls: for an `https://` collector only, each a file as mounted through every unit's
+#     `extraVolumes` and `extraVolumeMounts`.
+#     ca: the CA certificates, one to 16 in PEM, the collector is verified under, alone; the
+#       platform's roots when empty. Nothing turns verification off.
+#     cert, key: a client certificate and its key, both or neither, for a collector that asks one.
+#   headersRef: the headers sent to the collector, `key=value` pairs separated by commas as
+#     `OTEL_EXPORTER_OTLP_HEADERS` writes them, a secret the Host's secret store resolves
+#     (`extraConfig.operations.secrets`); refused beside `OTEL_EXPORTER_OTLP_HEADERS` or
+#     `OTEL_EXPORTER_OTLP_TRACES_HEADERS` in `extraEnv`.
+# `templates/checks.yaml` refuses what a Host refuses at start.
+tracing:
+  enabled: false
+  endpoint: ""
+  sampleRate: 1.0
+  tls:
+    ca: ""
+    cert: ""
+    key: ""
+  headersRef: ""
 
 # Development mode and autogeneration. Both default to what a cluster should have: off.
 #

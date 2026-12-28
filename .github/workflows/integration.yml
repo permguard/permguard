@@ -158,6 +158,11 @@ jobs:
         run: gunzip -c lab-image.tar.gz | docker load
       - name: every profile
         run: NO_BUILD=1 ./scripts/compose-lab.sh
+      # The egress path (`req4-egress-proxy-otlp-tls.md`): the split-plane's Authority Plane reading
+      # an outside issuer through a forward proxy alone and an inside one through `bypass`, its spans
+      # on TLS to a collector; with the proxy stopped, the next read through it fails.
+      - name: the split-plane through an egress proxy
+        run: NO_BUILD=1 EGRESS=1 ./scripts/compose-lab.sh split-plane
       - name: the logs of a failed profile
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -194,11 +199,12 @@ jobs:
           docker compose version
       - name: the lab image, built once by the `images` job
         run: gunzip -c lab-image.tar.gz | docker load
-      # The evaluation latency is measured through a Docker engine nested in a virtual machine on
-      # a shared Intel runner: twice the product's objective here, which the Linux job holds as
-      # stated (bench/slo.json); every other assertion is the same.
+      # The timing objectives, the evaluation latency and the evidence freshness, are measured here
+      # through a Docker engine nested in a virtual machine on a shared Intel runner, where they
+      # measure the runner: each one passed is a warning on the run, and the Linux job holds them as
+      # stated (bench/slo.json). Every other assertion binds the same on both.
       - name: every profile
-        run: NO_BUILD=1 LAB_P99_OBJECTIVE_SCALE=2 ./scripts/compose-lab.sh
+        run: NO_BUILD=1 LAB_TIMING=measured ./scripts/compose-lab.sh
       - name: the logs of a failed profile
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -21,7 +21,10 @@ use tracing::Level;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-use permguard_core::{Config, LogFormat, LogLevel};
+use permguard_core::{Config, LogFormat, LogLevel, SecretStore};
+
+#[cfg(feature = "otel")]
+mod collector;
 
 /// Keeps the OTLP pipeline alive for the life of the process; dropping it
 /// flushes what is buffered and shuts the exporter down. A build that did not
@@ -41,16 +44,16 @@ impl Drop for TelemetryGuard {
 }
 
 /// Installs the subscriber the effective config asks for, and the OTLP span
-/// pipeline when `telemetry.otel.enabled` says so.
+/// pipeline when `telemetry.otel.enabled` says so, its collector's headers resolved from `secrets`.
 ///
 /// Fails when a subscriber is already installed, because that means two things in one process both
 /// believe they decide where records go, and silently letting the first one win hides it.
-pub fn install(config: &Config) -> Result<TelemetryGuard> {
+pub fn install(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<TelemetryGuard> {
     let level = tracing_subscriber::filter::LevelFilter::from_level(level_of(config.log_level()));
 
     #[cfg(feature = "otel")]
     let (provider, otel_layer) = if config.otel_enabled() {
-        let provider = span_pipeline(config)?;
+        let provider = span_pipeline(config, secrets)?;
         let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "permguard");
         (
             Some(provider),
@@ -60,6 +63,8 @@ pub fn install(config: &Config) -> Result<TelemetryGuard> {
         (None, None)
     };
     // An exporter this build does not link is refused by name, never silently left off.
+    #[cfg(not(feature = "otel"))]
+    let _ = secrets;
     #[cfg(not(feature = "otel"))]
     if config.otel_enabled() {
         anyhow::bail!(
@@ -243,16 +248,34 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BoundedLines {
 
 #[cfg(feature = "otel")]
 /// Builds the OTLP/gRPC span pipeline: batch export from its own thread,
-/// bounded queue with every drop counted, parent-based ratio sampling. Building fails only on a
-/// malformed endpoint — an unreachable one is a runtime drop, not an error,
-/// because observability must never gate availability.
-fn span_pipeline(config: &Config) -> Result<opentelemetry_sdk::trace::SdkTracerProvider> {
-    use opentelemetry_otlp::WithExportConfig as _;
+/// bounded queue with every drop counted, parent-based ratio sampling. Its collector is spoken to
+/// as [`collector`] reads it: over TLS for an `https://` endpoint, verified under `otel.tls.ca`
+/// alone or the platform's roots, showing `otel.tls.cert`, sending the headers of
+/// `otel.headers_ref`, resolved from `secrets` (`req4-egress-proxy-otlp-tls.md` Part 1).
+///
+/// Building fails on settings refused at the start, each with its message, before any span can
+/// leave; an unreachable collector, or one whose TLS fails, is a runtime drop, counted, not an
+/// error, because observability must never gate availability. Public so a test drives the pipeline
+/// a server runs; [`install`] is what a server calls.
+pub fn span_pipeline(
+    config: &Config,
+    secrets: Option<&dyn SecretStore>,
+) -> Result<opentelemetry_sdk::trace::SdkTracerProvider> {
+    use opentelemetry_otlp::{WithExportConfig as _, WithTonicConfig as _};
     use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
 
-    let exporter = opentelemetry_otlp::SpanExporter::builder()
+    config.validate_otel()?;
+    let collector = collector::read(config, secrets, &|name| std::env::var_os(name))?;
+    let mut exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
-        .with_endpoint(config.otel_endpoint())
+        .with_endpoint(config.otel_endpoint());
+    if let Some(tls) = collector.tls {
+        exporter = exporter.with_tls_config(tls);
+    }
+    if !collector.headers.is_empty() {
+        exporter = exporter.with_metadata(collector.headers);
+    }
+    let exporter = exporter
         .build()
         .context("building the OTLP span exporter")?;
 
@@ -448,7 +471,7 @@ mod tests {
         // error. The tonic exporter wants a runtime to exist, which the server
         // guarantees by installing from its async entry point.
         let config = Config::default();
-        let provider = span_pipeline(&config);
+        let provider = span_pipeline(&config, None);
         assert!(provider.is_ok());
     }
 }

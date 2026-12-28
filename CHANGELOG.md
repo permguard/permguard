@@ -17,7 +17,46 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **The OTLP trace exporter speaks TLS to an `https://` collector, verified under `host.otel.tls.ca` alone when given, else under the platform's roots; nothing turns verification off (SEC-071).**
+  Before, an `https://` endpoint was accepted and every span dropped, the exporter having no TLS at all.
+  `host.otel.tls.ca` holds one to 16 CA certificates in PEM, each a CA; the collector's certificate is verified against the endpoint's host name.
+  `host.otel.tls.cert` and `host.otel.tls.key` present a client certificate to a collector that asks for one: given together, read as the Host's own TLS key is read, the key refused at start when it is not the certificate's.
+  `host.otel.headers_ref` names the collector's headers, `key=value` pairs separated by commas as `OTEL_EXPORTER_OTLP_HEADERS` writes them, resolved from the Host's secret store once at start and never logged; it is refused beside `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, since which one wins would be a guess.
+  Their environment names are `PERMGUARD_OTEL_TLS_CA`, `PERMGUARD_OTEL_TLS_CERT`, `PERMGUARD_OTEL_TLS_KEY` and `PERMGUARD_OTEL_HEADERS_REF`.
+  A collector that is down or refuses still costs dropped spans, counted, and never a slower or failing request.
+- **The Authority Plane's trust fetcher reaches bundle endpoints, CRLs, discovery documents and JWKS through the operator's forward proxy, by HTTP `CONNECT`: `authorityPlane.egress.proxy`, off unless stated (SEC-070).**
+  Before, every fetch connected straight to its destination, so where Hosts reach the Internet only through a proxy no source outside the network, a public identity provider's included, could be read.
+  `url` names the proxy, `http://host:port` spoken to in the clear before the tunnel, or `https://host:port` spoken to over TLS, verified under `ca` when given, else under the platform's roots; a URL that names a user is refused.
+  `user` and `password_ref`, given together, send `Proxy-Authorization: Basic` on `CONNECT` alone, never inside the tunnel; `password_ref` is a secret reference, resolved from the Host's secret store once at start and never logged.
+  The destination's TLS is verified end to end inside the tunnel under the trust it has without a proxy, the platform's roots, a `spiffe` bundle or an `oidc` source's `tls.anchor`, so a proxy that intercepts TLS fails every fetch.
+  With `resolve: local`, the default, the Host resolves the destination, checks every address against the egress rules before `CONNECT`, and `CONNECT` names the address it checked, never the name.
+  A 502, 503 or 504 from the proxy moves the fetch to the next checked address, and any other answer fails it with the proxy's status; the proxy's answer is bounded to 5 seconds and 8 KiB, within the fetch's 10 seconds.
+  `resolve: proxy`, for a Host that cannot resolve external names, sends the name on `CONNECT` and lets the proxy's own allow list judge it, an address named as such still checked by the egress rules; it is said at `warn` at start.
+  `bypass` lists the destinations reached directly, still under the egress rules: a name, a `.suffix`, or a range that holds every address the name resolves to; a range is refused at start with `resolve: proxy`.
+  `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are never read: only these settings, or `PERMGUARD_AUTHORITY_EGRESS_PROXY_URL`, `_CA`, `_USER`, `_PASSWORD_REF`, `_BYPASS` and `_RESOLVE`, choose a proxy.
+  Nothing else of Permguard goes through it.
+- **A fetch of an Identity Source's trust material that fails is kept on its source and counted, not only logged: `fetch_failed`, by the address it reads, and `permguard_authority_fetch_failures_total` by `material` (SEC-072).**
+  Before, a failing fetch, a forward proxy stopped or refusing included, was seen only as `authority.fetch_failed` in one instance's log.
+  A fetch whose answer is refused, unreachable or past its bounds, or whose material is read and not kept, is recorded on its source with the address, why and since when it failed for that reason, as a change of the source in its tenant's trail; the reason names no source of another tenant and no credential, and is kept to 1 KiB.
+  It is recorded once for each reason: a fetch failing again on its schedule writes nothing, and another reason is recorded again.
+  `GET …/identity-sources/{name}` and `GetIdentitySource` answer it as `fetch_failed`, from every instance of the Authority Plane, and `identity-sources get` prints each as `fetch_failed:`; the material held serves meanwhile, until its bound, as before.
+  The next fetch of that address kept, or its material held read again unchanged, clears it.
+  A bundle refused for One CA, one source is such a failure: it is kept as `fetch_failed` of its endpoint beside `refused_material`.
+  `permguard_authority_fetch_failures_total` counts every failed fetch by `material`, `bundle`, `crl`, `discovery` or `jwks`; the warning `authority.fetch_failed` stays.
+  Why the JWKS a create or an update of an `oidc` source read was not stored, its `jwks.not_fetched`, now says the refusal's message alone, never its internal detail, which the log alone carries, as `authority.fetch_unkept`.
+- **The Helm chart's `tracing` value renders every Host's `host.otel`, and `authorityPlane.egress` the Authority Plane's `allow` list and forward `proxy`; the chart refuses at install what each Host refuses of them at start.**
+
+### Changed
+
+- **The reason a tenant reads of a failed fetch of trust material, in `fetch_failed` and in a create's or an update's `jwks.not_fetched`, names the address its source gives and what failed, by its kind, and never the operator's egress proxy or an address a name resolved to (SEC-072).**
+  Before, it said the proxy's URL, the addresses the Host resolved and tried, each with its error, and the range the egress rules refused, such as `10.20.0.7 is private (RFC 1918)`: the operator's network, told to a tenant.
+  A reason now says one of: refused by the egress rules, with which rule; its host was not resolved; no address of its host accepted a connection; no complete answer within 10s; its TLS, with what the handshake or the source's `tls.anchor` says; the status it answered; its answer, with why it is refused; or the platform's egress, which failed, refused it, or reached no address of its host.
+  What the destination itself answered, its status, its TLS and why its answer is refused, is said whole, as before.
+  The warning `authority.fetch_failed` carries all of it for the operator, the proxy, its answers and the addresses tried, as `error`, beside the tenant's `reason`, and a create's or an update's fetch of a JWKS that fails now says it too.
+- **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
+  `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
 
 ## [0.4.2] - 2026-12-27
 

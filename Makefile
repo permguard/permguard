@@ -13,6 +13,7 @@ NOCAPTURE ?=
 FEATURES  ?= --all-features
 PLANE     ?= control
 CONFIG    ?= config.local.yml
+BIN_DIR   ?= $(HOME)/.local/bin
 
 # Where this Makefile lives, so that `make -f .../Makefile cp-rspipe` from a playground copies
 # *from* the repository while `$(CURDIR)` stays the directory make was invoked in.
@@ -21,10 +22,15 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics check-literals fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary check-identifiers notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: local-install check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations check-metrics check-literals fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary check-identifiers notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
+
+local-install: ## Build and install the permguard CLI into ~/.local/bin (override with BIN_DIR).
+	cargo build --release -p permguard-cli --bin permguard
+	mkdir -p "$(BIN_DIR)"
+	cp target/release/permguard "$(BIN_DIR)/permguard"
 
 check: ## Run lint, structural checks, and tests.
 	$(MAKE) lint
