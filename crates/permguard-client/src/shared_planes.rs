@@ -70,7 +70,8 @@ fn deliver(
         )))),
         ..TlsOptions::default()
     };
-    let client = Client::new(TIMEOUT, tls, true).map_err(|error| unavailable(error.to_string()))?;
+    let client =
+        Client::background(TIMEOUT, tls, true).map_err(|error| unavailable(error.to_string()))?;
     let acked: Acked = crate::rest::call(&client, &endpoint, "POST", path, Some(&body.to_string()))
         .map_err(refused)?;
     URL_SAFE_NO_PAD

@@ -38,6 +38,12 @@
 /// tune a transfer.
 pub const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The most bytes a Host's own background exchanges take in one answer (req5 P3): its revocations
+/// watch at the Authority Plane, its registrations, reports and audit shipping at its coordinators
+/// and shared Planes. Each carries a challenge, an acknowledgement or a page of revocations, far
+/// below it, so a peer that answers more is lying and costs the Host nothing more.
+pub const MAX_BACKGROUND_RESPONSE_BYTES: u64 = 1024 * 1024;
+
 // A surface is called over a transport: a build that selects one and neither transport is an
 // invalid profile, refused here rather than left to answer every URL with a refusal.
 #[cfg(all(

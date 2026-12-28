@@ -47,8 +47,9 @@ pub const DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
 /// The capability a coordinating Plane reports degraded meanwhile.
 pub const CAPABILITY: &str = "revocations";
 
-/// The most revocations one page asks for.
-const PAGE: usize = 1000;
+/// The most revocations one page asks for: a page of Hosts whose identifiers are as long as an
+/// identifier may be, 2 KiB, still fits the 1 MiB a background answer may carry (req5 P3).
+const PAGE: usize = 250;
 
 /// The Authority Plane, as a coordinator reports a revoked Host's keys to it, with its own token
 /// (`key-reporter@plane/authority`): `POST /authority/v1/revocations/keys`, until acknowledged.
