@@ -774,6 +774,11 @@ mod tests {
     /// req5 P6: a store whose first address drops packets is reached at its next one, that first
     /// address costing its own 5 seconds and no more.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg_attr(
+        windows,
+        ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
+                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+    )]
     async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

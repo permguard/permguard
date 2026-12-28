@@ -1139,6 +1139,11 @@ mod tests {
     /// reached at its next one, the first costing its own [`CONNECT_TIMEOUT`] and no more, so
     /// the key set is still fetched.
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
+                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+    )]
     async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         let authority = Arc::new(TestAuthority::new());
         let fixture = Fixture::serving(Arc::clone(&authority)).await;

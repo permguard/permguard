@@ -1048,6 +1048,11 @@ mod tests {
     /// req5 P6: a Vault whose first address drops packets is reached at its next one, the first
     /// costing its own 5 seconds and no more.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
+                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+    )]
     fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

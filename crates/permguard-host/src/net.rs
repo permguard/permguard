@@ -72,6 +72,9 @@ pub mod testing {
     /// drops past the queue of a listener that accepts nothing, so there it is such a listener,
     /// its queue full; macOS resets past the queue and drops what is sent to a loopback address
     /// it does not hold, so there it is such an address. Held, it holds what it made.
+    /// Windows drops neither: it refuses both, but only once its SYN retries end, about 2 s
+    /// later, so there it is an address that answers nothing within a bound shorter than that,
+    /// and a test of a longer bound does not run on Windows.
     #[derive(Debug)]
     pub struct Blackhole {
         address: SocketAddr,
