@@ -4,6 +4,9 @@
 //! The Data Plane's bounded pools, one of each for the process: evaluations, decision records,
 //! and the loads and replay its storage work is. What a pool is, and why it refuses rather than
 //! queue, is [`permguard_host::blocking`]'s, which every surface's store pool shares.
+//!
+//! The storage and evidence pools run a request's store calls, so their statements end at
+//! `limits.request_timeout`, as every surface's do (`req5-startup-and-lab-robustness.md`, P12).
 
 use std::sync::OnceLock;
 
@@ -24,6 +27,7 @@ pub fn evidence(context: &permguard_core::PlaneContext<'_>) -> Blocking {
     RECORDING
         .get_or_init(|| {
             Blocking::evidence(context.config().max_blocking(), context.metrics().clone())
+                .bounding_statements(context.config().limits().request_timeout())
         })
         .clone()
 }
@@ -31,7 +35,10 @@ pub fn evidence(context: &permguard_core::PlaneContext<'_>) -> Blocking {
 /// The process-wide storage pool, composed from the deployment's configured bound.
 pub fn shared(context: &permguard_core::PlaneContext<'_>) -> Blocking {
     SHARED
-        .get_or_init(|| Blocking::new(context.config().max_blocking(), context.metrics().clone()))
+        .get_or_init(|| {
+            Blocking::new(context.config().max_blocking(), context.metrics().clone())
+                .bounding_statements(context.config().limits().request_timeout())
+        })
         .clone()
 }
 

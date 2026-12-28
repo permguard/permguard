@@ -57,6 +57,11 @@ is cut.
   The warning `authority.fetch_failed` carries all of it for the operator, the proxy, its answers and the addresses tried, as `error`, beside the tenant's `reason`, and a create's or an update's fetch of a JWKS that fails now says it too.
 - **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
   `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
+- **A request's PostgreSQL statements end at `limits.request_timeout`, 30 seconds, past which no caller waits for the answer: a statement still running then, behind another session's row lock for one, is cancelled and its unit of work rolled back.**
+  Before, a statement waited with no bound, keeping its thread and its connection long after the request was answered, and enough of them emptied the pool.
+  The bound is set as the unit's `statement_timeout` when it begins, once its scope is taken: a scope is still waited for its `scope_wait` and refused with its own message, as before.
+  A cancelled statement, SQLSTATE `57014`, is answered `unavailable` (503), never run again, and the message names `limits.request_timeout`.
+  Background work, migrations, `permguard database` and a scope held across units take no bound.
 
 ### Fixed
 

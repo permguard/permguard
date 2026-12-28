@@ -1027,3 +1027,213 @@ fn a_transaction_scope_held_past_the_bound_is_refused() {
         .expect("the database answered")
         .expect("let go, the scope is taken");
 }
+
+/// What a unit of work answers to `SHOW <name>`.
+fn shown(unit: &permguard_postgres::Unit, name: &str) -> Result<String, Failure<()>> {
+    unit.query_one(&format!("SHOW {name}"), &[])
+        .map(|row| row.get(0))
+        .map_err(Failure::Db)
+}
+
+/// P12 (`req5-startup-and-lab-robustness.md`): a request's statement stuck behind a row lock
+/// another session holds is cancelled at the request's bound, refused unavailable, never run
+/// again, and its unit rolled back: what it wrote before the stuck statement is not kept.
+#[test]
+fn a_requests_statement_past_its_bound_is_refused_and_its_unit_rolled_back() {
+    let Some(server) =
+        server("a_requests_statement_past_its_bound_is_refused_and_its_unit_rolled_back")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    database
+        .write(|unit| {
+            unit.batch_execute(
+                "CREATE TABLE counter (id integer PRIMARY KEY, value bigint NOT NULL);
+                 INSERT INTO counter VALUES (1, 0);
+                 CREATE TABLE marks (id integer PRIMARY KEY)",
+            )
+        })
+        .expect("the tables");
+    let locked = Barrier::new(2);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let attempts = AtomicUsize::new(0);
+    let (refused, waited) = std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            // Another session holds the row until it is told to let go.
+            database
+                .write(|unit| {
+                    unit.query("SELECT value FROM counter WHERE id = 1 FOR UPDATE", &[])?;
+                    locked.wait();
+                    let _ = released
+                        .lock()
+                        .expect("one holder")
+                        .recv_timeout(Duration::from_secs(20));
+                    Ok(())
+                })
+                .expect("the holder commits");
+        });
+        locked.wait();
+        let started = std::time::Instant::now();
+        let refused = permguard_core::statement_bound::within(Duration::from_millis(500), || {
+            database.write(|unit| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                unit.execute("INSERT INTO marks VALUES (1)", &[])?;
+                unit.execute("UPDATE counter SET value = value + 1 WHERE id = 1", &[])
+            })
+        });
+        let waited = started.elapsed();
+        let _ = release.send(());
+        holder.join().expect("the holder ends");
+        (refused, waited)
+    });
+    let Err(DbError::Unavailable(reason)) = refused else {
+        panic!("a statement past the request's bound is refused unavailable: {refused:?}");
+    };
+    assert!(reason.contains("limits.request_timeout"), "{reason}");
+    assert!(reason.contains("57014"), "{reason}");
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "a cancelled statement is never run again"
+    );
+    assert!(
+        waited >= Duration::from_millis(400) && waited < Duration::from_secs(10),
+        "the statement waited its bound and no longer: {waited:?}"
+    );
+    let (marks, value): (i64, i64) = database
+        .write(|unit| {
+            Ok((
+                unit.query_one("SELECT count(*) FROM marks", &[])?.get(0),
+                unit.query_one("SELECT value FROM counter WHERE id = 1", &[])?
+                    .get(0),
+            ))
+        })
+        .expect("read");
+    assert_eq!(
+        (marks, value),
+        (0, 0),
+        "the unit was rolled back, its first write with it"
+    );
+}
+
+/// P12: the bound is a request's and its units' alone. A unit outside a request, as background
+/// work and a migration run, has none; a scope held across units, even by a request, has none; a
+/// request's units, scoped or not, opened by `transaction` or by `begin`, carry it, and a scoped
+/// one only after its scope was taken, its `lock_timeout` back at none.
+#[test]
+fn a_requests_bound_reaches_its_units_alone() {
+    let Some(server) = server("a_requests_bound_reaches_its_units_alone") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    let outside = database
+        .transaction(|unit| shown(unit, "statement_timeout"))
+        .expect("the database answered")
+        .expect("read");
+    assert_eq!(outside, "0", "work outside a request has no bound");
+    let begun = database.begin().expect("a unit of work");
+    assert_eq!(
+        begun
+            .query_one("SHOW statement_timeout", &[])
+            .map(|row| row.get::<_, String>(0))
+            .expect("read"),
+        "0"
+    );
+    drop(begun);
+
+    permguard_core::statement_bound::within(Duration::from_secs(30), || {
+        let plain = database
+            .transaction(|unit| shown(unit, "statement_timeout"))
+            .expect("the database answered")
+            .expect("read");
+        assert_eq!(plain, "30s");
+        let (statements, locks) = database
+            .under_scope("bounded", |unit| {
+                Ok((
+                    shown(unit, "statement_timeout")?,
+                    shown(unit, "lock_timeout")?,
+                ))
+            })
+            .expect("the database answered")
+            .expect("read");
+        assert_eq!(
+            (statements.as_str(), locks.as_str()),
+            ("30s", "0"),
+            "a scoped unit is bounded once its scope is held, its scope's wait reset"
+        );
+        let begun = database.begin().expect("a unit of work");
+        assert_eq!(
+            begun
+                .query_one("SHOW statement_timeout", &[])
+                .map(|row| row.get::<_, String>(0))
+                .expect("read"),
+            "30s",
+            "the mutation engine's units carry it too"
+        );
+        drop(begun);
+        let held = database.hold("kept").expect("the scope is free");
+        assert_eq!(
+            held.query("SHOW statement_timeout", &[])
+                .expect("answered")
+                .first()
+                .map(|row| row.get::<_, String>(0))
+                .expect("one row"),
+            "0",
+            "a scope's hold is no unit of work, and keeps no bound"
+        );
+    });
+}
+
+/// P12: a request's bound never shortens a scope's wait nor changes its refusal. A scope another
+/// unit holds is still waited for `scope_wait`, past a request's shorter bound, and refused with
+/// the scope's own words, not as a cancelled statement.
+#[test]
+fn a_scope_another_holds_is_refused_after_its_wait_under_a_shorter_request_bound() {
+    let Some(server) =
+        server("a_scope_another_holds_is_refused_after_its_wait_under_a_shorter_request_bound")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let waiting = Database::connect(Config {
+        scope_wait: Duration::from_secs(1),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("another instance connects");
+    let inside = Barrier::new(2);
+    let (refused, waited) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            scratch
+                .database
+                .under_scope::<(), ()>("long", |_| {
+                    inside.wait();
+                    std::thread::sleep(Duration::from_secs(3));
+                    Ok(())
+                })
+                .expect("the database answered")
+                .expect("held and released");
+        });
+        inside.wait();
+        let started = std::time::Instant::now();
+        let refused = permguard_core::statement_bound::within(Duration::from_millis(200), || {
+            waiting.under_scope::<(), ()>("long", |_| Ok(()))
+        });
+        (refused, started.elapsed())
+    });
+    let Err(DbError::Unavailable(reason)) = refused else {
+        panic!("a scope held past its wait is refused: {refused:?}");
+    };
+    assert!(
+        reason.contains("the scope `long` stayed held for 1s"),
+        "{reason}"
+    );
+    assert!(!reason.contains("request_timeout"), "{reason}");
+    assert!(
+        waited >= Duration::from_millis(900),
+        "the scope was waited for its whole wait, not the request's bound: {waited:?}"
+    );
+}

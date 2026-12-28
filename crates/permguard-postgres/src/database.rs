@@ -12,6 +12,19 @@
 //! nothing and is run again, a bounded number of times; the work is therefore a function that may
 //! run more than once, and everything it does is inside the transaction.
 //!
+//! # A request's statements end with the request
+//!
+//! A unit of work a request opens takes the request's bound as its `statement_timeout` when it
+//! begins (`req5-startup-and-lab-robustness.md`, P12): the pool the surface runs the request's
+//! store calls in sets it on the thread ([`permguard_core::statement_bound`]), so it is
+//! `limits.request_timeout`, past which no caller waits for the answer. It is set once the unit's
+//! scope is taken and the scope's `lock_timeout` reset, never over the scope's wait, so a scope is
+//! still waited for its `scope_wait` and refused with its own words. A statement it cancels,
+//! SQLSTATE `57014`, is [`DbError::Unavailable`], never run again, and its unit is rolled back.
+//! Background work, migrations and the offline commands run outside any request and set none:
+//! their statements wait as any statement does. A scope held across units ([`Database::hold`])
+//! is no unit of work and takes no bound either.
+//!
 //! # Fail closed
 //!
 //! A database that does not answer is [`DbError::Unavailable`], and nothing is answered from a
@@ -227,6 +240,12 @@ impl SqlError {
 
 impl From<SqlError> for DbError {
     fn from(error: SqlError) -> Self {
+        if cancelled(&error) {
+            return Self::Unavailable(format!(
+                "a statement ran past its request's bound (`limits.request_timeout`) and was \
+                 cancelled, its unit of work rolled back: {error}"
+            ));
+        }
         Self::Unavailable(error.to_string())
     }
 }
@@ -266,6 +285,24 @@ pub fn again(error: &SqlError) -> bool {
         Some(code) if *code == SqlState::T_R_SERIALIZATION_FAILURE
             || *code == SqlState::T_R_DEADLOCK_DETECTED
     )
+}
+
+/// Whether the database cancelled the statement, as a request's `statement_timeout` does: the
+/// unit is unavailable, and never run again, since the bound it ran past is the request's whole.
+pub fn cancelled(error: &SqlError) -> bool {
+    error.code() == Some(&SqlState::QUERY_CANCELED)
+}
+
+/// Bounds the statements of `unit` by the bound of the request this thread runs, when it runs one
+/// ([`permguard_core::statement_bound`]): for the rest of the unit, never past it.
+fn bound_statements(unit: &Unit) -> Result<(), SqlError> {
+    match permguard_core::statement_bound::current() {
+        Some(bound) => unit.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}",
+            bound.as_millis().max(1)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Whether this thread runs a task of a multi-thread runtime: one of its workers, which the
@@ -1192,6 +1229,7 @@ impl Database {
     /// engine, which commits the unit a domain wrote in.
     pub fn begin(&self) -> Result<Arc<Unit>, DbError> {
         let unit = Arc::new(Unit::begin(self.take()?, Isolation::Serializable)?);
+        bound_statements(&unit)?;
         self.fence(&unit)?;
         Ok(unit)
     }
@@ -1200,6 +1238,7 @@ impl Database {
     /// gate, whose holder waits for the one before it and then reads what that one committed.
     pub fn begin_read_committed(&self) -> Result<Arc<Unit>, DbError> {
         let unit = Arc::new(Unit::begin(self.take()?, Isolation::ReadCommitted)?);
+        bound_statements(&unit)?;
         self.fence(&unit)?;
         Ok(unit)
     }
@@ -1509,6 +1548,9 @@ impl Database {
                         };
                         unit.batch_execute("SET LOCAL lock_timeout = 0")?;
                     }
+                    // A request's bound from here, once the scope is held: it never shortens
+                    // the scope's wait, nor changes how a scope held too long is refused.
+                    bound_statements(&unit)?;
                     // Under a lease, the unit is written only while the lease is this holding.
                     self.fence(&unit)
                         .map_err(|error| Failure::Refused(Err(error)))?;
