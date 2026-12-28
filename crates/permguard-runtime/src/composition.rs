@@ -2267,7 +2267,8 @@ impl Composition {
             config,
             volume: volume.as_ref(),
             shared: shared.as_ref(),
-            now: time.now_secs(),
+            now: &|| time.now_secs(),
+            wait: PUBLISHED_WAIT,
             read: std::sync::OnceLock::new(),
         };
         let served = self.served_spaces(config, &host_identity.host_id_text(), &mapped)?;
@@ -4956,19 +4957,38 @@ fn refuse_svid_on_trust_root(
     Ok(())
 }
 
+/// How long a Host asks again, at start, for the documents that map the identifiers of its spaces
+/// while they fail (`req1-iam-community.md` Authority Plane and SPIFFE; An external PKI): with the
+/// first SVID's 30 s, a start stays within the 120 s a lab waits for its Host to answer.
+const PUBLISHED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The first pause before those documents are asked again, doubled each time up to
+/// [`PUBLISHED_AGAIN_AT_MOST`]: the rule the first SVID is waited for by.
+const PUBLISHED_AGAIN_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The longest pause between two asks for those documents.
+const PUBLISHED_AGAIN_AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The identifiers of this Host's spaces proved by an X.509-SVID or by a certificate an external
 /// PKI names by its own names (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
 /// space; An external PKI; Who the server is): what the published rules give each SPIFFE ID or
 /// certificate's names, read from the published Identity Sources the Host holds in force, else
-/// once from the Authority Plane its platform record names, or, with none held, the Platform
-/// Plane's document names, each server proved under `platform.anchor`.
+/// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
+/// document names, each server proved under `platform.anchor`. That read is asked again while it
+/// fails, for [`Self::wait`] at most, and what it gave, or why it gave nothing, is kept for every
+/// space.
 struct MappedIdentifiers<'a> {
     client: Option<&'a dyn SvidClient>,
     config: &'a Config,
     volume: Option<&'a permguard_host::storage::volume::Volume>,
     shared: Option<&'a permguard_host::backend::Shared>,
-    now: u64,
-    read: std::sync::OnceLock<Result<Published, String>>,
+    /// The time, seconds since the epoch, each document is checked against: taken again at each
+    /// ask, so a document read late is checked against the time it is read at.
+    now: &'a (dyn Fn() -> u64 + Sync),
+    /// How long the documents are asked again while they fail: [`PUBLISHED_WAIT`], but in a test.
+    wait: std::time::Duration,
+    /// The documents read and the time they were read at, or why none were.
+    read: std::sync::OnceLock<Result<(Published, u64), String>>,
 }
 
 impl MappedIdentifiers<'_> {
@@ -5008,7 +5028,7 @@ impl MappedIdentifiers<'_> {
         )?;
         let chain = off_the_runtime(|| client.svid(socket, id))
             .map_err(|why| anyhow::anyhow!("reading {}'s SVID {id}: {why}", space.what))?;
-        let read = self
+        let (read, at) = self
             .read
             .get_or_init(|| self.published())
             .as_ref()
@@ -5025,7 +5045,7 @@ impl MappedIdentifiers<'_> {
             &chain,
             space.kind,
             permguard_core::platform::SourceKind::Spiffe,
-            self.now,
+            *at,
         )
         .map_err(|why| anyhow::anyhow!("{why}"))
         .with_context(|| {
@@ -5057,7 +5077,7 @@ impl MappedIdentifiers<'_> {
             )
             .map_err(anyhow::Error::msg)?;
         }
-        let read = self
+        let (read, at) = self
             .read
             .get_or_init(|| self.published())
             .as_ref()
@@ -5075,7 +5095,7 @@ impl MappedIdentifiers<'_> {
             chain,
             space.kind,
             permguard_core::platform::SourceKind::X509,
-            self.now,
+            *at,
         )
         .map_err(|why| anyhow::anyhow!("{why}"))
         .with_context(|| {
@@ -5101,8 +5121,10 @@ impl MappedIdentifiers<'_> {
     }
 
     /// The published Identity Sources in force and the platform record that names the
-    /// infrastructure's sources among them: the ones the Host holds, else read now.
-    fn published(&self) -> Result<Published, String> {
+    /// infrastructure's sources among them, with the time they are checked against: the ones the
+    /// Host holds, else read now, asked again while the read fails, for [`Self::wait`] at most;
+    /// past it, why the last ask failed.
+    fn published(&self) -> Result<(Published, u64), String> {
         let store: Arc<dyn permguard_host::authz::held::HeldStore> =
             match (self.volume, self.shared) {
                 (Some(volume), _) => Arc::new(
@@ -5112,14 +5134,18 @@ impl MappedIdentifiers<'_> {
                 (None, Some(shared)) => Arc::clone(&shared.held),
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             };
-        let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
-            .identity_sources(self.now);
+        let now = (self.now)();
+        let held =
+            permguard_host::authz::AuthorityTrust::kept_in(store, None, now).identity_sources(now);
         let record = self.record()?;
         if let (Some(document), Some(record)) = (held, &record) {
-            return Ok(Published {
-                document,
-                record: record.clone(),
-            });
+            return Ok((
+                Published {
+                    document,
+                    record: record.clone(),
+                },
+                now,
+            ));
         }
         let named = self
             .config
@@ -5131,16 +5157,69 @@ impl MappedIdentifiers<'_> {
         let client = self
             .client
             .ok_or("this build reads no published Identity Sources")?;
-        off_the_runtime(|| {
-            client.published(
-                named.url(),
-                named.identifier(),
-                anchor,
-                record.as_ref(),
-                self.now,
+        asked_again(self.wait, || {
+            let (anchor, now) = (Arc::clone(&anchor), (self.now)());
+            off_the_runtime(|| {
+                client.published(
+                    named.url(),
+                    named.identifier(),
+                    anchor,
+                    record.as_ref(),
+                    now,
+                )
+            })
+            .map(|published| (published, now))
+        })
+        .map_err(|why| {
+            format!(
+                "the published Identity Sources were not read within {}s, asked again while the \
+                 read failed; its last answer: {why}",
+                self.wait.as_secs()
             )
         })
     }
+}
+
+/// What `read` answers, asked again while it fails, after a pause that doubles from
+/// [`PUBLISHED_AGAIN_FIRST`] to [`PUBLISHED_AGAIN_AT_MOST`], for `bound` at most: past it, why its
+/// last ask failed. The first failure is logged, once, so a start that waits says why.
+fn asked_again<T>(
+    bound: std::time::Duration,
+    mut read: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let until = std::time::Instant::now() + bound;
+    let mut pauses = published_pauses();
+    let mut first = true;
+    loop {
+        let why = match read() {
+            Ok(read) => return Ok(read),
+            Err(why) => why,
+        };
+        let pause = pauses.next().unwrap_or(PUBLISHED_AGAIN_AT_MOST);
+        if std::time::Instant::now() + pause >= until {
+            return Err(why);
+        }
+        if first {
+            first = false;
+            tracing::warn!(
+                event.name = "host.identity_sources_unread",
+                component = "host",
+                error = %why,
+                wait_secs = bound.as_secs(),
+                "the published Identity Sources that map this Host's identifiers were not read: \
+                 asked again while the read fails"
+            );
+        }
+        std::thread::sleep(pause);
+    }
+}
+
+/// The pauses between two asks for the documents that map a space's identifier, in turn: from
+/// [`PUBLISHED_AGAIN_FIRST`], doubled each time up to [`PUBLISHED_AGAIN_AT_MOST`].
+fn published_pauses() -> impl Iterator<Item = std::time::Duration> {
+    std::iter::successors(Some(PUBLISHED_AGAIN_FIRST), |pause| {
+        Some((*pause * 2).min(PUBLISHED_AGAIN_AT_MOST))
+    })
 }
 
 /// Runs `work`, which blocks on a runtime of its own, on a thread outside the one the caller runs
@@ -6134,7 +6213,8 @@ mod tests {
             config: &config,
             volume: Some(&volume),
             shared: None,
-            now: permguard_core::time::unix_now(),
+            now: &permguard_core::time::unix_now,
+            wait: PUBLISHED_WAIT,
             read: std::sync::OnceLock::new(),
         };
         let said = mapped
@@ -6321,7 +6401,8 @@ mod tests {
                 config: &config,
                 volume: Some(&volume),
                 shared: None,
-                now,
+                now: &|| now,
+                wait: PUBLISHED_WAIT,
                 read: std::sync::OnceLock::new(),
             }
             .svid(&space, "unix:///run/spire/sockets/agent.sock", id)
@@ -6367,6 +6448,365 @@ mod tests {
             "{refused:#}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Platform Plane and the Authority Plane of a test: each ask of the published Identity
+    /// Sources refused `refusals` times, then answered with what `answer` makes; every ask kept,
+    /// whether it held a platform record and the time it was asked at.
+    struct Answering {
+        svid: Vec<u8>,
+        refusals: usize,
+        answer: Box<dyn Fn() -> Published + Send + Sync>,
+        asked: std::sync::Mutex<Vec<(bool, u64)>>,
+    }
+
+    impl Answering {
+        fn asked(&self) -> Vec<(bool, u64)> {
+            self.asked.lock().expect("the asks").clone()
+        }
+    }
+
+    impl permguard_host::first_contact::SvidKeys for Answering {
+        fn read(
+            &self,
+            _socket: &str,
+            _id: &str,
+        ) -> Result<(Vec<u8>, permguard_host::first_contact::Zeroizing<Vec<u8>>), String> {
+            Err("no key is read here".to_owned())
+        }
+    }
+
+    impl SvidClient for Answering {
+        fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
+            Ok(vec![self.svid.clone()])
+        }
+
+        fn published(
+            &self,
+            _url: &str,
+            _platform: &permguard_core::identifier::PermguardId,
+            _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
+            record: Option<&permguard_core::platform::PlatformRecord>,
+            now: u64,
+        ) -> Result<Published, String> {
+            let mut asked = self.asked.lock().expect("the asks");
+            asked.push((record.is_some(), now));
+            if asked.len() <= self.refusals {
+                return Err(format!(
+                    "ask {}: the {} at https://localhost:8443 refused the connection",
+                    asked.len(),
+                    if record.is_some() {
+                        "Authority Plane"
+                    } else {
+                        "Platform Plane"
+                    }
+                ));
+            }
+            Ok((self.answer)())
+        }
+    }
+
+    /// What the F5 tests share: a Host's volume, holding the platform record or not, a Control
+    /// Plane space configured with the SVID [`F5_SVID`] or a certificate of the external PKI
+    /// `pki`, the Platform Plane named with its anchor, and the published Identity Sources the
+    /// Planes answer with: `acme-spire`, which maps SPIFFE IDs, and `corp-pki`, which maps DNS
+    /// names.
+    struct F5Host {
+        root: std::path::PathBuf,
+        volume: permguard_host::storage::volume::Volume,
+        space: permguard_host::credential::Space,
+        config: Arc<Config>,
+        svid: Vec<u8>,
+        certificate: Vec<u8>,
+        answer: Arc<dyn Fn() -> Published + Send + Sync>,
+    }
+
+    const F5_SVID: &str = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
+    const F5_BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+
+    impl F5Host {
+        fn new(tag: &str, record_held: bool) -> Self {
+            use permguard_authority_contract::published::{
+                MapRule, PublishedIdentitySource, SourceKind,
+            };
+            use permguard_host::authz::authority::Contact;
+            use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
+            use permguard_host::x509::testing::Ca;
+
+            let root = std::env::temp_dir().join(format!("pg-f5-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("a folder");
+            let volume = permguard_host::storage::volume::Volume::claim(
+                &root,
+                permguard_core::assurance::AssuranceProfile::Development,
+            )
+            .expect("claimed");
+            let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
+            let (spire, pki) = (Ca::new("acme SPIRE", None), Ca::new("corp PKI", None));
+            let mapped =
+                |name: &str, kind: SourceKind, ca: &Ca, rule: MapRule| PublishedIdentitySource {
+                    r#type: permguard_authority_contract::published::SourceType::Administration,
+                    kind,
+                    anchors: vec![ca.pem()],
+                    trust_domain: (kind == SourceKind::Spiffe).then(|| "acme.com".to_owned()),
+                    map: vec![rule],
+                    ..identity_source(name, planes)
+                };
+            let sources = vec![
+                mapped(
+                    "acme-spire",
+                    SourceKind::Spiffe,
+                    &spire,
+                    MapRule {
+                        spiffe: Some(
+                            "spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
+                        ),
+                        uri: None,
+                        dns: None,
+                        subject: None,
+                        permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}"
+                            .to_owned(),
+                    },
+                ),
+                mapped(
+                    "corp-pki",
+                    SourceKind::X509,
+                    &pki,
+                    MapRule {
+                        spiffe: None,
+                        uri: None,
+                        dns: Some("{name}.cp.acme.internal".to_owned()),
+                        subject: None,
+                        permguard:
+                            "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}"
+                                .to_owned(),
+                    },
+                ),
+            ];
+            // What the Authority Plane publishes, read by a trust of its own: never the Host's.
+            let now = permguard_core::time::unix_now();
+            let publisher = TestAuthority::new();
+            let published = permguard_host::authz::AuthorityTrust::in_memory(Some(ISSUER));
+            published
+                .accept_keys(&publisher.key_set(), now, Contact::Attested)
+                .expect("the key sets");
+            published
+                .accept_identity_sources(&publisher.identity_sources(1, now, sources), now)
+                .expect("the Identity Sources");
+            let document = published
+                .identity_sources(now)
+                .expect("the Identity Sources in force");
+            let development = permguard_host::platform::testing::record("https://localhost:8443")
+                .expect("a record");
+            let record = permguard_host::platform::document::sealed(
+                development.platform().clone(),
+                vec![
+                    permguard_core::platform::InfrastructureSource {
+                        name: "acme-spire".to_owned(),
+                        kind: SourceKind::Spiffe,
+                    },
+                    permguard_core::platform::InfrastructureSource {
+                        name: "corp-pki".to_owned(),
+                        kind: SourceKind::X509,
+                    },
+                ],
+                development.authority().clone(),
+                development.audit().clone(),
+                development.inventory().clone(),
+            )
+            .expect("the record");
+            if record_held {
+                use permguard_host::platform::PlatformStore as _;
+                permguard_host::platform::VolumePlatform::new(volume.root())
+                    .store(&record)
+                    .expect("held");
+            }
+            let anchor = root.join("platform-anchor.pem");
+            std::fs::write(&anchor, Ca::new("platform anchor", None).pem()).expect("the anchor");
+            let space =
+                permguard_host::credential::Space::of_plane("control").expect("a Plane's space");
+            let config = Config::from_layers(
+                permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
+                space.keys.settings().map(str::to_owned).to_vec(),
+                Layers::new().with_environment(vec![
+                    (
+                        space.keys.spiffe_socket.to_owned(),
+                        "unix:///run/spire/sockets/agent.sock".to_owned(),
+                    ),
+                    (space.keys.spiffe_id.to_owned(), F5_SVID.to_owned()),
+                    (
+                        permguard_core::config::SETTING_PLATFORM_URL.to_owned(),
+                        "https://localhost:8443".to_owned(),
+                    ),
+                    (
+                        permguard_core::config::SETTING_PLATFORM_IDENTIFIER.to_owned(),
+                        record.platform().to_string(),
+                    ),
+                    (
+                        permguard_core::config::SETTING_PLATFORM_ANCHOR.to_owned(),
+                        anchor.display().to_string(),
+                    ),
+                ]),
+            )
+            .expect("the layers build a config");
+            let (svid, _) = spire.issue_server(F5_SVID, &[]);
+            let (certificate, _) = pki.issue_named(&[], &["billing.cp.acme.internal"]);
+            Self {
+                root,
+                volume,
+                space,
+                config: Arc::new(config),
+                svid,
+                certificate,
+                answer: Arc::new(move || Published {
+                    document: document.clone(),
+                    record: record.clone(),
+                }),
+            }
+        }
+
+        /// The Planes of this Host, refusing `refusals` asks.
+        fn planes(&self, refusals: usize) -> Answering {
+            let answer = Arc::clone(&self.answer);
+            Answering {
+                svid: self.svid.clone(),
+                refusals,
+                answer: Box::new(move || answer()),
+                asked: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The identifier of the Control Plane space, mapped through `planes` at `now`, asked
+        /// again for `wait` at most: by its SVID, or by its certificate.
+        fn identifier(
+            &self,
+            planes: &Answering,
+            now: &(dyn Fn() -> u64 + Sync),
+            wait: std::time::Duration,
+            by_svid: bool,
+        ) -> Result<permguard_core::identifier::PermguardId> {
+            let mapped = MappedIdentifiers {
+                client: Some(planes),
+                config: &self.config,
+                volume: Some(&self.volume),
+                shared: None,
+                now,
+                wait,
+                read: std::sync::OnceLock::new(),
+            };
+            let first = self.mapped(&mapped, by_svid);
+            // A second space shares what the first read: the Planes are not asked again.
+            let asked = planes.asked().len();
+            let second = self.mapped(&mapped, !by_svid);
+            assert_eq!(planes.asked().len(), asked, "read once for every space");
+            assert_eq!(
+                first.as_ref().ok().map(ToString::to_string),
+                second.as_ref().ok().map(ToString::to_string),
+                "the same documents for every space"
+            );
+            first
+        }
+
+        fn mapped(
+            &self,
+            mapped: &MappedIdentifiers<'_>,
+            by_svid: bool,
+        ) -> Result<permguard_core::identifier::PermguardId> {
+            if by_svid {
+                mapped.svid(&self.space, "unix:///run/spire/sockets/agent.sock", F5_SVID)
+            } else {
+                mapped.certificate(&self.space, std::slice::from_ref(&self.certificate))
+            }
+        }
+    }
+
+    impl Drop for F5Host {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// F5 (`req5-startup-and-lab-robustness.md`; `req1-iam-community.md` Authority Plane and
+    /// SPIFFE, An external PKI): a Host whose Authority Plane, or whose Platform Plane when it holds
+    /// no platform record, refuses the first asks for the published Identity Sources asks again
+    /// until they answer, and its space takes the identifier they map, by an SVID and by an
+    /// external PKI's certificate alike; each ask takes the time again, and the identifier is
+    /// checked against the time the answer was read at.
+    #[test]
+    fn f5_a_space_s_identifier_is_mapped_once_its_planes_answer_after_refusals() {
+        for (record_held, by_svid) in [(true, true), (true, false), (false, true), (false, false)] {
+            let shown = format!(
+                "{} by {}",
+                if record_held {
+                    "the Authority Plane"
+                } else {
+                    "the Platform Plane"
+                },
+                if by_svid { "an SVID" } else { "a certificate" }
+            );
+            let host = F5Host::new(&format!("answer-{record_held}-{by_svid}"), record_held);
+            let planes = host.planes(3);
+            let base = permguard_core::time::unix_now();
+            let ticks = std::sync::atomic::AtomicU64::new(0);
+            let now = || base + ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let identifier = host
+                .identifier(&planes, &now, PUBLISHED_WAIT, by_svid)
+                .unwrap_or_else(|why| panic!("{shown}: {why:#}"));
+            assert_eq!(identifier.to_string(), F5_BILLING, "{shown}");
+            let asked = planes.asked();
+            assert_eq!(asked.len(), 4, "{shown}: three refusals, then the answer");
+            assert!(
+                asked.iter().all(|(held, _)| *held == record_held),
+                "{shown}: {asked:?}"
+            );
+            assert!(
+                asked.windows(2).all(|pair| pair[0].1 < pair[1].1),
+                "{shown}: each ask takes the time again: {asked:?}"
+            );
+        }
+    }
+
+    /// F5: Planes that never answer stop the start within the bound, by an SVID and by an external
+    /// PKI's certificate alike, the refusal naming the last answer; the bound a Host starts with is
+    /// 60 seconds, and the pauses double from 100 ms up to 2 s.
+    #[test]
+    fn f5_planes_that_never_answer_stop_the_start_within_the_bound_naming_the_last_answer() {
+        assert_eq!(PUBLISHED_WAIT, std::time::Duration::from_secs(60));
+        assert_eq!(
+            published_pauses()
+                .take(8)
+                .map(|pause| pause.as_millis())
+                .collect::<Vec<_>>(),
+            [100, 200, 400, 800, 1_600, 2_000, 2_000, 2_000]
+        );
+        let wait = std::time::Duration::from_secs(1);
+        for by_svid in [true, false] {
+            let host = F5Host::new(&format!("never-{by_svid}"), false);
+            let planes = host.planes(usize::MAX);
+            let started = std::time::Instant::now();
+            let refused = host
+                .identifier(&planes, &permguard_core::time::unix_now, wait, by_svid)
+                .expect_err("never answered");
+            let took = started.elapsed();
+            let asked = planes.asked().len();
+            assert!(asked > 1, "asked again: {asked}");
+            assert!(
+                took < wait + std::time::Duration::from_millis(500),
+                "refused within the bound: {took:?}"
+            );
+            let said = format!("{refused:#}");
+            assert!(
+                said.contains("the published Identity Sources were not read within 1s"),
+                "{said}"
+            );
+            assert!(
+                said.ends_with(&format!(
+                    "its last answer: ask {asked}: the Platform Plane at https://localhost:8443 \
+                     refused the connection"
+                )),
+                "{said}"
+            );
+        }
     }
 
     /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with

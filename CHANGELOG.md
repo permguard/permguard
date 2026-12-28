@@ -58,6 +58,13 @@ is cut.
 - **Under the `regulated` profile a Host refuses to start when it exports traces to a plain `http://` collector whose host is not a loopback address or `localhost`: the control `otel.tls_beyond_loopback`.**
   `production` and `development` accept such a collector as before, for a deployment that runs one without TLS; `otel.tls` beside an `http://` endpoint is refused in every profile, since it would be ignored.
 
+### Fixed
+
+- **A Host proved by an X.509-SVID, or by a certificate an external PKI names by its own names, waits at start for the published Identity Sources that map its identifier, 60 seconds at most, instead of stopping when the Authority Plane or the Platform Plane does not answer yet.**
+  The read, and the Platform Plane's document when the Host holds no platform record, is asked again while it fails, after a pause that doubles from 100 ms up to 2 s, as the first SVID is waited for.
+  Each answer is checked against the time it is read at, not the time the Host started; every space of the Host shares the one read.
+  The first failure is logged once at `warn`, `host.identity_sources_unread`; past the bound the Host refuses to start as before, naming the last answer.
+
 ## [0.4.2] - 2026-12-27
 
 ### Added
