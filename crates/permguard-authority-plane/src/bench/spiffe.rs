@@ -875,8 +875,8 @@ impl AsRef<Authority> for Shared {
 /// its `max_age`, while another source's new bundle is stored and proves.
 #[test]
 fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
-    use crate::fetcher::Refused;
     use crate::fetcher::tests::Answers;
+    use crate::fetcher::{Failure, Refused};
 
     let bench = Arc::new(bench("sec-034-fetch"));
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -923,7 +923,13 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
         );
         answers.0.insert(
             "https://spire.partner.example/bundle".to_owned(),
-            Err(Refused::Failed("answered 500".to_owned())),
+            Err(Refused::new(
+                "https://spire.partner.example/bundle",
+                Failure::Status {
+                    status: "500 Internal Server Error".to_owned(),
+                    redirect: false,
+                },
+            )),
         );
         let looping = tokio::spawn(crate::fetcher::run(
             Shared(Arc::clone(&bench)),

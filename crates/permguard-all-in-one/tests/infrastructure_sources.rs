@@ -1388,7 +1388,10 @@ fn d29_a_cluster_of_spiffe_beside_a_ca_proves_its_hosts_by_either_and_refuses_an
         "{line}"
     );
     assert!(
-        line.contains("; jwks not fetched yet: refused by the egress rules: 127.0.0.1 is loopback"),
+        line.ends_with(
+            "; jwks not fetched yet: https://127.0.0.1:9/keys: refused by the egress rules: an \
+             address of its host is not one they admit"
+        ),
         "{line}"
     );
     let got = cluster.cli.ok(&[

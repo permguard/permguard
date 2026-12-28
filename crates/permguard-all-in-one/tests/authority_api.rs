@@ -1012,13 +1012,19 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
     assert_eq!(deleted["answer"]["state"], "committed");
 }
 
-/// SEC-072 on a running Authority Plane: a source whose CRL's address the egress rules refuse
-/// keeps the failed fetch, `fetch_failed` with its address, why and since when, which `GET` and
-/// `GetIdentitySource` answer the same, and `permguard_authority_fetch_failures_total` counts it
-/// by its material on the Host's `/metrics`.
+/// SEC-072 on a running Authority Plane: a source whose CRLs' addresses the egress rules refuse,
+/// one written as an address and one a name resolving to loopback, keeps each failed fetch,
+/// `fetch_failed` with its address, why and since when, which `GET` and `GetIdentitySource`
+/// answer the same, and `permguard_authority_fetch_failures_total` counts it by its material on
+/// the Host's `/metrics`. Its reason, and the answer of a create whose JWKS a name resolving to
+/// loopback refuses, never name the address the name resolved to.
 #[test]
 fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
     const CRL: &str = "https://127.0.0.1:9/application.crl";
+    const BY_NAME: &str = "https://localhost:9/application.crl";
+    const KEYS: &str = "https://localhost:9/keys";
+    const REFUSED: &str =
+        "refused by the egress rules: an address of its host is not one they admit";
     let running = start("fetch-failed");
     let api = Api::of(&running);
     let base = "/authority/v1/tenants/platform/identity-sources";
@@ -1035,8 +1041,26 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
         base,
         Some(json!({ "identity_source": {
             "name": "app-ca", "type": "application", "kind": "x509",
-            "anchor": { "pem": ca }, "crl": [{ "url": CRL }],
+            "anchor": { "pem": ca }, "crl": [{ "url": CRL }, { "url": BY_NAME }],
         } })),
+    );
+    // A create reads its JWKS once: refused, its answer says why, by the address it names.
+    let created = api.ok(
+        201,
+        "POST",
+        base,
+        Some(json!({ "identity_source": {
+            "name": "corp-idp", "type": "application", "kind": "oidc",
+            "issuer": "https://idp.acme.example",
+            "audience": "https://authority-plane.acme.example/authority/v1/token",
+            "jwks": { "url": KEYS }, "algorithms": ["ES256"],
+            "map": [{ "subject": "{name}", "permguard": format!("{POOL}/workload/{{name}}") }],
+        } })),
+    );
+    assert_eq!(
+        created["jwks"]["not_fetched"],
+        format!("{KEYS}: {REFUSED}"),
+        "{created}"
     );
 
     // The fetcher reads the CRL within a second of the change; the egress rules refuse a loopback
@@ -1044,7 +1068,10 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let got = loop {
         let got = api.ok(200, "GET", &format!("{base}/app-ca"), None);
-        if got["fetch_failed"].is_array() {
+        if got["fetch_failed"]
+            .as_array()
+            .is_some_and(|failed| failed.len() == 2)
+        {
             break got;
         }
         assert!(
@@ -1053,14 +1080,21 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
         );
         std::thread::sleep(Duration::from_millis(200));
     };
+    // By their address: the address written as one first.
     let failed = &got["fetch_failed"];
-    assert_eq!(failed.as_array().map(Vec::len), Some(1), "{got}");
-    assert_eq!(failed[0]["url"], CRL, "{got}");
-    let reason = failed[0]["reason"].as_str().expect("a reason");
-    assert!(
-        reason.starts_with("refused by the egress rules: 127.0.0.1 is loopback"),
-        "{reason}"
+    assert_eq!(
+        (failed[0]["url"].as_str(), failed[1]["url"].as_str()),
+        (Some(CRL), Some(BY_NAME)),
+        "{got}"
     );
+    let by_name = failed[1]["reason"].as_str().expect("a reason");
+    assert_eq!(by_name, format!("{BY_NAME}: {REFUSED}"));
+    assert!(
+        !by_name.contains("127.0.0.1") && !by_name.contains("::1"),
+        "{by_name}"
+    );
+    let reason = failed[0]["reason"].as_str().expect("a reason");
+    assert_eq!(reason, format!("{CRL}: {REFUSED}"));
     let over_grpc = api
         .grpc
         .run(
@@ -1078,7 +1112,14 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
             .iter()
             .map(|failed| (failed.url.as_str(), failed.at, failed.reason.as_str()))
             .collect::<Vec<_>>(),
-        [(CRL, failed[0]["at"].as_u64().expect("since when"), reason)]
+        [
+            (CRL, failed[0]["at"].as_u64().expect("since when"), reason),
+            (
+                BY_NAME,
+                failed[1]["at"].as_u64().expect("since when"),
+                by_name
+            )
+        ]
     );
     // The client reads it the same over both, as `identity-sources get` prints it.
     for scheme in ["https", "grpcs"] {
@@ -1092,11 +1133,18 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
         .unwrap_or_else(|failure| panic!("{scheme}: {failure:?}"));
         assert_eq!(
             read.fetch_failed,
-            [permguard_client::authority::FetchFailed {
-                url: CRL.to_owned(),
-                at: failed[0]["at"].as_u64().expect("since when"),
-                reason: reason.to_owned(),
-            }],
+            [
+                permguard_client::authority::FetchFailed {
+                    url: CRL.to_owned(),
+                    at: failed[0]["at"].as_u64().expect("since when"),
+                    reason: reason.to_owned(),
+                },
+                permguard_client::authority::FetchFailed {
+                    url: BY_NAME.to_owned(),
+                    at: failed[1]["at"].as_u64().expect("since when"),
+                    reason: by_name.to_owned(),
+                }
+            ],
             "{scheme}"
         );
     }

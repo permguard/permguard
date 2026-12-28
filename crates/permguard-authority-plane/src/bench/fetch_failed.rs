@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::authority::{FetchFailed, Kept};
-use crate::fetcher::{FETCH_FAILURES, Read, Refused};
+use crate::fetcher::{Egress, FETCH_FAILURES, Failure, Proxied, Read, Refused};
 use crate::identity_sources::settings::{FailedFetch, MAX_FAILED_FETCH_REASON, Material, pem_of};
 
 const ACME_CA: &str = "acme-ca";
@@ -393,15 +393,19 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
     );
     answers.0.insert(
         PARTNER_BUNDLE.to_owned(),
-        Err(Refused::Failed(format!(
-            "{PARTNER_BUNDLE} answered 502 Bad Gateway"
-        ))),
+        Err(Refused::new(
+            PARTNER_BUNDLE,
+            Failure::Status {
+                status: "502 Bad Gateway".to_owned(),
+                redirect: false,
+            },
+        )),
     );
     answers.0.insert(
         SUPPLIER_BUNDLE.to_owned(),
-        Err(Refused::Egress(
-            "10.20.0.7 is private: list it in authorityPlane.egress.allow to reach it".to_owned(),
-        )),
+        Err(Egress::default()
+            .admits(SUPPLIER_BUNDLE, "10.20.0.7".parse().expect("an address"))
+            .expect_err("a private address")),
     );
     // Read, and not kept: a CRL no anchor of the source signed.
     answers.0.insert(
@@ -469,12 +473,12 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
     );
     let (url, supplier_failed) = only("supplier-spire");
     assert_eq!(url, SUPPLIER_BUNDLE);
-    assert!(
-        supplier_failed
-            .reason
-            .starts_with("refused by the egress rules: "),
-        "{}",
-        supplier_failed.reason
+    assert_eq!(
+        supplier_failed.reason,
+        format!(
+            "{SUPPLIER_BUNDLE}: refused by the egress rules: an address of its host is not one \
+             they admit"
+        )
     );
     let (url, crl_failed) = only(ACME_CA);
     assert_eq!(url, ROOT_CRL);
@@ -536,5 +540,213 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_postgresql() {
     on_postgresql(
         "sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_postgresql",
         sec_072_the_fetcher_keeps_and_counts_each_failed_fetch,
+    );
+}
+
+/// SEC-072, what a tenant reads (`req1-iam-community.md` One CA, one source, A reason a tenant
+/// reads): a fetch failing on the operator's side, its host resolving to an address the egress
+/// rules refuse, the egress proxy unreachable, refusing, answering 407 or reaching no address of
+/// the host, is answered in a create's `jwks.not_fetched` and kept in `fetch_failed` by the
+/// fetcher's loop as the address and what failed, by its kind: never the proxy's URL, host or
+/// port, nor an address a name resolved to, which the warning `authority.fetch_failed` carries,
+/// in the log, for the operator. The failures are made as the server package's fetcher makes them
+/// (its SEC-072 test proves that through a real proxy); here, what each path keeps and logs.
+fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved() {
+    use crate::authority::FirstJwks;
+    use crate::fetcher::read_once;
+    use crate::fetcher::tests::Answers;
+    use crate::identity_sources::OIDC;
+
+    const PROXY: &str = "http://proxy.corp.test:3128";
+    /// What a tenant never reads: the proxy, and every address a name resolved to.
+    const UNSAID: [&str; 6] = [
+        "proxy.corp.test",
+        "3128",
+        "10.20.0.7",
+        "10.231.78.5",
+        "198.51.100.",
+        "2001:db8::",
+    ];
+    let keys = |name: &str| format!("https://{name}.example/keys");
+    let proxied = |name: &str, how: Proxied, what: &str| {
+        let url = keys(name);
+        let detail = format!("{url}: the egress proxy {PROXY}: {what}");
+        Refused::detailed(url, Failure::Proxy(how), detail)
+    };
+    let failures = [
+        (
+            "refused-idp",
+            Egress::default()
+                .admits(
+                    &keys("refused-idp"),
+                    "10.20.0.7".parse().expect("an address"),
+                )
+                .expect_err("a private address"),
+            "refused by the egress rules: an address of its host is not one they admit",
+        ),
+        (
+            "unreachable-idp",
+            proxied(
+                "unreachable-idp",
+                Proxied::Failed,
+                "connecting: no address accepted a connection: 10.231.78.5:3128: Connection \
+                 refused (os error 61)",
+            ),
+            "not read: the platform's egress failed",
+        ),
+        (
+            "forbidden-idp",
+            proxied(
+                "forbidden-idp",
+                Proxied::Refused,
+                "CONNECT 198.51.100.7:443: answered 403 Forbidden",
+            ),
+            "refused by the platform's egress",
+        ),
+        (
+            "unauthorized-idp",
+            proxied(
+                "unauthorized-idp",
+                Proxied::Failed,
+                "CONNECT 198.51.100.8:443: answered 407 Proxy Authentication Required",
+            ),
+            "not read: the platform's egress failed",
+        ),
+        (
+            "gateway-idp",
+            proxied(
+                "gateway-idp",
+                Proxied::NoAddress,
+                "CONNECT 198.51.100.9:443: answered 502 Bad Gateway; CONNECT [2001:db8::9]:443: \
+                 answered 502 Bad Gateway",
+            ),
+            "the platform's egress reached no address of its host",
+        ),
+    ];
+    let mut answers = Answers::default();
+    for (name, refused, _) in &failures {
+        answers.0.insert(keys(name), Err(refused.clone()));
+    }
+    let answers = Arc::new(answers);
+    let bench = Arc::new(bench("sec-072-unsaid"));
+    let body = |name: &str| {
+        let mut source = crate::identity_sources::oidc::tests::source(
+            Tenant::Platform,
+            name,
+            serde_json::json!([{
+                "subject": "pipeline/{name}",
+                "permguard": format!("{POOL}/workload/{{name}}"),
+            }]),
+            None,
+        );
+        source.settings.insert(
+            "issuer".to_owned(),
+            serde_json::json!(format!("https://{name}.example")),
+        );
+        source
+            .settings
+            .insert("jwks".to_owned(), serde_json::json!({ "url": keys(name) }));
+        write(source_body(
+            name,
+            OIDC,
+            serde_json::Value::Object(source.settings),
+        ))
+    };
+    let mut answered = BTreeMap::new();
+    let log = logged(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        // A create: its one fetch of the JWKS, as the route runs it after the commit.
+        for (name, _, _) in &failures {
+            let created = bench
+                .authority
+                .create_identity_source(&operator(), "platform", body(name))
+                .expect("created whatever the network");
+            let FirstJwks::Read(due) = bench.authority.first_jwks("platform", &created) else {
+                panic!("{name}: its one fetch");
+            };
+            let read = runtime.block_on(read_once(&due, answers.as_ref()));
+            let jwks = bench
+                .authority
+                .kept_first_jwks(&due, read)
+                .expect("an oidc source's JWKS");
+            answered.insert(*name, jwks.not_fetched.expect("why it read nothing"));
+        }
+        // The fetcher's loop: each failure kept on its source.
+        runtime.block_on(async {
+            let looping = tokio::spawn(crate::fetcher::run(
+                Shared(Arc::clone(&bench)),
+                Arc::clone(&answers) as Arc<dyn crate::fetcher::Fetch>,
+                permguard_core::Metrics::none(),
+            ));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while failures
+                .iter()
+                .any(|(name, _, _)| failed(&bench, name).is_empty())
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "every failed fetch was not kept"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            looping.abort();
+        });
+    });
+    for (name, refused, what) in &failures {
+        let reason = format!("{}: {what}", keys(name));
+        assert_eq!(refused.to_string(), reason, "{name}");
+        assert_eq!(answered[name], reason, "{name}: the create's answer");
+        let kept = failed(&bench, name);
+        assert_eq!(
+            kept.get(&keys(name)).map(|failed| failed.reason.as_str()),
+            Some(reason.as_str()),
+            "{name}: fetch_failed"
+        );
+        for unsaid in UNSAID {
+            assert!(!reason.contains(unsaid), "{name}: {unsaid} in {reason}");
+        }
+        // The operator reads it all: the proxy and the addresses, by the create's fetch and the
+        // loop's.
+        let said: Vec<&str> = log
+            .lines()
+            .filter(|line| {
+                line.contains("event.name=\"authority.fetch_failed\"")
+                    && line.contains(&format!("{} ", keys(name)))
+            })
+            .collect();
+        assert!(
+            said.len() >= 2,
+            "{name}: the create's and the loop's\n{log}"
+        );
+        for line in said {
+            assert!(line.contains(" WARN "), "{line}");
+            assert!(line.contains(refused.detail()), "{name}: {line}");
+            assert!(line.contains(&reason), "{name}: {line}");
+        }
+        let detail = refused.detail();
+        assert!(
+            if *name == "refused-idp" {
+                detail.contains("10.20.0.7 is private")
+            } else {
+                detail.contains(PROXY)
+            },
+            "{name}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_a_volume() {
+    sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved();
+}
+
+#[test]
+fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresql() {
+    on_postgresql(
+        "sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved_on_postgresql",
+        sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved,
     );
 }

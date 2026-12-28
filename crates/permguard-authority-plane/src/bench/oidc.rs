@@ -1276,7 +1276,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     assert!(!jwks.fresh && jwks.keys.is_empty() && jwks.fetched_at.is_none());
     assert_eq!(
         jwks.not_fetched.as_deref(),
-        Some("https://other-idp.acme.com/keys: no endpoint")
+        Some("https://other-idp.acme.com/keys: no address of its host accepted a connection")
     );
     let held = bench
         .authority

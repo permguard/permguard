@@ -16,6 +16,8 @@ use permguard_core::planes::settings::{
 };
 
 use super::*;
+// The fetcher's kind of a proxy's failure, named apart from this module's proxy, `Proxied`.
+use permguard_authority_plane::fetcher::Proxied as ProxyFailure;
 
 /// What the test's proxy does with each `CONNECT`.
 #[derive(Clone)]
@@ -396,7 +398,7 @@ async fn sec_070_a_proxy_presenting_its_own_certificate_for_the_destination_fail
         .await
         .expect_err("a certificate the platform's roots do not hold");
     assert!(
-        matches!(&refused, Refused::Failed(text) if text.contains("the TLS handshake")),
+        matches!(refused.failure(), Failure::Tls(text) if text.starts_with("the TLS handshake")),
         "{refused}"
     );
     // The platform trusting the interception CA does not move an anchored source's trust.
@@ -449,7 +451,10 @@ async fn sec_070_a_destination_address_the_egress_rules_refuse_is_refused_before
             )
             .await
             .expect_err("an address the rules refuse");
-        assert!(matches!(refused, Refused::Egress(_)), "{refused:?}");
+        assert!(
+            matches!(refused.failure(), Failure::Egress(_)),
+            "{refused:?}"
+        );
     }
     for url in [
         "https://10.0.0.1/bundle".to_owned(),
@@ -461,7 +466,10 @@ async fn sec_070_a_destination_address_the_egress_rules_refuse_is_refused_before
             .fetch(&url, "application/json", &Endpoint::Web)
             .await
             .expect_err("refused by the egress rules");
-        assert!(matches!(refused, Refused::Egress(_)), "{url}: {refused:?}");
+        assert!(
+            matches!(refused.failure(), Failure::Egress(_)),
+            "{url}: {refused:?}"
+        );
     }
     assert_eq!(proxied.connections(), 0, "the proxy saw nothing");
     assert_eq!(reached.load(Ordering::SeqCst), 0);
@@ -619,7 +627,7 @@ async fn sec_070_bypass_reaches_its_destinations_directly_still_under_the_egress
             .await
             .expect_err("loopback, not allowed");
         assert!(
-            matches!(refused, Refused::Egress(_)),
+            matches!(refused.failure(), Failure::Egress(_)),
             "{bypass}: {refused:?}"
         );
         assert_eq!(
@@ -707,7 +715,10 @@ async fn sec_070_with_resolve_proxy_connect_carries_the_name_the_host_never_reso
             .fetch(&url, "application/json", &Endpoint::Web)
             .await
             .expect_err("an address the rules refuse");
-        assert!(matches!(refused, Refused::Egress(_)), "{url}: {refused:?}");
+        assert!(
+            matches!(refused.failure(), Failure::Egress(_)),
+            "{url}: {refused:?}"
+        );
     }
     assert_eq!(proxied.connections(), 1, "nothing more reached the proxy");
 
@@ -752,15 +763,28 @@ async fn sec_070_a_proxy_answering_other_than_2xx_fails_the_fetch_with_its_statu
             .fetch(&url, "application/json", &Endpoint::Web)
             .await
             .expect_err("refused by the proxy");
-        let Refused::Failed(text) = &refused else {
-            panic!("a failure, not {refused:?}");
-        };
+        let text = refused.detail();
         assert!(
             text.starts_with(&format!(
                 "{url}: the egress proxy http://{proxy}: CONNECT {idp}: "
             )),
             "{text}"
         );
+        // SEC-072: the tenant reads the platform's egress, never the proxy, its answer or the
+        // address `CONNECT` named.
+        let (how, said) = match &status[..3] {
+            "403" => (ProxyFailure::Refused, "refused by the platform's egress"),
+            "502" => (
+                ProxyFailure::NoAddress,
+                "the platform's egress reached no address of its host",
+            ),
+            _ => (
+                ProxyFailure::Failed,
+                "not read: the platform's egress failed",
+            ),
+        };
+        assert_eq!(refused.failure(), &Failure::Proxy(how), "{status}");
+        assert_eq!(refused.to_string(), format!("{url}: {said}"));
         if !status.starts_with("101") {
             assert!(text.ends_with(&format!("answered {status}")), "{text}");
         }
@@ -1124,9 +1148,15 @@ async fn sec_070_an_https_proxy_is_verified_under_its_ca() {
             .await
             .expect_err("a proxy its roots do not hold");
         assert!(
-            matches!(&refused, Refused::Failed(text)
-                if text.contains(&format!("the egress proxy {proxy_url}: the TLS handshake"))),
-            "{refused}"
+            refused
+                .detail()
+                .contains(&format!("the egress proxy {proxy_url}: the TLS handshake")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.failure(),
+            &Failure::Proxy(ProxyFailure::Failed),
+            "the proxy's TLS is the platform's egress, never the destination's"
         );
     }
     assert_eq!(
@@ -1146,4 +1176,209 @@ async fn sec_070_an_https_proxy_is_verified_under_its_ca() {
     let empty = written("empty.pem", "");
     fetcher(Some(&empty)).expect_err("no certificate");
     fetcher(Some(&trusted.with_file_name("absent.pem"))).expect_err("no file");
+}
+
+/// SEC-072 through a real proxy (`req1-iam-community.md` A reason a tenant reads): a fetch that
+/// fails on the operator's side, the destination's name resolving to a private address the egress
+/// rules refuse, directly or with a proxy, the proxy refusing (403), unreachable or answering 407,
+/// or answering 502 for every checked address, gives its tenant, the reason `fetch_failed` keeps
+/// and a create's `jwks.not_fetched` answers, the address its source names and what failed by
+/// its kind: never the proxy's URL, host or port, an address the name resolved to or a
+/// credential. The warning `authority.fetch_failed` says them all to the operator, the proxy's
+/// credentials excepted.
+#[test]
+fn sec_072_a_reason_names_neither_the_proxy_nor_an_address_resolved() {
+    use base64::Engine as _;
+    use permguard_authority_plane::fetcher::{Due, read_once};
+    use permguard_authority_plane::identity_sources::{IdentitySource, OIDC, SourceState};
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("held").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const KEYS: &str = "https://idp.test/keys";
+    const PASSWORD: &str = "s3cr3t-of-the-proxy";
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("permguard:{PASSWORD}"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let serde_json::Value::Object(settings_of_source) = serde_json::json!({
+        "issuer": "https://idp.test",
+        "audience": "https://ap.acme.com:8443/authority/v1/token",
+        "jwks": { "url": KEYS },
+        "algorithms": ["EdDSA"],
+        "map": [],
+    }) else {
+        unreachable!("an object")
+    };
+    let due = Due::of(&IdentitySource {
+        tenant: permguard_core::identifier::Tenant::Platform,
+        name: "corp-idp".to_owned(),
+        r#type: Some(permguard_core::identifier::TenantType::Administration),
+        kind: OIDC.to_owned(),
+        state: SourceState::Active,
+        settings: settings_of_source,
+        material: None,
+    })
+    .expect("its fetches")
+    .remove(0);
+    assert_eq!(due.url, KEYS);
+    let private: SocketAddr = "10.20.0.7:443".parse().expect("an address");
+    let public: Vec<SocketAddr> = ["1.1.1.1:443", "[2606:4700::1111]:443"]
+        .iter()
+        .map(|address| address.parse().expect("an address"))
+        .collect();
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+        listener.local_addr().expect("an address")
+    };
+    // A fetcher through the proxy `proxy.corp.test` at `at`, with credentials, `idp.test` resolving
+    // to `addresses`; or directly, without a proxy.
+    let fetcher = |at: Option<SocketAddr>, addresses: Vec<SocketAddr>| {
+        let mut names = vec![("idp.test", addresses)];
+        let fetcher = HttpFetch::new(Egress::default(), rustls::RootCertStore::empty());
+        let Some(at) = at else {
+            return fetcher.with_resolver(resolver(names).0);
+        };
+        names.push(("proxy.corp.test", vec![at]));
+        let url = format!("http://proxy.corp.test:{}", at.port());
+        fetcher
+            .with_resolver(resolver(names).0)
+            .through(
+                settings(&[
+                    (SETTING_AUTHORITY_EGRESS_PROXY_URL, url.as_str()),
+                    (SETTING_AUTHORITY_EGRESS_PROXY_USER, "permguard"),
+                    (
+                        SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF,
+                        "egress-proxy-password",
+                    ),
+                ]),
+                Some(&EgressProxyPassword::new(zeroize::Zeroizing::new(
+                    PASSWORD.to_owned(),
+                ))),
+            )
+            .expect("the fetcher through its proxy")
+    };
+    let proxy = |status: &'static str| {
+        runtime
+            .block_on(forward_proxy(Behaviour::Status(status), Vec::new(), None))
+            .0
+    };
+    let cases = [
+        (
+            "a private address, directly",
+            None,
+            vec![private],
+            "refused by the egress rules: an address of its host is not one they admit",
+            vec!["10.20.0.7 is private"],
+        ),
+        (
+            "a private address, with a proxy",
+            Some(proxy("200 Connection established")),
+            vec![public[0], private],
+            "refused by the egress rules: an address of its host is not one they admit",
+            vec!["10.20.0.7 is private"],
+        ),
+        (
+            "a proxy refusing",
+            Some(proxy("403 Forbidden")),
+            vec![public[0]],
+            "refused by the platform's egress",
+            vec!["CONNECT 1.1.1.1:443: answered 403 Forbidden"],
+        ),
+        (
+            "a proxy unreachable",
+            Some(closed),
+            vec![public[0]],
+            "not read: the platform's egress failed",
+            vec!["connecting: no address accepted a connection: 127.0.0.1:"],
+        ),
+        (
+            "a proxy answering 407",
+            Some(proxy("407 Proxy Authentication Required")),
+            vec![public[0]],
+            "not read: the platform's egress failed",
+            vec!["CONNECT 1.1.1.1:443: answered 407 Proxy Authentication Required"],
+        ),
+        (
+            "a proxy answering 502 for every checked address",
+            Some(proxy("502 Bad Gateway")),
+            public.clone(),
+            "the platform's egress reached no address of its host",
+            vec![
+                "CONNECT 1.1.1.1:443: answered 502 Bad Gateway",
+                "CONNECT [2606:4700::1111]:443: answered 502 Bad Gateway",
+            ],
+        ),
+    ];
+    for (case, at, addresses, what, detail) in cases {
+        let fetcher = fetcher(at, addresses.clone());
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        // The fetcher's loop keeps the `Display` of what `read` refused in `fetch_failed`; a create
+        // answers what `read_once` gives in `jwks.not_fetched`, and says the detail at `warn`.
+        let (kept, answered) = tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(async {
+                let kept = due.read(&fetcher).await.expect_err(case);
+                let answered = read_once(&due, &fetcher).await.expect_err(case);
+                (kept, answered)
+            })
+        });
+        let log = String::from_utf8(lines.0.lock().expect("held").clone()).expect("UTF-8");
+        let reason = format!("{KEYS}: {what}");
+        assert_eq!(kept.to_string(), reason, "{case}: fetch_failed");
+        assert_eq!(answered, reason, "{case}: the create's not_fetched");
+        let mut unsaid = vec![
+            "proxy".to_owned(),
+            "127.0.0.1".to_owned(),
+            closed.port().to_string(),
+            PASSWORD.to_owned(),
+            encoded.clone(),
+        ];
+        unsaid.extend(at.map(|at| at.port().to_string()));
+        unsaid.extend(addresses.iter().map(|address| address.ip().to_string()));
+        for unsaid in &unsaid {
+            assert!(!reason.contains(unsaid), "{case}: {unsaid} in {reason}");
+        }
+        // The operator reads it all in the log: the proxy and the addresses, never its password.
+        assert_eq!(log.lines().count(), 1, "{case}: {log}");
+        assert!(log.contains(" WARN "), "{case}: {log}");
+        assert!(
+            log.contains("event.name=\"authority.fetch_failed\""),
+            "{case}: {log}"
+        );
+        assert!(log.contains(&reason), "{case}: {log}");
+        assert!(log.contains(kept.detail()), "{case}: {log}");
+        for detail in detail {
+            assert!(log.contains(detail), "{case}: {detail} not in {log}");
+        }
+        if let Some(at) = at
+            && !case.starts_with("a private address")
+        {
+            assert!(
+                log.contains(&format!(
+                    "the egress proxy http://proxy.corp.test:{}: ",
+                    at.port()
+                )),
+                "{case}: {log}"
+            );
+        }
+        for secret in [PASSWORD, encoded.as_str()] {
+            assert!(!log.contains(secret), "{case}: {log}");
+        }
+    }
 }

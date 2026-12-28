@@ -21,6 +21,7 @@
 //! | `https_web` | the platform's roots                                                             |
 //! | `https_spiffe` | an X.509-SVID of `endpoint_spiffe_id`, under the bundle the source holds      |
 //! | `oidc` with `tls.anchor` | the server's certificate for its host, verified as for the platform's roots but under the anchor's CA certificates alone, each within its validity |
+//! | A failure   | a [`Refused`] made where it failed: the reason a tenant reads, the address and what failed by its kind, the destination's own TLS, status and answer included; the proxy, its answers, the addresses a name resolved to and an error of this Host's own in its detail alone, for the log (SEC-072) |
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -29,7 +30,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use permguard_authority_plane::fetcher::{
-    Egress, Endpoint, FETCH_TIMEOUT, Fetch, Fetched, MAX_ANSWER_BYTES, Refused, Target, max_age_of,
+    Egress, Endpoint, FETCH_TIMEOUT, Failure, Fetch, Fetched, MAX_ANSWER_BYTES, Proxied, Refused,
+    Rule, Target, max_age_of,
 };
 use permguard_core::PlaneContext;
 use permguard_core::planes::settings::{
@@ -216,12 +218,7 @@ impl HttpFetch {
         let target = self.egress.target(url)?;
         tokio::time::timeout(FETCH_TIMEOUT, self.exchange(url, accept, &target, endpoint))
             .await
-            .map_err(|_| {
-                Refused::Failed(format!(
-                    "{url}: no complete answer within {}s",
-                    FETCH_TIMEOUT.as_secs()
-                ))
-            })?
+            .map_err(|_| Refused::new(url, Failure::Timeout))?
     }
 
     /// Directly, without a proxy, or with one: directly when `bypass` names the destination,
@@ -270,28 +267,40 @@ impl HttpFetch {
             .await
     }
 
-    /// The addresses `host` resolves to at `port`, once, on a blocking thread.
+    /// The addresses `host` resolves to at `port`, once, on a blocking thread. The resolver's error
+    /// is this Host's, the detail.
     async fn resolve(&self, url: &str, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refused> {
-        let failed = |error: &dyn std::fmt::Display| {
-            Refused::Failed(format!("{url}: resolving its host: {error}"))
-        };
         let (resolver, host) = (Arc::clone(&self.resolver), host.to_owned());
         tokio::task::spawn_blocking(move || resolver(&host, port))
             .await
-            .map_err(|error| failed(&error))?
-            .map_err(|error| failed(&error))
+            .map_err(|error| {
+                Refused::detailed(
+                    url,
+                    Failure::Platform,
+                    format!("{url}: resolving its host: {error}"),
+                )
+            })?
+            .map_err(|error| {
+                Refused::detailed(
+                    url,
+                    Failure::Unresolved,
+                    format!("{url}: resolving its host: {error}"),
+                )
+            })
     }
 
     /// The first of `addresses`, once every one is admitted by the egress rules: one refused
     /// refuses the whole fetch, and so does none at all.
     fn checked(&self, url: &str, addresses: &[SocketAddr]) -> Result<SocketAddr, Refused> {
         let Some(first) = addresses.first() else {
-            return Err(Refused::Failed(format!(
-                "{url}: its host resolves to nothing"
-            )));
+            return Err(Refused::detailed(
+                url,
+                Failure::Unresolved,
+                format!("{url}: its host resolves to nothing"),
+            ));
         };
         for address in addresses {
-            self.egress.admits(address.ip())?;
+            self.egress.admits(url, address.ip())?;
         }
         Ok(*first)
     }
@@ -311,9 +320,13 @@ impl HttpFetch {
         addresses: &[SocketAddr],
     ) -> Result<Fetched, Refused> {
         self.checked(url, addresses)?;
-        let tcp = connect(addresses)
-            .await
-            .map_err(|error| Refused::Failed(format!("{url}: connecting: {error}")))?;
+        let tcp = connect(addresses).await.map_err(|error| {
+            Refused::detailed(
+                url,
+                Failure::NoConnection,
+                format!("{url}: connecting: {error}"),
+            )
+        })?;
         self.speak(url, accept, target, endpoint, tcp).await
     }
 
@@ -323,7 +336,9 @@ impl HttpFetch {
     /// without a proxy. A 502, 503 or 504, the proxy unable to reach that authority, moves to the
     /// next, as [`connect`] moves to the next address without a proxy, the destination having been
     /// sent nothing; any other failure is the fetch's. The proxy's addresses are the operator's
-    /// configuration, not a destination: the egress rules never judge them.
+    /// configuration, not a destination: the egress rules never judge them. A failure of the
+    /// proxy is said to the tenant as the platform's egress, never naming it: its URL, the
+    /// addresses `CONNECT` named and its answers are the detail.
     async fn tunnelled(
         &self,
         url: &str,
@@ -333,11 +348,15 @@ impl HttpFetch {
         proxy: &Proxy,
         authorities: &[String],
     ) -> Result<Fetched, Refused> {
+        let proxied = |how: Proxied, error: &dyn std::fmt::Display| {
+            Refused::detailed(
+                url,
+                Failure::Proxy(how),
+                format!("{url}: the egress proxy {}: {error}", proxy.settings.url),
+            )
+        };
         let failed = |what: &str, error: &dyn std::fmt::Display| {
-            Refused::Failed(format!(
-                "{url}: the egress proxy {}: {what}: {error}",
-                proxy.settings.url
-            ))
+            proxied(Proxied::Failed, &format!("{what}: {error}"))
         };
         let (resolver, host, port) = (
             Arc::clone(&self.resolver),
@@ -362,20 +381,12 @@ impl HttpFetch {
                 Err(NoTunnel::Unreachable(error)) => {
                     unreachable.push(format!("CONNECT {authority}: {error}"));
                 }
-                Err(NoTunnel::Failed(error)) => {
-                    return Err(Refused::Failed(format!(
-                        "{url}: the egress proxy {}: {error}",
-                        proxy.settings.url
-                    )));
-                }
+                Err(NoTunnel::Refused(error)) => return Err(proxied(Proxied::Refused, &error)),
+                Err(NoTunnel::Failed(error)) => return Err(proxied(Proxied::Failed, &error)),
             }
         }
         let Some(tunnel) = tunnel else {
-            return Err(Refused::Failed(format!(
-                "{url}: the egress proxy {}: {}",
-                proxy.settings.url,
-                unreachable.join("; ")
-            )));
+            return Err(proxied(Proxied::NoAddress, &unreachable.join("; ")));
         };
         self.speak(
             url,
@@ -417,7 +428,8 @@ impl HttpFetch {
 
     /// The `GET` of `target` over `stream`, joined to its destination already, directly or
     /// through the proxy's tunnel: its TLS under `endpoint`'s trust, its answer read within the
-    /// limits.
+    /// limits. What fails here is the destination's, its TLS, its status or its answer, and its
+    /// tenant reads it whole.
     async fn speak<S>(
         &self,
         url: &str,
@@ -429,34 +441,41 @@ impl HttpFetch {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let failed = |what: &str, error: &dyn std::fmt::Display| {
-            Refused::Failed(format!("{url}: {what}: {error}"))
-        };
         let request = http::Request::get(&target.path)
             .header(http::header::HOST, &target.authority)
             .header(http::header::ACCEPT, accept)
             .body(http_body_util::Empty::<bytes::Bytes>::new())
-            .map_err(|error| failed("the request", &error))?;
+            .map_err(|error| {
+                Refused::detailed(
+                    url,
+                    Failure::Egress(Rule::Request),
+                    format!("{url}: the request: {error}"),
+                )
+            })?;
+        let tls = |what: &str, error: &dyn std::fmt::Display| {
+            Refused::new(url, Failure::Tls(format!("{what}: {error}")))
+        };
         let response = if target.secure {
             let name = rustls::pki_types::ServerName::try_from(target.host.clone())
-                .map_err(|error| failed("its host name", &error))?;
-            let stream = tokio_rustls::TlsConnector::from(self.tls(endpoint)?)
+                .map_err(|error| tls("its host name", &error))?;
+            let stream = tokio_rustls::TlsConnector::from(self.tls(url, endpoint)?)
                 .connect(name, stream)
                 .await
-                .map_err(|error| failed("the TLS handshake", &error))?;
+                .map_err(|error| tls("the TLS handshake", &error))?;
             send(hyper_util::rt::TokioIo::new(stream), request).await
         } else {
             send(hyper_util::rt::TokioIo::new(stream), request).await
         }
-        .map_err(|error| failed("the exchange", &error))?;
+        .map_err(|error| Refused::new(url, Failure::Answer(format!("the exchange: {error}"))))?;
         let status = response.status();
-        if status.is_redirection() {
-            return Err(Refused::Failed(format!(
-                "{url} answered {status}: a redirect is never followed"
-            )));
-        }
         if status != http::StatusCode::OK {
-            return Err(Refused::Failed(format!("{url} answered {status}")));
+            return Err(Refused::new(
+                url,
+                Failure::Status {
+                    status: status.to_string(),
+                    redirect: status.is_redirection(),
+                },
+            ));
         }
         let max_age = response
             .headers()
@@ -467,7 +486,12 @@ impl HttpFetch {
         let bytes = http_body_util::Limited::new(response.into_body(), MAX_ANSWER_BYTES)
             .collect()
             .await
-            .map_err(|error| failed("reading the answer, at most 1 MiB", &error))?
+            .map_err(|error| {
+                Refused::new(
+                    url,
+                    Failure::Answer(format!("reading it, at most 1 MiB: {error}")),
+                )
+            })?
             .to_bytes();
         Ok(Fetched {
             body: bytes.to_vec(),
@@ -475,17 +499,24 @@ impl HttpFetch {
         })
     }
 
-    /// The TLS a fetch shows no certificate on, its server trusted as `endpoint` says.
-    fn tls(&self, endpoint: &Endpoint) -> Result<Arc<rustls::ClientConfig>, Refused> {
+    /// The TLS a fetch of `url` shows no certificate on, its server trusted as `endpoint` says.
+    fn tls(&self, url: &str, endpoint: &Endpoint) -> Result<Arc<rustls::ClientConfig>, Refused> {
         let builder = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
             .with_safe_default_protocol_versions()
-            .map_err(|error| Refused::Failed(format!("the TLS configuration: {error}")))?;
+            .map_err(|error| {
+                Refused::detailed(
+                    url,
+                    Failure::Platform,
+                    format!("{url}: the TLS configuration: {error}"),
+                )
+            })?;
         let config = match endpoint {
             Endpoint::Web => builder
                 .with_root_certificates(Arc::clone(&self.web))
                 .with_no_client_auth(),
             Endpoint::Anchored { roots } => builder
                 .with_root_certificates(Arc::new(anchored(
+                    url,
                     roots,
                     permguard_core::time::unix_now(),
                 )?))
@@ -528,9 +559,14 @@ async fn connect(addresses: &[SocketAddr]) -> Result<tokio::net::TcpStream, Stri
 /// The roots of an `oidc` source's `tls.anchor` (`req3-oidc-private-issuers.md` Replaces,
 /// Verification, Expiry later): its CA certificates alone, never the platform's, each within its
 /// validity at `now`, since WebPKI reads a root as a name and a key and never checks its dates.
-fn anchored(roots: &[Vec<u8>], now: u64) -> Result<rustls::RootCertStore, Refused> {
-    let refused =
-        |why: &dyn std::fmt::Display| Refused::Failed(format!("the source's `tls.anchor`: {why}"));
+/// The anchor is its tenant's own: a failure of it is said whole, as the fetch of `url`'s TLS.
+fn anchored(url: &str, roots: &[Vec<u8>], now: u64) -> Result<rustls::RootCertStore, Refused> {
+    let refused = |why: &dyn std::fmt::Display| {
+        Refused::new(
+            url,
+            Failure::Tls(format!("the source's `tls.anchor`: {why}")),
+        )
+    };
     if roots.is_empty() {
         return Err(refused(&"it holds no CA certificate"));
     }
@@ -580,12 +616,15 @@ impl Drop for Aborting {
     }
 }
 
-/// Why the proxy opened no tunnel.
+/// Why the proxy opened no tunnel, what failed and why: the operator's detail, never a tenant's
+/// reason.
 enum NoTunnel {
     /// A 502, 503 or 504: the proxy could not reach the address `CONNECT` named, which the next
     /// checked address may still be.
     Unreachable(String),
-    /// Any other failure, what failed and why: the fetch's own.
+    /// A 403: the proxy's own rules refuse the destination.
+    Refused(String),
+    /// Any other failure: the fetch's own.
     Failed(String),
 }
 
@@ -640,6 +679,11 @@ where
         let status = response.status();
         if unreachable(status) {
             return Err(NoTunnel::Unreachable(format!("answered {status}")));
+        }
+        if status == http::StatusCode::FORBIDDEN {
+            return Err(NoTunnel::Refused(format!(
+                "CONNECT {authority}: answered {status}"
+            )));
         }
         if !status.is_success() {
             return Err(failed(format!("answered {status}")));

@@ -21,7 +21,7 @@
 //! | A create or an update | one fetch of an `oidc` source's JWKS after the commit when it holds none, within [`FETCH_TIMEOUT`], answered with what it read or why it read nothing, never failing the change ([`answer_jwks`]) |
 //! | Credentials | none sent to a destination: no client certificate, no token, no cookie; the proxy's `Proxy-Authorization` on `CONNECT` alone |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
-//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age`; the source keeps it, `fetch_failed` of that address, once for each reason, and [`FETCH_FAILURES`] counts it by material (SEC-072, `Authority::keep_failed`) |
+//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age`; the source keeps it, `fetch_failed` of that address, once for each reason, and [`FETCH_FAILURES`] counts it by material (SEC-072, `Authority::keep_failed`); the reason names the address and what failed by its kind, never the egress proxy, an address a name resolved to or an internal error, which the warning `authority.fetch_failed` alone carries ([`Refused`]) |
 //! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |
 //!
 //! | Trust       | the platform's roots; a `spiffe` source's bundle, for `https_spiffe`; an `oidc` source's `tls.anchor` alone, when it names one ([`Endpoint`]) |
@@ -76,20 +76,163 @@ pub const FETCH_FAILURES: permguard_core::Metric = permguard_core::Metric::count
     "Fetches of an Identity Source's trust material that failed, by material; its last good material serves meanwhile.",
 );
 
-/// Why a fetch read nothing.
+/// Why a fetch read nothing (SEC-072): the address the source gives, what failed by its kind, and
+/// everything the operator reads of it, made where the fetch failed.
+///
+/// Its `Display` is the reason a tenant reads, in `fetch_failed` and in the answer of a create or
+/// an update that fetched: built from the address and the kind alone, so it never names the
+/// operator's egress proxy, an address a name resolved to or an internal error. What the
+/// destination itself answered, its status, its TLS or what it sent, is the tenant's own server's
+/// and stays in it. [`Refused::detail`] carries everything, for the warning
+/// `authority.fetch_failed` in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    /// The destination or the scheme is one the egress rules refuse: nothing was sent.
-    Egress(String),
-    /// The fetch ran and failed: no answer, a refused answer, or one past the limits.
-    Failed(String),
+pub struct Refused {
+    url: String,
+    failure: Failure,
+    detail: String,
+}
+
+/// What failed, by its kind: the closed list a tenant's reason is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The egress rules refuse the address or its scheme: nothing was sent.
+    Egress(Rule),
+    /// Its host was not resolved, or resolves to no address.
+    Unresolved,
+    /// No address of its host accepted a connection.
+    NoConnection,
+    /// No complete answer within [`FETCH_TIMEOUT`].
+    Timeout,
+    /// Its TLS failed, what the destination's handshake or the trust it is read under says.
+    Tls(String),
+    /// It answered a status but 200, `redirect` when it is a redirect, never followed.
+    Status { status: String, redirect: bool },
+    /// What it answered is refused: unread, past the limits, or no material of its kind.
+    Answer(String),
+    /// The platform's egress, its forward proxy, did not carry the fetch: the operator's side.
+    Proxy(Proxied),
+    /// A fault of the platform's own, not of the destination.
+    Platform,
+}
+
+/// Which egress rule refused a fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Not `https`, outside `development`.
+    NotHttps,
+    /// It names a user or a fragment.
+    UserOrFragment,
+    /// It names a port that is not one.
+    Port,
+    /// It names no host.
+    Host,
+    /// An address its host is, or resolves to, is not a public unicast address the rules admit.
+    Address,
+    /// It makes no valid HTTP request.
+    Request,
+}
+
+/// How the platform's egress proxy did not carry a fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proxied {
+    /// It was not resolved or reached, its TLS or its credentials failed, or it answered nothing
+    /// in time or a status but 2xx, 403, 502, 503 and 504.
+    Failed,
+    /// It answered `CONNECT` 403: its own rules refuse the destination.
+    Refused,
+    /// It answered 502, 503 or 504 for every address `CONNECT` named: it reached none.
+    NoAddress,
+}
+
+impl std::fmt::Display for Rule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotHttps => {
+                "it is not https: trust material is read over https only, but in development"
+            }
+            Self::UserOrFragment => "it names a user or a fragment",
+            Self::Port => "it names no valid port",
+            Self::Host => "it names no host",
+            Self::Address => "an address of its host is not one they admit",
+            Self::Request => "it makes no valid request",
+        })
+    }
+}
+
+impl Refused {
+    /// `url` failed by `failure`, its detail what the reason says.
+    pub fn new(url: impl Into<String>, failure: Failure) -> Self {
+        let mut refused = Self {
+            url: url.into(),
+            failure,
+            detail: String::new(),
+        };
+        refused.detail = refused.to_string();
+        refused
+    }
+
+    /// `url` failed by `failure`, `detail` everything the operator reads of it, in the log alone:
+    /// the proxy, the addresses tried and the errors that are not the destination's.
+    pub fn detailed(url: impl Into<String>, failure: Failure, detail: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            failure,
+            detail: detail.into(),
+        }
+    }
+
+    /// The address the source gives that failed.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// What failed, by its kind.
+    pub fn failure(&self) -> &Failure {
+        &self.failure
+    }
+
+    /// What the operator reads of the failure, in the log alone: never on a wire a tenant reads.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
 }
 
 impl std::fmt::Display for Refused {
+    /// The reason a tenant reads: the address and what failed, by its kind.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Egress(why) => write!(f, "refused by the egress rules: {why}"),
-            Self::Failed(why) => f.write_str(why),
+        let url = &self.url;
+        match &self.failure {
+            Failure::Egress(rule) => write!(f, "{url}: refused by the egress rules: {rule}"),
+            Failure::Unresolved => write!(f, "{url}: its host was not resolved"),
+            Failure::NoConnection => {
+                write!(f, "{url}: no address of its host accepted a connection")
+            }
+            Failure::Timeout => write!(
+                f,
+                "{url}: no complete answer within {}s",
+                FETCH_TIMEOUT.as_secs()
+            ),
+            Failure::Tls(why) => write!(f, "{url}: its TLS: {why}"),
+            Failure::Status {
+                status,
+                redirect: false,
+            } => write!(f, "{url} answered {status}"),
+            Failure::Status {
+                status,
+                redirect: true,
+            } => write!(f, "{url} answered {status}: a redirect is never followed"),
+            Failure::Answer(why) => write!(f, "{url}: its answer: {why}"),
+            Failure::Proxy(Proxied::Failed) => {
+                write!(f, "{url}: not read: the platform's egress failed")
+            }
+            Failure::Proxy(Proxied::Refused) => {
+                write!(f, "{url}: refused by the platform's egress")
+            }
+            Failure::Proxy(Proxied::NoAddress) => write!(
+                f,
+                "{url}: the platform's egress reached no address of its host"
+            ),
+            Failure::Platform => write!(f, "{url}: not read: the platform failed"),
         }
     }
 }
@@ -117,10 +260,11 @@ impl Egress {
         ))
     }
 
-    /// Whether a fetch may reach `address`: refused when it is not a public unicast address
-    /// ([`refused_range`]), unless `authorityPlane.egress.allow` lists it, as written or as the
-    /// IPv4 address an IPv4-mapped one carries.
-    pub fn admits(&self, address: IpAddr) -> Result<(), Refused> {
+    /// Whether a fetch of `url` may reach `address`, one its host is or resolves to: refused when
+    /// it is not a public unicast address ([`refused_range`]), unless `authorityPlane.egress.allow`
+    /// lists it, as written or as the IPv4 address an IPv4-mapped one carries. The address and its
+    /// range are the detail, never the reason: a name's addresses are the operator's network.
+    pub fn admits(&self, url: &str, address: IpAddr) -> Result<(), Refused> {
         let Some(range) = refused_range(address) else {
             return Ok(());
         };
@@ -131,9 +275,14 @@ impl Egress {
         {
             return Ok(());
         }
-        Err(Refused::Egress(format!(
-            "{address} is {range}: list it in authorityPlane.egress.allow to reach it"
-        )))
+        Err(Refused::detailed(
+            url,
+            Failure::Egress(Rule::Address),
+            format!(
+                "{url}: refused by the egress rules: {address} is {range}: list it in \
+                 authorityPlane.egress.allow to reach it"
+            ),
+        ))
     }
 
     /// The parts of `url` a fetch reaches: its scheme allowed, a host, no user.
@@ -141,33 +290,26 @@ impl Egress {
         let (secure, rest) = match url.split_once("://") {
             Some(("https", rest)) => (true, rest),
             Some(("http", rest)) if self.plain => (false, rest),
-            _ => {
-                return Err(Refused::Egress(format!(
-                    "`{url}` is not https: trust material is read over https only, but in \
-                     development"
-                )));
-            }
+            _ => return Err(Refused::new(url, Failure::Egress(Rule::NotHttps))),
         };
         let (authority, path) = match rest.find(['/', '?']) {
             Some(at) => (&rest[..at], &rest[at..]),
             None => (rest, "/"),
         };
         if authority.contains('@') || url.contains('#') {
-            return Err(Refused::Egress(format!(
-                "`{url}` names a user or a fragment"
-            )));
+            return Err(Refused::new(url, Failure::Egress(Rule::UserOrFragment)));
         }
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) if !port.contains(']') => (
                 host,
                 port.parse::<u16>()
-                    .map_err(|_| Refused::Egress(format!("`{url}` names no valid port")))?,
+                    .map_err(|_| Refused::new(url, Failure::Egress(Rule::Port)))?,
             ),
             _ => (authority, if secure { 443 } else { 80 }),
         };
         let host = host.trim_start_matches('[').trim_end_matches(']');
         if host.is_empty() {
-            return Err(Refused::Egress(format!("`{url}` names no host")));
+            return Err(Refused::new(url, Failure::Egress(Rule::Host)));
         }
         let path = if path.starts_with('?') {
             format!("/{path}")
@@ -497,7 +639,7 @@ impl Due {
         let fetched = fetcher
             .get(&self.url, self.kind.accept(), &self.endpoint)
             .await?;
-        let failed = |url: &str, why: String| Refused::Failed(format!("{url}: {why}"));
+        let failed = |url: &str, why: String| Refused::new(url, Failure::Answer(why));
         match self.kind {
             Material::Bundle => spiffe::Bundle::parse(&fetched.body)
                 .map(Read::Bundle)
@@ -506,8 +648,13 @@ impl Due {
                 .map(Read::Crl)
                 .map_err(|why| failed(&self.url, why)),
             Material::Jwks | Material::Discovery => {
-                let held: OidcSettings =
-                    settings::read(&self.source.settings).map_err(|why| failed(&self.url, why))?;
+                let held: OidcSettings = settings::read(&self.source.settings).map_err(|why| {
+                    Refused::detailed(
+                        &self.url,
+                        Failure::Platform,
+                        format!("{}: the source's settings do not read: {why}", self.url),
+                    )
+                })?;
                 let (url, fetched, discovered) = if self.kind == Material::Discovery {
                     let uri = oidc::jwks_uri(&fetched.body, &held.issuer)
                         .map_err(|why| failed(&self.url, why))?;
@@ -531,16 +678,30 @@ impl Due {
 }
 
 /// Reads `due` once, through `fetcher`, the discovery document and the JWKS together within
-/// [`FETCH_TIMEOUT`]: what it read, or why it read nothing.
+/// [`FETCH_TIMEOUT`]: what it read, or the reason a tenant reads why it read nothing, its detail
+/// said in the log ([`said`]).
 pub async fn read_once(due: &Due, fetcher: &dyn Fetch) -> Result<Read, String> {
-    match tokio::time::timeout(FETCH_TIMEOUT, due.read(fetcher)).await {
-        Ok(read) => read.map_err(|refused| refused.to_string()),
-        Err(_) => Err(format!(
-            "{}: no complete answer within {}s",
-            due.url,
-            FETCH_TIMEOUT.as_secs()
-        )),
-    }
+    let refused = match tokio::time::timeout(FETCH_TIMEOUT, due.read(fetcher)).await {
+        Ok(Ok(read)) => return Ok(read),
+        Ok(Err(refused)) => refused,
+        Err(_) => Refused::new(&due.url, Failure::Timeout),
+    };
+    said(&due.key(), &refused.to_string(), refused.detail());
+    Err(refused.to_string())
+}
+
+/// The warning `authority.fetch_failed` of the fetch `key`: `reason`, what its tenant reads, and
+/// `detail`, everything the operator reads, the proxy and the addresses tried included (SEC-072).
+fn said(key: &str, reason: &str, detail: &str) {
+    tracing::warn!(
+        event.name = "authority.fetch_failed",
+        component = crate::COMPONENT,
+        fetch = %key,
+        reason = %reason,
+        error = %detail,
+        "the trust material of an Identity Source was not read: its last good material serves \
+         until its bound, then no token is issued under it"
+    );
 }
 
 /// `answer`, a create or an update of a source of `tenant` committed, with its JWKS when it is
@@ -762,7 +923,10 @@ impl Limits {
 
 /// Why a fetch failed, and whether its source is still to record it.
 struct Failed {
+    /// What its tenant reads.
     reason: String,
+    /// What the operator reads of it, in the log alone.
+    detail: String,
     /// `false` when it is recorded already, a refused bundle, or when it is not the fetch's own
     /// failure: the task storing it did not end.
     record: bool,
@@ -822,29 +986,35 @@ where
                 let _permits = permits;
                 let outcome = match due.read(fetcher.as_ref()).await {
                     Ok(read) => {
-                        let (authority, due) = (authority.clone(), due.clone());
+                        let (authority, fetched) = (authority.clone(), due.clone());
                         match tokio::task::spawn_blocking(move || {
-                            authority.as_ref().keep_fetched(&due.source, &due.url, read)
+                            authority
+                                .as_ref()
+                                .keep_fetched(&fetched.source, &fetched.url, read)
                         })
                         .await
                         {
                             Ok(Ok(crate::authority::Kept::Refused(why))) => Err(Failed {
+                                detail: why.clone(),
                                 reason: why,
                                 record: false,
                             }),
                             Ok(Ok(_)) => Ok(()),
                             Ok(Err(why)) => Err(Failed {
+                                detail: why.clone(),
                                 reason: why,
                                 record: true,
                             }),
                             Err(error) => Err(Failed {
-                                reason: error.to_string(),
+                                reason: format!("{}: not kept: the platform failed", due.url),
+                                detail: error.to_string(),
                                 record: false,
                             }),
                         }
                     }
                     Err(refused) => Err(Failed {
                         reason: refused.to_string(),
+                        detail: refused.detail().to_owned(),
                         record: true,
                     }),
                 };
@@ -855,14 +1025,7 @@ where
                             &FETCH_FAILURES,
                             &[(permguard_core::metrics::labels::MATERIAL, due.kind.as_str())],
                         );
-                        tracing::warn!(
-                            event.name = "authority.fetch_failed",
-                            component = crate::COMPONENT,
-                            fetch = %key,
-                            error = %failed.reason,
-                            "the trust material of an Identity Source was not read: its last \
-                             good material serves until its bound, then no token is issued under it"
-                        );
+                        said(&key, &failed.reason, &failed.detail);
                         if failed.record {
                             let recorded = tokio::task::spawn_blocking(move || {
                                 authority.as_ref().keep_failed(
