@@ -721,6 +721,11 @@ pub const SETTING_AUTHZ_QUARANTINE_COOLDOWN: &str = "PERMGUARD_AUTHZ_QUARANTINE_
 /// that decides whether a stalled disk shows up as refusals while the plane can still produce them,
 /// or as a plane that accumulates until memory decides, so it is worth being able to set. Policy
 /// evaluation runs on a pool of its own, [`SETTING_EVALUATION_CONCURRENCY`] (TS-3).
+///
+/// It sizes every store pool too (req5 P1, P8, P10): the Control Plane, its catalog and policy
+/// transfers included, the Authority, Audit and Inventory Planes, the Host API and a coordinator's
+/// peer sessions each run their store calls in a pool of this many, and a full one refuses at
+/// once, `overloaded`, as the plane's do.
 pub const SETTING_MAX_BLOCKING: &str = "PERMGUARD_MAX_BLOCKING";
 
 /// How many policy evaluations run at once (TS-3, P5 separate pools).
@@ -2683,8 +2688,9 @@ impl Config {
     /// The blocking pools draw on one runtime's threads: together they may not ask for more than it
     /// lends (TS-3). The evaluation pool's slots, and `max_blocking` twice — once for loads and
     /// replay, once for decision records. Necessary, not sufficient: the runtime's other blocking
-    /// work (file reads, the mirror loop, audit sinks) takes threads too, so a configuration near
-    /// the ceiling can still wait on them.
+    /// work (file reads, the mirror loop, audit sinks) takes threads too, and so do the surfaces'
+    /// store pools, `max_blocking` each, which this does not count, so a configuration near the
+    /// ceiling can still wait on them.
     fn validate_pools(&self) -> Result<()> {
         let asked = self.evaluation_concurrency() + 2 * self.max_blocking;
         if asked > RUNTIME_BLOCKING_THREADS {

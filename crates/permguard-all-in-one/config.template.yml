@@ -711,7 +711,8 @@ dataPlane:
   #   # (`permguard-bench capacity`), not from a number measured on another machine.
   #   evaluation_concurrency: "8"  # evaluations running at once; unset, the Host's logical cores
   #   evaluation_queue: "64"       # evaluations waiting for a slot, each within its deadline
-  #   max_blocking: "64"           # loads and replay at once, and decision records at once
+  #   max_blocking: "64"           # loads and replay at once, and decision records at once;
+  #                                # also each surface's store calls at once, its store pool
 
   #   # A signed response, when a request sends `request_nonce`: a JWS under the plane's
   #   # `data.attest` ring, addressed to the authenticated caller. On by default where that ring is

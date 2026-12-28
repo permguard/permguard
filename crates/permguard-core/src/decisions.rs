@@ -81,7 +81,7 @@ pub struct DecisionsSection {
     max_evaluations: Option<String>,
     /// How many pieces of storage work of each kind this plane may have in flight at once: loads
     /// and replay on one pool, decision records and their flush on another. Reached, requests are
-    /// refused rather than queued.
+    /// refused rather than queued. It sizes every other surface's store pool as well.
     #[serde(default)]
     max_blocking: Option<String>,
     /// How many evaluations run at once: the evaluation pool, apart from `max_blocking`'s disk
