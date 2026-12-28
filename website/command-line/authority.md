@@ -210,6 +210,7 @@ identities:    1
 
 An `oidc` source that names a `tls.anchor` prints it as `tls.anchor:`, the SHA-256 of each certificate, as an `x509` source prints its `anchor:`.
 A `spiffe` source whose last bundle read was refused prints why, and since when, as `refused:`, while the bundle it holds serves.
+A source whose fetches fail prints each, its address, why and since when, as `fetch_failed:`, while the material it holds serves; the next fetch of that address read clears it, as [Where the fetches go](#where-the-fetches-go) says.
 
 `apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.
 
@@ -235,6 +236,11 @@ Each fetch is `https` only, but in `development`, sends no credential, follows n
 A destination that resolves to an address that is not public unicast is refused unless `authorityPlane.egress.allow` lists it, so a source is never a way into the operator's network.
 Such an address is a loopback, private, shared or link-local one, the cloud metadata address among them.
 None of it needs SPIFFE: an `x509` source of a private CA or of an organisation's own PKI, and an `oidc` issuer under its `tls.anchor`, are fetched the same way.
+
+A fetch that fails, its answer refused, unreachable or past its bounds, or what it read not kept, touches its own source only: the material it holds serves until its bound, then no token is issued under it.
+The source keeps the failure, `fetch_failed`, its address, why and since when it failed for that reason, naming no other tenant's source and no credential; `get` answers it from every instance of the Authority Plane.
+It is recorded once for each reason, so a fetch failing again on its schedule writes nothing, and the next fetch of that address kept, or its material read again unchanged, clears it.
+`permguard_authority_fetch_failures_total` counts every failed fetch by `material`, `bundle`, `crl`, `discovery` or `jwks`, and the log says each as `authority.fetch_failed`.
 
 Where the Server reaches the Internet only through a forward proxy, `authorityPlane.egress.proxy` names it in the Server's configuration, and every fetch goes through it by HTTP `CONNECT`.
 Nothing else of Permguard uses the proxy, and `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are never read.

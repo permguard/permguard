@@ -37,6 +37,15 @@ is cut.
   `bypass` lists the destinations reached directly, still under the egress rules: a name, a `.suffix`, or a range that holds every address the name resolves to; a range is refused at start with `resolve: proxy`.
   `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are never read: only these settings, or `PERMGUARD_AUTHORITY_EGRESS_PROXY_URL`, `_CA`, `_USER`, `_PASSWORD_REF`, `_BYPASS` and `_RESOLVE`, choose a proxy.
   Nothing else of Permguard goes through it.
+- **A fetch of an Identity Source's trust material that fails is kept on its source and counted, not only logged: `fetch_failed`, by the address it reads, and `permguard_authority_fetch_failures_total` by `material` (SEC-072).**
+  Before, a failing fetch, a forward proxy stopped or refusing included, was seen only as `authority.fetch_failed` in one instance's log.
+  A fetch whose answer is refused, unreachable or past its bounds, or whose material is read and not kept, is recorded on its source with the address, why and since when it failed for that reason, as a change of the source in its tenant's trail; the reason names no source of another tenant and no credential, and is kept to 1 KiB.
+  It is recorded once for each reason: a fetch failing again on its schedule writes nothing, and another reason is recorded again.
+  `GET …/identity-sources/{name}` and `GetIdentitySource` answer it as `fetch_failed`, from every instance of the Authority Plane, and `identity-sources get` prints each as `fetch_failed:`; the material held serves meanwhile, until its bound, as before.
+  The next fetch of that address kept, or its material held read again unchanged, clears it.
+  A bundle refused for One CA, one source is such a failure: it is kept as `fetch_failed` of its endpoint beside `refused_material`.
+  `permguard_authority_fetch_failures_total` counts every failed fetch by `material`, `bundle`, `crl`, `discovery` or `jwks`; the warning `authority.fetch_failed` stays.
+  Why the JWKS a create or an update of an `oidc` source read was not stored, its `jwks.not_fetched`, now says the refusal's message alone, never its internal detail, which the log alone carries, as `authority.fetch_unkept`.
 - **The Helm chart's `tracing` value renders every Host's `host.otel`, and `authorityPlane.egress` the Authority Plane's `allow` list and forward `proxy`; the chart refuses at install what each Host refuses of them at start.**
 
 ### Changed
