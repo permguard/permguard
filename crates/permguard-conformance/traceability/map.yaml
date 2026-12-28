@@ -6538,6 +6538,16 @@ gate:
       - crates/permguard-server/tests/otlp_tls.rs::sec_071_a_collector_asking_for_a_client_certificate_receives_spans_with_it_alone
       - crates/permguard-server/tests/otlp_tls.rs::sec_071_the_headers_of_headers_ref_reach_the_collector_and_no_log
       - crates/permguard-server/tests/otlp_tls.rs::sec_071_regulated_refuses_an_http_collector_off_loopback_and_production_accepts_it
+  "SEC-072":
+    tests:
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_failed_fetch_is_kept_on_its_source_once_for_each_reason_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_a_failed_fetch_is_kept_on_its_source_once_for_each_reason_on_postgresql
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_a_volume
+      - crates/permguard-authority-plane/src/bench/fetch_failed.rs::sec_072_the_fetcher_keeps_and_counts_each_failed_fetch_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves
+      - crates/permguard-authority-plane/src/identity_sources/settings.rs::a_failed_fetch_keeps_a_bounded_reason
+      - crates/permguard-all-in-one/tests/authority_api.rs::a_failed_fetch_is_shown_the_same_over_both_and_counted
+      - crates/permguard-cli/src/authority_out.rs::a_source_prints_each_fetch_that_failed
   "ARCH-001":
     tests:
       - crates/permguard-core/tests/iam_core.rs::arch_001_community_s_extension_points_decide_with_nothing_outside_community
