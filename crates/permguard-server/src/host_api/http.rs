@@ -32,6 +32,7 @@ use permguard_host::api::{
     HostApi, KeyBundleQuery, PlanKeyRevoke, Refusal, RotateIdentity, RotateRing, RunKeyRevoke,
     VerifyIdentity,
 };
+use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::wire;
@@ -41,6 +42,8 @@ use super::wire;
 pub(crate) struct Served {
     api: Arc<HostApi>,
     disclosure: Disclosure,
+    /// The store pool the listener's blocking calls run in (req5 P8, P10).
+    pool: Blocking,
 }
 
 impl Served {
@@ -50,15 +53,19 @@ impl Served {
 }
 
 /// The routes of the Operations API.
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
-    host_routes().with_state(Served { api, disclosure })
+pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
+    host_routes().with_state(Served {
+        api,
+        disclosure,
+        pool,
+    })
 }
 
 /// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
 /// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
 /// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
     Router::new()
         .route("/host/v1/identity", get(identity))
         .route(
@@ -74,7 +81,11 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
             "/host/v1/inventory-report/heartbeat",
             post(send_inventory_heartbeat),
         )
-        .with_state(Served { api, disclosure })
+        .with_state(Served {
+            api,
+            disclosure,
+            pool,
+        })
 }
 
 /// The certificate the connection showed, whose key a registration names as its credential.
@@ -936,21 +947,15 @@ async fn approve_plan(
     )
 }
 
-/// Runs `call` on the facade off the async workers (WP-7.8): the backup calls read the whole
-/// volume or wait on a prepare that does. A call that panicked is `internal`.
+/// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8, req5
+/// P8): the backup calls read the whole volume or wait on a prepare that does. A full pool sheds
+/// it, `overloaded` (503); a call that panicked is `internal`.
 async fn blocking<T: serde::Serialize + Send + 'static>(
     served: &Served,
     call: impl FnOnce(&HostApi) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
-    let api = Arc::clone(&served.api);
-    match tokio::task::spawn_blocking(move || call(&api)).await {
-        Ok(answered) => answer(served, StatusCode::OK, answered),
-        Err(error) => served.refuse(&Refusal::new(
-            ErrorClass::Internal,
-            codes::common::INTERNAL,
-            format!("the call did not finish: {error}"),
-        )),
-    }
+    let answered = served.pool.call(super::COMPONENT, &served.api, call).await;
+    answer(served, StatusCode::OK, answered)
 }
 
 /// `POST /host/v1/backup/prepare` (WP-7.8).

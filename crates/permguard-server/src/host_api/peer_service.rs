@@ -120,7 +120,15 @@ impl Service for PeerApiService {
                 PEER_COMPONENT,
                 configured,
                 crate::plane::admission::admitted(
-                    super::peer_routes(api, context.config().error_detail()),
+                    super::peer_routes(
+                        api,
+                        context.config().error_detail(),
+                        permguard_host::blocking::store(
+                            permguard_host::blocking::Store::Peers,
+                            context.config(),
+                            context.metrics(),
+                        ),
+                    ),
                     "host",
                     admission,
                 ),

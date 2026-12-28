@@ -37,6 +37,7 @@ use tonic::service::RoutesBuilder;
 
 use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
+use permguard_host::blocking::Blocking;
 
 pub use peer_service::PeerApiService;
 
@@ -53,9 +54,12 @@ pub const PEER_COMPONENT: &str = "peer-api";
 /// The Operations API, both transports on one router: the REST routes and the gRPC services, the
 /// path nothing serves answered as the protocol's own "no such thing". The PeerChannel is the Peer
 /// API's: here it is `UNIMPLEMENTED`.
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
-    let rest = http::routes(Arc::clone(&api), disclosure);
-    crate::plane::shared_port(rest, grpc_routes(api, disclosure).into_axum_router())
+///
+/// Their blocking calls run in `pool`, the Host API's store pool in a server
+/// ([`permguard_host::blocking::Store::HostApi`]).
+pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
+    let rest = http::routes(Arc::clone(&api), disclosure, pool.clone());
+    crate::plane::shared_port(rest, grpc_routes(api, disclosure, pool).into_axum_router())
 }
 
 /// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
@@ -65,9 +69,13 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host,
 /// `SharedPlaneService` and its REST routes, each call under the token of its caller; every other
 /// path is the Operations API's, `UNIMPLEMENTED` here.
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+///
+/// Its blocking calls and its sessions' frames run in `pool`, the peers' store pool in a server
+/// ([`permguard_host::blocking::Store::Peers`]).
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
     let mut routes = RoutesBuilder::default();
-    let peer_served = grpc::Served::new(Arc::clone(&api), disclosure).on_the_peer_api();
+    let peer_served =
+        grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
     routes.add_service(
         v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
@@ -120,13 +128,17 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
                 }
             },
         ));
-    crate::plane::shared_port(http::peer_routes(api, disclosure), grpc)
+    crate::plane::shared_port(http::peer_routes(api, disclosure, pool), grpc)
 }
 
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
-pub fn grpc_routes(api: Arc<HostApi>, disclosure: Disclosure) -> tonic::service::Routes {
+pub fn grpc_routes(
+    api: Arc<HostApi>,
+    disclosure: Disclosure,
+    pool: Blocking,
+) -> tonic::service::Routes {
     let mut routes = RoutesBuilder::default();
-    let served = grpc::Served::new(api, disclosure);
+    let served = grpc::Served::new(api, disclosure, pool);
     routes.add_service(
         v1::identity_service_server::IdentityServiceServer::new(served.clone())
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),

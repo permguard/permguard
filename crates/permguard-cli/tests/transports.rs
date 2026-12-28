@@ -2064,7 +2064,11 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             let surface = permguard_transport::Surface::listener(
                 "operations-api",
                 "127.0.0.1:0",
-                permguard_server::host_api::routes(api, permguard_core::Disclosure::Full),
+                permguard_server::host_api::routes(
+                    api,
+                    permguard_core::Disclosure::Full,
+                    permguard_host::blocking::for_tests(permguard_host::blocking::Store::HostApi),
+                ),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(Bearers)))

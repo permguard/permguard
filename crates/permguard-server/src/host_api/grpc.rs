@@ -11,6 +11,7 @@ use tonic::{Request, Response, Status};
 
 use permguard_core::Disclosure;
 use permguard_host::api::{self, HostApi, Refusal};
+use permguard_host::blocking::Blocking;
 
 use super::v1;
 use super::v1::identity_service_server::IdentityService;
@@ -33,15 +34,19 @@ pub struct Served {
     /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
     /// (`req1-iam-community.md` APIs): the Operations API refuses it.
     peer_api: bool,
+    /// The store pool the listener's blocking calls run in (req5 P8).
+    pool: Blocking,
 }
 
 impl Served {
-    /// The services over `api`, refusing as `disclosure` allows. For the composition and tests.
-    pub fn new(api: Arc<HostApi>, disclosure: Disclosure) -> Self {
+    /// The services over `api`, refusing as `disclosure` allows, their blocking calls in `pool`.
+    /// For the composition and tests.
+    pub fn new(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Self {
         Self {
             api,
             disclosure,
             peer_api: false,
+            pool,
         }
     }
 
@@ -55,20 +60,25 @@ impl Served {
         wire::grpc_refusal(&refusal, self.disclosure)
     }
 
-    /// Runs `call` on the facade off the async workers (WP-7.8), refusing as any call does; a
-    /// call that panicked is `internal`, with the class and code every refusal carries.
+    /// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8,
+    /// req5 P8), refusing as any call does: a full pool sheds it, `overloaded` (503); a call that
+    /// panicked is `internal`, with the class and code every refusal carries.
     async fn blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&HostApi) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Status> {
-        let api = Arc::clone(&self.api);
-        match tokio::task::spawn_blocking(move || call(&api)).await {
-            Ok(answered) => answered.map_err(|refusal| self.refuse(refusal)),
-            Err(error) => Err(self.refuse(Refusal::new(
-                permguard_core::ErrorClass::Internal,
-                permguard_core::codes::common::INTERNAL,
-                format!("the call did not finish: {error}"),
-            ))),
+        self.pool
+            .call(self.component(), &self.api, call)
+            .await
+            .map_err(|refusal| self.refuse(refusal))
+    }
+
+    /// The listener these services answer on, as its records name it.
+    fn component(&self) -> &'static str {
+        if self.peer_api {
+            super::PEER_COMPONENT
+        } else {
+            super::COMPONENT
         }
     }
 }

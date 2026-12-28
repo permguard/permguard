@@ -62,7 +62,7 @@ is cut.
   The bound is set as the unit's `statement_timeout` when it begins, once its scope is taken: a scope is still waited for its `scope_wait` and refused with its own message, as before.
   A cancelled statement, SQLSTATE `57014`, is answered `unavailable` (503), never run again, and the message names `limits.request_timeout`.
   Background work, migrations, `permguard database` and a scope held across units take no bound.
-- **The Authority, Audit and Inventory Planes run their store calls in a pool of their own, `PERMGUARD_MAX_BLOCKING` (64) at once, and a full pool refuses at once, `overloaded` (503), rather than queue behind work it cannot bound.**
+- **The Authority, Audit and Inventory Planes and the Host API run their store calls in a pool of their own, `PERMGUARD_MAX_BLOCKING` (64) at once, and a full pool refuses at once, `overloaded` (503), rather than queue behind work it cannot bound.**
   Before, their store calls ran in the process's shared blocking threads, and the Audit Plane's gRPC reads on an async worker: a slow disk, S3, PostgreSQL or Vault held threads every other surface of the process needed.
   The Authority Plane's token endpoint answers a full pool `temporarily_unavailable` (503).
   A refusal is logged `surface.shed` with the pool's name, and counted in `permguard_store_pool_refused_total`.
