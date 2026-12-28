@@ -814,6 +814,107 @@ async fn two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both
     }
 }
 
+/// req5 P10: a coordinator's peer handlers make their store calls in the peers' store pool, never
+/// on an async worker. With the pool full, a session's first frame is answered at once
+/// `unavailable`, which a member takes as transient, and the channel ends; once the pool has room
+/// again, the next session is served through it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_peers_pool_answers_a_frame_unavailable_and_the_next_session_is_served() {
+    let root = scratch("peers-pool");
+    let trusted = Trusted::new();
+    let mut coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let pool = permguard_host::blocking::Blocking::store(
+        permguard_host::blocking::Store::Peers,
+        1,
+        permguard_core::Metrics::none(),
+    );
+    coordinator
+        .listener
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("stops");
+    coordinator.listener = members::peer_api_in(
+        Arc::clone(&coordinator.api),
+        &trusted,
+        &coordinator.control_credential,
+        "127.0.0.1:0",
+        pool.clone(),
+    )
+    .await;
+
+    // Another session's store call, behind a slow store, holds the pool's one thread.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let occupying = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            pool.run(&[], move || {
+                held.recv().ok();
+            })
+            .await
+        })
+    };
+    for _ in 0..200 {
+        if pool.in_flight() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(pool.in_flight(), 1, "the slow call holds the pool");
+
+    let started = std::time::Instant::now();
+    match member
+        .peer_connector()
+        .prove(coordinator.target(None))
+        .await
+    {
+        Err(refusal) => assert_eq!(
+            refusal.code,
+            codes::common::UNAVAILABLE,
+            "{}",
+            refusal.reason
+        ),
+        Ok(_) => panic!("a session was served past the pool's bound"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "answered at once, never queued: {:?}",
+        started.elapsed()
+    );
+
+    drop(release);
+    occupying.await.expect("joins").expect("it ran");
+    let proved = member
+        .peer_connector()
+        .prove(coordinator.target(None))
+        .await
+        .expect("served once the pool has room");
+    assert_eq!(proved.identifier, *coordinator.control.identifier());
+    assert_eq!(pool.in_flight(), 0, "every slot is given back");
+    for side in [coordinator, member] {
+        side.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
+}
+
 /// H-11, in the session on tokens: a coordinator's proof answers the challenge its own session
 /// opened with, on the connection that showed its credential; the same proof is refused for
 /// another session's challenge, and a session carries one exchange.

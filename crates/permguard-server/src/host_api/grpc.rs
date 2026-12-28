@@ -34,7 +34,8 @@ pub struct Served {
     /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
     /// (`req1-iam-community.md` APIs): the Operations API refuses it.
     peer_api: bool,
-    /// The store pool the listener's blocking calls run in (req5 P8).
+    /// The store pool the listener's blocking calls, and its peer sessions' frames, run in
+    /// (req5 P8, P10).
     pool: Blocking,
 }
 
@@ -387,6 +388,7 @@ impl IdentityService for Served {
         Ok(Response::new(super::peer::respond(
             responder,
             request.into_inner(),
+            self.pool.clone(),
         )))
     }
 

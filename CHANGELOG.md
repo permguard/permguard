@@ -65,6 +65,7 @@ is cut.
 - **The Authority, Audit and Inventory Planes and the Host API run their store calls in a pool of their own, `PERMGUARD_MAX_BLOCKING` (64) at once, and a full pool refuses at once, `overloaded` (503), rather than queue behind work it cannot bound.**
   Before, their store calls ran in the process's shared blocking threads, and the Audit Plane's gRPC reads on an async worker: a slow disk, S3, PostgreSQL or Vault held threads every other surface of the process needed.
   The Authority Plane's token endpoint answers a full pool `temporarily_unavailable` (503).
+  On a coordinator, a peer session's frames are handled in the peers' pool: a frame that finds it full is answered `unavailable`, which a member retries as it does any transient refusal, and the channel ends.
   A refusal is logged `surface.shed` with the pool's name, and counted in `permguard_store_pool_refused_total`.
 
 ### Fixed

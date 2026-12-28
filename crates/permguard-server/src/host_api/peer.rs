@@ -9,14 +9,25 @@
 //! The member's half, how a member space reaches the Control Plane it follows, is the client
 //! library's: a Host that only dials out links it and no listener. It is named here for the
 //! server that composes both.
+//!
+//! # The peers' store pool
+//!
+//! What the responder does with a frame writes the membership store and appends the decisions
+//! and audit records members ship, so each frame, and each abort, runs in the peers' store pool
+//! (`req5-startup-and-lab-robustness.md`, P10), never on an async worker. A full pool answers the
+//! frame `unavailable`, which a member takes as transient and asks again after its pause, and
+//! ends the channel at whatever stage the session is: the frame was not read, so no answer to it
+//! could follow, and the session's slot among its principal's is given back as when the member
+//! closes. The shed is logged as a surface's shed is, not recorded on the trail.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::mpsc;
 use tonic::Streaming;
 use tonic::codegen::BoxStream;
 
 use permguard_core::codes;
+use permguard_host::blocking::{Blocking, Refused};
 use permguard_host::session::{Frame, Responder};
 
 pub use permguard_client::peer::{
@@ -33,21 +44,71 @@ fn stream_of(
     Box::pin(Receiving(receiver))
 }
 
-/// Serves one PeerChannel stream with `responder`: the opening bounded by [`HANDSHAKE`], the
-/// established session kept until the member closes. Any refusal is sent as its code, then the
-/// stream ends.
+/// The responder a channel's frames are handed to, one at a time, on a thread of the pool.
+type Shared = Arc<Mutex<Responder>>;
+
+/// Runs `step` on the responder in `pool`: the frame's store calls on a thread of the pool, the
+/// responder kept by the channel whether the pool ran it or not.
+async fn in_pool<T: Send + 'static>(
+    pool: &Blocking,
+    responder: &Shared,
+    step: impl FnOnce(&mut Responder) -> T + Send + 'static,
+) -> Result<T, Refused> {
+    let held = Arc::clone(responder);
+    pool.run(&[], move || {
+        step(&mut held.lock().unwrap_or_else(PoisonError::into_inner))
+    })
+    .await
+}
+
+/// The frame a channel the pool did not serve ends with: `unavailable`, logged as a shed, or
+/// `internal` when the work did not finish.
+fn shed(refused: Refused) -> v1::PeerFrame {
+    let error = refused.refusal(super::PEER_COMPONENT);
+    wire_of(Frame::Refusal {
+        code: error.code().to_owned(),
+    })
+}
+
+/// Ends a channel whose session was not established for `reason`, the refusal recorded in the
+/// pool and sent; a full pool sends `unavailable`.
+async fn aborted(
+    pool: &Blocking,
+    responder: &Shared,
+    reason: &'static str,
+    sender: &mpsc::Sender<Result<v1::PeerFrame, tonic::Status>>,
+) {
+    let frame = match in_pool(pool, responder, move |responder| responder.abort(reason)).await {
+        Ok(refusal) => refused(&refusal),
+        Err(refused) => shed(refused),
+    };
+    let _ = sender.send(Ok(frame)).await;
+}
+
+/// Serves one PeerChannel stream with `responder`, each frame handled in `pool`: the opening
+/// bounded by [`HANDSHAKE`], the established session kept until the member closes. Any refusal
+/// is sent as its code, then the stream ends.
 pub(crate) fn respond(
-    mut responder: Responder,
+    responder: Responder,
     mut inbound: Streaming<v1::PeerFrame>,
+    pool: Blocking,
 ) -> BoxStream<v1::PeerFrame> {
     let (sender, receiver) = mpsc::channel(QUEUE);
+    let responder: Shared = Arc::new(Mutex::new(responder));
     tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + HANDSHAKE;
+        let established = |responder: &Shared| {
+            responder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .session()
+                .is_some()
+        };
         loop {
             // An answer that is gone, the listener's drain ended it (BUG-0222), ends the session
             // at once: the inbound stream is released and the connection can finish.
             let closed = sender.clone();
-            let next = if responder.session().is_some() {
+            let next = if established(&responder) {
                 let read = tokio::select! {
                     () = closed.closed() => return,
                     read = tokio::time::timeout(IDLE, inbound.message()) => read,
@@ -71,8 +132,7 @@ pub(crate) fn respond(
                 match read {
                     Ok(next) => next,
                     Err(_) => {
-                        let refusal = responder.abort("the opening took too long");
-                        let _ = sender.send(Ok(refused(&refusal))).await;
+                        aborted(&pool, &responder, "the opening took too long", &sender).await;
                         return;
                     }
                 }
@@ -81,18 +141,29 @@ pub(crate) fn respond(
                 Ok(Some(frame)) => frame,
                 // The peer closed, or the connection went: nothing more to answer.
                 Ok(None) | Err(_) => {
-                    if responder.session().is_none() {
-                        responder.abort("the channel closed before the session was established");
+                    if !established(&responder) {
+                        // Nobody reads an answer now: the refusal is recorded, and none is sent.
+                        let _ = in_pool(&pool, &responder, |responder| {
+                            responder.abort("the channel closed before the session was established")
+                        })
+                        .await;
                     }
                     return;
                 }
             };
             let Some(frame) = frame_of(frame) else {
-                let refusal = responder.abort("a frame carrying nothing");
-                let _ = sender.send(Ok(refused(&refusal))).await;
+                aborted(&pool, &responder, "a frame carrying nothing", &sender).await;
                 return;
             };
-            match responder.receive(frame) {
+            let answered =
+                match in_pool(&pool, &responder, move |responder| responder.receive(frame)).await {
+                    Ok(answered) => answered,
+                    Err(refused) => {
+                        let _ = sender.send(Ok(shed(refused))).await;
+                        return;
+                    }
+                };
+            match answered {
                 Ok(frames) => {
                     for frame in frames {
                         if sender.send(Ok(wire_of(frame))).await.is_err() {
@@ -106,7 +177,11 @@ pub(crate) fn respond(
                 }
             }
             // A task session that became a watch belongs to it from here (WP-4.4).
-            if let Some(watch) = responder.take_watch() {
+            let watch = responder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_watch();
+            if let Some(watch) = watch {
                 serve_watch(watch, &mut inbound, &sender).await;
                 return;
             }
