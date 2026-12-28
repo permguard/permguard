@@ -14,6 +14,8 @@
 #[cfg(test)]
 mod committed;
 #[cfg(test)]
+mod fetch_failed;
+#[cfg(test)]
 mod identities_api;
 #[cfg(test)]
 mod names;

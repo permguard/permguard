@@ -971,7 +971,11 @@ impl PlaneTask for FetcherService {
             };
             let fetcher = (self.fetch)(crate::fetcher::Egress::of(context.config())?, context)?;
             let _ = self.composition.fetcher.set(Arc::clone(&fetcher));
-            let task = tokio::spawn(crate::fetcher::run(authority, fetcher));
+            let task = tokio::spawn(crate::fetcher::run(
+                authority,
+                fetcher,
+                context.metrics().clone(),
+            ));
             *self
                 .task
                 .lock()

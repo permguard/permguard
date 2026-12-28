@@ -421,6 +421,14 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
             .keep_fetched(&held(&bench, PARTNER), PARTNER_URL, read)
     };
     let refused = |source: &IdentitySource| Material::of(source).expect("its material").refused;
+    // SEC-072: a refused bundle is a failed fetch of its address, kept the same way.
+    let failed = |source: &IdentitySource| {
+        Material::of(source)
+            .expect("its material")
+            .fetch_failed
+            .get(PARTNER_URL)
+            .map(|failed| failed.reason.clone())
+    };
     let revision = || bench.authority.identity_sources().revision().expect("read");
     let one_ca = "`partner-spire`: another source already holds a root of its `bundle`: a CA \
                   certificate, a trust domain and an issuer with its audience each belong to one \
@@ -441,6 +449,11 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     assert_eq!(material.sequence, Some(1));
     let marked = refused(&partner).expect("why is kept on the source");
     assert_eq!(marked.reason, one_ca);
+    assert_eq!(
+        failed(&partner).as_deref(),
+        Some(one_ca),
+        "and as a failed fetch"
+    );
     assert!(revision() > before, "the refusal is a change of the source");
     let got = bench
         .authority
@@ -484,6 +497,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
         refused(&held(&bench, PARTNER)).map(|refused| refused.reason),
         Some(chain.to_owned())
     );
+    assert_eq!(failed(&held(&bench, PARTNER)).as_deref(), Some(chain));
     for refusal in [one_ca, chain] {
         assert!(
             !refusal.contains("platform") && !refusal.contains("corp-pki"),
@@ -497,6 +511,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
         Kept::Stored { revoked: 0 }
     );
     assert_eq!(refused(&held(&bench, PARTNER)), None);
+    assert_eq!(failed(&held(&bench, PARTNER)), None);
     // A refused bundle, then a good one kept: the refusal is gone with it.
     assert!(matches!(
         keep(bundle(&[&root], 4)).expect("judged"),
@@ -508,6 +523,7 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
     );
     let partner = held(&bench, PARTNER);
     assert_eq!(refused(&partner), None);
+    assert_eq!(failed(&partner), None);
     assert_eq!(
         Material::of(&partner).expect("its material").roots,
         [pem_of(&first.der()), pem_of(&next.der())]
@@ -912,6 +928,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
         let looping = tokio::spawn(crate::fetcher::run(
             Shared(Arc::clone(&bench)),
             Arc::new(answers) as Arc<dyn crate::fetcher::Fetch>,
+            permguard_core::Metrics::none(),
         ));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while sequence(&held(&bench, SPIRE)) != Some(43) {

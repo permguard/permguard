@@ -21,7 +21,7 @@
 //! | A create or an update | one fetch of an `oidc` source's JWKS after the commit when it holds none, within [`FETCH_TIMEOUT`], answered with what it read or why it read nothing, never failing the change ([`answer_jwks`]) |
 //! | Credentials | none sent to a destination: no client certificate, no token, no cookie; the proxy's `Proxy-Authorization` on `CONNECT` alone |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
-//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
+//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age`; the source keeps it, `fetch_failed` of that address, once for each reason, and [`FETCH_FAILURES`] counts it by material (SEC-072, `Authority::keep_failed`) |
 //! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |
 //!
 //! | Trust       | the platform's roots; a `spiffe` source's bundle, for `https_spiffe`; an `oidc` source's `tls.anchor` alone, when it names one ([`Endpoint`]) |
@@ -69,6 +69,12 @@ pub const MIN_REFRESH: u64 = 30;
 const MAX_BACKOFF: u64 = 3_600;
 /// How often the sources are looked at for material due.
 const TICK: Duration = Duration::from_secs(1);
+
+/// Fetches that failed, by `material` (SEC-072).
+pub const FETCH_FAILURES: permguard_core::Metric = permguard_core::Metric::counter(
+    "permguard_authority_fetch_failures_total",
+    "Fetches of an Identity Source's trust material that failed, by material; its last good material serves meanwhile.",
+);
 
 /// Why a fetch read nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,6 +386,16 @@ pub enum Material {
 }
 
 impl Material {
+    /// Its name, as [`FETCH_FAILURES`] labels it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundle => "bundle",
+            Self::Crl => "crl",
+            Self::Jwks => "jwks",
+            Self::Discovery => "discovery",
+        }
+    }
+
     /// The media type asked.
     pub fn accept(self) -> &'static str {
         match self {
@@ -744,10 +760,19 @@ impl Limits {
     }
 }
 
+/// Why a fetch failed, and whether its source is still to record it.
+struct Failed {
+    reason: String,
+    /// `false` when it is recorded already, a refused bundle, or when it is not the fetch's own
+    /// failure: the task storing it did not end.
+    record: bool,
+}
+
 /// The fetcher's loop: every second, the material due of every `active` source is read, one fetch
 /// at a time an address, [`PER_TENANT`] a tenant and [`PER_PLANE`] in all; what is read is stored
-/// as a change of the sources, and a failure touches its own source only.
-pub async fn run<A>(authority: A, fetcher: Arc<dyn Fetch>)
+/// as a change of the sources, and a failure touches its own source only: kept on it, once for
+/// each reason, counted by [`FETCH_FAILURES`] in `metrics`, and logged (SEC-072).
+pub async fn run<A>(authority: A, fetcher: Arc<dyn Fetch>, metrics: permguard_core::Metrics)
 where
     A: AsRef<crate::authority::Authority> + Clone + Send + Sync + 'static,
 {
@@ -787,39 +812,80 @@ where
             if !schedule.start(&key) {
                 continue;
             }
-            let (authority, fetcher, schedule) = (
+            let (authority, fetcher, schedule, metrics) = (
                 authority.clone(),
                 Arc::clone(&fetcher),
                 Arc::clone(&schedule),
+                metrics.clone(),
             );
             tokio::spawn(async move {
                 let _permits = permits;
                 let outcome = match due.read(fetcher.as_ref()).await {
-                    Ok(read) => tokio::task::spawn_blocking(move || {
-                        authority.as_ref().keep_fetched(&due.source, &due.url, read)
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|kept| kept)
-                    .and_then(|kept| match kept {
-                        crate::authority::Kept::Refused(why) => Err(why),
-                        kept => Ok(kept),
+                    Ok(read) => {
+                        let (authority, due) = (authority.clone(), due.clone());
+                        match tokio::task::spawn_blocking(move || {
+                            authority.as_ref().keep_fetched(&due.source, &due.url, read)
+                        })
+                        .await
+                        {
+                            Ok(Ok(crate::authority::Kept::Refused(why))) => Err(Failed {
+                                reason: why,
+                                record: false,
+                            }),
+                            Ok(Ok(_)) => Ok(()),
+                            Ok(Err(why)) => Err(Failed {
+                                reason: why,
+                                record: true,
+                            }),
+                            Err(error) => Err(Failed {
+                                reason: error.to_string(),
+                                record: false,
+                            }),
+                        }
+                    }
+                    Err(refused) => Err(Failed {
+                        reason: refused.to_string(),
+                        record: true,
                     }),
-                    Err(refused) => Err(refused.to_string()),
                 };
-                let now = permguard_core::time::unix_now();
                 match outcome {
-                    Ok(_) => schedule.read(&key, now),
-                    Err(error) => {
+                    Ok(()) => schedule.read(&key, permguard_core::time::unix_now()),
+                    Err(failed) => {
+                        metrics.count(
+                            &FETCH_FAILURES,
+                            &[(permguard_core::metrics::labels::MATERIAL, due.kind.as_str())],
+                        );
                         tracing::warn!(
                             event.name = "authority.fetch_failed",
                             component = crate::COMPONENT,
                             fetch = %key,
-                            error = %error,
+                            error = %failed.reason,
                             "the trust material of an Identity Source was not read: its last \
                              good material serves until its bound, then no token is issued under it"
                         );
-                        schedule.failed(&key, now);
+                        if failed.record {
+                            let recorded = tokio::task::spawn_blocking(move || {
+                                authority.as_ref().keep_failed(
+                                    &due.source,
+                                    &due.url,
+                                    &failed.reason,
+                                )
+                            })
+                            .await
+                            .map_err(|error| error.to_string())
+                            .and_then(|recorded| recorded);
+                            if let Err(error) = recorded {
+                                tracing::warn!(
+                                    event.name = "authority.fetch_failure_unrecorded",
+                                    component = crate::COMPONENT,
+                                    fetch = %key,
+                                    error = %error,
+                                    "a failed fetch could not be recorded on its Identity Source: \
+                                     the log and the metric alone tell it"
+                                );
+                            }
+                        }
+                        schedule.failed(&key, permguard_core::time::unix_now());
                     }
                 }
             });

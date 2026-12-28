@@ -81,7 +81,8 @@ pub mod actions {
     pub const RETIRED: &str = "authority.identity_sources.retired";
     pub const DELETED: &str = "authority.identity_sources.deleted";
     pub const APPLIED: &str = "authority.identity_sources.applied";
-    /// What the fetcher read for a source, a CRL or a bundle, its material, stored.
+    /// What the fetcher read for a source, a CRL or a bundle, its material, stored; and a fetch of
+    /// it that failed, recorded on it once for each reason (SEC-072).
     pub const FETCHED: &str = "authority.identity_sources.fetched";
     /// The whole source after a change, its certificates whole, with its `security_seq`: what
     /// `restore reconcile` replays.

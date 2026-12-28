@@ -40,7 +40,7 @@ pub use identities::{
     PermissionList, TenantIdentities, UpdateIdentity,
 };
 pub use identity_sources::{
-    ApplyAnswer, ApplyIdentitySources, IdentitySourceAction, IdentitySourceAnswer,
+    ApplyAnswer, ApplyIdentitySources, FetchFailed, IdentitySourceAction, IdentitySourceAnswer,
     IdentitySourceBody, IdentitySourceChange, IdentitySourceDeleted, IdentitySourceGot,
     IdentitySourceList, IdentitySourcesDocument, JwksKeyView, JwksView, TenantIdentitySource,
     WriteIdentitySource,

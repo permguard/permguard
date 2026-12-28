@@ -333,6 +333,40 @@ pub struct Material {
     /// (One CA, one source).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<RefusedMaterial>,
+    /// Each fetch that failed, by the address it reads, while no fetch of that address since was
+    /// kept or read again unchanged: why, and since when (SEC-072).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fetch_failed: BTreeMap<String, FailedFetch>,
+}
+
+/// The longest reason a failed fetch keeps, in bytes: past it, the reason is cut at a character
+/// boundary and ends with `…`, so what an address answers never grows the source without bound.
+pub const MAX_FAILED_FETCH_REASON: usize = 1_024;
+
+/// A fetch that failed: its answer refused, unreachable or past its bounds, or what it read not
+/// kept. Why, naming no source of another tenant and no credential, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailedFetch {
+    /// When it first failed for this reason, seconds.
+    pub at: u64,
+    /// Why, at most [`MAX_FAILED_FETCH_REASON`] bytes.
+    pub reason: String,
+}
+
+impl FailedFetch {
+    /// `reason`, as a failed fetch keeps it: within [`MAX_FAILED_FETCH_REASON`].
+    pub fn reason_of(reason: &str) -> String {
+        if reason.len() <= MAX_FAILED_FETCH_REASON {
+            return reason.to_owned();
+        }
+        let ellipsis = '…';
+        let mut end = MAX_FAILED_FETCH_REASON - ellipsis.len_utf8();
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}{ellipsis}", &reason[..end])
+    }
 }
 
 /// Material the fetcher read and did not keep: why, and since when.
@@ -452,6 +486,26 @@ mod tests {
         )
         .expect_err("an issuer of another PKI");
         assert!(refused.contains("chains to no anchor"), "{refused}");
+    }
+
+    /// SEC-072: a failed fetch keeps at most [`MAX_FAILED_FETCH_REASON`] bytes of its reason, cut
+    /// at a character boundary and marked; a shorter one whole.
+    #[test]
+    fn a_failed_fetch_keeps_a_bounded_reason() {
+        assert_eq!(FailedFetch::reason_of("answered 503"), "answered 503");
+        let exact = "a".repeat(MAX_FAILED_FETCH_REASON);
+        assert_eq!(FailedFetch::reason_of(&exact), exact);
+        for long in [
+            "a".repeat(4_096),
+            "é".repeat(2_048),
+            format!("a{}", "€".repeat(1_000)),
+        ] {
+            let cut = FailedFetch::reason_of(&long);
+            assert!(cut.len() <= MAX_FAILED_FETCH_REASON, "{}", cut.len());
+            assert!(cut.len() > MAX_FAILED_FETCH_REASON - 8, "{}", cut.len());
+            assert!(cut.ends_with('…'));
+            assert!(long.starts_with(cut.trim_end_matches('…')));
+        }
     }
 
     /// WP-16 security, finding 1: a CRL is at most [`MAX_CRL_BYTES`], and a source at most

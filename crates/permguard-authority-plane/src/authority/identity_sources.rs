@@ -175,6 +175,41 @@ pub struct IdentitySourceGot {
     /// since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_material: Option<RefusedMaterial>,
+    /// Each fetch of the source that failed, by the address it reads, while no fetch of that
+    /// address since was kept or read again unchanged (SEC-072); none when every fetch read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetch_failed: Vec<FetchFailed>,
+}
+
+/// A fetch of a source that failed, as `get` shows it (SEC-072): the address it reads, why,
+/// naming no source of another tenant and no credential, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchFailed {
+    /// The address the fetch reads: a bundle endpoint, a CRL's `url`, a JWKS URL or an issuer's
+    /// discovery document.
+    pub url: String,
+    /// When it first failed for this reason, seconds.
+    pub at: u64,
+    pub reason: String,
+}
+
+impl FetchFailed {
+    /// The failed fetches `source` keeps, by their address.
+    pub fn of(source: &IdentitySource) -> Vec<Self> {
+        Material::of(source)
+            .map(|material| {
+                material
+                    .fetch_failed
+                    .into_iter()
+                    .map(|(url, failed)| Self {
+                        url,
+                        at: failed.at,
+                        reason: failed.reason,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// An `oidc` source's JWKS as `get` shows it (`req1-iam-community.md` Register an `oidc` issuer as
@@ -601,6 +636,7 @@ impl Authority {
             refused_material: Material::of(&source)
                 .ok()
                 .and_then(|material| material.refused),
+            fetch_failed: FetchFailed::of(&source),
         })
     }
 
