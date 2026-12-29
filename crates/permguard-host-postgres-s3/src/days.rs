@@ -29,6 +29,12 @@ impl Objects for SettledDays {
             .map_err(|error| error.to_string())
     }
 
+    fn get_from(&self, key: &str, from: u64, most: usize) -> Result<Option<Vec<u8>>, String> {
+        self.0
+            .get_from(key, from, most)
+            .map_err(|error| error.to_string())
+    }
+
     fn delete(&self, key: &str) -> Result<(), String> {
         self.0.delete(key).map_err(|error| error.to_string())
     }

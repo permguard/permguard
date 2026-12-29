@@ -3,6 +3,11 @@
 
 #![allow(clippy::expect_used)]
 
+#[cfg(test)]
+mod backlog;
+#[cfg(test)]
+mod memory;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,6 +98,14 @@ fn the_registry_is_well_formed_and_refuses_a_forbidden_fact() {
         action("server.start", Class::Security, HOST),
     ];
     assert!(check_registry(TWICE).is_err(), "one class per action");
+    const NUMBERED: &[ActionSchema] = &[ActionSchema {
+        facts: &[("security_number", FactType::Uint)],
+        ..action("server.start", Class::Operations, HOST)
+    }];
+    assert!(
+        check_registry(NUMBERED).is_err(),
+        "a number is looked for in the `security` trails alone"
+    );
     const HUGE: &[ActionSchema] = &[ActionSchema {
         max_bytes: record::MAX_RECORD_BYTES + 1,
         ..action("server.start", Class::Operations, HOST)
@@ -872,6 +885,15 @@ const DAY: i64 = 86_400;
 
 /// The volume's `host.operations` ring on `time`, with its first key.
 fn operations_ring(volume: &Volume, time: Arc<TimeGuard>) -> Arc<crate::keys::ring::Ring> {
+    operations_ring_rotating(volume, time, 3650)
+}
+
+/// [`operations_ring`], its key rotated every `days` days.
+fn operations_ring_rotating(
+    volume: &Volume,
+    time: Arc<TimeGuard>,
+    days: u64,
+) -> Arc<crate::keys::ring::Ring> {
     use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
     use permguard_core::KeyManager as _;
     let ring = Arc::new(
@@ -881,7 +903,7 @@ fn operations_ring(volume: &Volume, time: Arc<TimeGuard>) -> Arc<crate::keys::ri
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
             Policy {
                 publish_ahead: Duration::from_secs(600),
-                rotate_every: Duration::from_secs(3650 * 86_400),
+                rotate_every: Duration::from_secs(days * 86_400),
                 retain: Duration::from_secs(3650 * 86_400),
             },
             time,
@@ -2813,8 +2835,8 @@ mod shipping {
     };
     use crate::session::Refusal;
 
-    const ZONE_ONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
-    const ZONE_TWO: &str = "plane/control/tenant/platform/profile/native/zone/z2";
+    pub(super) const ZONE_ONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
+    pub(super) const ZONE_TWO: &str = "plane/control/tenant/platform/profile/native/zone/z2";
 
     /// D-023: every `audit.ship` message names its Audit Plane by a typed identifier, spelled on
     /// the wire as before; a decode refuses one that is unnamed, of another kind or malformed. A
@@ -2886,7 +2908,7 @@ mod shipping {
 
     /// The registry of these tests: a numbered security mutation of the Control Plane, as the
     /// process's numbered actions are, an ordinary one, and the Host's own.
-    const REGISTRY: &[ActionSchema] = &[
+    pub(super) const REGISTRY: &[ActionSchema] = &[
         ActionSchema {
             action: "assignments.changed",
             class: Class::Security,
@@ -2933,14 +2955,14 @@ mod shipping {
 
     /// What an Audit Plane keeps of one trail.
     #[derive(Default)]
-    struct Kept {
+    pub(super) struct Kept {
         through: Option<u64>,
         head: Option<Digest>,
         seal: Option<Digest>,
-        records: Vec<record::AuditRecord>,
-        seals: usize,
+        pub(super) records: Vec<record::AuditRecord>,
+        pub(super) seals: usize,
         /// The handover the trail started with here, when it was handed over.
-        handover: Option<record::AuditRecord>,
+        pub(super) handover: Option<record::AuditRecord>,
     }
 
     /// An Audit Plane that follows the `audit.ship` contract of `contracts/cbor/audit.json`: it
@@ -2948,16 +2970,16 @@ mod shipping {
     /// Plane, keeps each trail's records in order, chained, and its seals verified under the
     /// Host's `host.operations` keys and chained, before it acknowledges; a batch it kept already
     /// is acknowledged again, a record that does not continue the trail is a fork.
-    struct StandIn {
+    pub(super) struct StandIn {
         identifier: String,
         keys: checkpoint::Keys,
-        refusing: Mutex<Option<&'static str>>,
-        kept: Mutex<BTreeMap<KeptKey, Kept>>,
+        pub(super) refusing: Mutex<Option<&'static str>>,
+        pub(super) kept: Mutex<BTreeMap<KeptKey, Kept>>,
         received: Mutex<Vec<(Shipper, Batch)>>,
     }
 
     impl StandIn {
-        fn new(identifier: &str, keys: checkpoint::Keys) -> Self {
+        pub(super) fn new(identifier: &str, keys: checkpoint::Keys) -> Self {
             Self {
                 identifier: identifier.to_owned(),
                 keys,
@@ -2967,11 +2989,11 @@ mod shipping {
             }
         }
 
-        fn received(&self) -> Vec<(Shipper, Batch)> {
+        pub(super) fn received(&self) -> Vec<(Shipper, Batch)> {
             self.received.lock().expect("held").clone()
         }
 
-        fn kept_records(&self, plane_id: Option<[u8; 16]>, trail: &str) -> Vec<u64> {
+        pub(super) fn kept_records(&self, plane_id: Option<[u8; 16]>, trail: &str) -> Vec<u64> {
             self.kept
                 .lock()
                 .expect("held")
@@ -3133,7 +3155,7 @@ mod shipping {
         }
     }
 
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    pub(super) fn block_on<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a runtime")
@@ -3148,7 +3170,7 @@ mod shipping {
     }
 
     /// The partition's record, its active Audit Plane `audit` after the ones `history` lists.
-    fn record_naming(audit: &str, history: &[&str]) -> PlatformRecord {
+    pub(super) fn record_naming(audit: &str, history: &[&str]) -> PlatformRecord {
         let base = crate::platform::testing::record("https://localhost:8443").expect("a record");
         crate::platform::document::sealed(
             identifier("platform-plane"),
@@ -3222,7 +3244,7 @@ mod shipping {
         }
     }
 
-    fn numbered(engine: &Engine, resource: &str, number: u64) {
+    pub(super) fn numbered(engine: &Engine, resource: &str, number: u64) {
         let number_text = number.to_string();
         let facts = [
             (
@@ -3243,7 +3265,7 @@ mod shipping {
             .expect("a numbered record");
     }
 
-    fn plain(engine: &Engine, resource: &str) {
+    pub(super) fn plain(engine: &Engine, resource: &str) {
         engine
             .append(
                 &AuditEvent::new("zone.created", Subject::System("catalog")).in_resource(resource),

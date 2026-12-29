@@ -152,7 +152,8 @@ pub struct Driving {
     pub reporting: Option<crate::reporting::Reporting>,
     /// `audit.ship_interval`.
     pub every: Duration,
-    /// Set by an answer under `regulated` that waits for its witness: ship at once.
+    /// Set by an answer under `regulated` that waits for its witness, and by a pass of `audit.ship`
+    /// that ended with more to ship: ship at once.
     pub nudged: Arc<std::sync::atomic::AtomicBool>,
     /// `inventory.report_interval`.
     pub report_every: Duration,
@@ -514,8 +515,16 @@ fn ship(
                 behind = passed.behind,
                 waiting = passed.waiting,
                 heartbeat = passed.heartbeat,
+                more = passed.more,
                 "audit.ship ran"
             );
+            // A backlog leaves over many passes, each bounded, so the job's other work goes on
+            // between two of them.
+            if passed.more {
+                driving
+                    .nudged
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             // The new Audit Plane acknowledged every handover from these: the Host's membership
             // with each ends here, under the job that writes the registrations.
             if !passed.released.is_empty()

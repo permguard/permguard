@@ -52,7 +52,7 @@ use std::time::Duration;
 use permguard_host::audit::Class;
 use permguard_host::audit::record::{TrailMeta, genesis};
 use permguard_host::audit::store::{Listed, Trails};
-use permguard_host::audit::trail::{self, Sealed, State, Trail, TrailStore};
+use permguard_host::audit::trail::{self, Place, Sealed, State, Trail, TrailStore};
 use permguard_host::storage::{Result as StorageResult, StorageError};
 use permguard_objects::digest::Digest;
 
@@ -66,9 +66,15 @@ pub trait Objects: Send + Sync + std::fmt::Debug {
     fn put_new(&self, key: &str, bytes: &[u8]) -> Result<bool, String>;
     /// The object under `key`, whole; `None` when the key holds none.
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, String>;
+    /// The object under `key` from the byte `from` on, at most `most` bytes of it, none past its
+    /// end; `None` when the key holds none.
+    fn get_from(&self, key: &str, from: u64, most: usize) -> Result<Option<Vec<u8>>, String>;
     /// Removes the object under `key`; nothing when the key holds none.
     fn delete(&self, key: &str) -> Result<(), String>;
 }
+
+/// The most rows read at once of a day read a chunk at a time.
+const CHUNK_ROWS: i64 = 1000;
 
 /// The plane id of the Host's own trails: the nil UUID, which no space is.
 const HOST: [u8; 16] = [0; 16];
@@ -294,6 +300,12 @@ impl PostgresTrails {
     }
 }
 
+/// Where a trail continues and the resource it is of, from its row: what [`state_of`] reads.
+const STATE: &str = "SELECT next_seq, previous, last_day, sealed, checkpoint_name,
+                            checkpoint_digest, checkpoint_last_seq, checkpoint_head, resource
+                     FROM permguard_audit_trails
+                     WHERE plane_id = $3 AND class = $1 AND digest = $2";
+
 /// Where the trail of `row` continues.
 fn state_of(row: &permguard_postgres::Row) -> Result<State, Failure<StorageError>> {
     let last_checkpoint = match row.get::<_, Option<String>>(4) {
@@ -460,10 +472,7 @@ impl Trails for PostgresTrails {
             // Locked until the holder's transaction ends: the next holder, on any instance,
             // reads the trail as this one left it.
             let row = unit.query_one(
-                "SELECT next_seq, previous, last_day, sealed, checkpoint_name,
-                        checkpoint_digest, checkpoint_last_seq, checkpoint_head, resource
-                 FROM permguard_audit_trails
-                 WHERE plane_id = $3 AND class = $1 AND digest = $2 FOR UPDATE",
+                &format!("{STATE} FOR UPDATE"),
                 &[&store.class, &store.digest, &plane.as_slice()],
             )?;
             if row.get::<_, &str>(8) != resource {
@@ -544,6 +553,34 @@ impl Trails for PostgresTrails {
             })
             .map_err(|error| error.to_string())?;
         Ok(held.map(|_| Box::new(store) as Box<dyn TrailStore>))
+    }
+
+    /// Read from the trail's row, which no holder is waited for.
+    fn state(
+        &self,
+        class: Class,
+        resource: &str,
+        _retention: Option<Duration>,
+    ) -> Result<Option<State>, String> {
+        let store = self.of(class, resource)?;
+        store
+            .unit("reading where a trail continues", |unit| {
+                unit.query_opt(
+                    STATE,
+                    &[&store.class, &store.digest, &store.plane_id.as_slice()],
+                )?
+                .map(|row| {
+                    if row.get::<_, &str>(8) == resource {
+                        state_of(&row)
+                    } else {
+                        Err(corrupt(
+                            "the trail kept under this digest is of another resource",
+                        ))
+                    }
+                })
+                .transpose()
+            })
+            .map_err(|error| error.to_string())
     }
 
     fn settle(&self) -> Result<usize, String> {
@@ -697,6 +734,53 @@ impl PostgresTrail {
             .transaction(work)
             .map_err(|error: DbError| failed(what, error))?
     }
+
+    /// The records of the day file `name` that `rows` reads, one after the other; `None` once the
+    /// day is settled and its rows are gone. Both are read at one moment: a day settled between the
+    /// two would read as holding nothing.
+    fn unsettled(
+        &self,
+        name: &str,
+        rows: impl Fn(&Unit) -> Result<Vec<permguard_postgres::Row>, Failure<StorageError>>,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        self.unit("reading a day", |unit| {
+            let settled = unit
+                .query_opt(
+                    "SELECT archived FROM permguard_audit_days
+                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
+                    &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
+                )?
+                .is_some_and(|row| row.get::<_, bool>(0));
+            if settled {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            for row in rows(unit)? {
+                bytes.extend_from_slice(row.get(0));
+            }
+            Ok(Some(bytes))
+        })
+    }
+
+    /// The object of the settled day file `name`, as `read` reads it under its key.
+    fn settled(
+        &self,
+        name: &str,
+        read: impl Fn(&dyn Objects, &str) -> Result<Option<Vec<u8>>, String>,
+    ) -> StorageResult<Vec<u8>> {
+        let key = day_key(&self.plane_id, self.class, &self.digest, name);
+        let objects = self.objects.as_deref().ok_or_else(|| {
+            failed(
+                "reading a settled day",
+                "no object store is composed to read it from",
+            )
+        })?;
+        read(objects, &key)
+            .map_err(|error| failed("reading a settled day", error))?
+            .ok_or_else(|| {
+                StorageError::Corruption(format!("{key} is settled and its object is gone"))
+            })
+    }
 }
 
 impl TrailStore for PostgresTrail {
@@ -730,41 +814,50 @@ impl TrailStore for PostgresTrail {
     }
 
     fn day(&self, name: &str) -> StorageResult<Vec<u8>> {
-        let settled = self.unit("reading a day", |unit| {
-            Ok(unit
-                .query_opt(
-                    "SELECT archived FROM permguard_audit_days
-                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
-                    &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
-                )?
-                .is_some_and(|row| row.get::<_, bool>(0)))
-        })?;
-        if settled {
-            let key = day_key(&self.plane_id, self.class, &self.digest, name);
-            let objects = self.objects.as_deref().ok_or_else(|| {
-                failed(
-                    "reading a settled day",
-                    "no object store is composed to read it from",
-                )
-            })?;
-            return objects
-                .get(&key)
-                .map_err(|error| failed("reading a settled day", error))?
-                .ok_or_else(|| {
-                    StorageError::Corruption(format!("{} is settled and its object is gone", key))
-                });
-        }
-        self.unit("reading a day", |unit| {
-            let mut bytes = Vec::new();
-            for row in unit.query(
+        let rows = self.unsettled(name, |unit| {
+            Ok(unit.query(
                 "SELECT record FROM permguard_audit_records
                  WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3 ORDER BY seq",
                 &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
-            )? {
-                bytes.extend_from_slice(row.get(0));
-            }
-            Ok(bytes)
-        })
+            )?)
+        })?;
+        match rows {
+            Some(bytes) => Ok(bytes),
+            None => self.settled(name, |objects, key| objects.get(key)),
+        }
+    }
+
+    /// Whole records from its rows, whatever part of the last one from its object.
+    fn day_from(&self, name: &str, from: Place, most: usize) -> StorageResult<Vec<u8>> {
+        let rows = self.unsettled(name, |unit| {
+            Ok(unit.query(
+                "SELECT record FROM (
+                     SELECT seq, record, sum(octet_length(record)) OVER (ORDER BY seq) AS bytes
+                     FROM (
+                         SELECT seq, record FROM permguard_audit_records
+                         WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3
+                           AND seq >= $5
+                         ORDER BY seq LIMIT $6
+                     ) AS next
+                 ) AS chunk
+                 WHERE bytes <= $7 ORDER BY seq",
+                &[
+                    &self.class,
+                    &self.digest,
+                    &name,
+                    &self.plane_id.as_slice(),
+                    &sequence(from.seq)?,
+                    &CHUNK_ROWS,
+                    &i64::try_from(most).unwrap_or(i64::MAX),
+                ],
+            )?)
+        })?;
+        match rows {
+            Some(bytes) => Ok(bytes),
+            None => self.settled(name, |objects, key| {
+                objects.get_from(key, from.offset, most)
+            }),
+        }
     }
 
     fn append(&self, name: &str, seq: u64, record: &[u8]) -> StorageResult<()> {

@@ -35,6 +35,13 @@ is cut.
 
 - **A Host restored as a clone on `postgresql-s3` seals its audit-query cursors under a key of its own.**
   Before, the key stayed sealed for the identity the clone was copied from, and could not be opened under the clone's.
+- **A Host whose Audit Plane is away no longer spends memory and CPU in proportion to what it has not shipped.**
+  Before, each pass of `audit.ship`, and the measure of its lag every 15 seconds, read every record and seal not acknowledged into memory: the longer the Audit Plane was away, the more each one took.
+  A pass now reads one batch at a time, just before it leaves, and nothing at all of a trail whose shipper has no registration at the Audit Plane yet.
+  Once the Audit Plane is back, the backlog leaves in passes of at most 64 batches that follow one another at once, each trail in its turn; the order of the records, of the seals and of `security_seq` across trails is as before.
+  A record that carries a `security_seq` now also waits while another `security` trail of its space cannot be read, since a lower number may be in it.
+- **A trail more than 1,000 checkpoints behind ships again.**
+  Before, once an Audit Plane had been away for some 41 days at one checkpoint an hour, the trail stayed behind for good.
 
 ## [0.4.3] - 2026-12-29
 

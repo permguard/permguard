@@ -22,6 +22,7 @@
 //! | whole       | a trail's records and seals as the Host wrote them, never filtered: one trail, so one tenant, a batch |
 //! | ordered     | a seal leaves once every record it covers left; a security record once every number below it is acknowledged or earlier in the batch; a record that names no key only with the seal covering it |
 //! | kept        | nothing is dropped: a batch refused or unanswered is sent again at the next pass       |
+//! | bounded     | a pass reads one batch at a time, just before it leaves, and looks further only for what the batch depends on, [`LOOK_AHEAD`] records at most; [`PASS_BATCHES`] end it, and the next starts with the trail it stopped at |
 //! | retention   | a day goes only once the seal that closes it is acknowledged ([`ShippedFloor`])        |
 //!
 //! A trail acknowledged by an Audit Plane the record no longer names is handed over to the active
@@ -34,7 +35,8 @@
 //! Peer API with the shipper's token, is [`AuditPlane`]'s.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::authz::Resource;
@@ -43,10 +45,13 @@ use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::cbor::Value;
 
+use super::backlog::{
+    HandedFrom, Handovers, Lowest, Mark, Marks, Numbers, Records, Room, acknowledged_seal,
+    envelope, sealed_past, seals_between, security_seq, view,
+};
 use super::checkpoint::{Anchor, envelope_digest, read_unverified};
-use super::query::CheckpointFile;
-use super::record::{AuditRecord, FactValue};
-use super::{Class, EgressFloor, Engine, trail};
+use super::trail::TrailStore;
+use super::{Class, EgressFloor, Engine, HeldTrail, trail_name};
 use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::session::Refusal;
 use crate::storage::{Dir, format, write};
@@ -57,6 +62,13 @@ pub const VERSION: u64 = 1;
 pub const MAX_BATCH_RECORDS: usize = 1000;
 /// The most bytes one batch takes: the task's `limits.max_body_bytes` by default, 1 MiB.
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
+/// What a batch's records leave of its bytes to the seals that cover them.
+const SEAL_ROOM: usize = 32 * 1024;
+/// The most batches one pass has acknowledged: a backlog leaves over as many passes as it takes.
+pub const PASS_BATCHES: usize = 64;
+/// The most records one pass reads looking through backlogs for what a batch depends on past it:
+/// the lowest number of another trail, a handover record, the key epochs of a trail handed over.
+pub const LOOK_AHEAD: usize = 50_000;
 /// The most bytes an acknowledgement takes.
 pub const MAX_ACK_BYTES: usize = 4096;
 /// The most bytes the acknowledgements the Host keeps take.
@@ -771,6 +783,12 @@ impl ShippedStore for VolumeShipped {
 /// same token verified by the process's authenticator. Answers what the Audit Plane keeps, or why
 /// it refused.
 pub trait AuditPlane: Send + Sync {
+    /// Refuses `shipper` when it is known already, before anything is read of its trails, that no
+    /// batch of its reaches the Audit Plane now.
+    fn ready(&self, _destination: &Destination, _shipper: Shipper) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn ship<'a>(
         &'a self,
         destination: &'a Destination,
@@ -808,42 +826,70 @@ pub struct Pass {
     pub rolled_back: Vec<RolledBack>,
     /// The trails a batch of which the Audit Plane acknowledged in this pass.
     pub acknowledged: BTreeSet<(Option<[u8; 16]>, String)>,
+    /// Whether the pass ended at its own bound with more it could do: the next one goes on at
+    /// once, not an interval later.
+    pub more: bool,
 }
 
-/// One trail's records and seals not yet acknowledged.
+/// One trail's backlog as a pass goes through it: where it stands, never what it holds.
 struct Due {
     shipper: Shipper,
-    /// The space the trail is kept apart in, and its class: where a seal of it is written.
-    apart: Option<[u8; 16]>,
-    class: Class,
-    resource: String,
+    /// The trail: the space it is kept apart in, its class and its resource.
+    held: HeldTrail,
     trail: String,
-    /// Each record's canonical bytes, its sequence and its `security_seq` when it has one.
-    records: Vec<(Vec<u8>, u64, Option<SecuritySeq>)>,
-    /// Each seal not yet acknowledged, with the last sequence it covers.
-    seals: Vec<(CheckpointFile, u64)>,
-    anchor: Option<Vec<u8>>,
-    /// Whether nothing was ever acknowledged: the first batch carries the anchor.
-    first: bool,
     /// The last record acknowledged, or the last one retention deleted before the first batch;
     /// for a trail handed over, the last record the checkpoint it is handed over from covers.
     through: Option<u64>,
+    /// The sequence the pass ships the trail up to, left out: the trail's next when it started.
+    end: u64,
+    /// The last seal acknowledged, or the checkpoint the trail is handed over from.
+    sealed: Option<String>,
+    /// The trail's newest seal when the pass started.
+    last_seal: Option<String>,
+    anchor: Option<Vec<u8>>,
+    /// Whether nothing was ever acknowledged: the first batch carries the anchor.
+    first: bool,
     /// The handover record the trail's first batch to the active Audit Plane carries, while that
     /// Audit Plane has acknowledged nothing of it.
     handover: Option<Vec<u8>>,
+    /// Whether it is handed over and the active Audit Plane acknowledged nothing of it yet.
+    waiting: bool,
+    /// Whether the pass ships no more of it.
+    stopped: bool,
 }
 
-/// The `security_seq` a record of a numbered security mutation carries.
-fn security_seq(record: &AuditRecord) -> Option<SecuritySeq> {
-    match (
-        record.facts.get("security_epoch"),
-        record.facts.get("security_number"),
-    ) {
-        (Some(FactValue::Uint(epoch)), Some(FactValue::Uint(number))) => {
-            SecuritySeq::new(*epoch, *number)
-        }
-        _ => None,
+impl Due {
+    /// The first record not acknowledged.
+    fn from(&self) -> u64 {
+        self.through.map_or(0, |through| through + 1)
     }
+
+    /// Whether a record or a seal of it is not acknowledged, or its handover is not.
+    fn behind(&self) -> bool {
+        self.waiting
+            || self.from() < self.end
+            || sealed_past(self.last_seal.as_deref(), self.sealed.as_deref())
+    }
+}
+
+/// A record of the next batch, and where the one after it starts.
+struct Next {
+    bytes: Vec<u8>,
+    seq: u64,
+    number: Option<SecuritySeq>,
+    /// Whether it names no key.
+    keyless: bool,
+    after: Option<Mark>,
+}
+
+/// A batch ready to leave, and what stands once it is acknowledged.
+struct Ready {
+    batch: Batch,
+    /// The last record it carries.
+    through: Option<u64>,
+    after: Option<Mark>,
+    /// The last seal it carries: its name and its envelope's digest.
+    seal: Option<(String, [u8; 32])>,
 }
 
 /// The tenant a trail of `resource` is filed under, and the zone it names: `platform` for `host`
@@ -857,11 +903,37 @@ fn tenant_and_zone(resource: &str) -> Result<(String, Option<String>), String> {
     ))
 }
 
+/// Says that `trail` could not be read for shipping.
+fn unread(trail: &str, error: &str) {
+    tracing::warn!(
+        event.name = "host.audit_ship_failed",
+        component = "host",
+        trail = %trail,
+        error = %error,
+        "an audit trail could not be read for shipping: the next pass tries again"
+    );
+}
+
 /// Ships the Host's trails to its Audit Plane.
 pub struct Shipping {
     engine: Arc<Engine>,
     shipped: Arc<dyn ShippedStore>,
     host_id: [u8; 16],
+    /// Where the first record not acknowledged of each trail is.
+    marks: Marks,
+    /// The lowest `security_seq` of each trail's backlog.
+    numbers: Numbers,
+    /// What the trails handed over need.
+    handovers: Handovers,
+    /// The epochs [`Shipping::handed_over_epochs`] answered last: those the Host's registration at
+    /// the active Audit Plane carries. `None` where nothing asks for them.
+    registered: Mutex<Option<BTreeSet<u64>>>,
+    /// The trail the next pass starts with: the one after the last a pass reached before it ended,
+    /// so no trail waits for the backlog of another.
+    turn: AtomicUsize,
+    /// What bounds a pass: [`PASS_BATCHES`] and [`LOOK_AHEAD`], unless a test says.
+    batches: usize,
+    look_ahead: usize,
 }
 
 impl Shipping {
@@ -870,50 +942,83 @@ impl Shipping {
             engine,
             shipped,
             host_id,
+            marks: Marks::default(),
+            numbers: Numbers::default(),
+            handovers: Handovers::default(),
+            registered: Mutex::new(None),
+            turn: AtomicUsize::new(0),
+            batches: PASS_BATCHES,
+            look_ahead: LOOK_AHEAD,
         }
+    }
+
+    /// These trails shipped at most `batches` batches a pass, `look_ahead` records looked through.
+    #[cfg(test)]
+    pub(crate) fn bounded(self, batches: usize, look_ahead: usize) -> Self {
+        Self {
+            batches,
+            look_ahead,
+            ..self
+        }
+    }
+
+    /// Who ships the trail `held`: a trail a space keeps apart, beside another Plane of its kind,
+    /// is that space's; any other is the space its resource names, or the Host's own.
+    fn shipper_of(&self, held: &HeldTrail) -> Shipper {
+        let (apart, _, resource) = held;
+        apart
+            .or_else(|| self.engine.space_of(resource))
+            .map_or(Shipper::Host, Shipper::Space)
     }
 
     /// The `host.operations` epochs that signed what the Audit Plane `toward` receives of a trail
     /// another Audit Plane acknowledged before it (`req1-iam-community.md` Changing the Audit Plane,
     /// the Host's step 2: "registers there every key epoch that signs a record it will ship
-    /// again"; D-942): the key epoch each record past that acknowledgement names, and the key set
-    /// epoch of each seal past it. The Host's registration there carries those below the epoch it
-    /// signs with now, to verify them.
+    /// again"; D-942): the key epoch each record past the checkpoint it is handed over from names,
+    /// and the key set epoch of each seal past it. The Host's registration there carries those
+    /// below the epoch it signs with now, to verify them. A backlog too long for one call answers
+    /// the epochs found so far; the trail ships once a call answered them all.
     pub fn handed_over_epochs(&self, toward: &str) -> Result<BTreeSet<u64>, String> {
         let shipped = self.shipped.load()?;
+        let mut room = Room::new(self.look_ahead);
         let mut epochs = BTreeSet::new();
-        for (apart, class, resource) in self
+        for held in self
             .engine
             .shipped_trails()
             .map_err(|error| error.to_string())?
         {
-            let shipper = apart
-                .or_else(|| self.engine.space_of(&resource))
-                .map_or(Shipper::Host, Shipper::Space);
-            let trail = format!("{}:{resource}", class.as_str());
-            let Some(acked) = shipped.of(shipper, &trail) else {
+            let trail = trail_name(held.1, &held.2);
+            let Some(acked) = shipped
+                .of(self.shipper_of(&held), &trail)
+                .filter(|acked| acked.audit_plane.as_str() != toward)
+            else {
                 continue;
             };
-            if acked.audit_plane.as_str() == toward {
+            let Some(state) = self.engine.trail_state(&held)? else {
                 continue;
-            }
-            let from = acked.through.map_or(0, |seq| seq + 1);
-            for (.., record) in self.records_from(apart, class, &resource, from)? {
-                if let Some(key) = record
-                    .key
-                    .filter(|key| key.purpose == crate::keys::ring::HOST_OPERATIONS)
-                {
-                    epochs.insert(key.epoch);
-                }
-            }
-            for (file, ..) in
-                self.seals_after(apart, class, &resource, &trail, acked.seal.as_ref())?
-            {
-                let sealed = read_unverified(&file.envelope)
-                    .map_err(|error| format!("the seal {} of {trail}: {error}", file.name))?;
-                epochs.insert(sealed.key_set_epoch);
-            }
+            };
+            let looked = self
+                .handed_from(&held, acked)
+                .and_then(|from| {
+                    self.handovers.look(
+                        &self.engine,
+                        &held,
+                        &from,
+                        state.next_seq,
+                        state
+                            .last_checkpoint
+                            .as_ref()
+                            .map(|seal| seal.name.as_str()),
+                        &mut room,
+                    )
+                })
+                .map_err(|error| format!("{trail}: {error}"))?;
+            epochs.extend(looked.0.epochs);
         }
+        *self
+            .registered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(epochs.clone());
         Ok(epochs)
     }
 
@@ -924,7 +1029,10 @@ impl Shipping {
     }
 
     /// One pass: every trail's records and seals not yet acknowledged, to the Audit Plane
-    /// `record` names, through `plane`, until each trail is caught up, refused or waiting.
+    /// `record` names, through `plane`, a batch of each trail in turn, until each is caught up,
+    /// refused or waiting, or [`PASS_BATCHES`] were acknowledged: then [`Pass::more`] asks for
+    /// another at once. What it reads and holds is bounded whatever the backlog: one batch at a
+    /// time, read just before it leaves.
     pub async fn pass(
         &self,
         record: &PlatformRecord,
@@ -934,93 +1042,42 @@ impl Shipping {
         let toward = destination.audit_plane.clone();
         let mut shipped = self.shipped.load()?;
         let mut pass = Pass::default();
-        let mut due = Vec::new();
-        for (apart, class, resource) in self
-            .engine
-            .shipped_trails()
-            .map_err(|error| error.to_string())?
-        {
-            // A trail a space keeps apart, beside another Plane of its kind, is that space's; any
-            // other is the space its resource names, or the Host's own.
-            let shipper = apart
-                .or_else(|| self.engine.space_of(&resource))
-                .map_or(Shipper::Host, Shipper::Space);
-            let trail = format!("{}:{resource}", class.as_str());
-            let acked = shipped.of(shipper, &trail);
-            // A trail another Audit Plane acknowledged goes on at the active one from a handover
-            // (Changing the Audit Plane): nothing more to the one before.
-            let held = match acked {
-                Some(acked) if acked.audit_plane != toward => {
-                    self.handed_over(shipper, apart, class, resource, trail.clone(), acked)
-                }
-                _ => self.due(shipper, apart, class, resource, trail.clone(), acked),
-            };
-            match held {
-                Ok(held) => {
-                    if held.handover.is_some() {
-                        pass.waiting += 1;
-                    }
-                    due.push(held);
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        event.name = "host.audit_ship_failed",
-                        component = "host",
-                        trail = %trail,
-                        error = %error,
-                        "an audit trail could not be read for shipping: the next pass tries again"
-                    );
-                    pass.behind += 1;
-                }
-            }
-        }
-        // The numbers of each space written and not yet acknowledged, across its trails.
-        let mut pending: BTreeMap<Shipper, BTreeSet<SecuritySeq>> = BTreeMap::new();
-        for trail in &due {
-            pending
-                .entry(trail.shipper)
-                .or_default()
-                .extend(trail.records.iter().filter_map(|(_, _, seq)| *seq));
-        }
+        let mut room = Room::new(self.look_ahead);
+        let mut backlog = self.backlog(&destination, &shipped, plane, &mut pass, &mut room)?;
+        let first = self.turn.load(Ordering::Relaxed);
         // A trail cut before a number another trail holds goes on once that one is acknowledged.
-        let mut stopped = vec![false; due.len()];
-        loop {
+        'pass: loop {
             let mut moved = false;
-            for (at, trail) in due.iter_mut().enumerate() {
-                if stopped[at] {
+            for step in 0..backlog.trails.len() {
+                let at = first.wrapping_add(step) % backlog.trails.len();
+                if backlog.trails[at].stopped || !backlog.trails[at].behind() {
                     continue;
                 }
-                let numbers = pending.entry(trail.shipper).or_default();
-                let (batch, last_seal) = match self.batch(&destination, trail, numbers) {
-                    Ok(Some(next)) => next,
+                if pass.shipped == self.batches {
+                    self.turn.store(at, Ordering::Relaxed);
+                    pass.more = true;
+                    break 'pass;
+                }
+                let ready = match self.batch(&destination, &backlog, at, &mut room) {
+                    Ok(Some(ready)) => ready,
                     Ok(None) => continue,
                     Err(error) => {
-                        tracing::warn!(
-                            event.name = "host.audit_ship_failed",
-                            component = "host",
-                            trail = %trail.trail,
-                            error = %error,
-                            "an audit batch could not be built: the next pass tries again"
-                        );
-                        pass.behind += 1;
-                        stopped[at] = true;
+                        let trail = &mut backlog.trails[at];
+                        unread(&trail.trail, &error);
+                        self.marks.keep(&trail.held, None);
+                        trail.stopped = true;
                         continue;
                     }
                 };
-                match plane.ship(&destination, trail.shipper, &batch).await {
+                let trail = &mut backlog.trails[at];
+                match plane.ship(&destination, trail.shipper, &ready.batch).await {
                     Ok(ack) => {
-                        let records = batch.records.len();
-                        let expected_through = match records {
-                            0 => None,
-                            count => trail.records.get(count - 1).map(|(_, seq, _)| *seq),
-                        };
-                        let expected_seal = last_seal.as_ref().map(|(_, digest)| *digest);
+                        let expected_seal = ready.seal.as_ref().map(|(_, digest)| *digest);
                         if ack.audit_plane != toward
                             || ack.trail != trail.trail
-                            || (records > 0 && ack.through != expected_through)
+                            || (ready.through.is_some() && ack.through != ready.through)
                             || (expected_seal.is_some() && ack.seal != expected_seal)
                         {
-                            pass.behind += 1;
                             pass.refused.push((
                                 trail.trail.clone(),
                                 Refusal {
@@ -1028,7 +1085,7 @@ impl Shipping {
                                     reason: "the Audit Plane acknowledged another batch".to_owned(),
                                 },
                             ));
-                            stopped[at] = true;
+                            trail.stopped = true;
                             continue;
                         }
                         let kept = shipped.0.entry((trail.shipper, trail.trail.clone()));
@@ -1040,25 +1097,24 @@ impl Shipping {
                         // A trail handed over is the active one's from its first acknowledgement
                         // there: its seal stays the checkpoint the handover names until the
                         // active one acknowledges one of its own.
-                        if trail.handover.take().is_some() {
+                        if std::mem::take(&mut trail.waiting) {
+                            trail.handover = None;
                             pass.waiting -= 1;
+                            self.handovers.forget(&trail.held);
                         }
                         entry.audit_plane.clone_from(&toward);
-                        if records > 0 {
-                            entry.through = expected_through;
-                            trail.through = expected_through;
+                        if ready.through.is_some() {
+                            entry.through = ready.through;
+                            trail.through = ready.through;
                         }
-                        if let Some(seal) = last_seal {
+                        if let Some(seal) = ready.seal {
+                            trail.sealed = Some(seal.0.clone());
                             entry.seal = Some(seal);
                         }
                         self.shipped.store(&shipped)?;
-                        for (_, _, number) in trail.records.drain(..records) {
-                            if let Some(number) = number {
-                                numbers.remove(&number);
-                            }
+                        if ready.through.is_some() {
+                            self.marks.keep(&trail.held, ready.after);
                         }
-                        let sent = batch.seals.len();
-                        trail.seals.drain(..sent);
                         trail.first = false;
                         pass.acknowledged
                             .insert((trail.shipper.plane_id(), trail.trail.clone()));
@@ -1080,9 +1136,14 @@ impl Shipping {
                                 kept: None,
                             });
                         }
-                        pass.behind += 1;
-                        pass.refused.push((trail.trail.clone(), refusal));
-                        stopped[at] = true;
+                        trail.stopped = true;
+                        let (shipper, name) = (trail.shipper, trail.trail.clone());
+                        // Not reached by this shipper: its other trails would not be either, and
+                        // are not read to learn it.
+                        if refusal.code == permguard_core::codes::common::UNAVAILABLE {
+                            backlog.stop(shipper);
+                        }
+                        pass.refused.push((name, refusal));
                     }
                 }
             }
@@ -1090,13 +1151,8 @@ impl Shipping {
                 break;
             }
         }
-        pass.behind += due
-            .iter()
-            .zip(&stopped)
-            .filter(|(trail, stopped)| {
-                !**stopped && (!trail.records.is_empty() || !trail.seals.is_empty())
-            })
-            .count();
+        pass.more |= room.ended;
+        pass.behind += backlog.trails.iter().filter(|trail| trail.behind()).count();
         // The Audit Planes before the active one that hold no trail of this Host's any longer.
         pass.released = record
             .audit()
@@ -1113,35 +1169,83 @@ impl Shipping {
         Ok(pass)
     }
 
-    /// The records and seals of `trail` not yet acknowledged, read where it is kept: apart in the
-    /// space `apart`, or with the Host's.
+    /// Where each trail stands as the pass toward `destination` starts, read where the trail
+    /// continues, never from its records but for a trail handed over. A trail that cannot be read
+    /// is counted behind.
+    fn backlog(
+        &self,
+        destination: &Destination,
+        shipped: &Shipped,
+        plane: &dyn AuditPlane,
+        pass: &mut Pass,
+        room: &mut Room,
+    ) -> Result<Backlog, String> {
+        let mut backlog = Backlog::default();
+        let mut refusals: BTreeMap<Shipper, Option<Refusal>> = BTreeMap::new();
+        for held in self
+            .engine
+            .shipped_trails()
+            .map_err(|error| error.to_string())?
+        {
+            let shipper = self.shipper_of(&held);
+            let trail = trail_name(held.1, &held.2);
+            let refusal = refusals
+                .entry(shipper)
+                .or_insert_with(|| plane.ready(destination, shipper).err());
+            let acked = shipped.of(shipper, &trail);
+            // A trail another Audit Plane acknowledged goes on at the active one from a handover
+            // (Changing the Audit Plane): nothing more to the one before.
+            let due = match acked.filter(|acked| acked.audit_plane != destination.audit_plane) {
+                Some(acked) => {
+                    self.handed_over(shipper, &held, &trail, acked, refusal.is_none(), pass, room)
+                }
+                None => self.due(shipper, &held, &trail, acked),
+            };
+            match due {
+                Ok(Some(mut due)) => {
+                    // Nothing leaves for this shipper: nothing more is read of its trails, and
+                    // the first one behind says why.
+                    due.stopped |= refusal.is_some();
+                    pass.waiting += usize::from(due.waiting);
+                    if due.behind()
+                        && let Some(refusal) = refusal
+                        && backlog.said.insert(shipper)
+                    {
+                        pass.refused.push((trail, refusal.clone()));
+                    }
+                    backlog.trails.push(due);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    unread(&trail, &error);
+                    pass.behind += 1;
+                    if held.1 == Class::Security {
+                        backlog.unread.insert(shipper);
+                    }
+                }
+            }
+        }
+        Ok(backlog)
+    }
+
+    /// Where `trail` stands past `acked`, what the active Audit Plane acknowledged of it.
     fn due(
         &self,
         shipper: Shipper,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: String,
-        trail: String,
+        held: &HeldTrail,
+        trail: &str,
         acked: Option<&Acked>,
-    ) -> Result<Due, String> {
-        let from = acked
-            .and_then(|acked| acked.through)
-            .map_or(0, |seq| seq + 1);
-        let records = self.records_from(apart, class, &resource, from)?;
-        let seals = self.seals_after(
-            apart,
-            class,
-            &resource,
-            &trail,
-            acked.and_then(|acked| acked.seal.as_ref()),
-        )?;
-        let first = acked.is_none();
-        let anchor = if first {
-            self.engine
-                .anchor_bytes_in(apart, class, &resource)
-                .map_err(|error| error.to_string())?
-        } else {
-            None
+    ) -> Result<Option<Due>, String> {
+        let Some(state) = self.engine.trail_state(held)? else {
+            return Ok(None);
+        };
+        let seal = acked.and_then(|acked| acked.seal.as_ref());
+        if let Some((name, digest)) = seal {
+            acknowledged_seal(view(&self.engine, held)?.as_ref(), name, digest)?;
+        }
+        let anchor = match acked {
+            Some(_) => None,
+            None => self.anchor(held)?,
         };
         let through = match (acked, &anchor) {
             (Some(acked), _) => acked.through,
@@ -1151,24 +1255,51 @@ impl Shipping {
                 .checked_sub(1),
             (None, None) => None,
         };
-        Ok(Due {
+        Ok(Some(Due {
             shipper,
-            apart,
-            class,
-            resource,
-            trail,
-            records: records
-                .into_iter()
-                .map(|(bytes, seq, number, _)| (bytes, seq, number))
-                .collect(),
-            seals: seals
-                .into_iter()
-                .map(|(file, covered, _)| (file, covered))
-                .collect(),
-            anchor,
-            first,
+            held: held.clone(),
+            trail: trail.to_owned(),
             through,
+            end: state.next_seq,
+            sealed: seal.map(|(name, _)| name.clone()),
+            last_seal: state.last_checkpoint.map(|seal| seal.name),
+            anchor,
+            first: acked.is_none(),
             handover: None,
+            waiting: false,
+            stopped: false,
+        }))
+    }
+
+    /// The `ANCHOR.cbor` of the trail `held`, when retention deleted a prefix.
+    fn anchor(&self, held: &HeldTrail) -> Result<Option<Vec<u8>>, String> {
+        let (apart, class, resource) = held;
+        self.engine
+            .anchor_bytes_in(*apart, *class, resource)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Where the trail `held` is handed over from: the last checkpoint `acked`'s Audit Plane
+    /// acknowledged, or, when it acknowledged none, the trail's first record or its anchor.
+    fn handed_from(&self, held: &HeldTrail, acked: &Acked) -> Result<HandedFrom, String> {
+        let (checkpoint, through) = match (&acked.seal, self.anchor(held)?) {
+            (Some((name, digest)), _) => {
+                let (checkpoint, through) =
+                    acknowledged_seal(view(&self.engine, held)?.as_ref(), name, digest)?;
+                (checkpoint, Some(through))
+            }
+            (None, Some(anchor)) => {
+                let anchor =
+                    Anchor::decode(&anchor).map_err(|error| format!("its anchor: {error}"))?;
+                (anchor.checkpoint, anchor.low_watermark.checked_sub(1))
+            }
+            (None, None) => (super::checkpoint::no_checkpoint(), None),
+        };
+        Ok(HandedFrom {
+            audit_plane: acked.audit_plane.to_string(),
+            checkpoint,
+            through,
+            seal: acked.seal.as_ref().map(|(name, _)| name.clone()),
         })
     }
 
@@ -1179,261 +1310,262 @@ impl Shipping {
     /// acknowledged there or not, which the handover binds to the active one. A Host that missed
     /// several successions hands over from what its own Audit Plane acknowledged, straight to the
     /// active one.
+    ///
+    /// It ships once it was looked through whole, for the handover record and for the key epochs
+    /// that sign it, and the Host's registration carries those epochs: a record or a seal of one it
+    /// does not carry could not be verified. Until then it is stopped, and [`Pass::more`] asks for
+    /// another pass.
+    #[allow(clippy::too_many_arguments)]
     fn handed_over(
         &self,
         shipper: Shipper,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: String,
-        trail: String,
+        held: &HeldTrail,
+        trail: &str,
         acked: &Acked,
-    ) -> Result<Due, String> {
-        let seals = self.seals_after(apart, class, &resource, &trail, None)?;
-        // The checkpoint handed over from, and the last record it covers.
-        let (checkpoint, through, start) = match &acked.seal {
-            Some((name, digest)) => {
-                let at = seals
-                    .iter()
-                    .position(|(file, _, held)| file.name == *name && held.raw() == digest)
-                    .ok_or_else(|| {
-                        format!(
-                            "the seal of {trail} the Audit Plane acknowledged, {name}, is no \
-                             longer the one the trail holds"
-                        )
-                    })?;
-                (seals[at].2.clone(), Some(seals[at].1), at + 1)
-            }
-            // Nothing sealed was acknowledged: from the trail's first record, or its anchor.
-            None => match self
+        ready: bool,
+        pass: &mut Pass,
+        room: &mut Room,
+    ) -> Result<Option<Due>, String> {
+        let from = self.handed_from(held, acked)?;
+        let looked = |room: &mut Room| -> Result<_, String> {
+            let state = self
                 .engine
-                .anchor_bytes_in(apart, class, &resource)
-                .map_err(|error| error.to_string())?
-            {
-                Some(anchor) => {
-                    let anchor = Anchor::decode(&anchor)
-                        .map_err(|error| format!("the anchor of {trail}: {error}"))?;
-                    (anchor.checkpoint, anchor.low_watermark.checked_sub(1), 0)
-                }
-                None => (super::checkpoint::no_checkpoint(), None, 0),
-            },
+                .trail_state(held)?
+                .ok_or_else(|| "the Host no longer holds the trail".to_owned())?;
+            let last = state.last_checkpoint.map(|seal| seal.name);
+            // Not reached, the trail stays as it is: the look goes on once it is.
+            let look = if ready {
+                Some(self.handovers.look(
+                    &self.engine,
+                    held,
+                    &from,
+                    state.next_seq,
+                    last.as_deref(),
+                    room,
+                )?)
+            } else {
+                None
+            };
+            Ok((state.next_seq, last, look))
         };
-        let from = through.map_or(0, |seq| seq + 1);
-        let checkpoint = checkpoint.to_string();
-        let is_handover = |record: &AuditRecord| {
-            record.action == super::HANDOVER
-                && record.facts.get(super::HANDOVER_AUDIT_PLANE)
-                    == Some(&FactValue::Text(acked.audit_plane.to_string()))
-                && record.facts.get(super::HANDOVER_CHECKPOINT)
-                    == Some(&FactValue::Text(checkpoint.clone()))
-        };
-        let mut records = self.records_from(apart, class, &resource, from)?;
-        if !records.iter().any(|(_, _, _, record)| is_handover(record)) {
+        let (mut end, mut last_seal, mut look) = looked(room)?;
+        if let Some((found, true)) = &look
+            && found.record.is_none()
+        {
+            let (apart, class, resource) = held;
             self.engine
                 .hand_over(
-                    apart,
-                    class,
-                    &resource,
+                    *apart,
+                    *class,
+                    resource,
                     acked.audit_plane.as_str(),
-                    &checkpoint,
+                    &from.checkpoint.to_string(),
                 )
                 .map_err(|error| format!("the handover of {trail}: {error}"))?;
-            records = self.records_from(apart, class, &resource, from)?;
+            (end, last_seal, look) = looked(room)?;
         }
-        let handover = records
-            .iter()
-            .find(|(_, _, _, record)| is_handover(record))
-            .map(|(bytes, ..)| bytes.clone())
-            .ok_or_else(|| format!("the handover of {trail} is not in the trail"))?;
-        Ok(Due {
+        let (handover, stopped) = match look {
+            Some((found, true)) => {
+                let handover = found
+                    .record
+                    .ok_or_else(|| format!("the handover of {trail} is not in the trail"))?;
+                let carried = self.carried(&found.epochs);
+                pass.more |= !carried;
+                (Some(handover), !carried)
+            }
+            _ => (None, true),
+        };
+        Ok(Some(Due {
             shipper,
-            apart,
-            class,
-            resource,
-            trail,
-            records: records
-                .into_iter()
-                .map(|(bytes, seq, number, _)| (bytes, seq, number))
-                .collect(),
-            seals: seals
-                .into_iter()
-                .skip(start)
-                .map(|(file, covered, _)| (file, covered))
-                .collect(),
+            held: held.clone(),
+            trail: trail.to_owned(),
+            through: from.through,
+            end,
+            sealed: from.seal,
+            last_seal,
             anchor: None,
             first: false,
-            through,
-            handover: Some(handover),
-        })
+            handover,
+            waiting: true,
+            stopped,
+        }))
     }
 
-    /// The records of the trail of `(class, resource)` from the sequence `from`, read where it is
-    /// kept: each one's canonical bytes, sequence, `security_seq` and the record.
-    #[allow(clippy::type_complexity)]
-    fn records_from(
-        &self,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: &str,
-        from: u64,
-    ) -> Result<Vec<(Vec<u8>, u64, Option<SecuritySeq>, AuditRecord)>, String> {
-        let mut records = Vec::new();
-        if let Some(store) = self.engine.trail_view_in(apart, class, resource)? {
-            // Newest day first, down to the first day holding a record not acknowledged.
-            let mut days = Vec::new();
-            for day in trail::days(store.as_ref())
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .rev()
-            {
-                let held =
-                    trail::read_day(store.as_ref(), &day).map_err(|error| error.to_string())?;
-                let reached = held.first().is_none_or(|first| first.seq <= from);
-                days.push(held);
-                if reached {
-                    break;
-                }
-            }
-            for record in days.into_iter().rev().flatten() {
-                if record.seq < from {
-                    continue;
-                }
-                let bytes = record.encode().map_err(|error| error.to_string())?;
-                let number = security_seq(&record);
-                records.push((bytes, record.seq, number, record));
-            }
-        }
-        Ok(records)
+    /// Whether the Host's registration at the active Audit Plane carries every epoch of `epochs`:
+    /// the one it signs with now, or those it was answered last. Nothing is asked where the Host
+    /// registers none.
+    fn carried(&self, epochs: &BTreeSet<u64>) -> bool {
+        let signing = self.engine.signing_epoch();
+        self.registered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|registered| {
+                epochs
+                    .iter()
+                    .all(|epoch| registered.contains(epoch) || signing == Some(*epoch))
+            })
     }
 
-    /// The seals of the trail of `(class, resource)` after `acked`, the last one acknowledged,
-    /// every one when `None`: each with the last sequence it covers and its envelope's digest.
-    fn seals_after(
-        &self,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: &str,
-        trail: &str,
-        acked: Option<&(String, [u8; 32])>,
-    ) -> Result<Vec<(CheckpointFile, u64, permguard_objects::digest::Digest)>, String> {
-        let listing = self
-            .engine
-            .checkpoints_in(apart, class, resource, None)
-            .map_err(|error| format!("{error:?}"))?;
-        let start = match acked {
-            None if listing.omitted > 0 => {
-                return Err(format!(
-                    "{} older checkpoints of {trail} are left out of the listing and none was \
-                     acknowledged",
-                    listing.omitted
-                ));
-            }
-            None => 0,
-            Some((name, digest)) => {
-                match listing.files.iter().position(|file| file.name == *name) {
-                    Some(at) if envelope_digest(&listing.files[at].envelope).raw() == digest => {
-                        at + 1
-                    }
-                    _ => {
-                        return Err(format!(
-                            "the seal of {trail} the Audit Plane acknowledged, {name}, is no longer \
-                         the one the trail holds"
-                        ));
-                    }
-                }
-            }
-        };
-        let mut seals = Vec::new();
-        for file in listing.files.into_iter().skip(start) {
-            let covered = read_unverified(&file.envelope)
-                .map_err(|error| format!("the seal {} of {trail}: {error}", file.name))?
-                .last_seq;
-            let digest = envelope_digest(&file.envelope);
-            seals.push((file, covered, digest));
-        }
-        Ok(seals)
-    }
-
-    /// The next batch of `trail` and the last seal it carries; `None` when nothing may leave now.
-    #[allow(clippy::type_complexity)]
+    /// The next batch of the trail `at` of `backlog`; `None` when nothing may leave now.
     fn batch(
         &self,
         destination: &Destination,
-        trail: &Due,
-        pending: &BTreeSet<SecuritySeq>,
-    ) -> Result<Option<(Batch, Option<(String, [u8; 32])>)>, String> {
-        let numbers: Vec<Option<SecuritySeq>> = trail
-            .records
-            .iter()
-            .take(MAX_BATCH_RECORDS)
-            .map(|(_, _, seq)| *seq)
-            .collect();
-        let cut = super::order::shippable(&numbers, pending);
-        // Within a batch's bytes, with room for its seals and the rest of the message.
-        let mut records = Vec::new();
-        let mut bytes = 0;
-        for (record, ..) in trail.records.iter().take(cut) {
-            if bytes + record.len() > MAX_BATCH_BYTES / 2 && !records.is_empty() {
-                break;
-            }
-            bytes += record.len();
-            records.push(record.clone());
-        }
+        backlog: &Backlog,
+        at: usize,
+        room: &mut Room,
+    ) -> Result<Option<Ready>, String> {
+        let trail = &backlog.trails[at];
+        let store = view(&self.engine, &trail.held)?;
+        let mut next = self.next_records(store.as_ref(), trail)?;
+        let numbers: Vec<Option<SecuritySeq>> = next.iter().map(|record| record.number).collect();
+        next.truncate(self.shippable(backlog, at, &numbers, room));
         // The last record acknowledged once this batch is: a seal leaves only after every record
         // it covers.
-        let through = match records.len() {
-            0 => trail.through,
-            count => trail.records.get(count - 1).map(|(_, seq, _)| *seq),
-        };
+        let through = next.last().map(|record| record.seq).or(trail.through);
+        let mut bytes: usize = next.iter().map(|record| record.bytes.len()).sum();
         let mut seals = Vec::new();
         let mut last_seal = None;
         let mut sealed_through = None;
-        for (file, covered) in &trail.seals {
-            if through.is_none_or(|through| *covered > through)
-                || bytes + file.envelope.len() > MAX_BATCH_BYTES / 2
+        for name in seals_between(
+            store.as_ref(),
+            trail.sealed.as_deref(),
+            trail.last_seal.as_deref(),
+        )? {
+            let envelope = envelope(store.as_ref(), &name)?;
+            let covered = read_unverified(&envelope)
+                .map_err(|error| format!("the seal {name} does not read: {error}"))?
+                .last_seq;
+            if through.is_none_or(|through| covered > through)
+                || bytes + envelope.len() > MAX_BATCH_BYTES / 2
             {
                 break;
             }
-            bytes += file.envelope.len();
-            seals.push(file.envelope.clone());
-            last_seal = Some((file.name.clone(), *envelope_digest(&file.envelope).raw()));
-            sealed_through = Some(*covered);
+            bytes += envelope.len();
+            last_seal = Some((name, *envelope_digest(&envelope).raw()));
+            sealed_through = Some(covered);
+            seals.push(envelope);
         }
         // A record written before the trail signed names no key: the Audit Plane keeps a record
         // past the batch's last seal only when a key it registered verifies it, so such a record
         // leaves with the seal that covers it, and the batch ends before it until then. Every seal
         // the batch carries covers less, so each still leaves after its records.
-        let keyless = records
-            .iter()
-            .zip(&trail.records)
-            .position(|(bytes, (_, seq, _))| {
-                sealed_through.is_none_or(|sealed| *seq > sealed)
-                    && AuditRecord::decode(bytes).is_ok_and(|record| record.key.is_none())
-            });
+        let keyless = next.iter().position(|record| {
+            record.keyless && sealed_through.is_none_or(|sealed| record.seq > sealed)
+        });
         if let Some(keyless) = keyless {
-            records.truncate(keyless);
+            next.truncate(keyless);
             self.seal_held(trail);
         }
-        if records.is_empty() && seals.is_empty() {
+        if next.is_empty() && seals.is_empty() {
             return Ok(None);
         }
-        let (tenant, zone) = tenant_and_zone(&trail.resource)?;
-        let batch = Batch {
-            audit_plane: Some(destination.audit_plane.clone()),
-            trail: trail.trail.clone(),
-            host_id: self.host_id,
-            plane_id: trail.shipper.plane_id(),
-            tenant,
-            zone,
-            records,
-            seals,
-            anchor: if trail.first {
-                trail.anchor.clone()
-            } else {
-                None
+        let (tenant, zone) = tenant_and_zone(&trail.held.2)?;
+        Ok(Some(Ready {
+            through: next.last().map(|record| record.seq),
+            after: next.last_mut().and_then(|record| record.after.take()),
+            seal: last_seal,
+            batch: Batch {
+                audit_plane: Some(destination.audit_plane.clone()),
+                trail: trail.trail.clone(),
+                host_id: self.host_id,
+                plane_id: trail.shipper.plane_id(),
+                tenant,
+                zone,
+                records: next.into_iter().map(|record| record.bytes).collect(),
+                seals,
+                anchor: if trail.first {
+                    trail.anchor.clone()
+                } else {
+                    None
+                },
+                handover: trail.handover.clone(),
             },
-            handover: trail.handover.clone(),
+        }))
+    }
+
+    /// The records of `trail` a batch may carry, the first not acknowledged on: within a batch's
+    /// records and bytes, with room for its seals and the rest of the message.
+    fn next_records(&self, store: &dyn TrailStore, trail: &Due) -> Result<Vec<Next>, String> {
+        let near = self.marks.of(&trail.held);
+        let mut records = Records::of(store, near.as_ref(), trail.from(), trail.end)?;
+        let mut next = Vec::new();
+        let mut bytes = 0;
+        while next.len() < MAX_BATCH_RECORDS
+            && let Some(stored) = records.next()
+        {
+            let stored = stored?;
+            bytes += stored.bytes.len();
+            if bytes > MAX_BATCH_BYTES / 2 - SEAL_ROOM && !next.is_empty() {
+                break;
+            }
+            next.push(Next {
+                seq: stored.record.seq,
+                number: security_seq(&stored.record),
+                keyless: stored.record.key.is_none(),
+                bytes: stored.bytes,
+                after: records.mark(),
+            });
+        }
+        Ok(next)
+    }
+
+    /// How many of the next records of the trail `at`, whose `security_seq`s are `numbers`, may
+    /// leave now ([`super::order::shippable`]), across the trails of its space.
+    ///
+    /// Only the lowest number of each other trail's backlog is asked for, looked for past any
+    /// batch: a number below it is acknowledged, or in this trail. One lower than a number read
+    /// here was given, and its record written, before that one, so before the pass started: the
+    /// other trails, read as they are now, show it. While one of them was not looked through yet,
+    /// or cannot be read, no number leaves; the ordinary records before the first one do. The
+    /// lowest number of all waits for no other, so the space's trails never wait for each other.
+    fn shippable(
+        &self,
+        backlog: &Backlog,
+        at: usize,
+        numbers: &[Option<SecuritySeq>],
+        room: &mut Room,
+    ) -> usize {
+        let Some(first) = numbers.iter().position(Option::is_some) else {
+            return numbers.len();
         };
-        Ok(Some((batch, last_seal)))
+        let shipper = backlog.trails[at].shipper;
+        if backlog.unread.contains(&shipper) {
+            return first;
+        }
+        let mut pending: BTreeSet<SecuritySeq> = numbers.iter().flatten().copied().collect();
+        for (other, trail) in backlog.trails.iter().enumerate() {
+            if other == at || trail.shipper != shipper || trail.held.1 != Class::Security {
+                continue;
+            }
+            match self.lowest_number(trail, room) {
+                Ok(Lowest::Number(number)) => {
+                    pending.insert(number);
+                }
+                Ok(Lowest::None) => {}
+                Ok(Lowest::Unknown) => return first,
+                Err(error) => {
+                    unread(&trail.trail, &error);
+                    return first;
+                }
+            }
+        }
+        super::order::shippable(numbers, &pending)
+    }
+
+    /// The lowest `security_seq` of `trail`'s backlog, as the trail is now.
+    fn lowest_number(&self, trail: &Due, room: &mut Room) -> Result<Lowest, String> {
+        let Some(state) = self.engine.trail_state(&trail.held)? else {
+            return Ok(Lowest::None);
+        };
+        self.numbers.lowest(
+            &self.engine,
+            &trail.held,
+            self.marks.of(&trail.held),
+            trail.from(),
+            state.next_seq,
+            room,
+        )
     }
 
     /// Seals `trail` now, when a record it holds back names no key: written before the trail
@@ -1444,10 +1576,8 @@ impl Shipping {
         if !self.engine.seals() {
             return;
         }
-        if let Err(error) = self
-            .engine
-            .checkpoint_in(trail.apart, trail.class, &trail.resource)
-        {
+        let (apart, class, resource) = &trail.held;
+        if let Err(error) = self.engine.checkpoint_in(*apart, *class, resource) {
             tracing::debug!(
                 event.name = "host.audit_ship_unsealed",
                 component = "host",
@@ -1455,6 +1585,28 @@ impl Shipping {
                 error = %error,
                 "a record that names no key waits for a seal the trail cannot write yet"
             );
+        }
+    }
+}
+
+/// The trails of a pass.
+#[derive(Default)]
+struct Backlog {
+    trails: Vec<Due>,
+    /// The shippers one of whose `security` trails could not be read: the numbers it holds are not
+    /// known, so none of theirs leaves.
+    unread: BTreeSet<Shipper>,
+    /// The shippers whose refusal was said.
+    said: BTreeSet<Shipper>,
+}
+
+impl Backlog {
+    /// Ships no more of what `shipper` ships.
+    fn stop(&mut self, shipper: Shipper) {
+        for trail in &mut self.trails {
+            if trail.shipper == shipper {
+                trail.stopped = true;
+            }
         }
     }
 }

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use permguard_core::identifier::PermguardId;
 
 use super::ship::{ShippedStore, Shipper};
-use super::{Class, Engine, trail};
+use super::{Class, Engine, trail_name};
 use crate::platform::HeldPlatform;
 
 /// How long an answer under `regulated` waits for the Audit Plane's acknowledgement by default:
@@ -102,23 +102,18 @@ impl Witness {
             return None;
         }
         let mut heads = Vec::new();
-        for (apart, class, resource) in self.engine.every_trail().ok()? {
+        for held in self.engine.every_trail().ok()? {
+            let (apart, class, resource) = &held;
             let shipping = apart
-                .or_else(|| self.engine.space_of(&resource))
+                .or_else(|| self.engine.space_of(resource))
                 .map_or(Shipper::Host, Shipper::Space);
-            if class != Class::Security || shipping != shipper {
+            if *class != Class::Security || shipping != shipper {
                 continue;
             }
-            let Some(store) = self.engine.trail_view_in(apart, class, &resource).ok()? else {
-                continue;
-            };
-            let Some(day) = trail::days(store.as_ref()).ok()?.pop() else {
-                continue;
-            };
-            let Some(last) = trail::read_day(store.as_ref(), &day).ok()?.pop() else {
-                continue;
-            };
-            heads.push((format!("{}:{resource}", class.as_str()), last.seq));
+            let state = self.engine.trail_state(&held).ok()?;
+            if let Some(last) = state.and_then(|state| state.next_seq.checked_sub(1)) {
+                heads.push((trail_name(*class, resource), last));
+            }
         }
         (!heads.is_empty()).then_some(Mark { heads, shipper })
     }

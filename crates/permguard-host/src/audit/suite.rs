@@ -14,6 +14,7 @@
 //! | ------------------------------------- | ------------------------------------------------------- |
 //! | `nothing_is_held`                     | no trail is listed, and none is there to read           |
 //! | `a_trail_continues_where_it_was_left` | sequence and chain go on across holds                   |
+//! | `a_trail_is_read_from_a_place`        | a day from any of its records on, in pieces; its state  |
 //! | `trails_are_apart_and_listed`         | each `(class, resource)` its own chain; all are listed  |
 //! | `a_seal_closes_a_day`                 | a sealed day takes no record; its checkpoint is kept    |
 //! | `a_checkpoint_is_published_once`      | the same again is the first; another is refused         |
@@ -129,6 +130,7 @@ fn day(at: u64) -> String {
 pub fn run<T: Trails + ?Sized>(make: &dyn Fn() -> Arc<T>) {
     nothing_is_held(&*make());
     a_trail_continues_where_it_was_left(&*make());
+    a_trail_is_read_from_a_place(&*make());
     trails_are_apart_and_listed(&*make());
     a_seal_closes_a_day(&*make());
     a_checkpoint_is_published_once(&*make());
@@ -191,6 +193,79 @@ fn a_trail_continues_where_it_was_left<T: Trails + ?Sized>(trails: &T) {
     assert_eq!(trail::verify(view.as_ref()).expect("one chain"), 3);
     assert_eq!(view.anchor().expect("answered"), None);
     assert!(view.checkpoint_names().expect("names").is_empty());
+}
+
+fn a_trail_is_read_from_a_place<T: Trails + ?Sized>(trails: &T) {
+    assert_eq!(
+        trails
+            .state(Class::Security, RESOURCE, None)
+            .expect("answered"),
+        None,
+        "asking where a trail continues never creates it"
+    );
+    // More than one piece: ninety records of some 3 KiB.
+    let target = "x".repeat(3 * 1024);
+    for n in 0..90 {
+        append(trails, Class::Security, RESOURCE, None, DAY_1 + n, &target);
+    }
+    append(trails, Class::Security, RESOURCE, None, DAY_1 + DAY, "b");
+    let mut held = None;
+    trails
+        .hold(Class::Security, RESOURCE, None, &mut |trail| {
+            held = Some(trail.state());
+            true
+        })
+        .expect("held");
+    assert_eq!(
+        trails
+            .state(Class::Security, RESOURCE, None)
+            .expect("answered"),
+        held,
+        "where the trail continues, as its holder left it"
+    );
+    let view = trails
+        .view(Class::Security, RESOURCE)
+        .expect("answered")
+        .expect("held");
+    reads_from_every_place(view.as_ref(), &day(DAY_1));
+    let start = trail::Place::default();
+    assert!(
+        view.day_from(&day(DAY_1 + 9 * DAY), start, trail::CHUNK_BYTES)
+            .expect("answered")
+            .is_empty(),
+        "a day the trail does not hold holds nothing"
+    );
+}
+
+/// Asserts that the day file `name` read from each of its records on is the rest of the day, and
+/// that nothing is past its last one: on a backend that moves a sealed day elsewhere, the caller
+/// asks before and after it did.
+pub fn reads_from_every_place(view: &dyn trail::TrailStore, name: &str) {
+    let whole = view.day(name).expect("the day reads");
+    let mut place = trail::Place::default();
+    let records: Vec<trail::Stored> = trail::DayRecords::of(view, name)
+        .collect::<Result<_, _>>()
+        .expect("the records read");
+    for stored in &records {
+        let from = usize::try_from(place.offset).expect("a day in memory");
+        let read = view
+            .day_from(name, place, trail::CHUNK_BYTES)
+            .expect("read from a record on");
+        assert!(read.len() <= trail::CHUNK_BYTES, "no more than asked for");
+        assert!(read.len() >= stored.bytes.len(), "a whole record at least");
+        assert_eq!(read, whole[from..from + read.len()]);
+        place = trail::Place {
+            seq: stored.record.seq + 1,
+            offset: place.offset + stored.bytes.len() as u64,
+        };
+    }
+    assert_eq!(place.offset, whole.len() as u64, "every record was read");
+    assert!(
+        view.day_from(name, place, trail::CHUNK_BYTES)
+            .expect("answered")
+            .is_empty(),
+        "nothing past the last record"
+    );
 }
 
 fn trails_are_apart_and_listed<T: Trails + ?Sized>(trails: &T) {

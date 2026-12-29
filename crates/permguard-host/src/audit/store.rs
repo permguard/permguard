@@ -25,7 +25,7 @@ use std::sync::Arc;
 use crate::time::TimeGuard;
 
 use super::pseudonym::ResourcePseudonyms;
-use super::trail::{self, Trail, TrailStore};
+use super::trail::{self, State, Trail, TrailStore};
 use super::{
     ACCESS_QUEUE, ActionSchema, Class, DIRECTORY, Engine, REGISTRY, Refused, Stamp, TRAILS, index,
     record,
@@ -54,6 +54,26 @@ pub trait Trails: Send + Sync {
     /// What the trail of `(class, resource)` is kept in, to read it; `None` when the Host holds
     /// no such trail.
     fn view(&self, class: Class, resource: &str) -> Result<Option<Box<dyn TrailStore>>, String>;
+
+    /// Where the trail of `(class, resource)` continues now, as the last one that held it left it;
+    /// `None` when the Host holds no such trail. `retention` is what a trail it opens is held with.
+    fn state(
+        &self,
+        class: Class,
+        resource: &str,
+        retention: Option<Duration>,
+    ) -> Result<Option<State>, String> {
+        // Reading a trail never creates it.
+        if self.view(class, resource)?.is_none() {
+            return Ok(None);
+        }
+        let mut state = None;
+        self.hold(class, resource, retention, &mut |trail| {
+            state = Some(trail.state());
+            true
+        })?;
+        Ok(state)
+    }
 
     /// Every trail the Host holds.
     fn held(&self) -> Result<Vec<Listed>, String>;

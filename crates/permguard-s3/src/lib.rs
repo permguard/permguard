@@ -183,6 +183,8 @@ struct Ask {
     new: bool,
     /// The most bytes the answer may carry.
     limit: usize,
+    /// Read the object from this byte on, `limit` bytes at most.
+    from: Option<u64>,
 }
 
 struct Answer {
@@ -284,6 +286,7 @@ impl Bucket {
             body: Bytes::new(),
             new: false,
             limit: MAX_ANSWER_BYTES,
+            from: None,
         })?;
         if answer.status.is_success() {
             Ok(())
@@ -303,6 +306,7 @@ impl Bucket {
             body: Bytes::copy_from_slice(bytes),
             new: true,
             limit: MAX_ANSWER_BYTES,
+            from: None,
         })?;
         match answer.status {
             status if status.is_success() => Ok(Put::Written),
@@ -321,10 +325,34 @@ impl Bucket {
             body: Bytes::new(),
             new: false,
             limit,
+            from: None,
         })?;
         match answer.status {
             status if status.is_success() => Ok(Some(answer.body.to_vec())),
             StatusCode::NOT_FOUND => Ok(None),
+            _ => Err(refusal(&answer)),
+        }
+    }
+
+    /// The object under `key` from the byte `from` on, at most `most` bytes of it: none past its
+    /// end; `None` when the key holds none.
+    pub fn get_from(&self, key: &str, from: u64, most: usize) -> Result<Option<Vec<u8>>, S3Error> {
+        let answer = self.call(Ask {
+            method: Method::GET,
+            key: checked(key)?,
+            query: Vec::new(),
+            body: Bytes::new(),
+            new: false,
+            limit: most,
+            from: Some(from),
+        })?;
+        match answer.status {
+            StatusCode::PARTIAL_CONTENT => Ok(Some(answer.body.to_vec())),
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(Some(Vec::new())),
+            StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Err(S3Error::Record(
+                "a part of an object was asked for and the store answered it whole".to_owned(),
+            )),
             _ => Err(refusal(&answer)),
         }
     }
@@ -338,6 +366,7 @@ impl Bucket {
             body: Bytes::new(),
             new: false,
             limit: MAX_ANSWER_BYTES,
+            from: None,
         })?;
         match answer.status {
             status if status.is_success() => answer.length.map(Some).ok_or_else(|| {
@@ -357,6 +386,7 @@ impl Bucket {
             body: Bytes::new(),
             new: false,
             limit: MAX_ANSWER_BYTES,
+            from: None,
         })?;
         if answer.status.is_success() || answer.status == StatusCode::NOT_FOUND {
             Ok(())
@@ -398,6 +428,7 @@ impl Bucket {
                 body: Bytes::new(),
                 new: false,
                 limit: MAX_ANSWER_BYTES,
+                from: None,
             })?;
             if !answer.status.is_success() {
                 return Err(refusal(&answer));
@@ -597,6 +628,10 @@ impl Inner {
                 None => {}
             }
         }
+        if let Some(from) = ask.from {
+            let last = from.saturating_add(ask.limit as u64).saturating_sub(1);
+            headers.push(("range", format!("bytes={from}-{last}")));
+        }
         if let Some(token) = &config.session_token {
             headers.push(("x-amz-security-token", token.as_str().to_owned()));
         }
@@ -713,6 +748,7 @@ mod tests {
             body: Bytes::from_static(b"x"),
             new,
             limit: 1,
+            from: None,
         };
         for (encryption, expected) in [
             (None, vec![]),
@@ -747,6 +783,27 @@ mod tests {
             assert!(!read.headers().contains_key("if-none-match"));
             assert!(!read.headers().contains_key("x-amz-server-side-encryption"));
         }
+    }
+
+    /// A part of an object is asked for by its bytes, signed with the request.
+    #[test]
+    fn a_part_of_an_object_is_asked_for_by_its_bytes() {
+        let bucket = Bucket::connect(config("127.0.0.1", Tls::Disabled)).expect("a client");
+        let read = bucket
+            .0
+            .request(&Ask {
+                method: Method::GET,
+                key: "objects/ab/cd".to_owned(),
+                query: Vec::new(),
+                body: Bytes::new(),
+                new: false,
+                limit: 100,
+                from: Some(50),
+            })
+            .expect("a request");
+        assert_eq!(read.headers()["range"], "bytes=50-149");
+        let signed = read.headers()["authorization"].to_str().expect("text");
+        assert!(signed.contains("range"), "{signed}");
     }
 
     #[test]

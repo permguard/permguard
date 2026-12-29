@@ -36,6 +36,7 @@
 //! unanswered witness degrades `audit_witness` and never holds a checkpoint back. Retention
 //! deletes sealed days only, so without a signer nothing is deleted.
 
+mod backlog;
 pub mod checkpoint;
 pub mod index;
 pub mod lag;
@@ -1091,6 +1092,19 @@ pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
                 schema.action, schema.root
             ));
         }
+        // The Host ships a space's numbered records in the order of their numbers, across its
+        // `security` trails: it looks for a number in no other.
+        if schema.class != Class::Security
+            && schema
+                .facts
+                .iter()
+                .any(|(name, _)| *name == "security_number")
+        {
+            return Err(format!(
+                "`{}` carries a `security_number` and is not `security`",
+                schema.action
+            ));
+        }
         for (name, _) in schema.facts {
             let lower = name.to_ascii_lowercase();
             if FORBIDDEN_FACTS
@@ -1231,6 +1245,11 @@ type SpacedTrail = (Option<[u8; 16]>, Listed);
 
 /// A trail the Host holds: the space it is kept apart in, when it is, its class and its resource.
 pub type HeldTrail = (Option<[u8; 16]>, Class, String);
+
+/// A trail by its name, `<class>:<resource>`.
+fn trail_name(class: Class, resource: &str) -> String {
+    format!("{}:{resource}", class.as_str())
+}
 
 /// What the shipping of a trail allows retention to delete (`req1-iam-community.md` Audit Plane,
 /// Retention: "The Host deletes a trail's day only once the seal that closes it is acknowledged").
@@ -1799,6 +1818,20 @@ impl Engine {
         resource: &str,
     ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
         self.inner.trails_in(space).view(class, resource)
+    }
+
+    /// Where `held` continues now: its next sequence and its newest checkpoint, without reading its
+    /// records. `None` when the Host holds no such trail.
+    pub fn trail_state(&self, held: &HeldTrail) -> Result<Option<trail::State>, String> {
+        let (space, class, resource) = held;
+        self.inner
+            .trails_in(*space)
+            .state(*class, resource, self.inner.retention_of(*class))
+    }
+
+    /// The epoch of the key set that signs the checkpoints now; `None` when nothing signs them.
+    pub fn signing_epoch(&self) -> Option<u64> {
+        self.inner.signer.get().map(|signer| signer.key_set_epoch())
     }
 
     /// One page of the records of `(class, resource)`, with the gaps it cannot show.

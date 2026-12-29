@@ -224,6 +224,11 @@ impl Registering<'_> {
 }
 
 impl AuditPlane for Registering<'_> {
+    fn ready(&self, destination: &Destination, shipper: Shipper) -> Result<(), Refusal> {
+        self.current(&destination.audit_plane, shipper)?;
+        self.link.ready(destination, shipper)
+    }
+
     fn ship<'a>(
         &'a self,
         destination: &'a Destination,
@@ -252,13 +257,12 @@ impl AuditPlane for Registering<'_> {
 /// and its last checkpoint: what a heartbeat states.
 pub fn heads(engine: &Engine) -> Result<Vec<TrailHead>, String> {
     let mut heads = Vec::new();
-    for (apart, class, resource) in engine.shipped_trails().map_err(|error| error.to_string())? {
-        let plane_id = apart.or_else(|| engine.space_of(&resource));
-        let Some(store) = engine.trail_view_in(apart, class, &resource)? else {
+    for held in engine.shipped_trails().map_err(|error| error.to_string())? {
+        let Some(state) = engine.trail_state(&held)? else {
             continue;
         };
-        let state = permguard_host::audit::trail::state_of(store.as_ref())
-            .map_err(|error| error.to_string())?;
+        let (apart, class, resource) = held;
+        let plane_id = apart.or_else(|| engine.space_of(&resource));
         heads.push(TrailHead {
             trail: format!("{}:{resource}", class.as_str()),
             plane_id,
@@ -279,6 +283,8 @@ pub struct Passed {
     pub waiting: usize,
     /// Whether a heartbeat was heard.
     pub heartbeat: bool,
+    /// Whether another pass has more to do at once ([`permguard_host::audit::ship::Pass::more`]).
+    pub more: bool,
     /// The Audit Planes in the record's `history` no trail is acknowledged by any longer: the
     /// Host's membership with each ends (Changing the Audit Plane, the Host's step 3).
     pub released: Vec<String>,
@@ -342,6 +348,7 @@ pub async fn pass(
         behind: pass.behind,
         waiting: pass.waiting,
         heartbeat: false,
+        more: pass.more,
         released: pass.released.clone(),
     };
     // A trail the Audit Plane refuses for what it lost never ships again: the Host is heard all
@@ -614,6 +621,9 @@ mod tests {
         let current = gated(BOOT, Generation::Claim(1));
         block_on(current.heartbeat(&destination, &heartbeat(BOOT, Generation::Claim(1))))
             .expect("heard");
+        current
+            .ready(&destination, Shipper::Space(SPACE))
+            .expect("ready");
         block_on(current.ship(&destination, Shipper::Space(SPACE), &batch)).expect("shipped");
         assert_eq!(*link.0.lock().expect("held"), 2);
         for (boot, generation, shipper) in [
@@ -622,8 +632,13 @@ mod tests {
             (BOOT, Generation::Lease(1), Shipper::Host),
             (BOOT, Generation::Claim(1), Shipper::Space([0x0d; 16])),
         ] {
-            let refused = block_on(gated(boot, generation).ship(&destination, shipper, &batch))
-                .expect_err("held back");
+            let held_back = gated(boot, generation);
+            let refused = held_back
+                .ready(&destination, shipper)
+                .expect_err("known before anything is read");
+            assert_eq!(refused.code, codes::common::UNAVAILABLE);
+            let refused =
+                block_on(held_back.ship(&destination, shipper, &batch)).expect_err("held back");
             assert_eq!(refused.code, codes::common::UNAVAILABLE);
         }
         let refused = block_on(

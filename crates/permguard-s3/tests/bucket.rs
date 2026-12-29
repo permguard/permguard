@@ -48,6 +48,28 @@ fn an_object_is_published_once_and_read_whole() {
         bucket.get("objects/ab/cd", 4),
         Err(S3Error::Unavailable(_))
     ));
+    // A part of it is read from any byte, and nothing past its end.
+    for (from, most, part) in [
+        (0, 64, &b"the first"[..]),
+        (0, 3, b"the"),
+        (4, 64, b"first"),
+        (8, 1, b"t"),
+        (9, 64, b""),
+        (100, 64, b""),
+    ] {
+        assert_eq!(
+            bucket
+                .get_from("objects/ab/cd", from, most)
+                .expect("answered")
+                .as_deref(),
+            Some(part),
+            "{most} bytes from {from}"
+        );
+    }
+    assert_eq!(
+        bucket.get_from("objects/nothing", 0, 64).expect("answered"),
+        None
+    );
     // An empty object is an object.
     assert_eq!(
         bucket.put_new("objects/empty", b"").expect("answered"),

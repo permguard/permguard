@@ -17,12 +17,14 @@
 //! silence counts from the start of this process, so a Host that never reaches its Audit Plane is
 //! silent from its start.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use super::backlog::{Marks, Records, envelope, sealed_past, seals_between, view};
 use super::checkpoint::read_unverified;
 use super::ship::{ShippedStore, Shipper};
-use super::{Class, Engine, trail};
+use super::{Engine, HeldTrail, trail_name};
 
 /// What one measure found, in seconds at the time it was taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,6 +43,13 @@ pub struct ShipLag {
     shipped: Arc<dyn ShippedStore>,
     /// When an Audit Plane last acknowledged a batch or a heartbeat, or this process started.
     heard: AtomicU64,
+    /// The first record each trail had not acknowledged when last measured, by its sequence, and
+    /// when it was written: while the Audit Plane is away, nothing is read again.
+    records: Mutex<BTreeMap<HeldTrail, (u64, u64)>>,
+    /// The first seal likewise, by the name of the one acknowledged before it.
+    seals: Mutex<BTreeMap<HeldTrail, (Option<String>, u64)>>,
+    /// Where each of those records is.
+    marks: Marks,
 }
 
 impl ShipLag {
@@ -51,6 +60,9 @@ impl ShipLag {
             engine,
             shipped,
             heard: AtomicU64::new(started_at),
+            records: Mutex::default(),
+            seals: Mutex::default(),
+            marks: Marks::default(),
         }
     }
 
@@ -65,24 +77,28 @@ impl ShipLag {
         let shipped = self.shipped.load()?;
         let mut oldest_record: Option<u64> = None;
         let mut oldest_seal: Option<u64> = None;
-        for (apart, class, resource) in self
+        for held in self
             .engine
             .shipped_trails()
             .map_err(|error| error.to_string())?
         {
+            let (apart, class, resource) = &held;
             let shipper = apart
-                .or_else(|| self.engine.space_of(&resource))
+                .or_else(|| self.engine.space_of(resource))
                 .map_or(Shipper::Host, Shipper::Space);
-            let name = format!("{}:{resource}", class.as_str());
-            let acked = shipped.of(shipper, &name);
+            let Some(state) = self.engine.trail_state(&held)? else {
+                continue;
+            };
+            let acked = shipped.of(shipper, &trail_name(*class, resource));
             let from = acked
                 .and_then(|acked| acked.through)
                 .map_or(0, |seq| seq + 1);
-            if let Some(at) = self.first_record_from(apart, class, &resource, from)? {
+            if let Some(at) = self.first_record_from(&held, from, state.next_seq)? {
                 oldest_record = Some(oldest_record.map_or(at, |held| held.min(at)));
             }
-            let seal = acked.and_then(|acked| acked.seal.as_ref().map(|(name, _)| name));
-            if let Some(at) = self.first_seal_after(apart, class, &resource, seal)? {
+            let seal = acked.and_then(|acked| acked.seal.as_ref().map(|(name, _)| name.as_str()));
+            let last = state.last_checkpoint.map(|seal| seal.name);
+            if let Some(at) = self.first_seal_after(&held, seal, last.as_deref())? {
                 oldest_seal = Some(oldest_seal.map_or(at, |held| held.min(at)));
             }
         }
@@ -93,75 +109,64 @@ impl ShipLag {
         })
     }
 
-    /// When the first record of the trail at or after the sequence `from` was written; `None`
-    /// when it holds none.
+    /// When the first record of `held` from the sequence `from` up to `end`, left out, was
+    /// written; `None` when it holds none.
     fn first_record_from(
         &self,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: &str,
+        held: &HeldTrail,
         from: u64,
+        end: u64,
     ) -> Result<Option<u64>, String> {
-        let Some(store) = self.engine.trail_view_in(apart, class, resource)? else {
+        if from >= end {
             return Ok(None);
-        };
-        // Newest day first, down to the first day holding a record not acknowledged.
-        let mut found = None;
-        for day in trail::days(store.as_ref())
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .rev()
-        {
-            let held = trail::read_day(store.as_ref(), &day).map_err(|error| error.to_string())?;
-            match held.iter().find(|record| record.seq >= from) {
-                Some(record) => found = Some(record.at),
-                None => break,
-            }
-            if held.first().is_none_or(|first| first.seq <= from) {
-                break;
-            }
         }
-        Ok(found)
+        let mut found = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, at)) = found.get(held).filter(|(known, _)| *known == from) {
+            return Ok(Some(*at));
+        }
+        let store = view(&self.engine, held)?;
+        let near = self.marks.of(held);
+        let mut records = Records::of(store.as_ref(), near.as_ref(), from, end)?;
+        let first = records.next().transpose();
+        self.marks
+            .keep(held, first.as_ref().ok().and_then(|_| records.mark()));
+        let at = first?.map(|stored| stored.record.at);
+        if let Some(at) = at {
+            found.insert(held.clone(), (from, at));
+        }
+        Ok(at)
     }
 
-    /// When the first seal of the trail after the one named `acknowledged` was made; every seal
-    /// when none is.
+    /// When the first seal of `held` after the one named `acknowledged`, up to the newest, `last`,
+    /// was made; the first of all when none is acknowledged.
     fn first_seal_after(
         &self,
-        apart: Option<[u8; 16]>,
-        class: Class,
-        resource: &str,
-        acknowledged: Option<&String>,
+        held: &HeldTrail,
+        acknowledged: Option<&str>,
+        last: Option<&str>,
     ) -> Result<Option<u64>, String> {
-        let listing = self
-            .engine
-            .checkpoints_in(apart, class, resource, None)
-            .map_err(|error| format!("{error:?}"))?;
-        let start = match acknowledged {
-            None => 0,
-            Some(name) => listing
-                .files
-                .iter()
-                .position(|file| file.name == *name)
-                .map_or_else(
-                    || {
-                        listing
-                            .files
-                            .iter()
-                            .position(|file| file.name > *name)
-                            .unwrap_or(listing.files.len())
-                    },
-                    |at| at + 1,
-                ),
+        if !sealed_past(last, acknowledged) {
+            return Ok(None);
+        }
+        let mut found = self.seals.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, at)) = found
+            .get(held)
+            .filter(|(known, _)| known.as_deref() == acknowledged)
+        {
+            return Ok(Some(*at));
+        }
+        let store = view(&self.engine, held)?;
+        let Some(name) = seals_between(store.as_ref(), acknowledged, last)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
         };
-        listing
-            .files
-            .get(start)
-            .map(|file| {
-                read_unverified(&file.envelope)
-                    .map(|sealed| sealed.created_at)
-                    .map_err(|error| format!("the seal {} of {resource}: {error}", file.name))
-            })
-            .transpose()
+        let envelope = envelope(store.as_ref(), &name)?;
+        let at = read_unverified(&envelope)
+            .map_err(|error| format!("the seal {name} of {}: {error}", held.2))?
+            .created_at;
+        found.insert(held.clone(), (acknowledged.map(ToOwned::to_owned), at));
+        Ok(Some(at))
     }
 }

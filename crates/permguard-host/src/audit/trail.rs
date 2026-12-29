@@ -27,7 +27,7 @@
 //! a retention keeps every day.
 
 use permguard_core::encoding::hex;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::time::Duration;
 
 use permguard_objects::cbor::{self, CborError};
@@ -49,6 +49,8 @@ pub const META: &str = "META.cbor";
 pub const CHECKPOINTS: &str = "checkpoints";
 /// The ending of a day file.
 pub const DAY_SUFFIX: &str = ".cborseq";
+/// The most bytes of a day file read at once by whoever goes through its records one by one.
+pub const CHUNK_BYTES: usize = 4 * MAX_RECORD_BYTES;
 
 /// The trail directory of `(class, resource)` below `trails`, created when asked.
 pub fn directory(trails: &Dir, class: Class, resource: &str, create: bool) -> StorageResult<Dir> {
@@ -60,6 +62,15 @@ pub fn directory(trails: &Dir, class: Class, resource: &str, create: bool) -> St
 /// The directory name a resource is kept under: the SHA-256 of its text, in hex.
 pub fn resource_digest(resource: &str) -> String {
     hex(Digest::compute(resource.as_bytes()).raw())
+}
+
+/// Where a record starts in its day file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The record's sequence, or a lower one when only the start of the day is known.
+    pub seq: u64,
+    /// The bytes of the day file before the record.
+    pub offset: u64,
 }
 
 /// What one trail is kept in (iteration 03, decision E33): its day files, its checkpoints, its
@@ -83,6 +94,11 @@ pub trait TrailStore: Send {
 
     /// The bytes of the day file `name`, whole; none when it holds nothing.
     fn day(&self, name: &str) -> StorageResult<Vec<u8>>;
+
+    /// The bytes of the day file `name` from the record at `from` on, at most `most` of them,
+    /// which is never less than [`MAX_RECORD_BYTES`]; none past its last record. A backend may
+    /// stop at the last whole record that fits, or cut the one after it.
+    fn day_from(&self, name: &str, from: Place, most: usize) -> StorageResult<Vec<u8>>;
 
     /// Adds `record`, the record `seq`, at the end of the day file `name`, durably. An append
     /// that fails leaves the day file as it found it.
@@ -150,6 +166,20 @@ impl TrailStore for Dir {
         Ok(self.read(name)?.unwrap_or_default())
     }
 
+    fn day_from(&self, name: &str, from: Place, most: usize) -> StorageResult<Vec<u8>> {
+        let Some(mut file) = self.open_read(name)? else {
+            return Ok(Vec::new());
+        };
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(from.offset))
+            .and_then(|_| file.take(most as u64).read_to_end(&mut bytes))
+            .map_err(|source| StorageError::Io {
+                what: format!("reading {}", self.child_path(name).display()),
+                source,
+            })?;
+        Ok(bytes)
+    }
+
     fn append(&self, name: &str, _seq: u64, record: &[u8]) -> StorageResult<()> {
         let mut file = match self.open_write(name) {
             Ok(file) => file,
@@ -168,12 +198,11 @@ impl TrailStore for Dir {
             })?
             .len();
         let written = (|| {
-            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(end)).map_err(|source| {
-                StorageError::Io {
+            file.seek(SeekFrom::Start(end))
+                .map_err(|source| StorageError::Io {
                     what: format!("seeking {}", self.child_path(name).display()),
                     source,
-                }
-            })?;
+                })?;
             permguard_core::fault::write(&self.child_path(name), record.len(), || {
                 file.write_all(record)
             })
@@ -547,26 +576,27 @@ impl Trail {
         host_id: [u8; 16],
         now: u64,
     ) -> Result<Option<String>, String> {
-        let records = read_day(self.store.as_ref(), day).map_err(|error| error.to_string())?;
-        let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        let mut records = DayRecords::of(self.store.as_ref(), day);
+        let Some(ends) = records.ends().map_err(|error| error.to_string())? else {
             return Ok(None);
         };
+        records.whole().map_err(|error| error.to_string())?;
         if !seal
             && self
                 .last_checkpoint
                 .as_ref()
-                .is_some_and(|newest| newest.last_seq >= last.seq)
+                .is_some_and(|newest| newest.last_seq >= ends.last_seq)
         {
             return Ok(None);
         }
         let period = period_of(day);
-        let name = file_name(&period, (!seal).then_some(last.seq));
+        let name = file_name(&period, (!seal).then_some(ends.last_seq));
         let mut checkpoint = Checkpoint {
             trail: self.name.clone(),
             period: period.clone(),
-            first_seq: first.seq,
-            last_seq: last.seq,
-            head_digest: last.digest().map_err(|error| error.to_string())?,
+            first_seq: ends.first_seq,
+            last_seq: ends.last_seq,
+            head_digest: ends.head,
             previous_checkpoint: self
                 .last_checkpoint
                 .as_ref()
@@ -696,25 +726,18 @@ pub fn state_of(store: &dyn TrailStore) -> StorageResult<State> {
     for (index, day) in days.iter().enumerate().rev() {
         // The newest day may end in a record still being written, which is left out; any other
         // day is read whole, and one that ends inside a record is corruption.
-        let last = if index + 1 == days.len() {
-            read_written(dir, day)?.pop()
-        } else {
-            read_day(dir, day)?.pop()
-        };
-        if let Some(record) = last {
-            continued = Some(record);
+        let mut records = DayRecords::of(dir, day);
+        let ends = records.ends()?;
+        if index + 1 != days.len() {
+            records.whole()?;
+        }
+        if ends.is_some() {
+            continued = ends;
             break;
         }
     }
-    let (mut next_seq, mut previous) = match continued {
-        Some(record) => {
-            let digest = record
-                .digest()
-                .map_err(|error| StorageError::Corruption(error.to_string()))?;
-            (record.seq + 1, digest)
-        }
-        None => (0, genesis()),
-    };
+    let (mut next_seq, mut previous) =
+        continued.map_or_else(|| (0, genesis()), |ends| (ends.last_seq + 1, ends.head));
     if let Some(checkpoint) = &last_checkpoint
         && checkpoint.last_seq >= next_seq
     {
@@ -843,20 +866,167 @@ pub fn read_written(dir: &dyn TrailStore, name: &str) -> StorageResult<Vec<Audit
     Ok(parse(dir, name, &bytes)?.0)
 }
 
-/// Reads the last day file, cuts a torn final item, and answers its last whole record.
-fn recover(dir: &dyn TrailStore, name: &str) -> StorageResult<Option<AuditRecord>> {
-    let bytes = dir.day(name)?;
-    let (mut records, complete) = parse(dir, name, &bytes)?;
-    if complete != bytes.len() {
-        dir.cut(name, complete as u64)?;
+/// Reads the last day file and cuts a torn final item.
+fn recover(dir: &dyn TrailStore, name: &str) -> StorageResult<()> {
+    let mut records = DayRecords::of(dir, name);
+    records.ends()?;
+    if records.torn > 0 {
+        dir.cut(name, records.place.offset)?;
         tracing::warn!(
             event.name = "audit.torn_record_cut",
             component = "host",
-            bytes = bytes.len() - complete,
+            bytes = records.torn,
             "a torn audit record was cut from the end of a day file"
         );
     }
-    Ok(records.pop())
+    Ok(())
+}
+
+/// One record as its day file holds it.
+#[derive(Debug, Clone)]
+pub struct Stored {
+    /// Its canonical bytes, which its digest is of.
+    pub bytes: Vec<u8>,
+    pub record: AuditRecord,
+}
+
+/// The first and the last record of a day file.
+struct Ends {
+    first_seq: u64,
+    last_seq: u64,
+    /// The digest of the last one.
+    head: Digest,
+}
+
+/// The records of one day file in order, read a chunk at a time: what goes through a day of any
+/// size in the memory of one chunk. It stops, as [`read_written`] does, before a final item that
+/// ends early and is shorter than any record can be, which [`DayRecords::whole`] refuses; anything
+/// else that does not read is corruption.
+pub struct DayRecords<'a> {
+    store: &'a dyn TrailStore,
+    day: String,
+    most: usize,
+    /// Where the next record starts.
+    place: Place,
+    chunk: Vec<u8>,
+    /// How much of the chunk was handed on.
+    taken: usize,
+    /// The bytes of the final item that ends early.
+    torn: usize,
+}
+
+impl<'a> DayRecords<'a> {
+    /// The records of the day file `day`.
+    pub fn of(store: &'a dyn TrailStore, day: &str) -> Self {
+        Self::from(store, day, Place::default(), CHUNK_BYTES)
+    }
+
+    /// The records of the day file `day` from `place` on, at most `most` bytes read at once.
+    pub fn from(store: &'a dyn TrailStore, day: &str, place: Place, most: usize) -> Self {
+        Self {
+            store,
+            day: day.to_owned(),
+            most: most.max(MAX_RECORD_BYTES),
+            place,
+            chunk: Vec::new(),
+            taken: 0,
+            torn: 0,
+        }
+    }
+
+    /// The day file read.
+    pub fn day(&self) -> &str {
+        &self.day
+    }
+
+    /// Where the next record starts.
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Refuses a day that ended inside a record.
+    pub fn whole(&self) -> StorageResult<()> {
+        if self.torn == 0 {
+            return Ok(());
+        }
+        Err(StorageError::Corruption(format!(
+            "{} ends inside a record",
+            self.store.place(&self.day)
+        )))
+    }
+
+    /// Reads every record left, and answers the first and the last of them.
+    fn ends(&mut self) -> StorageResult<Option<Ends>> {
+        let mut ends: Option<Ends> = None;
+        for stored in self {
+            let stored = stored?;
+            let (seq, head) = (stored.record.seq, digest_of(&stored.bytes));
+            match &mut ends {
+                Some(ends) => (ends.last_seq, ends.head) = (seq, head),
+                None => {
+                    ends = Some(Ends {
+                        first_seq: seq,
+                        last_seq: seq,
+                        head,
+                    });
+                }
+            }
+        }
+        Ok(ends)
+    }
+
+    fn read_next(&mut self) -> StorageResult<Option<Stored>> {
+        loop {
+            if self.taken == self.chunk.len() {
+                self.chunk = self.store.day_from(&self.day, self.place, self.most)?;
+                self.taken = 0;
+                if self.chunk.is_empty() {
+                    return Ok(None);
+                }
+            }
+            let rest = &self.chunk[self.taken..];
+            match cbor::decode_canonical_prefix(rest) {
+                Ok((value, taken)) => {
+                    let stored = Stored {
+                        bytes: rest[..taken].to_vec(),
+                        record: AuditRecord::from_value(value).map_err(|error| {
+                            StorageError::Corruption(format!(
+                                "{} holds a record that does not read: {error}",
+                                self.store.place(&self.day)
+                            ))
+                        })?,
+                    };
+                    self.taken += taken;
+                    self.place = Place {
+                        seq: stored.record.seq + 1,
+                        offset: self.place.offset + taken as u64,
+                    };
+                    return Ok(Some(stored));
+                }
+                // The chunk ends inside this record: the next one starts with it.
+                Err(CborError::Truncated) if self.taken > 0 => self.taken = self.chunk.len(),
+                Err(CborError::Truncated) if rest.len() < MAX_RECORD_BYTES => {
+                    self.torn = rest.len();
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(StorageError::Corruption(format!(
+                        "{} holds bytes that are not a record at offset {}: {error}",
+                        self.store.place(&self.day),
+                        self.place.offset
+                    )));
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for DayRecords<'_> {
+    type Item = StorageResult<Stored>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.read_next().transpose()
+    }
 }
 
 /// The records of `bytes` and how many bytes the whole ones take: a final item that ends early

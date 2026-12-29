@@ -170,6 +170,9 @@ fn sealed_days_settle_to_s3_and_the_trail_verifies_offline() {
         .map(|day| view.day(day).expect("read"))
         .collect();
     assert_eq!(after, before, "a settled day reads as it did");
+    for day in &days {
+        permguard_host::audit::suite::reads_from_every_place(view.as_ref(), day);
+    }
 
     // Copied out of the two, the trail verifies as one of a volume does.
     let copied = root.join("copied");
