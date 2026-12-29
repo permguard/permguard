@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.4.3] - 2026-12-29
+
 ### Added
 
 - **The OTLP trace exporter speaks TLS to an `https://` collector, verified under `host.otel.tls.ca` alone when given, else under the platform's roots; nothing turns verification off (SEC-071).**
