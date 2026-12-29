@@ -98,7 +98,7 @@ impl Running {
         let _ = Command::new("kill")
             .args(["-TERM", &self.0.id().to_string()])
             .status();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(150);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.0.try_wait() {
                 return;
@@ -1325,6 +1325,8 @@ fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking
 /// for a credential, its Audit Plane admitting each certificate of `recovery` as a recovery
 /// principal of `host` for that Host's Authority Plane's export (D-892).
+/// Its stop gets the time to end its sessions on a loaded machine: cut short, the next start is
+/// held as a clone until they expire (`registration_clone`), another test's subject.
 fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     let recovery = if recovery.is_empty() {
         String::new()
@@ -1340,7 +1342,8 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     write(
         dir,
         &format!(
-            "{common}host:\n  addr: 127.0.0.1:{host}\n\
+            "{common}shutdown:\n  timeout: 120s\n  drain_timeout: 25s\n\
+             host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
              tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
