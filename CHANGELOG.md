@@ -40,6 +40,10 @@ is cut.
   A pass now reads one batch at a time, just before it leaves, and nothing at all of a trail whose shipper has no registration at the Audit Plane yet.
   Once the Audit Plane is back, the backlog leaves in passes of at most 64 batches that follow one another at once, each trail in its turn; the order of the records, of the seals and of `security_seq` across trails is as before.
   A record that carries a `security_seq` now also waits while another `security` trail of its space cannot be read, since a lower number may be in it.
+  A trail that no longer holds one of its records is said to be unreadable and holds back the numbers of its space: before, the numbers it had lost were taken for none.
+- **Two security mutations that ended together no longer stop a trail from shipping.**
+  On files, their outcome records were written in the order of their random operation ids, so a higher `security_seq` could come before a lower one in one trail, which then never left the Host.
+  They are now written in the order of their numbers.
 - **A trail more than 1,000 checkpoints behind ships again.**
   Before, once an Audit Plane had been away for some 41 days at one checkpoint an hour, the trail stayed behind for good.
 

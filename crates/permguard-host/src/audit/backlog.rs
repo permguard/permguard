@@ -45,7 +45,8 @@ pub(super) fn view(engine: &Engine, held: &HeldTrail) -> Result<Box<dyn TrailSto
 }
 
 /// The records of a trail from one sequence up to another, left out, across its day files. A day
-/// file that ends inside a record before the last one asked for is corruption, never skipped.
+/// file that ends inside a record before the last one asked for is corruption, never skipped, and
+/// so is a record that is not there: whoever looks for a number would take it for none.
 pub(super) struct Records<'a> {
     store: &'a dyn TrailStore,
     /// The day files after the one being read.
@@ -111,14 +112,14 @@ impl<'a> Records<'a> {
     fn read_next(&mut self) -> Result<Option<Stored>, String> {
         while self.next < self.end {
             let Some(day) = &mut self.day else {
-                return Ok(None);
+                return Err(self.missing());
             };
             match day.next().transpose().map_err(|error| error.to_string())? {
                 Some(stored) => {
-                    self.next = stored.record.seq + 1;
-                    if self.next > self.end {
-                        return Ok(None);
+                    if stored.record.seq > self.next.max(self.from) {
+                        return Err(self.missing());
                     }
+                    self.next = stored.record.seq + 1;
                     if stored.record.seq >= self.from {
                         return Ok(Some(stored));
                     }
@@ -126,7 +127,7 @@ impl<'a> Records<'a> {
                 None => {
                     day.whole().map_err(|error| error.to_string())?;
                     let Some(next) = self.days.pop_front() else {
-                        return Ok(None);
+                        return Err(self.missing());
                     };
                     let start = Place {
                         seq: self.next,
@@ -137,6 +138,14 @@ impl<'a> Records<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn missing(&self) -> String {
+        format!(
+            "the trail does not hold its record {}, and continues at {}",
+            self.next.max(self.from),
+            self.end
+        )
     }
 }
 

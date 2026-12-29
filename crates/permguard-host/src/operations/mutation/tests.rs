@@ -1630,6 +1630,55 @@ fn sec_027_a_space_numbers_its_security_mutations_once_each_and_a_failed_one_tak
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The Host ships a trail's numbered records in the order of their numbers: one written before a
+/// lower one would hold the trail back for good. Their operations' ids say nothing of it.
+#[test]
+fn sec_027_outcome_records_that_waited_together_are_written_in_the_order_of_their_numbers() {
+    let root = scratch("security-seq-outcomes");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let engine = open(&volume, &trail, &time);
+    let ledger = Ledger::default();
+    let numbered = |applying: &Applying<'_>, target: &str| {
+        engine
+            .security_seq(applying.operation_id(), &space(1))
+            .map_err(Failure::Refused)?;
+        Ok::<_, Failure<String>>(ledger.apply(applying, target))
+    };
+    // The ids are random: sixteen pairs meet both orders.
+    for pair in 0..16 {
+        engine
+            .run(begin(None, "d"), |second| {
+                // Commits first, with the lower number, and cannot write its outcome record yet.
+                *trail.refuse_phase.lock().expect("lock") = Some("applied");
+                let first = engine.run(begin(None, "d"), |first| {
+                    numbered(first, &format!("{pair}-first"))
+                });
+                assert!(
+                    matches!(first, Err(MutationError::Unrecorded(_))),
+                    "{first:?}"
+                );
+                *trail.refuse_phase.lock().expect("lock") = None;
+                numbered(second, &format!("{pair}-second"))
+            })
+            .expect("applied");
+    }
+    let written: Vec<String> = trail
+        .records
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|record| record.2 == "applied")
+        .filter_map(|record| record.3.clone())
+        .collect();
+    let expected: Vec<String> = (0..16)
+        .flat_map(|pair| [format!("{pair}-first"), format!("{pair}-second")])
+        .collect();
+    assert_eq!(written, expected);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn sec_027_a_number_taken_by_an_operation_left_open_is_the_space_s_only_once_it_commits() {
     let root = scratch("security-seq-open");

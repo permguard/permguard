@@ -1878,7 +1878,7 @@ impl Mutations {
             return Err(Halt::Journal(reason));
         }
         type Numbered = Vec<([u8; 16], SecuritySeq)>;
-        let pending: Vec<(Intent, End, Numbered)> = {
+        let mut pending: Vec<(Intent, End, Numbered)> = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state
                 .operations
@@ -1892,6 +1892,9 @@ impl Mutations {
                 })
                 .collect()
         };
+        // The numbered records of a space are written in the order of their numbers, in which its
+        // mutations committed: the Host ships them in that order (`crate::audit::ship`).
+        pending.sort_by(|(.., one), (.., other)| one.cmp(other));
         let mut outcome = Ok(());
         for (intent, end, numbered) in pending {
             let (phase, target) = match &end {

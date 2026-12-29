@@ -607,6 +607,37 @@ fn a_torn_or_corrupt_day_is_never_skipped() {
     }
 }
 
+/// A day file that is gone, not acknowledged: what it held is not known, a number least of all, so
+/// no number of the space leaves and nothing of the trail does past it.
+#[test]
+fn sec_027_a_day_that_is_gone_is_never_taken_for_one_without_numbers() {
+    for (tag, gone) in [("last", 1), ("middle", 1), ("first", 0)] {
+        let w = world(&format!("ship-backlog-gone-{tag}"));
+        plain(&w.engine, ZONE_ONE);
+        w.wall.jump(DAY);
+        numbered(&w.engine, ZONE_ONE, 1);
+        if tag != "last" {
+            w.wall.jump(DAY);
+            plain(&w.engine, ZONE_ONE);
+        }
+        plain(&w.engine, ZONE_TWO);
+        numbered(&w.engine, ZONE_TWO, 2);
+        let files = w.memory.trail(Class::Security, ZONE_ONE).files;
+        let day = trail::day_name((START + gone * DAY) as u64);
+        let sound = held(&files).days.remove(&day).expect("the day");
+        for _ in 0..3 {
+            let pass = w.pass();
+            assert_eq!(pass.behind, 2, "{tag}: {pass:?}");
+            assert!(pass.rolled_back.is_empty(), "{tag}: {pass:?}");
+        }
+        assert!(numbers(&w.audit).is_empty(), "{tag}: no number leaves");
+        held(&files).days.insert(day, sound);
+        let pass = w.pass();
+        assert_eq!(pass.behind, 0, "{tag}: {pass:?}");
+        assert_eq!(numbers(&w.audit), [1, 2], "{tag}");
+    }
+}
+
 /// Retention takes the days acknowledged, the one the reading stopped in among them: the trail
 /// goes on in the days after it.
 #[test]
