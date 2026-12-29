@@ -1,0 +1,12 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The nightly the fuzz targets are built with, and the only nightly in this repository: libFuzzer's
+# sanitizer coverage needs one, nothing else does. Pinned by date, so a fuzz run proves the source
+# and not whatever nightly came out that morning; `nightly-2026-12-29` (rustc 543beefeb) refuses
+# asn1-rs 0.7.2, a dependency of the X.509 parsing, and failed the 0.4.3 release's fuzz budget.
+# `scripts/fuzz.sh` and the workflows that fuzz read it from here. Move it on purpose, after
+# `cargo +<new> check --manifest-path fuzz/Cargo.toml --locked` passes.
+[toolchain]
+channel = "nightly-2026-12-27"
+profile = "minimal"

@@ -10,8 +10,8 @@
 # set to the largest input crates/permguard-conformance/boundaries.json lets any decoder it covers
 # accept, so a target never spends its budget on inputs no deployment would read; a target the
 # registry does not name runs at 64 KiB. Pull requests run a short budget, the nightly job a long
-# one. Needs a nightly toolchain and cargo-fuzz; a crash fails the run and leaves its input under
-# fuzz/artifacts/<target>/.
+# one. Needs the nightly fuzz/rust-toolchain.toml pins and cargo-fuzz; a crash fails the run and
+# leaves its input under fuzz/artifacts/<target>/.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -28,6 +28,13 @@ shift
 export ASAN_OPTIONS="${ASAN_OPTIONS:-quarantine_size_mb=16:malloc_context_size=4}"
 
 registry="crates/permguard-conformance/boundaries.json"
+
+# The pinned nightly, named explicitly: run from the root, cargo would otherwise take the root's.
+toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)"
+if [ -z "${toolchain}" ]; then
+    echo "cannot read the fuzz toolchain from fuzz/rust-toolchain.toml" >&2
+    exit 1
+fi
 if [ "$#" -gt 0 ]; then
     targets=("$@")
 else
@@ -44,7 +51,7 @@ for target in "${targets[@]}"; do
         "${registry}")"
     printf 'fuzz: %s for %ss, max_len %s\n' "${target}" "${budget}" "${max_len}"
     # Every target runs even after one fails: a crash in one decoder says nothing about the others.
-    if ! cargo +nightly fuzz run "${target}" -- \
+    if ! cargo +"${toolchain}" fuzz run "${target}" -- \
         -max_total_time="${budget}" \
         -max_len="${max_len}" \
         -rss_limit_mb=2048; then
