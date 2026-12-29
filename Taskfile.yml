@@ -127,6 +127,7 @@ tasks:
       - task: lint
       - task: check:seams
       - task: check:core-deps
+      - task: check:layers
       - task: check:systems
       - task: check:headers
       - task: check:vocabulary
@@ -275,6 +276,11 @@ tasks:
     desc: Check that permguard-core keeps its dependency list minimal.
     cmds:
       - ./scripts/check-core-dependencies.sh
+
+  check:layers:
+    desc: Check that every crate has a layer and links only what its layer allows.
+    cmds:
+      - cargo test -p permguard-conformance --test crate_layers --locked
 
   check:seams:
     desc: Check that concrete collaborators are constructed only in application crates.

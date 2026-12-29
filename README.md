@@ -1078,58 +1078,65 @@ task bench:grafana
 <summary><b>Workspace layout</b></summary>
 
 The dependency direction is composition, then planes, then Host contracts and codecs, then core primitives.
-The Host never depends on a concrete plane.
+The Host never depends on a concrete plane, and a Plane's server links no Plane but its own; the Control Plane's binary alone may serve the Authority Plane beside it.
+`task check:layers` gives every crate its layer and refuses a link upward, or across, that is not a recorded composition.
 
-| Crate                              | Layer       | Purpose                                                                                                     |
-| ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
-| `permguard-core`                   | contracts   | Stable traits, identifiers, errors, canonical codecs and crypto primitives.                                 |
-| `permguard-authority-contract`     | contracts   | The Authority Plane's runtime contract: claims, discovery, metadata, published sources, permissions.        |
-| `permguard-host`                   | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, storage, lifecycle, Operations API.   |
-| `permguard-canonical`              | codecs      | Canonical forms with no I/O: strict JCS, the Merkle root, RFC 3339 instants.                                |
-| `permguard-stream`                 | codecs      | The Host stream engine: signed batches, acknowledgements, cursors, retention and recovery.                  |
-| `permguard-objects`                | codecs      | Canonical policy objects, digests, manifests and signed head statements.                                    |
-| `permguard-notp`                   | codecs      | Negotiated Object Transfer Protocol messages and codecs.                                                    |
-| `permguard-contracts`              | codecs      | The messages and gRPC stubs of `contracts/proto`, generated once: a feature per contract and side.          |
-| `permguard-mirror`                 | codecs      | The verified local mirror of a ledger: store, proof, checkpoint, layout and state. No network.              |
-| `permguard-sync`                   | codecs      | The round over a Host's `policy.mirror` tasks, each ledger pulled into its mirror. Client-neutral.          |
-| `permguard-decisions`              | codecs      | Decision evidence: the record, chain and signed batch with no Host; its stream as a feature.                |
-| `permguard-events`                 | codecs      | Event evidence for the temporal interface: the model with no Host; its index and stream as features.        |
-| `permguard-language-core`          | languages   | What a language is: roles, artifacts, descriptors, the request model and the shared evaluation path.        |
-| `permguard-evaluator`              | languages   | The decision alone: an engine registered, policies compiled, a question answered. No Host, store or server. |
-| `permguard-language-cedar`         | languages   | Cedar, through the official `cedar-policy` crate.                                                           |
-| `permguard-language-rego`          | languages   | Rego, through the `regorus` interpreter.                                                                    |
-| `permguard-language-dogwood`       | languages   | Dogwood, the temporal governance language, through `dogwood-language`.                                      |
-| `permguard-languages`              | languages   | The language catalogue a build carries, one feature each, with its gates, descriptors and worker.           |
-| `permguard-platform-plane`         | planes      | Platform Plane domain: the document naming the partition's Authority, Audit and Inventory Plane.            |
-| `permguard-platform-plane-server`  | planes      | Platform Plane served: its two read-only routes, its module and the `permguard-platform-plane` binary.      |
-| `permguard-authority-plane`        | planes      | Authority Plane domain: Identity Sources, identities, permissions, tokens and status lists.                 |
-| `permguard-authority-plane-server` | planes      | Authority Plane served: its HTTP and gRPC routes, its module and the `permguard-authority-plane` binary.    |
-| `permguard-audit-plane`            | planes      | Audit Plane domain: every Host's trails, kept, verified, read by tenant, and each Host's liveness.          |
-| `permguard-audit-plane-server`     | planes      | Audit Plane served: its HTTP and gRPC reads, its module and the `permguard-audit-plane` binary.             |
-| `permguard-inventory-plane`        | planes      | Inventory Plane domain: what every Host reports it runs, read by administrators, advisory only.             |
-| `permguard-inventory-plane-server` | planes      | Inventory Plane served: its HTTP and gRPC reads, its module and the `permguard-inventory-plane` binary.     |
-| `permguard-control-plane`          | planes      | Control Plane domain: catalog, ledger store and NOTP, decision and event stores; serves nothing.            |
-| `permguard-control-plane-server`   | planes      | Control Plane served: its HTTP and gRPC routes, its module and the `permguard-control-plane` binary.        |
-| `permguard-data-plane`             | planes      | Data Plane domain: the evaluator, and as features the local ledger, the round, each evidence log.           |
-| `permguard-data-plane-server`      | planes      | Data Plane served: its HTTP and gRPC routes, its module and the `permguard-data-plane` binary.              |
-| `permguard-client`                 | clients     | Client-side access to endpoints, trust material, catalogs, NOTP, decisions, events and tokens.              |
-| `permguard-offline`                | composition | Offline volume administration the server and the command line share: configuration, keys, custody.          |
-| `permguard-runtime`                | composition | The Host's headless runtime: its composition and its own services.                                          |
-| `permguard-evaluation-worker`      | composition | The dedicated supervised evaluation worker an embedded Data Plane may name.                                 |
-| `permguard-embedded`               | composition | The Data Plane embedded over a Host the headless runtime composes for it, with the capabilities named.      |
-| `permguard-server`                 | composition | The server kit: composition, listeners, Plane registration; a binary selects the command line and signals.  |
-| `permguard-all-in-one`             | composition | Runs every enabled plane behind one Host, in one process.                                                   |
-| `permguard-tls`                    | support     | What a TLS listener and a TLS client share: algorithms, material, binding.                                  |
-| `permguard-owner-only`             | support     | Owner-only files on Windows: the one crate allowed to call the Win32 security API.                          |
-| `permguard-transport`              | support     | HTTP, gRPC, TLS, mutual TLS, revocation, reload and graceful shutdown.                                      |
-| `permguard-telemetry`              | support     | Liveness, readiness and metrics.                                                                            |
-| `permguard-std`                    | support     | Default implementations behind feature flags.                                                               |
-| `permguard-postgres`               | support     | The PostgreSQL driver of the `postgresql-s3` backend: connections, TLS, unit of work, leases.               |
-| `permguard-database`               | support     | The versions of each owner's tables: migrations, checksums, the check at start, `permguard database`.       |
-| `permguard-host-postgres`          | support     | The Host's stores on PostgreSQL and the Host's tables; each Plane keeps its own in its crate.               |
-| `permguard-s3`                     | support     | The object store side of the `postgresql-s3` backend: one bounded, signed S3 client.                        |
-| `permguard-cli`                    | clients     | `permguard`, built under `cli-bin`, and the library Permguard Admin embeds with the languages it names.     |
-| `permguard-conformance`            | tests       | REST/gRPC parity, fault injection, the `kill -9` crash harness and the untrusted-boundary registry.         |
+| Crate                                   | Layer       | Purpose                                                                                                           |
+| --------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------- |
+| `permguard-core`                        | contracts   | Stable traits, identifiers, errors, canonical codecs and crypto primitives.                                       |
+| `permguard-authority-contract`          | contracts   | The Authority Plane's runtime contract: claims, discovery, metadata, published sources, permissions.              |
+| `permguard-host`                        | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, storage, lifecycle, Operations API.         |
+| `permguard-canonical`                   | codecs      | Canonical forms with no I/O: strict JCS, the Merkle root, RFC 3339 instants.                                      |
+| `permguard-stream`                      | codecs      | The Host stream engine: signed batches, acknowledgements, cursors, retention and recovery.                        |
+| `permguard-objects`                     | codecs      | Canonical policy objects, digests, manifests and signed head statements.                                          |
+| `permguard-notp`                        | codecs      | Negotiated Object Transfer Protocol messages and codecs.                                                          |
+| `permguard-contracts`                   | codecs      | The messages and gRPC stubs of `contracts/proto`, generated once: a feature per contract and side.                |
+| `permguard-mirror`                      | codecs      | The verified local mirror of a ledger: store, proof, checkpoint, layout and state. No network.                    |
+| `permguard-sync`                        | codecs      | The round over a Host's `policy.mirror` tasks, each ledger pulled into its mirror. Client-neutral.                |
+| `permguard-decisions`                   | codecs      | Decision evidence: the record, chain and signed batch with no Host; its stream as a feature.                      |
+| `permguard-events`                      | codecs      | Event evidence for the temporal interface: the model with no Host; its index and stream as features.              |
+| `permguard-language-core`               | languages   | What a language is: roles, artifacts, descriptors, the request model and the shared evaluation path.              |
+| `permguard-evaluator`                   | languages   | The decision alone: an engine registered, policies compiled, a question answered. No Host, store or server.       |
+| `permguard-language-cedar`              | languages   | Cedar, through the official `cedar-policy` crate.                                                                 |
+| `permguard-language-rego`               | languages   | Rego, through the `regorus` interpreter.                                                                          |
+| `permguard-language-dogwood`            | languages   | Dogwood, the temporal governance language, through `dogwood-language`.                                            |
+| `permguard-languages`                   | languages   | The language catalogue a build carries, one feature each, with its gates, descriptors and worker.                 |
+| `permguard-platform-plane`              | planes      | Platform Plane domain: the document naming the partition's Authority, Audit and Inventory Plane.                  |
+| `permguard-platform-plane-server`       | planes      | Platform Plane served: its two read-only routes, its module and the `permguard-platform-plane` binary.            |
+| `permguard-authority-plane`             | planes      | Authority Plane domain: Identity Sources, identities, permissions, tokens and status lists.                       |
+| `permguard-authority-plane-server`      | planes      | Authority Plane served: its HTTP and gRPC routes, its module and the `permguard-authority-plane` binary.          |
+| `permguard-audit-plane`                 | planes      | Audit Plane domain: every Host's trails, kept, verified, read by tenant, and each Host's liveness.                |
+| `permguard-audit-plane-server`          | planes      | Audit Plane served: its HTTP and gRPC reads, its module and the `permguard-audit-plane` binary.                   |
+| `permguard-inventory-plane`             | planes      | Inventory Plane domain: what every Host reports it runs, read by administrators, advisory only.                   |
+| `permguard-inventory-plane-server`      | planes      | Inventory Plane served: its HTTP and gRPC reads, its module and the `permguard-inventory-plane` binary.           |
+| `permguard-control-plane`               | planes      | Control Plane domain: catalog, ledger store and NOTP, decision and event stores; serves nothing.                  |
+| `permguard-control-plane-server`        | planes      | Control Plane served: its HTTP and gRPC routes, its module and the `permguard-control-plane` binary.              |
+| `permguard-data-plane`                  | planes      | Data Plane domain: the evaluator, and as features the local ledger, the round, each evidence log.                 |
+| `permguard-data-plane-server`           | planes      | Data Plane served: its HTTP and gRPC routes, its module and the `permguard-data-plane` binary.                    |
+| `permguard-authority-plane-postgres-s3` | planes      | The Authority Plane on `postgresql-s3`: the stores and tables it adds to the Host's, its import, its layout.      |
+| `permguard-control-plane-postgres-s3`   | planes      | The Control Plane on `postgresql-s3`: its catalog and fences, its ledgers and archives in the bucket, its import. |
+| `permguard-audit-plane-postgres-s3`     | planes      | The Audit Plane on `postgresql-s3`: the tables it adds to the Host's.                                             |
+| `permguard-inventory-plane-postgres-s3` | planes      | The Inventory Plane on `postgresql-s3`: the tables it adds to the Host's.                                         |
+| `permguard-client`                      | clients     | Client-side access to endpoints, trust material, catalogs, NOTP, decisions, events and tokens.                    |
+| `permguard-offline`                     | composition | Offline volume administration the server and the command line share: configuration, keys, custody.                |
+| `permguard-runtime`                     | composition | The Host's headless runtime: its composition and its own services.                                                |
+| `permguard-evaluation-worker`           | composition | The dedicated supervised evaluation worker an embedded Data Plane may name.                                       |
+| `permguard-embedded`                    | composition | The Data Plane embedded over a Host the headless runtime composes for it, with the capabilities named.            |
+| `permguard-server`                      | composition | The server kit: composition, listeners, Plane registration; a binary selects the command line and signals.        |
+| `permguard-all-in-one`                  | composition | Runs every enabled plane behind one Host, in one process.                                                         |
+| `permguard-tls`                         | support     | What a TLS listener and a TLS client share: algorithms, material, binding.                                        |
+| `permguard-owner-only`                  | support     | Owner-only files on Windows: the one crate allowed to call the Win32 security API.                                |
+| `permguard-transport`                   | support     | HTTP, gRPC, TLS, mutual TLS, revocation, reload and graceful shutdown.                                            |
+| `permguard-telemetry`                   | support     | Liveness, readiness and metrics.                                                                                  |
+| `permguard-std`                         | support     | Default implementations behind feature flags.                                                                     |
+| `permguard-postgres`                    | support     | The PostgreSQL driver of the `postgresql-s3` backend: connections, TLS, unit of work, leases.                     |
+| `permguard-database`                    | support     | The versions of each owner's tables: migrations, checksums, the check at start, `permguard database`.             |
+| `permguard-host-postgres`               | support     | The Host's stores on PostgreSQL and the Host's tables; each Plane keeps its own in its crate.                     |
+| `permguard-host-postgres-s3`            | support     | The Host on `postgresql-s3`: opened, claimed, backed up, imported and restored, with the Planes a binary names.   |
+| `permguard-s3`                          | support     | A bounded, signed S3 client over a connection of its own: no Host, no Plane.                                      |
+| `permguard-net`                         | support     | Every address of a host tried, each within its share of one bound. A leaf the three HTTP clients share.           |
+| `permguard-cli`                         | clients     | `permguard`, built under `cli-bin`, and the library Permguard Admin embeds with the languages it names.           |
+| `permguard-conformance`                 | tests       | REST/gRPC parity, fault injection, the `kill -9` crash harness and the untrusted-boundary registry.               |
 
 Four compositions are built from these packages, each linking only what it selects; every one is proven by a fixture outside the workspace, under `fixtures/`.
 
@@ -1180,6 +1187,7 @@ Structural checks:
 
 ```sh
 task check:core-deps
+task check:layers
 task check:seams
 task check:systems
 task check:headers

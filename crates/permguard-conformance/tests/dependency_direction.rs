@@ -15,12 +15,22 @@ use std::process::Command;
 
 /// The crates a Plane is, or that compose one.
 const ABOVE_THE_HOST: &[&str] = &[
+    "permguard-audit-plane",
+    "permguard-audit-plane-postgres-s3",
+    "permguard-audit-plane-server",
     "permguard-authority-plane",
+    "permguard-authority-plane-postgres-s3",
     "permguard-authority-plane-server",
     "permguard-control-plane",
+    "permguard-control-plane-postgres-s3",
     "permguard-control-plane-server",
     "permguard-data-plane",
     "permguard-data-plane-server",
+    "permguard-inventory-plane",
+    "permguard-inventory-plane-postgres-s3",
+    "permguard-inventory-plane-server",
+    "permguard-platform-plane",
+    "permguard-platform-plane-server",
     "permguard-all-in-one",
     "permguard-cli",
 ];
@@ -172,6 +182,14 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("permguard-stream", SERVER_STACK),
     ("permguard-decisions", SERVER_STACK),
     ("permguard-events", SERVER_STACK),
+    // The clients of the two stores speak a protocol and know nobody who stores: no Host, no
+    // stream, no Plane. What a Host or a Plane keeps on them is an adapter package's.
+    ("permguard-postgres", STORE_CLIENT),
+    ("permguard-s3", STORE_CLIENT),
+    // The Host on PostgreSQL and S3 composes no Plane: a Host of any product opens it, and each
+    // Plane adds its own stores from its own adapter.
+    ("permguard-host-postgres-s3", SERVER_SIDE),
+    ("permguard-host-postgres-s3", ABOVE_THE_HOST),
     // The policy languages validate and evaluate; they serve nothing and call nobody (RD-6): the
     // contracts link no engine, and each engine links no other and never the catalogue that
     // carries it.
@@ -213,6 +231,11 @@ const LAYERS: &[(&str, &[&str])] = &[
     // The Control Plane's domain serves nothing and composes no other Plane (RD-3): the Authority
     // Plane is registered beside it by its server package.
     ("permguard-control-plane", CONTROL_PLANE_DOMAIN),
+    // Nor does it link the object store's client: its ledgers in the bucket are its adapter's.
+    (
+        "permguard-control-plane",
+        &["permguard-s3", "permguard-net", "permguard-client"],
+    ),
     // Generated contracts have one owner, and a domain selects none of them (RD-9): only an
     // adapter, a client's or a server's, speaks a wire.
     ("permguard-host", &["permguard-contracts"]),
@@ -253,6 +276,24 @@ const LAYERS: &[(&str, &[&str])] = &[
     ),
     // A client speaks the request model and compiles no policy language (RD-6).
     ("permguard-client", NO_LANGUAGE),
+];
+
+/// What the client of a store may not reach: the server stack, the Host and what is built on it,
+/// and the owners' migrations.
+const STORE_CLIENT: &[&str] = &[
+    "permguard-server",
+    "permguard-transport",
+    "permguard-telemetry",
+    "axum",
+    "tonic",
+    "tower-http",
+    "opentelemetry",
+    "permguard-database",
+    "permguard-host",
+    "permguard-host-postgres",
+    "permguard-host-postgres-s3",
+    "permguard-objects",
+    "permguard-stream",
 ];
 
 /// What the language contracts and the decision point's evaluating half may not reach: the server
@@ -730,6 +771,65 @@ fn the_default_implementations_are_selected_by_name() {
     );
 }
 
+/// A standalone Plane server links its own Plane's packages and no other's, whatever backend its
+/// volume is on; the Control Plane's binary alone may serve the Authority Plane beside it, and only
+/// the binary: a build of its package as a library links no Authority Plane.
+#[test]
+fn a_standalone_server_links_no_plane_but_its_own() {
+    const PLANES: &[&str] = &[
+        "audit-plane",
+        "authority-plane",
+        "control-plane",
+        "data-plane",
+        "inventory-plane",
+        "platform-plane",
+    ];
+    let of = |plane: &str| format!("permguard-{plane}");
+    let mut problems = Vec::new();
+    for (server, features, planes) in [
+        ("permguard-audit-plane-server", "bin", &["audit-plane"][..]),
+        (
+            "permguard-authority-plane-server",
+            "bin",
+            &["authority-plane"],
+        ),
+        (
+            "permguard-control-plane-server",
+            "bin",
+            &["authority-plane", "control-plane"],
+        ),
+        ("permguard-control-plane-server", "", &["control-plane"]),
+        ("permguard-data-plane-server", "bin", &["data-plane"]),
+        (
+            "permguard-inventory-plane-server",
+            "bin",
+            &["inventory-plane"],
+        ),
+        (
+            "permguard-platform-plane-server",
+            "bin",
+            &["platform-plane"],
+        ),
+    ] {
+        let linked = carried_with(server, features);
+        for plane in planes {
+            if !linked.contains(&of(plane)) {
+                problems.push(format!("{server} (`{features}`) does not link {plane}"));
+            }
+        }
+        for foreign in PLANES.iter().filter(|plane| !planes.contains(*plane)) {
+            for name in linked.iter().filter(|name| name.starts_with(&of(foreign))) {
+                problems.push(format!("{server} (`{features}`) links {name}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "a standalone server serves its own Plane:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
 /// The Host's runtime is headless (RD-15), its composition included: built by itself it links no
 /// listener, no network client, no generated contract, no TLS stack and no telemetry exporter.
 /// What reaches a network is an adapter a build composes: a server's build selects the KMS custody
@@ -744,6 +844,10 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
         "rustls",
         "tokio-rustls",
         "hyper-util",
+        // The postgresql-s3 backend is a binary's to register: the runtime links neither store.
+        "permguard-postgres",
+        "permguard-s3",
+        "permguard-host-postgres-s3",
         // No argument parser either: a command line is a binary's.
         "clap",
     ]) {
