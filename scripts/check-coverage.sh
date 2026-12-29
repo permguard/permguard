@@ -27,7 +27,7 @@ else
 fi
 
 gate="$(echo "$report" | awk -v floor="$FLOOR" '
-  $1 ~ /^permguard-[a-z-]+\// {
+  $1 ~ /^permguard-[a-z0-9-]+\// {
     split($1, parts, "/")
     lines[parts[1]] += $8
     missed[parts[1]] += $9
