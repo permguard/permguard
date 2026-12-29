@@ -16,15 +16,15 @@
 //! It is the one read the certificate is admitted for: every other route of the Audit Plane asks a
 //! token, and the same certificate without one is refused there.
 
+use permguard_host::membership::registration::registrar::answer_of;
 use serde::Serialize;
 
 use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::planes::settings::RecoveryPrincipal;
-use permguard_core::{AccessDenial, AuditEvent, Fact, Subject};
+use permguard_core::{AccessDenial, AuditEvent, Fact, Refusal, Subject};
 use permguard_host::composition::AuditSchema;
 use permguard_host::identity::record::uuid_text;
 
-use crate::Refusal;
 use crate::plane::AuditPlane;
 use crate::reads::{TrailExport, host_id_of, not_found};
 
@@ -98,10 +98,7 @@ impl AuditPlane {
     pub fn recovery_export(&self, recovering: &Recovering) -> Result<SpaceExport, Refusal> {
         self.readable()?;
         let host = uuid_text(&recovering.host_id);
-        let registry = self
-            .registrar()
-            .registry()
-            .map_err(Refusal::of_registration)?;
+        let registry = self.registrar().registry().map_err(answer_of)?;
         let (plane_id, identifier) = registry
             .spaces
             .iter()
@@ -119,7 +116,7 @@ impl AuditPlane {
         for trail in self
             .store()
             .host_trails(&recovering.host_id)
-            .map_err(Refusal::unavailable)?
+            .map_err(crate::unavailable)?
             .into_iter()
             .filter(|trail| trail.key.plane_id == Some(space))
         {
@@ -141,7 +138,7 @@ impl AuditPlane {
         export: &SpaceExport,
     ) -> Result<(), Refusal> {
         let Some(audit) = self.audit() else {
-            return Err(Refusal::unavailable(
+            return Err(crate::unavailable(
                 "this Audit Plane composes no audit recorder: a recovery read is recorded, or not \
                  answered",
             ));
@@ -156,10 +153,7 @@ impl AuditPlane {
         let event = AuditEvent::new(AUDIT_RECOVERY_READ, Subject::Principal(&principal))
             .on(export.identifier.as_str())
             .with_facts(&facts);
-        audit
-            .record_event(&event)
-            .await
-            .map_err(Refusal::unavailable)
+        audit.record_event(&event).await.map_err(crate::unavailable)
     }
 }
 

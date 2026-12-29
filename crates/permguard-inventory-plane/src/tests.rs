@@ -13,9 +13,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
-use permguard_core::codes;
 use permguard_core::identifier::{PermguardId, TenantType};
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
+use permguard_core::{Refusal, codes};
 use permguard_host::authz::access_tokens::TokenStanding;
 use permguard_host::authz::testing::TestAuthority;
 use permguard_host::authz::{Authorization, PrincipalMapper};
@@ -567,7 +567,7 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
         "permguard://acme.com/global/eu-west-1/1048293746102938/data-plane/billing-dp-01"
             .to_owned();
     match inventory.report(&bench.host(), &account.encode().expect("encoded")) {
-        Err(crate::Refusal::Api(error)) => {
+        Err(Refusal::Api(error)) => {
             assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
             assert!(
                 error.message().contains("no Plane a Host runs in a space"),

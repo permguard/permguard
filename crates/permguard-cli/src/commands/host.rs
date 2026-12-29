@@ -1689,7 +1689,7 @@ struct ResetPlanned {
 const RESET_MODE: &str = "emergency";
 
 /// What an Operations API refusal says, for a CLI failure.
-pub(super) fn refusal_text(refusal: &permguard_host::api::Refusal) -> String {
+pub(super) fn refusal_text(refusal: &permguard_core::Refusal) -> String {
     refusal
         .error()
         .map_or_else(|| "denied".to_owned(), ToString::to_string)

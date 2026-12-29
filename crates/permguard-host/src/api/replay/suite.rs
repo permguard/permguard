@@ -24,10 +24,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
-use permguard_core::{ErrorClass, codes};
+use permguard_core::{ErrorClass, Refusal, codes};
 
 use super::{Plan, PlanApproval, ReplayError, ReplayStore, Unapproved};
-use crate::api::Refusal;
 use crate::operations::journal::OperationId;
 use crate::operations::mutation::Applying;
 

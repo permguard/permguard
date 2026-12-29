@@ -10,15 +10,15 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
+use permguard_audit_plane::AuditPlane;
 use permguard_audit_plane::reads::{
     HostView, QueryArgs, RecordPage as Page, RecordView, RecordsArgs, TrailView,
 };
-use permguard_audit_plane::{AuditPlane, Refusal};
 use permguard_contracts::audit::v1 as pb;
-use permguard_core::Disclosure;
+use permguard_core::{Disclosure, Refusal};
 use permguard_host::blocking::Blocking;
 
-use crate::wire;
+use crate::WIRE;
 
 /// The Plane's own documents, as REST answers them.
 pub(crate) struct Documents(pub(crate) Arc<crate::module::Info>);
@@ -213,7 +213,7 @@ impl Served {
     ) -> Result<Response<U>, Status> {
         answered
             .map(|body| Response::new(map(body)))
-            .map_err(|refusal| wire::grpc_refusal(&refusal, self.disclosure))
+            .map_err(|refusal| WIRE.grpc_refusal(&refusal, self.disclosure))
     }
 }
 

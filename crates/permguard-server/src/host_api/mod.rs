@@ -22,7 +22,6 @@ pub mod http;
 pub mod peer;
 pub mod peer_service;
 pub mod service;
-pub(crate) mod wire;
 
 /// The generated server half of `permguard.host.v1`.
 #[allow(clippy::all, missing_docs)]
@@ -39,6 +38,8 @@ use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
 use permguard_host::blocking::Blocking;
 
+use crate::wire::Wire;
+
 pub use peer_service::PeerApiService;
 
 /// The largest message `SharedPlaneService` reads: a batch or a report of 1 MiB, base64url in
@@ -48,6 +49,8 @@ pub use service::OperationsApiService;
 
 /// The `component` every record of the Operations API's listener carries.
 pub const COMPONENT: &str = "operations-api";
+/// How both APIs' refusals reach each wire.
+const WIRE: Wire = Wire::new(COMPONENT);
 /// The `component` every record of the Peer API's listener carries.
 pub const PEER_COMPONENT: &str = "peer-api";
 

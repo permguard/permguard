@@ -14,10 +14,10 @@ use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TenantClaim,
     TokenGrant, operations,
 };
-use permguard_core::codes;
 use permguard_core::fence::{Barrier, FenceState, FencedCall};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Tenant, TenantType};
+use permguard_core::{Refusal, codes};
 use permguard_host::composition::{Authorization, MutationHandle};
 
 use super::*;
@@ -115,11 +115,8 @@ fn administrator() -> Actor {
     )
 }
 
-fn code(refusal: crate::refusal::Refusal) -> &'static str {
-    match refusal {
-        crate::refusal::Refusal::Api(error) => error.code(),
-        crate::refusal::Refusal::Denied(denial) => denial.code(),
-    }
+fn code(refusal: Refusal) -> &'static str {
+    refusal.code()
 }
 
 fn report(plane_id: &str, acknowledged: Vec<(Tenant, u64, bool)>) -> Report {
@@ -241,7 +238,7 @@ fn sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises() {
             &key("6"),
         )
         .expect_err("another tenant");
-    assert!(matches!(refused, crate::refusal::Refusal::Denied(_)));
+    assert!(matches!(refused, Refusal::Denied(_)));
 }
 
 /// SEC-038: a fence is acknowledged by replica, never by Data Plane: one replica's

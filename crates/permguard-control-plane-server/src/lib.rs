@@ -15,7 +15,6 @@ mod service;
 #[cfg(test)]
 mod testing;
 mod v1;
-mod wire;
 
 /// The catalog, with the routes that serve it.
 mod catalog {
@@ -58,5 +57,17 @@ mod notp {
 use permguard_control_plane::engine;
 /// The domain the routes serve, under the names the routes were written against.
 use permguard_control_plane::{COMPONENT, PLANE, evidence, handles, query};
+use permguard_server::wire::Wire;
 
 pub use service::{ControlPlaneModule, module};
+
+/// How this Plane's refusals reach each wire.
+const WIRE: Wire = Wire::new(COMPONENT);
+
+/// What a read the Control Plane's store pool did not run says (`req5-startup-and-lab-robustness.md`,
+/// P8): the words of [`permguard_host::blocking::Refused::refusal`], `overloaded`'s when the pool
+/// was full, which logs the shed as the surface logs its own. The read answers them as a store
+/// that could not answer, `unavailable` (503).
+fn shed(refused: permguard_host::blocking::Refused) -> String {
+    refused.refusal(COMPONENT).message().to_owned()
+}

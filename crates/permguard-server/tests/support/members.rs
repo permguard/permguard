@@ -418,7 +418,7 @@ pub fn register(
     space: &Space,
     credential: &WorkloadCredential,
     ring: &Arc<Ring>,
-) -> Result<(), permguard_host::api::Refusal> {
+) -> Result<(), permguard_core::Refusal> {
     let now = permguard_core::time::unix_now();
     // The Host enrolls first, and again once its identity rotated past the epoch enrolled, as
     // its registering pass does.

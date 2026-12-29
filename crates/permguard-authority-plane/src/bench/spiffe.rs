@@ -466,7 +466,11 @@ fn a_bundle_holding_another_tenant_s_ca_is_refused_and_the_one_held_serves() {
         .authority
         .get_identity_source(&operator(), "1048293746102938", "partner-spire")
         .expect("read");
-    assert_eq!(got.refused_material, Some(marked.clone()));
+    assert_eq!(
+        got.refused_material
+            .map(|refused| (refused.at, refused.reason)),
+        Some((marked.at, marked.reason.clone()))
+    );
     // Recorded whole in the tenant's trail, as every change of a source.
     let after = bench
         .recorded(

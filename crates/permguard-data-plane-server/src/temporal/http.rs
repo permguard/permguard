@@ -121,7 +121,7 @@ async fn submit(
             &crate::evaluation::mismatched("temporal HTTP"),
             surface.disclosure,
         ),
-        Err(crate::evaluation::Refused::Denied(denial)) => crate::authz::gate::http_denial(&denial),
+        Err(crate::evaluation::Refused::Denied(denial)) => crate::WIRE.http_denial(&denial),
         Err(crate::evaluation::Refused::Failed(failed)) => error(&failed, surface.disclosure),
     };
 

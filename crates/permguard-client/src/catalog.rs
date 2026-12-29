@@ -11,34 +11,20 @@
 //! The commands are thin on purpose: they speak to the control plane's `/catalog/v1/zones` routes and print
 //! what came back. All the semantics — uniqueness, emptiness before deletion, name rules — live on
 //! the server, so the CLI can never disagree with another client about what is allowed.
+//!
+//! A zone and a ledger are the Control Plane's own, [`Zone`] and [`Ledger`] of `permguard-core`: a
+//! member an older Control Plane leaves out reads as the core reads a record written before it.
 
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+use permguard_authority_contract::management::ManagementAnswer;
+use permguard_core::catalog::{Ledger, Zone};
 use serde::{Deserialize, Serialize};
 
 use crate::endpoint::Endpoint;
 #[cfg(feature = "http")]
 use crate::http::Client;
-
-/// The state a ledger answered before states existed is.
-fn active() -> String {
-    "active".to_owned()
-}
-
-/// One zone, as the server answers it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Zone {
-    pub id: String,
-    pub name: String,
-    /// The tenant the zone belongs to, given at its creation and never changed.
-    pub tenant: String,
-    pub created_at: u64,
-    pub updated_at: u64,
-    /// The record's revision, what a rename or a delete names as expected (WP-7.3a).
-    #[serde(default)]
-    pub revision: u64,
-}
 
 /// One page of zones (Management APIs, List): `next_page_token` is empty on the last.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,32 +40,13 @@ struct ZoneAnswer {
     zone: Zone,
 }
 
-/// One ledger, as the server answers it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Ledger {
-    pub id: String,
-    pub zone_id: String,
-    pub name: String,
-    /// The ledger's default ref — a reference into its git-like store, never a head copy.
-    #[serde(default)]
-    pub default_ref: String,
-    pub created_at: u64,
-    pub updated_at: u64,
-    /// The record's revision, what a rename or a delete names as expected (WP-7.3a).
-    #[serde(default)]
-    pub revision: u64,
-    /// `active` or `archived` (WP-7.3b): an archived ledger is read and takes no push.
-    #[serde(default = "active")]
-    pub state: String,
-    /// A re-homed ledger's provenance (WP-7.10).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provenance: Option<permguard_core::Provenance>,
-    /// On `GetLedger` and `ListLedgers`: a re-homed ledger its re-home has not filled yet, which
-    /// serves no pull and takes no push until the same import run again fills it (BUG-0390).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub import_incomplete: bool,
-    /// On `GetLedger` only: the members assigned to serve it and what was observed of them
-    /// (WP-4.4, TC-5); assignment and member-reported observations, not a guarantee.
+/// One ledger as `GetLedger` answers it: the ledger, and the members assigned to serve it with what
+/// was observed of them (WP-4.4, TC-5); assignment and member-reported observations, not a
+/// guarantee.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedLedger {
+    #[serde(flatten)]
+    pub ledger: Ledger,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub serving_members: Vec<ServingMember>,
 }
@@ -374,7 +341,7 @@ pub fn get_ledger(
     tenant: Option<&str>,
     zone: &str,
     ledger: &str,
-) -> Result<Ledger, Failure> {
+) -> Result<ServedLedger, Failure> {
     call(
         client,
         endpoint,
@@ -510,7 +477,7 @@ pub trait Catalog {
         page: Option<u32>,
         size: Option<u32>,
     ) -> Result<Vec<Ledger>, Failure>;
-    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<Ledger, Failure>;
+    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<ServedLedger, Failure>;
 
     /// The writes take a fresh request id each, and a change of a record the revision it was
     /// read at (WP-7.3a): another one is refused `revision_conflict`.
@@ -641,19 +608,6 @@ pub struct FenceExclusionApproval {
     pub approved_by: Vec<String>,
     /// RFC 3339.
     pub approved_at: String,
-}
-
-/// What every change of a management API answers (Management APIs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagementAnswer {
-    pub operation_id: String,
-    pub state: String,
-    pub revision: u64,
-    pub tokens_revoked: u64,
-    pub propagation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bounded_at: Option<String>,
-    pub witnessed: bool,
 }
 
 /// What a fence change answers.
@@ -913,7 +867,7 @@ impl Catalog for HttpCatalog {
         )
     }
 
-    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<Ledger, Failure> {
+    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<ServedLedger, Failure> {
         get_ledger(
             &self.client,
             &self.endpoint,

@@ -386,7 +386,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             let found = narrow.get_ledger(named, "main").unwrap_or_else(|failure| {
                 panic!("{scheme}: its own ledger, in {named}: {failure}")
             });
-            assert_eq!(found.id, main.id, "{scheme}");
+            assert_eq!(found.ledger.id, main.id, "{scheme}");
         }
         for named in [other.name.as_str(), other.id.as_str()] {
             let refused = narrow.get_zone(named).expect_err("another zone");

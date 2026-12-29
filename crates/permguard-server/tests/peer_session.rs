@@ -1486,7 +1486,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
     );
 }
 
-fn code(refusal: &permguard_host::api::Refusal) -> &str {
+fn code(refusal: &permguard_core::Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
 }
 
@@ -2031,7 +2031,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
     registered(&member, &coordinator);
     async fn joins(
         side: &Side,
-    ) -> Result<Vec<permguard_host::api::members::MemberView>, permguard_host::api::Refusal> {
+    ) -> Result<Vec<permguard_host::api::members::MemberView>, permguard_core::Refusal> {
         side.api.join_followed(side.data.plane_id()).await
     }
     // No grant yet: the join answers nothing, and nothing reaches the coordinator.

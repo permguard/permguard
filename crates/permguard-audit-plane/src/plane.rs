@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
 use permguard_core::identifier::{Kind, PermguardId};
-use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext};
+use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext, Refusal};
 use permguard_host::audit::ship::{Ack, Batch, Heartbeat, HeartbeatAck};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::Registration as HostRegistration;
@@ -19,11 +19,10 @@ use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
 use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::registrar::{self, Registrar};
+use permguard_host::membership::registration::registrar::{self, Registrar, answer_of};
 use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::membership::registration::store::SharedRegistrations;
 
-use crate::Refusal;
 use crate::ingest::{self, Call, Judged, Registration, Stream};
 use crate::standing::Standing;
 use crate::store::{
@@ -279,7 +278,7 @@ impl AuditPlane {
                 // A Host that ships here holds a record naming this Plane: this Host's may lag,
                 // so it is read again at once.
                 self.platform.want();
-                Err(Refusal::api(
+                Err(Refusal::new(
                     ErrorClass::Validation,
                     codes::iam::INFRASTRUCTURE_MISMATCH,
                     match standing {
@@ -305,7 +304,7 @@ impl AuditPlane {
         if self.standing().reads() {
             return Ok(());
         }
-        Err(Refusal::api(
+        Err(Refusal::new(
             ErrorClass::Unavailable,
             codes::common::PLANE_NOT_READY,
             format!(
@@ -360,7 +359,7 @@ impl AuditPlane {
         if self
             .store
             .registered(&batch.host_id, None)
-            .map_err(Refusal::unavailable)?
+            .map_err(crate::unavailable)?
             .is_none()
         {
             return Err(denied(format!(
@@ -368,10 +367,7 @@ impl AuditPlane {
                  it ships"
             )));
         }
-        let registry = self
-            .registrar()
-            .registry()
-            .map_err(Refusal::of_registration)?;
+        let registry = self.registrar().registry().map_err(answer_of)?;
         if registry
             .hosts
             .get(&host_id)
@@ -391,7 +387,7 @@ impl AuditPlane {
             }
             Some(plane_id) => self.store.registered(&batch.host_id, Some(plane_id)),
         }
-        .map_err(Refusal::unavailable)?
+        .map_err(crate::unavailable)?
         .filter(|registered| registered.identifier == call.subject)
         .ok_or_else(|| {
             denied(format!(
@@ -428,7 +424,7 @@ impl AuditPlane {
         let call = Call::of(actor)?;
         self.writable()?;
         if batch.audit_plane.as_ref() != Some(&self.own) {
-            return Err(Refusal::api(
+            return Err(Refusal::new(
                 ErrorClass::Validation,
                 codes::iam::INFRASTRUCTURE_MISMATCH,
                 format!(
@@ -464,7 +460,7 @@ impl AuditPlane {
         self.writable()?;
         if heartbeat.audit_plane != self.own {
             self.platform.want();
-            return Err(Refusal::api(
+            return Err(Refusal::new(
                 ErrorClass::Validation,
                 codes::iam::INFRASTRUCTURE_MISMATCH,
                 format!(
@@ -485,17 +481,14 @@ impl AuditPlane {
         let host = self
             .store
             .registered(&heartbeat.host_id, None)
-            .map_err(Refusal::unavailable)?
+            .map_err(crate::unavailable)?
             .ok_or_else(|| {
                 denied(format!(
                     "the Host {host_id} has not registered at this Audit Plane: it registers \
                      before it ships"
                 ))
             })?;
-        let registry = self
-            .registrar()
-            .registry()
-            .map_err(Refusal::of_registration)?;
+        let registry = self.registrar().registry().map_err(answer_of)?;
         if registry
             .hosts
             .get(&host_id)
@@ -517,7 +510,7 @@ impl AuditPlane {
         // The session a heartbeat keeps live is the boot that registered: a Host started again
         // registers its new boot first, so a clone never ships under another's registration.
         if host.boot_id != heartbeat.boot_id || host.generation != heartbeat.generation.value() {
-            return Err(Refusal::api(
+            return Err(Refusal::new(
                 ErrorClass::Conflict,
                 codes::iam::REGISTRATION_STALE,
                 "the heartbeat's boot or generation is not the Host's registration held here: the \
@@ -562,7 +555,7 @@ impl AuditPlane {
                 name: head.trail.clone(),
             }
             .digest();
-            let held = self.store.trail(&digest).map_err(Refusal::unavailable)?;
+            let held = self.store.trail(&digest).map_err(crate::unavailable)?;
             kept.push(permguard_host::audit::ship::TrailKept {
                 trail: head.trail.clone(),
                 plane_id: head.plane_id,
@@ -574,7 +567,7 @@ impl AuditPlane {
             match self.store.heard(&stated, &commit) {
                 Ok(Ok(())) => {}
                 Ok(Err(refusal)) => return Err(refusal),
-                Err(error) => return Err(Refusal::unavailable(error)),
+                Err(error) => return Err(crate::unavailable(error)),
             }
             // A Host that stops gracefully ends every session of its boot, its own and its
             // spaces': the next boot registers at once, never refused as a clone (Key
@@ -583,7 +576,7 @@ impl AuditPlane {
                 let ended = self
                     .store
                     .close_sessions(&heartbeat.host_id, &heartbeat.boot_id)
-                    .map_err(Refusal::unavailable)?;
+                    .map_err(crate::unavailable)?;
                 tracing::info!(
                     event.name = "audit_plane.sessions_closed",
                     component = "audit-plane",
@@ -602,11 +595,11 @@ impl AuditPlane {
                         },
                         now,
                     )
-                    .map_err(Refusal::unavailable)?;
+                    .map_err(crate::unavailable)?;
             }
             self.store
                 .contact(&heartbeat.host_id, now)
-                .map_err(Refusal::unavailable)
+                .map_err(crate::unavailable)
         })??;
         Ok(HeartbeatAck {
             audit_plane: self.own.clone(),
@@ -621,7 +614,7 @@ impl AuditPlane {
     /// written; one under way finishes before a snapshot is taken.
     fn beside<R>(&self, write: impl FnOnce() -> R) -> Result<R, Refusal> {
         self.registrar.mutations().beside(write).map_err(|why| {
-            Refusal::api(
+            Refusal::new(
                 ErrorClass::Unavailable,
                 codes::common::UNAVAILABLE,
                 format!("{why}: send it again"),
@@ -670,16 +663,16 @@ impl AuditPlane {
                 },
                 now,
             )
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         self.store
             .contact(&batch.host_id, now)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let (used, _) = self
             .store
             .quarantine_usage(&batch.host_id)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         if used >= self.settings.quota.host {
-            return Err(Refusal::api(
+            return Err(Refusal::new(
                 ErrorClass::Unavailable,
                 codes::stream::QUOTA_EXHAUSTED,
                 "the Host's batches fill its quarantine quota: its next batches are refused until \
@@ -695,9 +688,9 @@ impl AuditPlane {
         let held = self
             .store
             .trail(&key.digest())
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let keys =
-            ingest::keys_of(self.store.as_ref(), &batch.host_id).map_err(Refusal::unavailable)?;
+            ingest::keys_of(self.store.as_ref(), &batch.host_id).map_err(crate::unavailable)?;
         let judged = ingest::judge(
             self.store.as_ref(),
             &self.own,
@@ -716,12 +709,12 @@ impl AuditPlane {
                 match self.store.keep(&keep, &commit) {
                     Ok(Ok(())) => Ok(ack),
                     Ok(Err(refusal)) => Err(refusal),
-                    Err(StoreError::Moved) => Err(Refusal::api(
+                    Err(StoreError::Moved) => Err(Refusal::new(
                         ErrorClass::Unavailable,
                         codes::common::UNAVAILABLE,
                         "the trail moved while the batch was judged: send it again",
                     )),
-                    Err(error) => Err(Refusal::unavailable(error)),
+                    Err(error) => Err(crate::unavailable(error)),
                 }
             }
             Judged::Quarantine(reason, refusal) => self.quarantined(batch, reason, refusal, now),
@@ -738,7 +731,7 @@ impl AuditPlane {
         now: u64,
     ) -> Result<Ack, Refusal> {
         let bytes = batch.encode().map_err(|error| {
-            Refusal::api(
+            Refusal::new(
                 ErrorClass::Validation,
                 codes::common::INVALID_ARGUMENT,
                 error.0,
@@ -755,7 +748,7 @@ impl AuditPlane {
         let kept = self
             .store
             .quarantine(&entry, self.settings.quota)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         tracing::warn!(
             event.name = "audit.batch_quarantined",
             component = crate::COMPONENT,
@@ -769,7 +762,7 @@ impl AuditPlane {
         if kept {
             Err(refusal)
         } else {
-            Err(Refusal::api(
+            Err(Refusal::new(
                 ErrorClass::Unavailable,
                 codes::stream::QUOTA_EXHAUSTED,
                 "the quarantine is full: the refused batch is not kept, and it is refused",
@@ -783,7 +776,7 @@ impl AuditPlane {
     /// degraded until `revocation.max_staleness` from now.
     pub fn learn(&self, revoked: &Revoked, initiator: &Principal) -> Result<Learnt, Refusal> {
         let learnt = revocations::learn(&self.registrar, &self.own, revoked, initiator, self.now())
-            .map_err(Refusal::of_registration)?;
+            .map_err(answer_of)?;
         self.revocations.read(self.now());
         Ok(learnt)
     }
@@ -796,10 +789,10 @@ impl AuditPlane {
         registration: &Registration,
     ) -> Result<Registered, Refusal> {
         let invalid = |why: String| {
-            Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+            Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         };
         let conflict =
-            |why: String| Refusal::api(ErrorClass::Conflict, codes::common::CONFLICT, why);
+            |why: String| Refusal::new(ErrorClass::Conflict, codes::common::CONFLICT, why);
         if call.subject != registration.identifier {
             return Err(Refusal::Denied(AccessDenial::forbidden(format!(
                 "`{}` registers only itself, not `{}`",
@@ -837,7 +830,7 @@ impl AuditPlane {
         let host = self
             .store
             .registered(&registration.host_id, None)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         // A known Host keeps its identity key: a new one only once the old one is revoked and the
         // Host is admitted again.
         if let Some(host) = &host
@@ -865,7 +858,7 @@ impl AuditPlane {
             if let Some(bound) = self
                 .store
                 .registered_plane(plane_id)
-                .map_err(Refusal::unavailable)?
+                .map_err(crate::unavailable)?
                 && (bound.host_id != registration.host_id
                     || bound.identifier != registration.identifier)
             {
@@ -904,7 +897,7 @@ impl AuditPlane {
         let commit = || self.commits(actor, call);
         match self.beside(|| self.store.register(registered, &commit))? {
             Ok(answer) => answer,
-            Err(error) => Err(Refusal::unavailable(error)),
+            Err(error) => Err(crate::unavailable(error)),
         }
     }
 

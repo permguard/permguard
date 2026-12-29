@@ -30,7 +30,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use permguard_client::authority::{Attach, NewIdentity};
+use permguard_authority_contract::management::{Attach, NewIdentity};
 use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Secret, TlsOptions};

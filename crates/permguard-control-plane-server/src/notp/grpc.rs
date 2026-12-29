@@ -11,6 +11,7 @@ use permguard_notp as notp;
 use permguard_objects::digest::Digest;
 
 use super::NotpFacade;
+use crate::WIRE;
 use crate::v1::git_like_store_server::GitLikeStore;
 use crate::v1::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
@@ -18,7 +19,6 @@ use crate::v1::{
     GetRingStatementResponse, NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest,
     NegotiatePushResponse, UploadObjectsRequest, UploadObjectsResponse,
 };
-use crate::wire;
 
 fn bad(detail: impl std::fmt::Display) -> ApiError {
     ApiError::new(
@@ -106,7 +106,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 statement: answered.statement,
                 ref_digest: answered.ref_digest.to_string(),
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -151,7 +151,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 reservation: response.reservation,
                 expiry: response.expiry,
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -180,7 +180,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 received: strings(response.received),
                 remaining: response.remaining,
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -213,7 +213,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 statement: response.statement,
                 ref_digest: response.ref_digest.to_string(),
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -251,7 +251,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 ref_digest: response.ref_digest.to_string(),
                 expiry: response.expiry,
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -281,7 +281,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 compression: response.compression.unwrap_or_default(),
                 expiry: response.expiry,
             })),
-            Err(refusal) => Err(wire::grpc_refusal(&refusal, self.0.disclosure)),
+            Err(refusal) => Err(WIRE.grpc_refusal(&refusal, self.0.disclosure)),
         }
     }
 
@@ -291,7 +291,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
     ) -> Result<Response<GetKeyRingResponse>, Status> {
         match self.0.keyring() {
             Ok(jwks) => Ok(Response::new(GetKeyRingResponse { jwks })),
-            Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
+            Err(error) => Err(WIRE.grpc_error(&error, self.0.disclosure)),
         }
     }
 
@@ -323,7 +323,7 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
                 statement: presented.statement,
                 proof,
             })),
-            Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
+            Err(error) => Err(WIRE.grpc_error(&error, self.0.disclosure)),
         }
     }
 }
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(
             nobody
                 .metadata()
-                .get(wire::GRPC_ERROR_CODE)
+                .get(permguard_core::GRPC_ERROR_CODE)
                 .and_then(|v| v.to_str().ok()),
             Some("unauthenticated")
         );
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(
             somebody
                 .metadata()
-                .get(wire::GRPC_ERROR_CODE)
+                .get(permguard_core::GRPC_ERROR_CODE)
                 .and_then(|v| v.to_str().ok()),
             Some("forbidden")
         );

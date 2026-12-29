@@ -14,10 +14,11 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use permguard_client::authority::{
-    ApplyTerms, Attach, Detached, IdentitiesDocument, IdentityFilter, IdentitySource,
-    IdentitySourcesDocument, IdentityUpdate, NewIdentity, Removal, SourceTerms,
+use permguard_authority_contract::management::{
+    Attach, IdentitiesDocument, IdentitySource, IdentitySourcesDocument, IdentityUpdate,
+    NewIdentity,
 };
+use permguard_client::authority::{ApplyTerms, Detached, IdentityFilter, Removal, SourceTerms};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
 

@@ -21,15 +21,14 @@
 
 use serde::Serialize;
 
-use permguard_core::ErrorClass;
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::codes;
 use permguard_core::identifier::Tenant;
 use permguard_core::time::to_rfc3339;
+use permguard_core::{ErrorClass, Refusal};
 use permguard_host::identity::record::uuid_text;
 use permguard_host::secrets::parse_uuid;
 
-use crate::Refusal;
 use crate::plane::{AuditPlane, READ, liveness};
 use crate::store::{Position, Query, Reach, Reason};
 use crate::trail::{KeptRecord, Trail};
@@ -250,11 +249,11 @@ pub struct RecordsArgs {
 }
 
 fn invalid(why: impl Into<String>) -> Refusal {
-    Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+    Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
 }
 
 pub(crate) fn not_found(why: impl Into<String>) -> Refusal {
-    Refusal::api(ErrorClass::NotFound, codes::common::NOT_FOUND, why)
+    Refusal::new(ErrorClass::NotFound, codes::common::NOT_FOUND, why)
 }
 
 /// The tenant a read names: `platform` when it names none, otherwise `platform` or an Account ID,
@@ -330,7 +329,7 @@ impl AuditPlane {
     /// tenant's, one `actor` does not reach, or none.
     fn trail_of(&self, actor: &Actor, tenant: &Tenant, digest: &str) -> Result<Trail, Refusal> {
         let digest = trail_digest(digest)?;
-        match self.store().trail(digest).map_err(Refusal::unavailable)? {
+        match self.store().trail(digest).map_err(crate::unavailable)? {
             Some(trail) if &trail.tenant == tenant && self.reach(actor).admits(&trail) => Ok(trail),
             _ => Err(not_found(format!("no trail `{digest}` of the tenant"))),
         }
@@ -354,7 +353,7 @@ impl AuditPlane {
         let mut trails = self
             .store()
             .trails(&tenant, self.reach(actor), after, size + 1)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let next = if trails.len() > size {
             trails.truncate(size);
             trails.last().map(Trail::digest).unwrap_or_default()
@@ -409,7 +408,7 @@ impl AuditPlane {
             let read = self
                 .store()
                 .records(&trail.digest(), from_seq, PAGE_MOST)
-                .map_err(Refusal::unavailable)?;
+                .map_err(crate::unavailable)?;
             let Some(last) = read.last().map(|record| record.seq) else {
                 break;
             };
@@ -449,8 +448,8 @@ impl AuditPlane {
         let records = self
             .store()
             .records(&digest, trail.first_seq, usize::MAX)
-            .map_err(Refusal::unavailable)?;
-        let seals = self.store().seals(&digest).map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
+        let seals = self.store().seals(&digest).map_err(crate::unavailable)?;
         Ok(TrailExport {
             trail: TrailView::of(trail),
             records: records
@@ -519,7 +518,7 @@ impl AuditPlane {
                 after.as_ref(),
                 limit + 1,
             )
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let next_cursor = if found.len() > limit {
             found.truncate(limit);
             found
@@ -548,13 +547,13 @@ impl AuditPlane {
         let trails = self
             .store()
             .host_trails(host_id)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let mut gaps = Vec::new();
         let mut forks = Vec::new();
         for entry in self
             .store()
             .quarantined(host_id)
-            .map_err(Refusal::unavailable)?
+            .map_err(crate::unavailable)?
         {
             let digest_of = |name: &str, plane: Option<[u8; 16]>| {
                 crate::trail::TrailKey {
@@ -608,7 +607,7 @@ impl AuditPlane {
     /// The trails `host_id`'s last heartbeat reported this Audit Plane keeping less of than it
     /// acknowledged.
     fn rolled_back(&self, host_id: &[u8; 16]) -> Result<Vec<RollbackView>, Refusal> {
-        let Some(stated) = self.store().stated(host_id).map_err(Refusal::unavailable)? else {
+        let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
             return Ok(Vec::new());
         };
         let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
@@ -637,7 +636,7 @@ impl AuditPlane {
     /// The trails of `host_id` its last heartbeat states beyond `trails`, what this Audit Plane
     /// keeps of it: a last record past the last kept, or a last checkpoint not the last kept.
     fn behind(&self, host_id: &[u8; 16], trails: &[Trail]) -> Result<Vec<BehindView>, Refusal> {
-        let Some(stated) = self.store().stated(host_id).map_err(Refusal::unavailable)? else {
+        let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
             return Ok(Vec::new());
         };
         let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
@@ -692,7 +691,7 @@ impl AuditPlane {
         let mut contacts = self
             .store()
             .contacts(after.as_ref(), size + 1)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         let next = if contacts.len() > size {
             contacts.truncate(size);
             contacts
@@ -722,7 +721,7 @@ impl AuditPlane {
         let found = self
             .store()
             .contact_of(&host_id)
-            .map_err(Refusal::unavailable)?;
+            .map_err(crate::unavailable)?;
         match found {
             Some(at) => self.host_view(&host_id, at, self.now()),
             None => Err(not_found(format!(

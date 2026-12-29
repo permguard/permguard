@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-authority-contract"
-description = "The Authority Plane's runtime contract: the token's claims and response, discovery and metadata, the key sets, status lists, published sources, revocations and the permission catalogue."
+description = "The Authority Plane's contract: at runtime, the token's claims and response, discovery and metadata, the key sets, status lists, published sources, revocations and the permission catalogue; for management, the documents of its Identity Sources, identities, permissions, tokens and plans."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

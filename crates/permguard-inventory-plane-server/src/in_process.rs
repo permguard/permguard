@@ -16,10 +16,10 @@
 
 use std::sync::Arc;
 
+use permguard_core::Refusal as Answer;
 use permguard_core::authz::Actor;
 use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, ErrorClass, PlaneContext, PlaneTask, codes};
-use permguard_host::api::Refusal as Answer;
 use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
 use permguard_host::inventory::{Ack, Destination, Heartbeat, InventoryPlane};
 use permguard_host::membership::registration::host::{Coordinator, InProcess, Registrant};
@@ -27,7 +27,7 @@ use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::registrar::Registered;
 use permguard_host::session::Refusal;
 use permguard_inventory_plane::plane::Composition;
-use permguard_inventory_plane::{COMPONENT, Inventory};
+use permguard_inventory_plane::{COMPONENT, Inventory, to_registration};
 use permguard_server::plane::in_process::Registrants;
 
 /// What a space's registration is answered here: no space registers keys at an Inventory Plane.
@@ -51,7 +51,7 @@ impl Coordinator for Coordinating {
                 .acting(registrant, self.inventory.own(), |called| {
                     self.inventory
                         .challenge(&called.actor)
-                        .map_err(|refusal| refusal.to_registration())
+                        .map_err(|refusal| to_registration(&refusal))
                 })
         })
     }
@@ -63,7 +63,7 @@ impl Coordinator for Coordinating {
                     self.inventory
                         .enroll(&called.actor, enrollment)
                         .map(|_| ())
-                        .map_err(|refusal| refusal.to_registration())
+                        .map_err(|refusal| to_registration(&refusal))
                 })
         })
     }
@@ -93,7 +93,7 @@ impl InventoryPlane for Coordinating {
                 .acting(Registrant::Host, self.inventory.own(), |called| {
                     self.inventory
                         .report(&called.actor, report)
-                        .map_err(|refusal| refusal.to_registration())
+                        .map_err(|refusal| to_registration(&refusal))
                 })
         })
     }
@@ -112,7 +112,7 @@ impl InventoryPlane for Coordinating {
                 .acting(Registrant::Host, self.inventory.own(), |called| {
                     self.inventory
                         .heartbeat(&called.actor, &bytes)
-                        .map_err(|refusal| refusal.to_registration())
+                        .map_err(|refusal| to_registration(&refusal))
                 })
         })
     }
@@ -131,11 +131,11 @@ impl PeerServed for Served {
     }
 
     fn challenge(&self, actor: &Actor) -> Result<String, Answer> {
-        Ok(self.0.challenge(actor)?)
+        self.0.challenge(actor)
     }
 
     fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Answer> {
-        Ok(self.0.enroll(actor, enrollment)?)
+        self.0.enroll(actor, enrollment)
     }
 
     fn register(

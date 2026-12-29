@@ -21,8 +21,7 @@ const ZONE_EVALUATOR: &str = "evaluator@plane/data/tenant/platform/profile/nativ
 /// The code of a refusal, whichever its kind.
 fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
     match result {
-        Err(Refusal::Api(error)) => error.code().to_owned(),
-        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Err(refusal) => refusal.code().to_owned(),
         Ok(answer) => panic!("refused, not answered: {answer:?}"),
     }
 }
@@ -69,7 +68,7 @@ fn attach(resource: &str, assignment: &str) -> AttachPermission {
 
 /// A body of an `x509` source of `platform`, of type `administration`, named `name`, holding
 /// `ca`.
-fn x509_body(name: &str, ca: &Ca) -> IdentitySourceBody {
+fn x509_body(name: &str, ca: &Ca) -> management::IdentitySource {
     source_body(
         name,
         "x509",

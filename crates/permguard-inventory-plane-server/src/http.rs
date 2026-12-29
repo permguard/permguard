@@ -13,12 +13,12 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
-use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::blocking::Blocking;
-use permguard_inventory_plane::{Inventory, Refusal};
+use permguard_inventory_plane::Inventory;
 use permguard_transport::ActorOf;
 
-use crate::wire;
+use crate::WIRE;
 
 /// The partition, by region, cluster, Host and space.
 pub const PARTITION_PATH: &str = "/inventory/v1/partition";
@@ -47,7 +47,7 @@ pub(crate) fn routes(served: Served) -> Router {
 fn answer<T: Serialize>(served: &Served, result: Result<T, Refusal>) -> Response {
     match result {
         Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -93,7 +93,7 @@ async fn partition(
 ) -> Response {
     let region = match region(query.as_deref()) {
         Ok(region) => region,
-        Err(refusal) => return wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => return WIRE.http_refusal(&refusal, served.disclosure),
     };
     let result = blocking(&served, move |inventory| {
         inventory.partition(&actor, region.as_deref())
@@ -130,6 +130,7 @@ mod tests {
     use std::time::Duration;
 
     use http_body_util::BodyExt as _;
+    use permguard_core::Refusal;
     use permguard_core::authz::{Resource, Selector};
     use permguard_host::authz::{Authorization, PublicGrant};
     use permguard_host::blocking::{Blocking, Store};
@@ -139,7 +140,7 @@ mod tests {
     use permguard_host::spaces::PlaneId;
     use permguard_host::time::TimeGuard;
     use permguard_inventory_plane::hosts::{Change, HostStore, Kept, StoreError};
-    use permguard_inventory_plane::{Inventory, Liveness, Refusal};
+    use permguard_inventory_plane::{Inventory, Liveness};
     use tower::ServiceExt as _;
 
     use super::{PARTITION_PATH, Served, routes};

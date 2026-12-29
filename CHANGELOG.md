@@ -30,9 +30,23 @@ is cut.
   A cursor of an audit query answered before the upgrade is refused once, and the query starts again.
 - **`permguard migrate import` warns `storage.import_left` for each space of an Audit Plane or an Inventory Plane on the volume, whose state it does not carry.**
   Before, it left them behind and said nothing.
+- **Every Plane and the Host's own APIs log a refusal at one level.**
+  A refusal of class `internal` or `unavailable` is logged at `error`, every other at `debug`, a call turned away for its credential or its grant among them.
+  Before, the Host's own failures were logged at `warn`, and the Audit, Authority and Inventory Planes logged no call turned away at all.
+  A request refused because the surface or its store pool is full is logged at `debug` too, as `surface.shed` says the flood once: a full store pool still logged `api.failed` for each.
+  The events keep their names, `api.failed`, `api.refused` and `api.denied`, `authz.denied` in the Data Plane, and no answer changes.
+- **For Rust callers, what a Plane and the client both name has one definition.**
+  `permguard_core::Refusal` is what every facade answers in place of its payload, before one `Refusal` in each Plane, and `permguard_server::wire` renders it over HTTP and gRPC for a Plane that names its component.
+  The documents of the Authority Plane's management level are `permguard_authority_contract::management`, no longer `permguard_client::authority`, which keeps the calls and what each is asked with.
+  The client's catalog answers `permguard_core::catalog::Zone` and `Ledger`, their tenant and their state typed, and `get_ledger` a `ServedLedger`, the ledger with the members that serve it.
+  A revision or a default ref an older Control Plane leaves out reads as `1` and `main`, before as `0` and an empty text; a ledger in a state the client does not know is refused with `decode_failed`, before shown as it came.
+  In an exported file, an Identity Source of `platform` has its `kind` before its `type`.
 
 ### Fixed
 
+- **For Rust callers, `TlsOptions::client_config` of `permguard-client` checks the server's certificate against `server_name` itself.**
+  Before, it ignored the name, which the client's own connections asked for in the handshake: a caller that gave the configuration to another connector, asking for the URL's host, was refused a certificate of the right name and accepted one of the wrong name.
+  A name that does not parse is refused before anything connects.
 - **A Host restored as a clone on `postgresql-s3` seals its audit-query cursors under a key of its own.**
   Before, the key stayed sealed for the identity the clone was copied from, and could not be opened under the clone's.
 - **A Host whose Audit Plane is away no longer spends memory and CPU in proportion to what it has not shipped.**

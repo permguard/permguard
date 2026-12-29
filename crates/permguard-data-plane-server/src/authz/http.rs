@@ -143,7 +143,7 @@ async fn answer(
             &crate::evaluation::mismatched("native HTTP"),
             surface.disclosure,
         ),
-        Err(crate::evaluation::Refused::Denied(denial)) => super::gate::http_denial(&denial),
+        Err(crate::evaluation::Refused::Denied(denial)) => crate::WIRE.http_denial(&denial),
         Err(crate::evaluation::Refused::Failed(failed)) => error(&failed, surface.disclosure),
     };
 

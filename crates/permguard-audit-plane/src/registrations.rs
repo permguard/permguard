@@ -20,17 +20,18 @@
 
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::keys::{Jwk, JwkSet};
-use permguard_core::{AccessDenial, ErrorClass, codes};
+use permguard_core::{AccessDenial, ErrorClass, Refusal, codes};
 use permguard_host::keys::PublicKey;
 use permguard_host::keys::ring::{HOST_OPERATIONS, jwk_of};
 use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::record::{Body, Registration as KeyRegistration};
-use permguard_host::membership::registration::registrar::{Caller, Registered, Sessions};
+use permguard_host::membership::registration::registrar::{
+    Caller, Registered, Sessions, answer_of,
+};
 use permguard_host::session;
 use permguard_host::spaces::PlaneId;
 use permguard_objects::crypto::thumbprint;
 
-use crate::Refusal;
 use crate::ingest::{Call, Registration};
 use crate::plane::{AuditPlane, JOIN};
 
@@ -56,26 +57,11 @@ impl Sessions for Live<'_> {
     }
 }
 
-impl Refusal {
-    /// The registrar's refusal, answered as the Audit Plane answers its own.
-    pub(crate) fn of_registration(refusal: session::Refusal) -> Self {
-        let session::Refusal { code, reason } = refusal;
-        match code {
-            codes::common::FORBIDDEN => Self::Denied(AccessDenial::forbidden(reason)),
-            codes::common::UNAUTHENTICATED => Self::Denied(AccessDenial::unauthenticated(reason)),
-            codes::common::INVALID_ARGUMENT => Self::api(ErrorClass::Validation, code, reason),
-            codes::common::NOT_FOUND => Self::api(ErrorClass::NotFound, code, reason),
-            codes::common::UNAVAILABLE => Self::api(ErrorClass::Unavailable, code, reason),
-            _ => Self::api(ErrorClass::Conflict, code, reason),
-        }
-    }
-
-    /// The Audit Plane's refusal, handed to the registrar inside its commit.
-    fn to_registration(&self) -> session::Refusal {
-        session::Refusal {
-            code: self.code(),
-            reason: self.to_string(),
-        }
+/// The Audit Plane's refusal, handed to the registrar inside its commit.
+fn to_registration(refusal: Refusal) -> session::Refusal {
+    session::Refusal {
+        code: refusal.code(),
+        reason: refusal.to_string(),
     }
 }
 
@@ -198,7 +184,7 @@ impl AuditPlane {
         call.stands(self.now())?;
         self.registrar()
             .challenge(&principal_of(actor)?, self.now())
-            .map_err(Refusal::of_registration)
+            .map_err(answer_of)
     }
 
     /// Step 1: the Host's identity key bound to its `host_id`, by the Host itself with its own
@@ -209,10 +195,7 @@ impl AuditPlane {
         let call = Call::of(actor)?;
         self.commits(actor, &call)?;
         let principal = principal_of(actor)?;
-        let stands = || {
-            self.commits(actor, &call)
-                .map_err(|refusal| refusal.to_registration())
-        };
+        let stands = || self.commits(actor, &call).map_err(to_registration);
         self.registrar()
             .enroll(
                 Caller {
@@ -223,7 +206,7 @@ impl AuditPlane {
                 enrollment,
                 self.now(),
             )
-            .map_err(Refusal::of_registration)
+            .map_err(answer_of)
     }
 
     /// Step 2: a space's keys, or the Host's own `host.operations` key, by the space or the Host
@@ -241,14 +224,14 @@ impl AuditPlane {
         let call = Call::of(actor)?;
         self.commits(actor, &call)?;
         let invalid = |why: String| {
-            Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+            Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         };
         let read = KeyRegistration::decode(registration).map_err(|error| invalid(error.0))?;
         let body = read.body();
         let held = if body.plane_id == *PlaneId::HOST.as_bytes() {
             self.store()
                 .registered(&body.host_id, None)
-                .map_err(Refusal::unavailable)?
+                .map_err(crate::unavailable)?
         } else {
             None
         };
@@ -260,10 +243,7 @@ impl AuditPlane {
         .map_err(invalid)?;
         let prepared = self.prepare(&call, &kept)?;
         let principal = principal_of(actor)?;
-        let stands = || {
-            self.commits(actor, &call)
-                .map_err(|refusal| refusal.to_registration())
-        };
+        let stands = || self.commits(actor, &call).map_err(to_registration);
         let registered = self
             .registrar()
             .register(
@@ -279,7 +259,7 @@ impl AuditPlane {
                 },
                 self.now(),
             )
-            .map_err(Refusal::of_registration)?;
+            .map_err(answer_of)?;
         self.keep(actor, &call, &prepared)?;
         Ok(registered)
     }
@@ -292,9 +272,7 @@ impl AuditPlane {
         self.writable()?;
         call.stands(self.now())?;
         self.authorization().token_stands(actor)?;
-        self.revocations()
-            .stands(self.now())
-            .map_err(Refusal::of_registration)
+        self.revocations().stands(self.now()).map_err(answer_of)
     }
 }
 

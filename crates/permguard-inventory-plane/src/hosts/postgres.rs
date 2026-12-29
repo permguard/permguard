@@ -6,12 +6,12 @@
 //! A change of one Host is one `SERIALIZABLE` transaction that reads the row for update, decides
 //! and writes it: every instance behind one address answers, and a write runs once.
 
+use permguard_core::Refusal;
 use permguard_host::inventory::Ack;
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure};
 
 use super::{Change, HostStore, Kept, StoreError};
-use crate::Refusal;
 
 /// The Hosts of the Inventory Plane's space `plane` in one database.
 #[derive(Debug, Clone)]
@@ -54,12 +54,12 @@ impl HostStore for PostgresHosts {
                     )?
                     .map(|row| kept_of(&row))
                     .transpose()
-                    .map_err(|error| Failure::Refused(Refusal::unavailable(&error)))?;
+                    .map_err(|error| Failure::Refused(crate::inventory::unavailable(&error)))?;
                 let step = change(held).map_err(Failure::Refused)?;
                 if let Some(kept) = &step.keep {
                     let body = kept
                         .encode()
-                        .map_err(|error| Failure::Refused(Refusal::unavailable(&error)))?;
+                        .map_err(|error| Failure::Refused(crate::inventory::unavailable(&error)))?;
                     unit.execute(
                         "INSERT INTO permguard_inventory_hosts (plane_id, host_id, kept)
                          VALUES ($1, $2, $3)

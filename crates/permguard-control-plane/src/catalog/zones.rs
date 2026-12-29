@@ -20,16 +20,15 @@
 //! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it: a
 //! listing or a get of a zone is, under `deleting`, a step of the deletion sequence (Tenants).
 
-use permguard_core::Zone;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
 use permguard_core::fence::FencedCall;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
+use permguard_core::{Refusal, Zone};
 
 use super::{CatalogFacade, Committed, ZoneRef, plane_resource, zone_resource};
 use crate::fences::ManagementAnswer;
-use crate::refusal::Refusal;
 
 /// What a change of a zone answers (Management APIs): how far it went, `complete` at commit since
 /// a zone takes effect where it is committed, and the zone.

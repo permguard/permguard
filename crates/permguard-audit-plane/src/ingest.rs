@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::{Actor, Principal};
 use permguard_core::codes;
 use permguard_core::identifier::{Kind, PermguardId};
-use permguard_core::{AccessDenial, ErrorClass};
+use permguard_core::{AccessDenial, ErrorClass, Refusal};
 use permguard_host::audit::checkpoint::{self, Anchor, Keys, envelope_digest};
 use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
@@ -35,7 +35,6 @@ use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::membership::registration::keys::CredentialKey;
 
-use crate::Refusal;
 use crate::plane::AuditPlane;
 use crate::store::{Keep, Reason, Store, StoreError};
 use crate::trail::{
@@ -204,7 +203,7 @@ pub(crate) enum Judged {
 }
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Refusal {
-    Refusal::api(ErrorClass::Conflict, code, message)
+    Refusal::new(ErrorClass::Conflict, code, message)
 }
 
 fn unverified(trail: &str, detail: impl Into<String>) -> (Reason, Refusal) {
@@ -214,7 +213,7 @@ fn unverified(trail: &str, detail: impl Into<String>) -> (Reason, Refusal) {
             trail: trail.to_owned(),
             detail: detail.clone(),
         },
-        Refusal::api(
+        Refusal::new(
             ErrorClass::Validation,
             codes::common::FORGED,
             format!("the batch does not verify: {detail}"),
@@ -271,12 +270,12 @@ pub(crate) fn judge(
 ) -> Result<Judged, Refusal> {
     let (key, tenant, zone) = TrailKey::parse(batch.host_id, batch.plane_id, &batch.trail)
         .map_err(|why| {
-            Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+            Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         })?;
     // The tenant and the zone are the trail's, read from its resource: a batch naming others is
     // not of this trail.
     if batch.tenant != tenant.to_string() || batch.zone != zone {
-        return Err(Refusal::api(
+        return Err(Refusal::new(
             ErrorClass::Validation,
             codes::common::INVALID_ARGUMENT,
             format!(
@@ -451,7 +450,7 @@ pub(crate) fn judge(
                 trail.bound = true;
             }
             Some(named) => {
-                return Err(Refusal::api(
+                return Err(Refusal::new(
                     ErrorClass::Validation,
                     codes::iam::INFRASTRUCTURE_MISMATCH,
                     format!(
@@ -513,7 +512,7 @@ pub(crate) fn judge(
             }
             match store
                 .record(&digest, item.record.seq)
-                .map_err(Refusal::unavailable)?
+                .map_err(crate::unavailable)?
             {
                 Some(kept) if kept.digest == item.digest => continue,
                 _ => {
@@ -557,7 +556,7 @@ pub(crate) fn judge(
     let kept_seals = if batch.seals.is_empty() {
         Vec::new()
     } else {
-        store.seals(&digest).map_err(Refusal::unavailable)?
+        store.seals(&digest).map_err(crate::unavailable)?
     };
     let mut new_seals = Vec::new();
     let mut last_batch_seal = None;
@@ -624,7 +623,7 @@ pub(crate) fn judge(
         } else {
             store
                 .record(&digest, sealed.last_seq)
-                .map_err(Refusal::unavailable)?
+                .map_err(crate::unavailable)?
                 .map(|record| record.digest)
         };
         if sealed.trail != batch.trail
@@ -712,7 +711,7 @@ pub(crate) fn judge(
 /// Refuses a handover from `audit_plane` unless it is an Audit Plane before this one, `own`.
 fn from_before(own: &str, history: &[String], audit_plane: &str) -> Result<PermguardId, Refusal> {
     let refused = || {
-        Refusal::api(
+        Refusal::new(
             ErrorClass::Validation,
             codes::iam::INFRASTRUCTURE_MISMATCH,
             format!(
@@ -755,7 +754,7 @@ fn first_previous(
         Some(record) => record.bytes.clone(),
         None => match store
             .record(digest, first_seq)
-            .map_err(Refusal::unavailable)?
+            .map_err(crate::unavailable)?
         {
             Some(kept) => kept.bytes,
             None => return Ok(None),

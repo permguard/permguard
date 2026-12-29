@@ -3120,7 +3120,8 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
 /// a file lacks.
 #[test]
 fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_both_transports() {
-    use permguard_client::authority::{ApplyTerms, IdentitySource, SourceTerms};
+    use permguard_authority_contract::management::IdentitySource;
+    use permguard_client::authority::{ApplyTerms, SourceTerms};
     let dir = scratch("identity-sources");
     let (ca, certificate, key) = pki(&dir);
     let served = serve(&dir, &certificate, &key, true);

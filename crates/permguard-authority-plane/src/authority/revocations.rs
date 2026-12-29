@@ -12,6 +12,7 @@
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
+use permguard_authority_contract::management::ManagementAnswer;
 use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, RevocationView};
 use permguard_core::authz::Resource;
 use permguard_core::authz::{Actor, operations};
@@ -22,7 +23,7 @@ use permguard_core::{ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
-use super::answers::{ManagementAnswer, state_failure};
+use super::answers::state_failure;
 use super::{Authority, Refusal, RevokedTokens, actions, invalid, resource, unavailable};
 use crate::authority::ChangeError;
 use crate::revocations::{self, Revocation, Revoked};

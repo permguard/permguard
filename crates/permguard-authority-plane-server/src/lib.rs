@@ -11,7 +11,6 @@ pub mod fetch;
 mod grpc;
 mod http;
 mod module;
-mod wire;
 
 #[allow(clippy::all, clippy::pedantic, missing_docs)]
 mod v1 {
@@ -20,5 +19,9 @@ mod v1 {
 
 /// The domain the routes serve, under the names the routes were written against.
 use permguard_authority_plane::{COMPONENT, PLANE, authority};
+use permguard_server::wire::Wire;
 
 pub use module::{AuthorityPlaneModule, module, module_with};
+
+/// How this Plane's refusals reach each wire.
+const WIRE: Wire = Wire::new(COMPONENT);

@@ -97,7 +97,7 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
                     &ApiError::new(
                         ErrorClass::Unavailable,
                         codes::stream::STORE_UNAVAILABLE,
-                        crate::wire::shed(error),
+                        crate::shed(error),
                     ),
                     disclosure,
                 )
@@ -203,7 +203,7 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
                             .await
                             .unwrap_or_else(|error| {
                                 Err(crate::evidence::Gated::Refused(
-                                    read::ReadError::Unavailable(crate::wire::shed(error)),
+                                    read::ReadError::Unavailable(crate::shed(error)),
                                 ))
                             })
                     })
@@ -219,7 +219,7 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
                     &measure::READS,
                     &[(labels::SCOPE, kind), (labels::OUTCOME, "denied")],
                 );
-                return Err(crate::wire::grpc_denial(&denial));
+                return Err(crate::WIRE.grpc_denial(&denial));
             }
             Err(crate::evidence::Gated::Refused(error)) => Err(error),
         };
@@ -314,7 +314,7 @@ fn refused_read(
 }
 
 fn api_status(failed: &ApiError, disclosure: permguard_core::Disclosure) -> Status {
-    crate::wire::grpc_error(failed, disclosure)
+    crate::WIRE.grpc_error(failed, disclosure)
 }
 
 #[cfg(test)]

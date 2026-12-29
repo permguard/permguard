@@ -788,10 +788,8 @@ fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
             attach("authority-admin@plane/authority"),
         );
         if refused {
-            let (code, said) = match privileged.expect_err("refused in production") {
-                Refusal::Api(error) => (error.code().to_owned(), format!("{error:?}")),
-                Refusal::Denied(denial) => (denial.code().to_owned(), format!("{denial:?}")),
-            };
+            let refusal = privileged.expect_err("refused in production");
+            let (code, said) = (refusal.code(), format!("{refusal:?}"));
             assert_eq!(code, codes::iam::PERMISSION_FORBIDDEN, "{said}");
             assert!(
                 said.contains("by its own exact identity only") && said.contains(OPERATORS),
@@ -1089,9 +1087,11 @@ fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plan
             identifier: prefix.map(str::to_owned),
         }
     };
-    let code = |result: Result<crate::authority::IdentityAnswer, Refusal>| match result {
-        Err(Refusal::Api(error)) => error.code().to_owned(),
-        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+    let code = |result: Result<
+        permguard_authority_contract::management::IdentityAnswer,
+        Refusal,
+    >| match result {
+        Err(refusal) => refusal.code().to_owned(),
         Ok(answer) => panic!("refused, not answered: {answer:?}"),
     };
     let created = bench
@@ -1185,11 +1185,12 @@ fn get_shows_the_jwks_in_force_fresh_or_stale() {
 /// reads nothing; a source of another kind answers none.
 #[test]
 fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
-    use crate::authority::{FirstJwks, IdentitySourceAnswer, JwksView};
+    use crate::authority::FirstJwks;
     use crate::fetcher::read_once;
     use crate::fetcher::tests::Answers;
     use crate::identity_sources::OIDC;
     use crate::identity_sources::oidc::tests::jwks as jwks_of;
+    use permguard_authority_contract::management::{IdentitySourceAnswer, Jwks};
 
     const KEYS: &str = "https://idp.acme.com/keys";
     let ec = IssuerKey::new("k-2026-12", "ES256");
@@ -1217,7 +1218,7 @@ fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
     };
     // What the route does after the commit: the step the source asks, its one fetch through
     // `answers`, and what is kept.
-    let after = |answer: &IdentitySourceAnswer, answers: &Answers| -> (bool, Option<JwksView>) {
+    let after = |answer: &IdentitySourceAnswer, answers: &Answers| -> (bool, Option<Jwks>) {
         match bench.authority.first_jwks("platform", answer) {
             FirstJwks::Answered(jwks) => (false, jwks),
             FirstJwks::Read(due) => {
@@ -1382,9 +1383,9 @@ fn held_armour(ca: &Ca) -> String {
 /// keeps it, is never refused for its dates, and only an anchor given or changed is.
 #[test]
 fn sec_069_a_tls_anchor_refused_leaves_the_source_unchanged() {
-    use crate::authority::IdentitySourceAnswer;
     use crate::identity_sources::OIDC;
     use crate::identity_sources::settings::pem_of;
+    use permguard_authority_contract::management::IdentitySourceAnswer;
 
     let bench = bench("oidc-tls-anchor");
     let private = Ca::new("corp private CA", None);

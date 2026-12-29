@@ -20,6 +20,10 @@ use crate::pdp_v1 as pdp;
 #[cfg(feature = "notp")]
 use crate::remote::{RefAnswer, Remote};
 use crate::v1 as proto;
+#[cfg(feature = "catalog")]
+use permguard_core::catalog::{DEFAULT_REF, FIRST_REVISION, Ledger, LedgerState, Zone};
+#[cfg(feature = "catalog")]
+use permguard_core::identifier::Tenant;
 #[cfg(feature = "notp")]
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
@@ -34,7 +38,7 @@ use tonic::metadata::AsciiMetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 #[cfg(feature = "catalog")]
-use crate::catalog::{Ledger, Zone};
+use crate::catalog::ServedLedger;
 use crate::failure::Failure as CatalogFailure;
 use crate::narrate::Narrator;
 use crate::tls::TlsOptions;
@@ -1126,7 +1130,7 @@ fn fence_answer_of(
         usage: false,
     })?;
     Ok(crate::catalog::FenceAnswer {
-        answer: crate::catalog::ManagementAnswer {
+        answer: permguard_authority_contract::management::ManagementAnswer {
             operation_id: management.operation_id,
             state: management.state,
             revision: management.revision,
@@ -1170,7 +1174,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
         GrpcAdmin::list_ledgers(self, zone, page, size)
     }
 
-    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<Ledger, CatalogFailure> {
+    fn get_ledger(&self, zone: &str, ledger: &str) -> Result<ServedLedger, CatalogFailure> {
         GrpcAdmin::get_ledger(self, zone, ledger)
     }
 
@@ -1354,19 +1358,6 @@ impl crate::catalog::Catalog for GrpcAdmin {
                 }),
             )
             .map_err(Self::failure)?;
-        let ledger = |ledger: proto::Ledger| Ledger {
-            id: ledger.id,
-            zone_id: ledger.zone_id,
-            name: ledger.name,
-            default_ref: ledger.default_ref,
-            created_at: ledger.created_at,
-            updated_at: ledger.updated_at,
-            revision: ledger.revision,
-            state: active_unless_said(ledger.state),
-            provenance: ledger.provenance.map(provenance_of),
-            import_incomplete: ledger.import_incomplete,
-            serving_members: Vec::new(),
-        };
         Ok(crate::catalog::Imported {
             mode: answer.mode,
             manifest_digest: answer.manifest_digest,
@@ -1392,7 +1383,11 @@ impl crate::catalog::Catalog for GrpcAdmin {
                     })
                     .collect(),
             }),
-            ledgers: answer.ledgers.into_iter().map(ledger).collect(),
+            ledgers: answer
+                .ledgers
+                .into_iter()
+                .map(ledger_of)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -1501,46 +1496,19 @@ impl GrpcAdmin {
     }
 
     fn found_zone(answer: proto::GetZoneResponse) -> Result<Zone, CatalogFailure> {
-        let zone = answer.zone.ok_or_else(|| CatalogFailure {
-            class: "internal".to_owned(),
-            reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
-            detail: "the answer carries no zone".to_owned(),
-            usage: false,
-        })?;
-        Ok(Zone {
-            id: zone.id,
-            name: zone.name,
-            tenant: zone.tenant,
-            created_at: zone.created_at,
-            updated_at: zone.updated_at,
-            revision: zone.revision,
-        })
+        zone_of(
+            answer
+                .zone
+                .ok_or_else(|| undecoded("the answer carries no zone"))?,
+        )
     }
 
     fn ledger(answer: proto::LedgerResponse) -> Result<Ledger, CatalogFailure> {
-        let ledger = answer.ledger.ok_or_else(|| CatalogFailure {
-            class: "internal".to_owned(),
-            reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
-            detail: "the answer carries no ledger".to_owned(),
-            usage: false,
-        })?;
-        Ok(Ledger {
-            id: ledger.id,
-            zone_id: ledger.zone_id,
-            name: ledger.name,
-            default_ref: ledger.default_ref,
-            created_at: ledger.created_at,
-            updated_at: ledger.updated_at,
-            revision: ledger.revision,
-            state: active_unless_said(ledger.state),
-            provenance: ledger.provenance.map(provenance_of),
-            import_incomplete: ledger.import_incomplete,
-            serving_members: ledger
-                .serving_members
-                .into_iter()
-                .map(serving_member_of)
-                .collect(),
-        })
+        ledger_of(
+            answer
+                .ledger
+                .ok_or_else(|| undecoded("the answer carries no ledger"))?,
+        )
     }
 
     pub fn create_zone(&self, name: &str) -> Result<Zone, CatalogFailure> {
@@ -1581,15 +1549,8 @@ impl GrpcAdmin {
             zones: answer
                 .zones
                 .into_iter()
-                .map(|zone| Zone {
-                    id: zone.id,
-                    name: zone.name,
-                    tenant: zone.tenant,
-                    created_at: zone.created_at,
-                    updated_at: zone.updated_at,
-                    revision: zone.revision,
-                })
-                .collect(),
+                .map(zone_of)
+                .collect::<Result<_, _>>()?,
             next_page_token: answer.next_page_token,
         })
     }
@@ -1690,40 +1651,35 @@ impl GrpcAdmin {
                 }),
             )
             .map_err(Self::failure)?;
-        Ok(answer
-            .ledgers
-            .into_iter()
-            .map(|ledger| Ledger {
-                id: ledger.id,
-                zone_id: ledger.zone_id,
-                name: ledger.name,
-                default_ref: ledger.default_ref,
-                created_at: ledger.created_at,
-                updated_at: ledger.updated_at,
-                revision: ledger.revision,
-                state: active_unless_said(ledger.state),
-                provenance: ledger.provenance.map(provenance_of),
-                import_incomplete: ledger.import_incomplete,
-                serving_members: Vec::new(),
-            })
-            .collect())
+        answer.ledgers.into_iter().map(ledger_of).collect()
     }
 
-    pub fn get_ledger(&self, zone: &str, ledger: &str) -> Result<Ledger, CatalogFailure> {
+    pub fn get_ledger(&self, zone: &str, ledger: &str) -> Result<ServedLedger, CatalogFailure> {
         let mut client = self.catalog();
         let (zone, ledger) = (zone.to_owned(), ledger.to_owned());
-        Self::ledger(
-            self.0
-                .call(
-                    "GetLedger",
-                    client.get_ledger(proto::GetLedgerRequest {
-                        tenant: self.1.clone(),
-                        zone,
-                        ledger,
-                    }),
-                )
-                .map_err(Self::failure)?,
-        )
+        let mut answer = self
+            .0
+            .call(
+                "GetLedger",
+                client.get_ledger(proto::GetLedgerRequest {
+                    tenant: self.1.clone(),
+                    zone,
+                    ledger,
+                }),
+            )
+            .map_err(Self::failure)?;
+        let serving_members = answer
+            .ledger
+            .as_mut()
+            .map(|ledger| std::mem::take(&mut ledger.serving_members))
+            .unwrap_or_default()
+            .into_iter()
+            .map(serving_member_of)
+            .collect();
+        Ok(ServedLedger {
+            ledger: Self::ledger(answer)?,
+            serving_members,
+        })
     }
 
     pub fn rename_ledger(
@@ -1828,6 +1784,81 @@ impl GrpcAdmin {
 }
 
 #[cfg(feature = "catalog")]
+/// An answer that is not the one its call has.
+fn undecoded(detail: impl Into<String>) -> CatalogFailure {
+    CatalogFailure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: detail.into(),
+        usage: false,
+    }
+}
+
+#[cfg(feature = "catalog")]
+/// The revision a record carries: none, which gRPC carries as 0, is a server older than
+/// revisions, and reads as over REST.
+fn revision_of(revision: u64) -> u64 {
+    if revision == 0 {
+        FIRST_REVISION
+    } else {
+        revision
+    }
+}
+
+#[cfg(feature = "catalog")]
+/// A zone as gRPC carries it.
+fn zone_of(zone: proto::Zone) -> Result<Zone, CatalogFailure> {
+    Ok(Zone {
+        tenant: Tenant::parse(&zone.tenant).ok_or_else(|| {
+            undecoded(format!(
+                "the zone `{}` is of `{}`, which is not a tenant: {}",
+                zone.id,
+                zone.tenant,
+                Tenant::form()
+            ))
+        })?,
+        id: zone.id,
+        name: zone.name,
+        created_at: zone.created_at,
+        updated_at: zone.updated_at,
+        revision: revision_of(zone.revision),
+        operation: None,
+    })
+}
+
+#[cfg(feature = "catalog")]
+/// A ledger as gRPC carries it, the members that serve it aside: a member a server older than it
+/// leaves out reads as over REST (WP-7.3b).
+fn ledger_of(ledger: proto::Ledger) -> Result<Ledger, CatalogFailure> {
+    Ok(Ledger {
+        state: match ledger.state.as_str() {
+            "" | "active" => LedgerState::Active,
+            "archived" => LedgerState::Archived,
+            other => {
+                return Err(undecoded(format!(
+                    "the ledger `{}` is in a state this client does not know: `{other}`",
+                    ledger.id
+                )));
+            }
+        },
+        default_ref: if ledger.default_ref.is_empty() {
+            DEFAULT_REF.to_owned()
+        } else {
+            ledger.default_ref
+        },
+        id: ledger.id,
+        zone_id: ledger.zone_id,
+        name: ledger.name,
+        created_at: ledger.created_at,
+        updated_at: ledger.updated_at,
+        revision: revision_of(ledger.revision),
+        operation: None,
+        provenance: ledger.provenance.map(provenance_of),
+        import_incomplete: ledger.import_incomplete,
+    })
+}
+
+#[cfg(feature = "catalog")]
 /// A serving member as `GetLedger` carries it on gRPC (TC-5).
 fn serving_member_of(member: proto::ServingMember) -> crate::catalog::ServingMember {
     crate::catalog::ServingMember {
@@ -1884,17 +1915,6 @@ fn provenance_of(provenance: proto::LedgerProvenance) -> permguard_core::Provena
                 head: named.head,
             })
             .collect(),
-    }
-}
-
-#[cfg(feature = "catalog")]
-/// A ledger's state as gRPC carries it: a server older than states sends none, which reads as
-/// `active`, as it does over REST (WP-7.3b).
-fn active_unless_said(state: String) -> String {
-    if state.is_empty() {
-        "active".to_owned()
-    } else {
-        state
     }
 }
 

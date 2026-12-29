@@ -3011,14 +3011,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
         )
     };
     let refused = register().expect_err("beside a live session");
-    assert_eq!(
-        match refused {
-            crate::api::Refusal::Api(error) | crate::api::Refusal::Conflict { error, .. } =>
-                error.code(),
-            crate::api::Refusal::Denied(denial) => denial.code(),
-        },
-        codes::iam::REGISTRATION_CLONE
-    );
+    assert_eq!(refused.code(), codes::iam::REGISTRATION_CLONE);
     // Once the session ended, the next boot continues the chain.
     drop(task);
     register().expect("no session of the boot held is live");

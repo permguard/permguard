@@ -17,11 +17,15 @@ mod in_process;
 mod measure;
 mod module;
 mod revocations;
-mod wire;
 
 #[allow(clippy::all, clippy::pedantic, missing_docs)]
 mod v1 {
     pub use permguard_contracts::inventory::v1::*;
 }
 
+use permguard_server::wire::Wire;
+
 pub use module::{InventoryPlaneModule, module};
+
+/// How this Plane's refusals reach each wire.
+const WIRE: Wire = Wire::new(permguard_inventory_plane::COMPONENT);

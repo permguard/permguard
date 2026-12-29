@@ -36,7 +36,7 @@ fn tenant_of(scope: &Resource) -> Result<Tenant, GcError> {
     permguard_host::gc::deleted_tenant(scope, crate::PLANE, "the Authority Plane")
 }
 
-fn failed(refusal: crate::authority::Refusal) -> GcError {
+fn failed(refusal: permguard_core::Refusal) -> GcError {
     GcError::Failed(format!("{refusal:?}"))
 }
 

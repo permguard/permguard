@@ -75,7 +75,7 @@ pub mod volume;
 
 pub use api::{
     AccessDenial, ApiError, Disclosure, ErrorClass, GRPC_ERROR_CLASS, GRPC_ERROR_CODE, GrpcCode,
-    MUTUAL_TLS_CHALLENGE, StatusTable, WireDenial, WireError,
+    MUTUAL_TLS_CHALLENGE, Refusal, StatusTable, WireDenial, WireError,
 };
 pub use audit::{
     AuditDestination, AuditEvent, AuditOutcome, AuditPhase, AuditSink, Fact, Sensitivity, Subject,

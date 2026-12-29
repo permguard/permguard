@@ -13,13 +13,13 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
+use permguard_audit_plane::AuditPlane;
 use permguard_audit_plane::reads::{QueryArgs, RecordsArgs};
-use permguard_audit_plane::{AuditPlane, Refusal};
-use permguard_core::{ApiError, Disclosure, ErrorClass, PeerIdentity, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, PeerIdentity, Refusal, codes};
 use permguard_host::blocking::Blocking;
 use permguard_transport::ActorOf;
 
-use crate::wire;
+use crate::WIRE;
 
 /// The tenant's trails.
 pub const TRAILS_PATH: &str = "/audit/v1/tenants/{tenant}/trails";
@@ -77,7 +77,7 @@ async fn answer<T: Serialize + Send + 'static>(
     let answered = read(served, call).await;
     match answered {
         Ok(body) => Json(body).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -280,7 +280,7 @@ async fn recovery(
     };
     match answered {
         Ok(export) => Json(export).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -304,7 +304,8 @@ mod tests {
         StoreError,
     };
     use permguard_audit_plane::trail::{KeptRecord, KeptSeal, Trail};
-    use permguard_audit_plane::{AuditPlane, Refusal, Settings};
+    use permguard_audit_plane::{AuditPlane, Settings};
+    use permguard_core::Refusal;
     use permguard_core::authz::{Resource, Selector};
     use permguard_core::identifier::Tenant;
     use permguard_host::authz::{Authorization, PublicGrant};

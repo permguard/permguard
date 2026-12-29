@@ -23,10 +23,10 @@ use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::codes;
 use permguard_core::identifier::{Kind, Name, PermguardId, Segment, Tenant};
 use permguard_core::platform::PlatformRecord;
-use permguard_core::{AccessDenial, ApiError, ErrorClass};
+use permguard_core::{AccessDenial, ApiError, ErrorClass, Refusal};
 use permguard_host::authz::Authorization;
 use permguard_host::inventory::{Ack, Heartbeat, Report, digest};
-use permguard_host::membership::registration::registrar::{Caller, Registrar};
+use permguard_host::membership::registration::registrar::{Caller, Registrar, answer_of};
 use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session;
@@ -38,104 +38,43 @@ use crate::views::{self, HostView, PartitionView, ReportView, TenantView};
 /// The Plane every selector of the Inventory Plane names.
 pub const SELECTOR_PLANE: &str = "inventory";
 
-/// Why the Inventory Plane refused a call: a refusal with its code, or a denial at the token.
-#[derive(Debug, Clone)]
-pub enum Refusal {
-    Api(ApiError),
-    Denied(AccessDenial),
+fn mismatch(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        ErrorClass::Validation,
+        codes::iam::INFRASTRUCTURE_MISMATCH,
+        message,
+    )
 }
 
-impl Refusal {
-    /// The stable code of the refusal.
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Api(error) => error.code(),
-            Self::Denied(denial) => denial.code(),
-        }
-    }
-
-    fn mismatch(message: impl Into<String>) -> Self {
-        Self::Api(ApiError::new(
-            ErrorClass::Validation,
-            codes::iam::INFRASTRUCTURE_MISMATCH,
-            message,
-        ))
-    }
-
-    fn invalid(message: impl Into<String>) -> Self {
-        Self::Api(ApiError::new(
-            ErrorClass::Validation,
-            codes::common::INVALID_ARGUMENT,
-            message,
-        ))
-    }
-
-    /// The registrar's refusal, answered as the Inventory Plane answers its own.
-    fn of_registration(refusal: session::Refusal) -> Self {
-        let session::Refusal { code, reason } = refusal;
-        let class = match code {
-            codes::common::FORBIDDEN => return AccessDenial::forbidden(reason).into(),
-            codes::common::UNAUTHENTICATED => return AccessDenial::unauthenticated(reason).into(),
-            codes::common::INVALID_ARGUMENT => ErrorClass::Validation,
-            codes::common::NOT_FOUND => ErrorClass::NotFound,
-            codes::common::UNAVAILABLE => ErrorClass::Unavailable,
-            _ => ErrorClass::Conflict,
-        };
-        Self::Api(ApiError::new(class, code, reason))
-    }
-
-    /// The Inventory Plane's refusal as a coordinator of Key registration answers it: what the
-    /// registrar is handed inside its commit, and what a Host enrolling here is answered.
-    pub fn to_registration(&self) -> session::Refusal {
-        session::Refusal {
-            code: self.code(),
-            reason: match self {
-                Self::Api(error) => error.message().to_owned(),
-                Self::Denied(denial) => denial.message().to_owned(),
-            },
-        }
-    }
-
-    fn not_found(message: impl Into<String>) -> Self {
-        Self::Api(ApiError::new(
-            ErrorClass::NotFound,
-            codes::common::NOT_FOUND,
-            message,
-        ))
-    }
-
-    /// The store or the record cannot answer now: retrying is reasonable.
-    pub(crate) fn unavailable(detail: &str) -> Self {
-        Self::Api(
-            ApiError::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                "the Inventory Plane cannot answer now",
-            )
-            .with_internal(detail.to_owned()),
-        )
-    }
+fn invalid(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        ErrorClass::Validation,
+        codes::common::INVALID_ARGUMENT,
+        message,
+    )
 }
 
-impl From<AccessDenial> for Refusal {
-    fn from(denial: AccessDenial) -> Self {
-        Self::Denied(denial)
-    }
+fn not_found(message: impl Into<String>) -> Refusal {
+    Refusal::new(ErrorClass::NotFound, codes::common::NOT_FOUND, message)
 }
 
-impl From<ApiError> for Refusal {
-    fn from(error: ApiError) -> Self {
-        Self::Api(error)
-    }
+/// The store or the record cannot answer now: retrying is reasonable.
+pub(crate) fn unavailable(detail: &str) -> Refusal {
+    ApiError::new(
+        ErrorClass::Unavailable,
+        codes::common::UNAVAILABLE,
+        "the Inventory Plane cannot answer now",
+    )
+    .with_internal(detail)
+    .into()
 }
 
-/// The Inventory Plane's refusal as the Host's Peer API answers it.
-impl From<Refusal> for permguard_host::api::Refusal {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Api(error) => Self::Api(error),
-            Refusal::Denied(denial) => Self::Denied(denial),
-        }
+/// The Inventory Plane's refusal as a coordinator of Key registration answers it: what the
+/// registrar is handed inside its commit, and what a Host enrolling here is answered.
+pub fn to_registration(refusal: &Refusal) -> session::Refusal {
+    session::Refusal {
+        code: refusal.code(),
+        reason: refusal.message().to_owned(),
     }
 }
 
@@ -258,7 +197,7 @@ impl Inventory {
     pub fn learn(&self, revoked: &Revoked, initiator: &Principal) -> Result<Learnt, Refusal> {
         let now = self.time.now_secs();
         let learnt = revocations::learn(&self.registrar, &self.own, revoked, initiator, now)
-            .map_err(Refusal::of_registration)?;
+            .map_err(answer_of)?;
         self.revocations.read(now);
         Ok(learnt)
     }
@@ -275,7 +214,7 @@ impl Inventory {
         self.writable()?;
         self.revocations
             .stands(self.time.now_secs())
-            .map_err(Refusal::of_registration)
+            .map_err(answer_of)
     }
 
     /// Records the Hosts kept here by their liveness in `metrics` ([`HOSTS`]).
@@ -321,7 +260,7 @@ impl Inventory {
         };
         self.registrar
             .challenge(context.authorization_principal(), self.time.now_secs())
-            .map_err(Refusal::of_registration)
+            .map_err(answer_of)
     }
 
     /// A Host's enrollment, its identity key bound to its `host_id`, by the Host itself with its
@@ -343,9 +282,9 @@ impl Inventory {
                         .token_stands(actor)
                         .map_err(Refusal::from)
                 })
-                .map_err(|refusal| refusal.to_registration())
+                .map_err(|refusal| to_registration(&refusal))
         };
-        stands().map_err(Refusal::of_registration)?;
+        stands().map_err(answer_of)?;
         self.registrar
             .enroll(
                 Caller {
@@ -356,7 +295,7 @@ impl Inventory {
                 enrollment,
                 self.time.now_secs(),
             )
-            .map_err(Refusal::of_registration)
+            .map_err(answer_of)
     }
 
     /// Its identifier, its credential's.
@@ -374,11 +313,11 @@ impl Inventory {
         let reporter = self.reporter(actor)?;
         self.takes()?;
         let report = Report::decode(bytes)
-            .map_err(|error| Refusal::invalid(format!("not an inventory.report: {}", error.0)))?;
+            .map_err(|error| invalid(format!("not an inventory.report: {}", error.0)))?;
         self.check(&reporter, &report)?;
         let digest = digest(bytes);
         let host_id = views::uuid(&reporter.host_id);
-        let taken = ReportView::of(&report).map_err(Refusal::invalid)?;
+        let taken = ReportView::of(&report).map_err(invalid)?;
         let generation = report.generation.value();
         self.store(&host_id, actor, &|held: Option<Kept>| {
             let now = self.time.now_secs();
@@ -391,7 +330,7 @@ impl Inventory {
                 (Order::Same, Some(held)) if held.digest == digest_text => {
                     Ok(self.unchanged(&held, now))
                 }
-                (Order::Same, Some(_)) => Err(Refusal::invalid(
+                (Order::Same, Some(_)) => Err(invalid(
                     "another report under a sequence already taken of this boot",
                 )),
                 (_, held) => {
@@ -409,9 +348,8 @@ impl Inventory {
     pub fn heartbeat(&self, actor: &Actor, bytes: &[u8]) -> Result<Ack, Refusal> {
         let reporter = self.reporter(actor)?;
         self.takes()?;
-        let heartbeat = Heartbeat::decode(bytes).map_err(|error| {
-            Refusal::invalid(format!("not an inventory.report heartbeat: {}", error.0))
-        })?;
+        let heartbeat = Heartbeat::decode(bytes)
+            .map_err(|error| invalid(format!("not an inventory.report heartbeat: {}", error.0)))?;
         if heartbeat.host_id != reporter.host_id {
             return Err(bound(&reporter.host, "its `host_id`"));
         }
@@ -422,13 +360,13 @@ impl Inventory {
         self.store(&host_id, actor, &|held: Option<Kept>| {
             let now = self.time.now_secs();
             let Some(held) = held else {
-                return Err(Refusal::not_found(
+                return Err(not_found(
                     "no report of this Host is held here: send the report whole",
                 ));
             };
             match Order::of(&held, generation, &boot_id, heartbeat.sequence) {
                 Order::Older | Order::Same => Ok(self.unchanged(&held, now)),
-                Order::Take if held.digest != standing_for => Err(Refusal::not_found(
+                Order::Take if held.digest != standing_for => Err(not_found(
                     "the report this heartbeat stands for is not the one held: send the report \
                      whole",
                 )),
@@ -460,10 +398,7 @@ impl Inventory {
         if let Some(region) = region {
             self.region(region)?;
         }
-        let hosts = self
-            .hosts
-            .all()
-            .map_err(|error| Refusal::unavailable(&error.0))?;
+        let hosts = self.hosts.all().map_err(|error| unavailable(&error.0))?;
         Ok(views::partition(
             &self.own.partition().to_string(),
             &hosts,
@@ -483,10 +418,7 @@ impl Inventory {
             &Resource::plane_tenant(SELECTOR_PLANE, parsed),
         )?;
         self.readable()?;
-        let hosts = self
-            .hosts
-            .all()
-            .map_err(|error| Refusal::unavailable(&error.0))?;
+        let hosts = self.hosts.all().map_err(|error| unavailable(&error.0))?;
         Ok(views::tenant(&parsed.to_string(), &hosts))
     }
 
@@ -502,8 +434,8 @@ impl Inventory {
         let kept = self
             .hosts
             .get(host_id)
-            .map_err(|error| Refusal::unavailable(&error.0))?
-            .ok_or_else(|| Refusal::not_found("no Host of that id has reported here"))?;
+            .map_err(|error| unavailable(&error.0))?
+            .ok_or_else(|| not_found("no Host of that id has reported here"))?;
         Ok(views::host(
             &kept,
             self.time.now_secs(),
@@ -516,7 +448,7 @@ impl Inventory {
     fn writable(&self) -> Result<(), Refusal> {
         let refused = match self.standing() {
             Standing::Active => return Ok(()),
-            Standing::History => Refusal::mismatch(format!(
+            Standing::History => mismatch(format!(
                 "{} is in the platform record's history: it serves reads only, and takes no report",
                 self.own
             )),
@@ -541,10 +473,10 @@ impl Inventory {
     fn readable_in(&self, standing: Standing) -> Result<(), Refusal> {
         match standing {
             Standing::Active | Standing::History => Ok(()),
-            Standing::Unread => Err(Refusal::unavailable(
+            Standing::Unread => Err(unavailable(
                 "the Host holds no platform record yet: the Inventory Plane is not ready",
             )),
-            Standing::Unnamed => Err(Refusal::mismatch(format!(
+            Standing::Unnamed => Err(mismatch(format!(
                 "{} is not the Inventory Plane the platform record names, nor one of its history",
                 self.own
             ))),
@@ -587,10 +519,7 @@ impl Inventory {
             .and_then(|name| uuid_bytes(name.as_str()))
             .ok_or_else(|| AccessDenial::forbidden("a Host's name is its `host_id`"))?;
         // Bound to its registered Host: the enrollment the Host made here itself, never revoked.
-        let registry = self
-            .registrar
-            .registry()
-            .map_err(Refusal::of_registration)?;
+        let registry = self.registrar.registry().map_err(answer_of)?;
         match registry.hosts.get(&views::uuid(&host_id)) {
             None => {
                 return Err(AccessDenial::forbidden(format!(
@@ -631,7 +560,7 @@ impl Inventory {
             let identifier = self.of_partition(&space.identifier, "a space's identifier")?;
             // A Host runs each identifier in one space (Host, One identifier, one space).
             if !planes.insert(space.plane_id) || !identifiers.insert(identifier.clone()) {
-                return Err(Refusal::invalid(
+                return Err(invalid(
                     "a report names each space once, and each identifier in one space",
                 ));
             }
@@ -645,7 +574,7 @@ impl Inventory {
                     | Kind::DataPlane
             ) || identifier.tenant() != Tenant::Platform
             {
-                return Err(Refusal::invalid(format!(
+                return Err(invalid(format!(
                     "`{}` is no Plane a Host runs in a space",
                     space.identifier
                 )));
@@ -654,27 +583,26 @@ impl Inventory {
                 address(endpoint, "a space's `endpoint`")?;
             }
             if space.state.is_empty() || space.state.len() > 64 {
-                return Err(Refusal::invalid("a space's `state` is a word"));
+                return Err(invalid("a space's `state` is a word"));
             }
             let mut tenants = std::collections::BTreeSet::new();
             for served in &space.tenants {
-                let tenant = Tenant::parse(&served.tenant).ok_or_else(|| {
-                    Refusal::invalid(format!("`{}` is not a tenant", served.tenant))
-                })?;
+                let tenant = Tenant::parse(&served.tenant)
+                    .ok_or_else(|| invalid(format!("`{}` is not a tenant", served.tenant)))?;
                 if !tenants.insert(tenant) {
-                    return Err(Refusal::invalid("a space names each tenant once"));
+                    return Err(invalid("a space names each tenant once"));
                 }
                 for zone in &served.zones {
                     Resource::parse(&format!(
                         "plane/control/tenant/{tenant}/profile/native/zone/{zone}"
                     ))
-                    .map_err(|_| Refusal::invalid(format!("`{zone}` is not a zone's id")))?;
+                    .map_err(|_| invalid(format!("`{zone}` is not a zone's id")))?;
                 }
             }
             for membership in &space.memberships {
                 self.of_partition(&membership.with, "a membership's `with`")?;
                 if membership.state.is_empty() || membership.state.len() > 64 {
-                    return Err(Refusal::invalid("a membership's `state` is a word"));
+                    return Err(invalid("a membership's `state` is a word"));
                 }
             }
         }
@@ -684,9 +612,9 @@ impl Inventory {
     /// `text` read as an identifier of this Plane's org and partition.
     fn of_partition(&self, text: &str, what: &str) -> Result<PermguardId, Refusal> {
         let identifier = PermguardId::parse(text)
-            .map_err(|error| Refusal::invalid(format!("{what} `{text}`: {error}")))?;
+            .map_err(|error| invalid(format!("{what} `{text}`: {error}")))?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
-            return Err(Refusal::invalid(format!(
+            return Err(invalid(format!(
                 "{what} `{text}` is of another org or partition than this Inventory Plane's"
             )));
         }
@@ -699,14 +627,14 @@ impl Inventory {
             .and_then(|name| {
                 PermguardId::instance(self.own.scope(), Tenant::Platform, Kind::Host, &name)
             })
-            .map_err(|_| Refusal::invalid("a `host_id` is a UUID v7 in lower case with hyphens"))
+            .map_err(|_| invalid("a `host_id` is a UUID v7 in lower case with hyphens"))
     }
 
     /// A region, read as the segment of an identifier is.
     fn region(&self, region: &str) -> Result<(), Refusal> {
         Segment::parse(region)
             .map(|_| ())
-            .ok_or_else(|| Refusal::invalid("a region is a segment of an identifier"))
+            .ok_or_else(|| invalid("a region is a segment of an identifier"))
     }
 
     /// Runs `decide` on what is kept of `host_id` and keeps what it answers, in one step that first
@@ -729,10 +657,10 @@ impl Inventory {
                     decide(held)
                 })
             })
-            .map_err(|why| Refusal::unavailable(&format!("{why}: send it again")))?;
+            .map_err(|why| unavailable(&format!("{why}: send it again")))?;
         match committed {
             Ok(answered) => answered,
-            Err(error) => Err(Refusal::unavailable(&error.0)),
+            Err(error) => Err(unavailable(&error.0)),
         }
     }
 
@@ -874,7 +802,7 @@ fn address(text: &str, what: &str) -> Result<(), Refusal> {
         || text.len() > 2048
         || text.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(Refusal::invalid(format!("{what} is an `https` URL")));
+        return Err(invalid(format!("{what} is an `https` URL")));
     }
     Ok(())
 }

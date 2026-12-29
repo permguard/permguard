@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use permguard_core::Disclosure;
+use permguard_core::{Disclosure, Refusal};
+use permguard_inventory_plane::Inventory;
 use permguard_inventory_plane::views::{self, Liveness};
-use permguard_inventory_plane::{Inventory, Refusal};
 
+use crate::WIRE;
 use crate::v1;
-use crate::wire;
 
 type Answer<T> = Result<Response<T>, Status>;
 
@@ -95,7 +95,7 @@ impl Served {
         self.pool
             .call(permguard_inventory_plane::COMPONENT, &self.inventory, call)
             .await
-            .map_err(|refusal| wire::grpc_refusal(&refusal, self.disclosure))
+            .map_err(|refusal| WIRE.grpc_refusal(&refusal, self.disclosure))
     }
 }
 

@@ -20,7 +20,7 @@ use permguard_core::fence::FencedCall;
 use permguard_core::identifier::Tenant;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
-use permguard_core::{ApiError, Disclosure, ErrorClass, Subject};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, Subject};
 
 use crate::engine::{Engine, EngineError, EngineLimits, LedgerIdentity};
 use crate::store::{LedgerStore, Ledgers};
@@ -167,10 +167,10 @@ impl NotpFacade {
     /// disk, PostgreSQL or S3, blocks that thread and never an async worker, and its statements end
     /// with the request. A full pool refuses it at once, `overloaded` (503), as the surface's own
     /// budget does, rather than queue it behind work it cannot bound.
-    pub async fn pooled<T, F, Fut>(&self, operation: F) -> Result<T, crate::refusal::Refusal>
+    pub async fn pooled<T, F, Fut>(&self, operation: F) -> Result<T, Refusal>
     where
         F: FnOnce(NotpFacade) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, crate::refusal::Refusal>>,
+        Fut: std::future::Future<Output = Result<T, Refusal>>,
         T: Send + 'static,
     {
         let facade = self.clone();
@@ -188,7 +188,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<Tenant, crate::refusal::Refusal> {
+    ) -> Result<Tenant, Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::CATALOG_READ,
@@ -206,7 +206,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<Tenant, crate::refusal::Refusal> {
+    ) -> Result<Tenant, Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::POLICY_PUSH,
@@ -224,7 +224,7 @@ impl NotpFacade {
         operation: &str,
         zone: &str,
         ledger: &str,
-    ) -> Result<Tenant, crate::refusal::Refusal> {
+    ) -> Result<Tenant, Refusal> {
         crate::catalog::gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
@@ -419,7 +419,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         name: &str,
-    ) -> Result<GetRefResponse, crate::refusal::Refusal> {
+    ) -> Result<GetRefResponse, Refusal> {
         let tenant = self.authorize_read(actor, zone, ledger)?;
         self.get_ref_as(&Self::caller_of(actor), tenant, zone, ledger, name)
             .map_err(Into::into)
@@ -457,7 +457,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         request: &NegotiatePushRequest,
-    ) -> Result<NegotiatePushResponse, crate::refusal::Refusal> {
+    ) -> Result<NegotiatePushResponse, Refusal> {
         let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
         let result = match self.resolve(tenant, zone, ledger, Access::Push) {
@@ -486,7 +486,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         request: &UploadObjectsRequest,
-    ) -> Result<UploadObjectsResponse, crate::refusal::Refusal> {
+    ) -> Result<UploadObjectsResponse, Refusal> {
         let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
         let result = match self.resolve(tenant, zone, ledger, Access::Push) {
@@ -521,7 +521,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         request: &CommitPushRequest,
-    ) -> Result<CommitPushResponse, crate::refusal::Refusal> {
+    ) -> Result<CommitPushResponse, Refusal> {
         let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
         let result = match self.resolve(tenant, zone, ledger, Access::Push) {
@@ -574,7 +574,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         request: &NegotiatePullRequest,
-    ) -> Result<NegotiatePullResponse, crate::refusal::Refusal> {
+    ) -> Result<NegotiatePullResponse, Refusal> {
         let tenant = self.authorize_read(actor, zone, ledger)?;
         self.negotiate_pull_as(&Self::caller_of(actor), tenant, zone, ledger, request)
             .map_err(Into::into)
@@ -608,7 +608,7 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
         request: &FetchObjectsRequest,
-    ) -> Result<FetchObjectsResponse, crate::refusal::Refusal> {
+    ) -> Result<FetchObjectsResponse, Refusal> {
         let tenant = self.authorize_read(actor, zone, ledger)?;
         self.fetch_as(&Self::caller_of(actor), tenant, zone, ledger, request, None)
             .map_err(Into::into)

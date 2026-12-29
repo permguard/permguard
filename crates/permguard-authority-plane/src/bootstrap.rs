@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use permguard_authority_contract::management::IdentitySource;
+use permguard_core::Refusal;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::identifier::PermguardId;
 use permguard_host::authz::Authorization;
@@ -17,9 +19,7 @@ use permguard_host::composition::MutationHandle;
 use permguard_host::time::TimeGuard;
 use serde::{Deserialize, Serialize};
 
-use crate::authority::{
-    Authority, Bootstrapped, IdentityDocument, IdentitySourceBody, Parts, Refusal,
-};
+use crate::authority::{Authority, Bootstrapped, IdentityDocument, Parts};
 use crate::identities::Move;
 use crate::issuing::Issuing;
 use crate::ports::{IdentityDirectory, IdentitySourceRegistry};
@@ -41,7 +41,7 @@ pub struct Bundle {
     pub tenant: String,
     /// Each in the form `identity-sources apply` reads.
     #[serde(default)]
-    pub identity_sources: Vec<IdentitySourceBody>,
+    pub identity_sources: Vec<IdentitySource>,
     pub identities: Vec<IdentityDocument>,
 }
 

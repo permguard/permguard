@@ -27,12 +27,13 @@
 //! JWKS URL or algorithms new, is followed by one fetch of its JWKS, kept the same way, and its
 //! answer says what was read or why nothing was ([`FirstJwks`], `crate::fetcher::answer_jwks`).
 
+use permguard_authority_contract::management::{IdentitySourceAnswer, Jwks};
 use permguard_core::idempotency::Idempotency;
 use permguard_host::operations::mutation::{Applied, Failure};
 
 use super::Authority;
 use super::ChangeError;
-use super::identity_sources::{IdentitySourceAnswer, JwksView, backend_failure};
+use super::identity_sources::{backend_failure, jwks_view, stated};
 use crate::fetcher::{Due, Read};
 use crate::identity_sources::check;
 use crate::identity_sources::settings::{
@@ -89,22 +90,19 @@ impl std::fmt::Display for NotKept {
 /// What a refusal of storing a fetch says on any wire: its sentence, never its internal detail,
 /// which the log alone carries, naming the source `key`.
 fn unkept(key: &str, refusal: &super::Refusal) -> String {
-    match refusal {
-        super::Refusal::Api(error) => {
-            if let Some(detail) = error.internal_detail() {
-                tracing::warn!(
-                    event.name = "authority.fetch_unkept",
-                    component = crate::COMPONENT,
-                    identity_source = %key,
-                    error = %error,
-                    detail = %detail,
-                    "what the fetcher read, or why it failed, could not be stored on its source"
-                );
-            }
-            error.message().to_owned()
-        }
-        super::Refusal::Denied(denial) => denial.message().to_owned(),
+    if let Some(error) = refusal.error()
+        && let Some(detail) = error.internal_detail()
+    {
+        tracing::warn!(
+            event.name = "authority.fetch_unkept",
+            component = crate::COMPONENT,
+            identity_source = %key,
+            error = %error,
+            detail = %detail,
+            "what the fetcher read, or why it failed, could not be stored on its source"
+        );
     }
+    refusal.message().to_owned()
 }
 
 /// What follows a create or an update of a source for its JWKS (`req1-iam-community.md` Register
@@ -112,7 +110,7 @@ fn unkept(key: &str, refusal: &super::Refusal) -> String {
 #[derive(Debug)]
 pub enum FirstJwks {
     /// Nothing to read: the JWKS in force answers, or why none is read; none for another kind.
-    Answered(Option<JwksView>),
+    Answered(Option<Jwks>),
     /// An `active` `oidc` source that holds no JWKS: its one fetch.
     Read(Box<Due>),
 }
@@ -243,16 +241,13 @@ impl Authority {
             Ok(Some(source)) => source,
             Ok(None) => return FirstJwks::Answered(None),
             Err(refusal) => {
-                let code = match &refusal {
-                    super::Refusal::Api(error) => error.code(),
-                    super::Refusal::Denied(denial) => denial.code(),
-                };
+                let code = refusal.code();
                 let unread = self.tenant(tenant).ok().and_then(|tenant| {
-                    body.read(tenant, SourceState::Active, now)
+                    stated(body, tenant, SourceState::Active, now)
                         .ok()
-                        .and_then(|source| JwksView::of(&source, now))
+                        .and_then(|source| jwks_view(&source, now))
                 });
-                return FirstJwks::Answered(unread.map(|view| JwksView {
+                return FirstJwks::Answered(unread.map(|view| Jwks {
                     not_fetched: Some(format!(
                         "the source is committed and could not be read back ({code}): the \
                          fetcher reads its JWKS"
@@ -262,7 +257,7 @@ impl Authority {
             }
         };
         if source.state != SourceState::Active {
-            return FirstJwks::Answered(JwksView::of(&source, now).map(|view| JwksView {
+            return FirstJwks::Answered(jwks_view(&source, now).map(|view| Jwks {
                 not_fetched: Some(format!(
                     "the source is {}: its JWKS is read once it is enabled",
                     source.state.as_str()
@@ -272,14 +267,14 @@ impl Authority {
         }
         let holds = Material::of(&source).is_ok_and(|material| material.jwks_at.is_some());
         if holds {
-            return FirstJwks::Answered(JwksView::of(&source, now));
+            return FirstJwks::Answered(jwks_view(&source, now));
         }
         match Due::of(&source) {
             Ok(due) => match <[Due; 1]>::try_from(due) {
                 Ok([due]) => FirstJwks::Read(Box::new(due)),
-                Err(_) => FirstJwks::Answered(JwksView::of(&source, now)),
+                Err(_) => FirstJwks::Answered(jwks_view(&source, now)),
             },
-            Err(why) => FirstJwks::Answered(JwksView::of(&source, now).map(|view| JwksView {
+            Err(why) => FirstJwks::Answered(jwks_view(&source, now).map(|view| Jwks {
                 not_fetched: Some(why),
                 ..view
             })),
@@ -289,10 +284,10 @@ impl Authority {
     /// Keeps what the one fetch of `due` read, as the fetcher keeps it, and answers the JWKS in
     /// force; when it read nothing, or what it read is refused, why, the source committed all the
     /// same.
-    pub fn kept_first_jwks(&self, due: &Due, read: Result<Read, String>) -> Option<JwksView> {
+    pub fn kept_first_jwks(&self, due: &Due, read: Result<Read, String>) -> Option<Jwks> {
         let now = self.now();
         let unread = |why: String| {
-            JwksView::of(&due.source, now).map(|view| JwksView {
+            jwks_view(&due.source, now).map(|view| Jwks {
                 not_fetched: Some(why),
                 ..view
             })
@@ -308,7 +303,7 @@ impl Authority {
             Ok(Kept::Refused(why)) => unread(why),
             Ok(Kept::Stored { .. } | Kept::Unchanged) => {
                 match self.source_of(due.source.tenant, &due.source.name) {
-                    Ok(Some(source)) => JwksView::of(&source, now),
+                    Ok(Some(source)) => jwks_view(&source, now),
                     _ => unread("the JWKS is kept and could not be read back".to_owned()),
                 }
             }

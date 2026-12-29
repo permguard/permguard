@@ -15,13 +15,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use permguard_core::{ApiError, ErrorClass, codes};
+use permguard_core::{ApiError, ErrorClass, Refusal, codes};
 use permguard_transport::{ActorOf, Idempotent};
 
 use permguard_core::identifier::Tenant;
 
 use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
-use crate::wire;
+use crate::WIRE;
 
 /// The routes the control plane answers about its catalog.
 ///
@@ -110,8 +110,8 @@ fn deletion_of(query: Option<&str>) -> Result<(Tenant, u64), ApiError> {
 /// The tenant a call names, `?tenant=`: `application` when it names none (Tenants).
 fn tenant_in(query: &crate::query::Query) -> Result<Tenant, ApiError> {
     super::tenant_of(query.value("tenant").as_deref()).map_err(|refusal| match refusal {
-        wire::Refusal::Api(error) => error,
-        wire::Refusal::Denied(denial) => ApiError::new(
+        Refusal::Api(error) | Refusal::Conflict { error, .. } => error,
+        Refusal::Denied(denial) => ApiError::new(
             ErrorClass::Validation,
             codes::common::INVALID_ARGUMENT,
             denial.message().to_owned(),
@@ -188,7 +188,7 @@ async fn closed<T: serde::de::DeserializeOwned>(
     what: &str,
 ) -> Result<T, Box<Response>> {
     let refuse = |message: String| {
-        Box::new(wire::http_error(
+        Box::new(WIRE.http_error(
             &ApiError::new(
                 ErrorClass::Validation,
                 codes::common::INVALID_ARGUMENT,
@@ -253,11 +253,11 @@ fn listing_of(query: Option<&str>) -> Result<Listing, ApiError> {
 fn answer<T: serde::Serialize>(
     facade: &CatalogFacade,
     status: StatusCode,
-    outcome: Result<T, wire::Refusal>,
+    outcome: Result<T, Refusal>,
 ) -> Response {
     match outcome {
         Ok(payload) => (status, Json(payload)).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, facade.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, facade.disclosure),
     }
 }
 
@@ -270,7 +270,7 @@ async fn create_zone(
 ) -> Response {
     let tenant = match revision_of(&body, false).and_then(|_| tenant_only(query.as_deref())) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -288,7 +288,7 @@ async fn list_zones(
 ) -> Response {
     let listing = match listing_of(query.as_deref()) {
         Ok(listing) => listing,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     answer(
         &facade,
@@ -317,7 +317,7 @@ async fn get_zone(
 ) -> Response {
     let tenant = match tenant_only(query.as_deref()) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     answer(
         &facade,
@@ -342,7 +342,7 @@ async fn rename_zone(
         .and_then(|tenant| Ok((tenant, revision_of(&body, true)?.unwrap_or_default())))
     {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -370,7 +370,7 @@ async fn delete_zone(
 ) -> Response {
     let (tenant, revision) = match deletion_of(query.as_deref()) {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -398,7 +398,7 @@ async fn create_ledger(
 ) -> Response {
     let tenant = match revision_of(&body, false).and_then(|_| tenant_only(query.as_deref())) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -472,7 +472,7 @@ async fn rename_ledger(
         .and_then(|tenant| Ok((tenant, revision_of(&body, true)?.unwrap_or_default())))
     {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -507,7 +507,7 @@ async fn export_ledger(
 ) -> Response {
     let tenant = match tenant_only(query.as_deref()) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
@@ -532,7 +532,7 @@ async fn export_zone(
 ) -> Response {
     let tenant = match tenant_only(query.as_deref()) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
@@ -594,7 +594,7 @@ async fn import(
 ) -> Response {
     let tenant = match tenant_only(query.as_deref()) {
         Ok(tenant) => tenant,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let body = match closed::<ImportBody>(request, &facade, "an import").await {
         Ok(body) => body,
@@ -620,7 +620,7 @@ async fn import(
     })();
     let (mode, archive, manifest, items) = match decoded {
         Ok(decoded) => decoded,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -657,7 +657,7 @@ async fn archive_ledger(
         .and_then(|tenant| Ok((tenant, positive(body.expected_revision)?)))
     {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -688,7 +688,7 @@ async fn restore_ledger(
         .and_then(|tenant| Ok((tenant, positive(body.expected_revision)?)))
     {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -716,7 +716,7 @@ async fn delete_ledger(
 ) -> Response {
     let (tenant, revision) = match deletion_of(query.as_deref()) {
         Ok(read) => read,
-        Err(error) => return wire::http_error(&error, facade.disclosure),
+        Err(error) => return WIRE.http_error(&error, facade.disclosure),
     };
     let outcome = facade
         .pooled(move |facade| async move {
@@ -1786,9 +1786,9 @@ mod tests {
             ledgers: None,
             witness: None,
         };
-        let status = |refused: wire::Refusal| match refused {
-            wire::Refusal::Api(error) => error.http_status(),
-            wire::Refusal::Denied(denial) => denial.http_status(),
+        let status = |refused: Refusal| match refused {
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => error.http_status(),
+            Refusal::Denied(denial) => denial.http_status(),
         };
 
         let node = facade(

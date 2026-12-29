@@ -45,7 +45,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             Ok(_) => {}
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied(kind);
-                return Err(crate::wire::grpc_denial(&denial));
+                return Err(crate::WIRE.grpc_denial(&denial));
             }
             Err(crate::evidence::Gated::Refused(error)) => {
                 return Err(read_status(error, self.0.disclosure));
@@ -93,7 +93,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                             .await
                             .unwrap_or_else(|error| {
                                 Err(crate::evidence::Gated::Refused(
-                                    read::ReadError::Unavailable(crate::wire::shed(error)),
+                                    read::ReadError::Unavailable(crate::shed(error)),
                                 ))
                             })
                     })
@@ -105,7 +105,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             Ok(page) => Ok(page),
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied(kind);
-                return Err(crate::wire::grpc_denial(&denial));
+                return Err(crate::WIRE.grpc_denial(&denial));
             }
             Err(crate::evidence::Gated::Refused(error)) => Err(error),
         };
@@ -170,7 +170,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             Ok(scope) => scope,
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied("record");
-                return Err(crate::wire::grpc_denial(&denial));
+                return Err(crate::WIRE.grpc_denial(&denial));
             }
             Err(crate::evidence::Gated::Refused(error)) => {
                 return Err(read_status(error, self.0.disclosure));
@@ -186,7 +186,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                 read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
             })
             .await
-            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::wire::shed(error))));
+            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::shed(error))));
 
         match found {
             Ok(Some(record)) => Ok(Response::new(GetRecordResponse {
@@ -270,7 +270,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                         permguard_core::codes::stream::EVENT_STORE_UNAVAILABLE,
                         "the event store could not be read",
                     )
-                    .with_internal(crate::wire::shed(error)),
+                    .with_internal(crate::shed(error)),
                     disclosure,
                 )
             })?
@@ -278,7 +278,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                 // Asked by a name the caller may not read: the reads' own refusal (BUG-0149).
                 crate::evidence::Gated::Denied(denial) => {
                     denied.denied("signers");
-                    crate::wire::grpc_denial(&denial)
+                    crate::WIRE.grpc_denial(&denial)
                 }
                 crate::evidence::Gated::Refused(error) => status_of(&error, disclosure),
             })?;
@@ -339,7 +339,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             .0
             .describer
             .header(permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1)
-            .map_err(|refused| crate::wire::grpc_error(&refused, self.0.disclosure))?;
+            .map_err(|refused| crate::WIRE.grpc_error(&refused, self.0.disclosure))?;
         let document = super::configuration::document(
             &self.0.base_url,
             &self.0.base_url,
@@ -536,7 +536,7 @@ fn read_status(error: read::ReadError, disclosure: Disclosure) -> Status {
 }
 
 fn status_of(failed: &ApiError, disclosure: Disclosure) -> Status {
-    crate::wire::grpc_error(failed, disclosure)
+    crate::WIRE.grpc_error(failed, disclosure)
 }
 
 /// One value as the bytes the wire carries it as.

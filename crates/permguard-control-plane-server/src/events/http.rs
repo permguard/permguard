@@ -53,7 +53,7 @@ use super::read::Scope;
 use super::read::{self, Filters};
 
 pub use super::facade::*;
-use crate::wire;
+use crate::WIRE;
 
 /// The routes the event store answers.
 pub fn routes(facade: EventFacade) -> Router {
@@ -171,7 +171,7 @@ async fn signers(
                 Err(crate::evidence::Gated::Refused(ApiError::new(
                     ErrorClass::Unavailable,
                     permguard_core::codes::stream::STORE_UNAVAILABLE,
-                    crate::wire::shed(error),
+                    crate::shed(error),
                 )))
             })
     };
@@ -180,7 +180,7 @@ async fn signers(
         // Asked by a name the caller may not read: the reads' own refusal (BUG-0149).
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied("signers");
-            wire::http_denial(&denial)
+            WIRE.http_denial(&denial)
         }
         Err(crate::evidence::Gated::Refused(error)) => refuse(&facade, error),
     }
@@ -203,7 +203,7 @@ async fn document(State(facade): State<EventFacade>) -> Response {
             header,
         ))
         .into_response(),
-        Err(refused) => crate::wire::http_error(&refused, facade.disclosure),
+        Err(refused) => WIRE.http_error(&refused, facade.disclosure),
     }
 }
 
@@ -377,7 +377,7 @@ async fn record(
         Ok(scope) => scope,
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied("record");
-            return wire::http_denial(&denial);
+            return WIRE.http_denial(&denial);
         }
         Err(crate::evidence::Gated::Refused(error)) => return read_refusal(&facade, error),
     };
@@ -391,7 +391,7 @@ async fn record(
                 read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
             })
             .await
-            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::wire::shed(error))))
+            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(crate::shed(error))))
     };
 
     match found {
@@ -421,7 +421,7 @@ async fn serve(
         Ok(_) => {}
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied(kind);
-            return wire::http_denial(&denial);
+            return WIRE.http_denial(&denial);
         }
         Err(crate::evidence::Gated::Refused(error)) => return read_refusal(&facade, error),
     }
@@ -458,7 +458,7 @@ async fn serve(
                         .await
                         .unwrap_or_else(|error| {
                             Err(crate::evidence::Gated::Refused(
-                                read::ReadError::Unavailable(crate::wire::shed(error)),
+                                read::ReadError::Unavailable(crate::shed(error)),
                             ))
                         })
                 })
@@ -470,7 +470,7 @@ async fn serve(
         Ok(page) => Ok(page),
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied(kind);
-            return wire::http_denial(&denial);
+            return WIRE.http_denial(&denial);
         }
         Err(crate::evidence::Gated::Refused(error)) => Err(error),
     };
@@ -554,7 +554,7 @@ fn read_refusal(facade: &EventFacade, error: read::ReadError) -> Response {
 }
 
 fn refuse(facade: &EventFacade, error: ApiError) -> Response {
-    wire::http_error(&error, facade.disclosure)
+    WIRE.http_error(&error, facade.disclosure)
 }
 
 #[cfg(test)]

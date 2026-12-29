@@ -13,7 +13,8 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use permguard_client::catalog::{Ledger, Zone};
+use permguard_client::catalog::ServedLedger;
+use permguard_core::catalog::{Ledger, Zone};
 
 use crate::check::CheckReport;
 
@@ -815,7 +816,7 @@ impl From<Zone> for ZoneView {
         Self {
             id: zone.id,
             name: zone.name,
-            tenant: zone.tenant,
+            tenant: zone.tenant.to_string(),
             created_at: when(zone.created_at),
             updated_at: when(zone.updated_at),
             revision: zone.revision,
@@ -885,10 +886,19 @@ impl From<Ledger> for LedgerView {
             created_at: when(ledger.created_at),
             updated_at: when(ledger.updated_at),
             revision: ledger.revision,
-            state: ledger.state,
+            state: ledger.state.as_str().to_owned(),
             provenance: ledger.provenance.map(ProvenanceView::from),
             import_incomplete: ledger.import_incomplete,
-            serving_members: ledger.serving_members,
+            serving_members: Vec::new(),
+        }
+    }
+}
+
+impl From<ServedLedger> for LedgerView {
+    fn from(served: ServedLedger) -> Self {
+        Self {
+            serving_members: served.serving_members,
+            ..served.ledger.into()
         }
     }
 }
@@ -989,7 +999,7 @@ impl Report for ZoneListReport {
 #[derive(Debug, Serialize)]
 pub struct FenceReport {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub answer: Option<permguard_client::catalog::ManagementAnswer>,
+    pub answer: Option<permguard_authority_contract::management::ManagementAnswer>,
     pub fence: permguard_client::catalog::Fence,
 }
 

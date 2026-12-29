@@ -17,6 +17,7 @@
 //! is judged by [`permguard_host::api::plans::judge_approval`] and a run by
 //! [`permguard_host::api::plans::approvals_stand`], the Host's own rules.
 
+use permguard_authority_contract::management::{self, ManagementAnswer};
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::{ApiError, ErrorClass, Fact, codes};
@@ -73,50 +74,12 @@ impl Item for HeldPlan {
     }
 }
 
-/// One approval, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalView {
-    /// The approver as its principal is written (`permguard_core::authz::Principal`): a Permguard
-    /// ID for a token's `sub`, but `cert:sha256:<hex>` for the Host's recovery certificate, so a
-    /// text and not a Permguard ID.
-    pub principal: String,
-    /// RFC 3339.
-    pub approved_at: String,
-    /// Whether it no longer stands, and so counts for nothing.
-    pub lapsed: bool,
-}
-
-/// A plan, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanView {
-    pub plan_id: String,
-    /// The change planned: the audit action it is recorded under.
-    pub operation: String,
-    /// What an approver holds, the change's operation, on `resource`.
-    pub approved_with: String,
-    pub resource: String,
-    /// The key of what it changes: a source's `<tenant>/<name>`, a Data Plane's identifier. Not
-    /// a Permguard ID, since a source's key is none: the key as the plan's table writes it.
-    pub target: String,
-    /// The change asked, but its plan.
-    pub request: serde_json::Value,
-    /// The planner, who alone runs it, as its principal is written: a text and not a Permguard
-    /// ID, as [`ApprovalView::principal`].
-    pub principal: String,
-    /// RFC 3339.
-    pub expires: String,
-    pub approvals_required: u64,
-    pub approvals: Vec<ApprovalView>,
-    /// `pending`, `ready`, `consumed` or `expired`.
-    pub status: String,
-}
-
 /// What an approval answers (Management APIs): how far it went, `complete` at commit since an
 /// approval takes effect where it is committed, and the plan as it left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanApproved {
-    pub answer: super::ManagementAnswer,
-    pub plan: PlanView,
+    pub answer: ManagementAnswer,
+    pub plan: management::Plan,
 }
 
 /// `POST /authority/v1/plans/{id}:approve`.
@@ -136,7 +99,7 @@ pub(super) struct Controlled<'a> {
     /// The operation it runs under, which an approver holds too.
     pub operation: &'static str,
     pub resource: Resource,
-    /// The key of what it changes, as [`PlanView::target`]: a text, not a Permguard ID.
+    /// The key of what it changes, as [`management::Plan::target`]: a text, not a Permguard ID.
     pub target: &'a str,
     /// The change asked, its plan left out.
     pub request: serde_json::Value,
@@ -165,19 +128,19 @@ pub(super) fn asked<R: Serialize>(request: &R) -> Result<serde_json::Value, Refu
     Ok(value)
 }
 
-/// A refusal of the Host's rules, as the Authority Plane answers it.
-fn refusal_of(refusal: permguard_host::api::Refusal) -> Refusal {
+/// A refusal of the Host's rules as the Authority Plane answers it: a revision it names is the
+/// Host's plan's, which no caller of this API has read, so it is left out.
+fn refusal_of(refusal: Refusal) -> Refusal {
     match refusal {
-        permguard_host::api::Refusal::Api(error)
-        | permguard_host::api::Refusal::Conflict { error, .. } => Refusal::Api(error),
-        permguard_host::api::Refusal::Denied(denial) => Refusal::Denied(denial),
+        Refusal::Conflict { error, .. } => Refusal::Api(error),
+        other => other,
     }
 }
 
 /// What an approval answers of how far it went: committed, `complete` where it is committed, the
 /// plans' revision it left.
-fn approved(operation_id: String, revision: u64) -> super::ManagementAnswer {
-    super::ManagementAnswer {
+fn approved(operation_id: String, revision: u64) -> ManagementAnswer {
+    ManagementAnswer {
         operation_id,
         state: "committed".to_owned(),
         revision,
@@ -206,10 +169,10 @@ impl Authority {
         }
     }
 
-    fn plan_view(&self, held: &HeldPlan, now: u64) -> PlanView {
+    fn plan_view(&self, held: &HeldPlan, now: u64) -> management::Plan {
         let standing = self.standing();
         let plan = &held.plan;
-        PlanView {
+        management::Plan {
             plan_id: plan.plan_id.clone(),
             operation: plan.kind.clone(),
             approved_with: plan.operation.clone(),
@@ -222,7 +185,7 @@ impl Authority {
             approvals: plan
                 .approvals
                 .iter()
-                .map(|approval| ApprovalView {
+                .map(|approval| management::PlanApproval {
                     principal: approval.principal.clone(),
                     approved_at: rfc3339(approval.approved_at),
                     lapsed: !standing.stands(approval, now),
@@ -421,7 +384,7 @@ impl Authority {
     }
 
     /// `GET /authority/v1/plans/{id}`: a plan, to its planner and to whoever may approve it.
-    pub fn get_plan(&self, actor: &Actor, plan_id: &str) -> Result<PlanView, Refusal> {
+    pub fn get_plan(&self, actor: &Actor, plan_id: &str) -> Result<management::Plan, Refusal> {
         let held = self.held_plan(plan_id)?;
         let principal = actor.principal()?;
         if held.plan.principal != principal.to_string()
@@ -479,12 +442,7 @@ impl Authority {
                         .ok_or_else(|| {
                             Failure::Refused(ChangeError::NotFound("the plan is gone".to_owned()))
                         })?;
-                judge(&current).map_err(|refusal| {
-                    Failure::Refused(match refusal {
-                        Refusal::Api(error) => ChangeError::Refused(error),
-                        Refusal::Denied(denial) => ChangeError::Denied(denial),
-                    })
-                })?;
+                judge(&current).map_err(|refusal| Failure::Refused(refusal.into()))?;
                 current.plan.approvals.push(PlanApproval {
                     principal: principal.clone(),
                     approved_at: now,

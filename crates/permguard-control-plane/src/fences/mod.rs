@@ -41,14 +41,12 @@ use permguard_core::fence::{Barrier, FenceState, Fenced, FencedCall};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
 use permguard_core::metrics::{Metric, Metrics};
-use permguard_core::{ApiError, ErrorClass, Subject, codes};
+use permguard_core::{ApiError, ErrorClass, Refusal, Subject, codes};
 use permguard_host::api::plans::{
     DEFAULT_APPROVAL_TTL, Standing, approvals_stand, judge_approval, token_entry,
 };
 use permguard_host::api::replay::{Plan, PlanApproval};
 use serde::{Deserialize, Serialize};
-
-use crate::refusal::Refusal;
 
 pub use files::FileFences;
 
@@ -272,13 +270,12 @@ impl Refused {
     }
 
     /// A refusal of the Host's plan rules, kept as its code and message.
-    fn of_plan_rules(refusal: permguard_host::api::Refusal) -> Self {
+    fn of_plan_rules(refusal: Refusal) -> Self {
         match refusal {
-            permguard_host::api::Refusal::Api(error)
-            | permguard_host::api::Refusal::Conflict { error, .. } => {
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => {
                 Self::plan(error.code(), error.message())
             }
-            permguard_host::api::Refusal::Denied(denial) => {
+            Refusal::Denied(denial) => {
                 Self::plan(codes::host::PLAN_APPROVAL_REFUSED, denial.to_string())
             }
         }
@@ -935,9 +932,8 @@ impl Fences {
         now: u64,
     ) -> Result<String, Refusal> {
         let plan_id = permguard_host::api::replay::mint_id().map_err(|refusal| match refusal {
-            permguard_host::api::Refusal::Api(error)
-            | permguard_host::api::Refusal::Conflict { error, .. } => Refusal::from(error),
-            permguard_host::api::Refusal::Denied(_) => unavailable("no plan id could be drawn"),
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => Refusal::from(error),
+            Refusal::Denied(_) => unavailable("no plan id could be drawn"),
         })?;
         let held = HeldPlan {
             plan: Plan {

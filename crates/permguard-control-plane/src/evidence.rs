@@ -25,8 +25,8 @@
 //! whether it exists (BUG-0149). A tenant named by ids nothing ever held, in the catalog or the
 //! Host's consumer, is unknown, not an empty page (BUG-0150).
 
-use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Resource, operations};
+use permguard_core::{AccessDenial, Refusal};
 use permguard_host::composition::Authorization;
 
 /// What a gated read is refused with: an access denial, in its closed body, or the read's own
@@ -98,8 +98,10 @@ pub(crate) fn on_ledger(
         Some(fences) => fences
             .serves(actor, operations::EVIDENCE_READ, tenant)
             .map_err(|refusal| match refusal {
-                crate::refusal::Refusal::Denied(denial) => denial,
-                crate::refusal::Refusal::Api(error) => AccessDenial::pending(error.to_string()),
+                Refusal::Denied(denial) => denial,
+                Refusal::Api(error) | Refusal::Conflict { error, .. } => {
+                    AccessDenial::pending(error.to_string())
+                }
             }),
         None => Ok(()),
     }

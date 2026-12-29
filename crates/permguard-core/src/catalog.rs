@@ -276,9 +276,11 @@ impl Write<'_> {
     }
 }
 
-/// The ref a ledger starts life pointing at.
+/// The ref a ledger starts life pointing at, and one written before refs were named reads as.
+pub const DEFAULT_REF: &str = "main";
+
 fn default_ref() -> String {
-    "main".to_owned()
+    DEFAULT_REF.to_owned()
 }
 
 /// A zone or ledger as somebody referred to it: by id, or by name.

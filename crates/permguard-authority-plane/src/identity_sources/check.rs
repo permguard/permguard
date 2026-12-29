@@ -18,9 +18,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use permguard_authority_contract::management::IdentitySourceOverlap;
 use permguard_authority_contract::published::{MapRule, RuleForm};
 use permguard_core::identifier::{PermguardId, Tenant, TenantType};
-use serde::{Deserialize, Serialize};
 
 use super::settings::{self, SpiffeSettings};
 use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
@@ -186,8 +186,8 @@ enum Shared {
 }
 
 impl Shared {
-    /// What an [`Overlap`] says two sources share: the setting of a term, `certificate` or
-    /// `chain`.
+    /// What an [`IdentitySourceOverlap`] says two sources share: the setting of a term,
+    /// `certificate` or `chain`.
     fn label(&self) -> String {
         match self {
             Self::Term(term) => term
@@ -363,19 +363,6 @@ pub fn fetched_roots(
     Ok(())
 }
 
-/// Two sources that hold together what one source alone may (One CA, one source): written before
-/// the rule judged them as it does now, or read by the fetcher before it judged what it read.
-/// Nothing changes either of them on its own: the operator disables or changes one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Overlap {
-    /// The two sources, each by its identifier,
-    /// `…/<tenant>/identity-pool/default/identity-source/<name>`, in the order of their keys.
-    pub sources: Vec<String>,
-    /// What they share: a term's setting, `trust_domain` or `issuer` (with its audience), a CA
-    /// `certificate`, or the CAs of one `chain`.
-    pub shared: String,
-}
-
 /// Every two of `sources` that hold together what one source alone may, each pair once, ordered
 /// by their keys (One CA, one source). Sources are paired first by what they hold, a term, a CA
 /// certificate, or a CA's subject that another's CA names as its issuer, so only those pairs are
@@ -384,7 +371,7 @@ pub fn overlaps(
     sources: &[IdentitySource],
     kinds: &[Arc<dyn IdentitySourceKind>],
     own: &PermguardId,
-) -> Vec<Overlap> {
+) -> Vec<IdentitySourceOverlap> {
     let mut sources: Vec<&IdentitySource> = sources
         .iter()
         .filter(|source| source.state != SourceState::Retired)
@@ -431,12 +418,14 @@ pub fn overlaps(
     paired
         .into_iter()
         .filter_map(|(one, other)| {
-            shared(sources[one], &held[one], sources[other], &held[other]).map(|shared| Overlap {
-                sources: vec![
-                    sources[one].identifier(own).to_string(),
-                    sources[other].identifier(own).to_string(),
-                ],
-                shared: shared.label(),
+            shared(sources[one], &held[one], sources[other], &held[other]).map(|shared| {
+                IdentitySourceOverlap {
+                    sources: vec![
+                        sources[one].identifier(own).to_string(),
+                        sources[other].identifier(own).to_string(),
+                    ],
+                    shared: shared.label(),
+                }
             })
         })
         .collect()
@@ -1144,7 +1133,7 @@ mod tests {
             pki(crate::test_account(), "app-root", &app_root.pem()),
             pki(crate::test_account(), "app-issuing", &app_issuing.pem()),
         ];
-        let found = |sources: [&str; 2], shared: &str| Overlap {
+        let found = |sources: [&str; 2], shared: &str| IdentitySourceOverlap {
             sources: sources
                 .map(|key| {
                     let (tenant, name) = key.split_once('/').expect("a key");
@@ -1183,7 +1172,7 @@ mod tests {
                 &kinds,
                 &own()
             ),
-            Vec::<Overlap>::new(),
+            Vec::<IdentitySourceOverlap>::new(),
             "retired, disabled against administration's, and one tenant's chain"
         );
     }

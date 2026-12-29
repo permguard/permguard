@@ -75,7 +75,7 @@ impl Running {
         let _ = Command::new("kill")
             .args(["-TERM", &self.0.id().to_string()])
             .status();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(150);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.0.try_wait() {
                 return;
@@ -106,8 +106,17 @@ pub fn start(dir: &Path) -> Running {
 }
 
 /// [`start`], `env` setting variables of the process.
+///
+/// Its stop gets the time to end its sessions on a loaded machine, unless its configuration says
+/// how long: cut short, the next start on `dir` is held as a clone until they expire
+/// (`registration_clone`), which is its own test's subject.
 pub fn start_with(dir: &Path, env: &[(&str, &str)]) -> Running {
-    let mut child = binary()
+    let mut command = binary();
+    if !std::fs::read_to_string(dir.join("config.yml")).is_ok_and(|text| text.contains("shutdown:"))
+    {
+        command.env("PERMGUARD_SHUTDOWN_TIMEOUT", "120s");
+    }
+    let mut child = command
         .arg(dir.join("config.yml"))
         .env("PERMGUARD_WORKING_DIR", dir)
         .envs(env.iter().copied())

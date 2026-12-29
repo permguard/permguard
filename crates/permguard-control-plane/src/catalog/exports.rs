@@ -20,13 +20,12 @@ use std::sync::Arc;
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::Selector;
-use permguard_core::{ApiError, ErrorClass, Ledger, Zone, codes};
+use permguard_core::{ApiError, ErrorClass, Ledger, Refusal, Zone, codes};
 use permguard_host::composition::{LedgerExportV1, Signer};
 use permguard_host::exports::{self, ExportedLedger, ExportedRef, Manifest};
 use permguard_objects::cbor::{self, Value};
 
 use super::CatalogFacade;
-use crate::refusal::Refusal;
 use crate::store::Ledgers;
 
 /// A bundle entry holding an object.

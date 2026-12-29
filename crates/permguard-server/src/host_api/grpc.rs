@@ -9,17 +9,17 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use permguard_core::Disclosure;
-use permguard_host::api::{self, HostApi, Refusal};
+use permguard_core::{Disclosure, Refusal};
+use permguard_host::api::{self, HostApi};
 use permguard_host::blocking::Blocking;
 
+use super::WIRE;
 use super::v1;
 use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
 use super::v1::operations_service_server::OperationsService;
 use super::v1::registration_service_server::RegistrationService;
 use super::v1::shared_plane_service_server::SharedPlaneService;
-use super::wire;
 
 mod evidence;
 mod members;
@@ -58,7 +58,7 @@ impl Served {
     }
 
     fn refuse(&self, refusal: Refusal) -> Status {
-        wire::grpc_refusal(&refusal, self.disclosure)
+        WIRE.grpc_refusal(&refusal, self.disclosure)
     }
 
     /// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8,

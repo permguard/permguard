@@ -43,9 +43,10 @@ impl Learning for Learns {
         initiator: &Principal,
         _runtime: &tokio::runtime::Handle,
     ) -> Result<Option<String>, String> {
-        let learnt = self.0.learn(revoked, initiator).map_err(|refusal| {
-            format!("{}: {}", refusal.code(), refusal.to_registration().reason)
-        })?;
+        let learnt = self
+            .0
+            .learn(revoked, initiator)
+            .map_err(|refusal| refusal.to_string())?;
         Ok((learnt.hosts > 0).then(|| format!("{} Hosts revoked here", learnt.hosts)))
     }
 

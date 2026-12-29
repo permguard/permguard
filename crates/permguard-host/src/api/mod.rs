@@ -49,7 +49,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, Resource};
-use permguard_core::{AccessDenial, ApiError, ErrorClass, Health, codes};
+use permguard_core::{AccessDenial, ApiError, ErrorClass, Health, Refusal, codes};
 
 use crate::authz::Authorization;
 use crate::operations::journal::{Initiator, OperationId, RequestKey};
@@ -83,67 +83,6 @@ pub fn decode_external_json<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, serde_json::Error> {
     serde_json::from_slice(bytes)
-}
-
-/// What the facade refuses with: a domain refusal, a conflict naming the current revision, or a
-/// denial of access. The transports render each the one way every Permguard surface does.
-#[derive(Debug)]
-pub enum Refusal {
-    /// A domain refusal: the taxonomy's class and a stable code.
-    Api(ApiError),
-    /// A lost race: the revision the mutation expected is not the current one, which travels
-    /// beside the refusal so the caller can read, decide and retry.
-    Conflict { error: ApiError, revision: u64 },
-    /// No usable credential, or a principal without the grant.
-    Denied(AccessDenial),
-}
-
-impl From<AccessDenial> for Refusal {
-    fn from(denial: AccessDenial) -> Self {
-        Self::Denied(denial)
-    }
-}
-
-impl From<ApiError> for Refusal {
-    fn from(error: ApiError) -> Self {
-        Self::Api(error)
-    }
-}
-
-impl Refusal {
-    /// A refusal of class `class` with the stable `code`.
-    pub fn new(class: ErrorClass, code: &'static str, message: impl Into<String>) -> Self {
-        Self::Api(ApiError::new(class, code, message))
-    }
-
-    /// The route exists in the contract and a later package serves it.
-    pub fn not_served_yet(what: &str, package: &str) -> Self {
-        Self::new(
-            ErrorClass::Unavailable,
-            codes::host::NOT_SERVED_YET,
-            format!("{what} is not served by this build; it arrives with {package}"),
-        )
-    }
-
-    /// A mutation that expected `expected` while the current revision is `current`.
-    pub fn revision_mismatch(expected: u64, current: u64) -> Self {
-        Self::Conflict {
-            error: ApiError::new(
-                ErrorClass::Conflict,
-                codes::host::REVISION_MISMATCH,
-                format!("the mutation expected revision {expected}, the current one is {current}"),
-            ),
-            revision: current,
-        }
-    }
-
-    /// The error of this refusal, for the transports; a denial has none.
-    pub fn error(&self) -> Option<&ApiError> {
-        match self {
-            Self::Api(error) | Self::Conflict { error, .. } => Some(error),
-            Self::Denied(_) => None,
-        }
-    }
 }
 
 /// What a mutation carries beside its own members: its idempotency key and, when the record it

@@ -186,7 +186,7 @@ impl PdpApi {
                 self.disclosure,
             )),
             Err(crate::evaluation::Refused::Denied(denial)) => {
-                Err(super::gate::grpc_denial(&denial))
+                Err(crate::WIRE.grpc_denial(&denial))
             }
             Err(crate::evaluation::Refused::Failed(failed)) => {
                 Err(status_of(&failed, self.disclosure))

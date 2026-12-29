@@ -9,10 +9,12 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use permguard_authority_contract::management::{
+    Attach, EVERY_TENANT, IdentitiesDocument, IdentitySource, IdentitySourceOverlap,
+    IdentitySourcesDocument, IdentityUpdate, NewIdentity,
+};
 use permguard_client::authority::{
-    ApplyTerms, Attach, Detached, EVERY_TENANT, IdentitiesDocument, IdentityFilter, IdentitySource,
-    IdentitySourceOverlap, IdentitySourcesDocument, IdentityUpdate, Management, NewIdentity,
-    Removal, SourceTerms,
+    ApplyTerms, Detached, IdentityFilter, Management, Removal, SourceTerms,
 };
 use permguard_client::tls::Secret;
 use permguard_core::identifier::Tenant;
@@ -834,7 +836,7 @@ struct ApplyFile {
     tenant_type: Option<String>,
     revision: Option<u64>,
     identity_sources: Option<Vec<IdentitySource>>,
-    identities: Option<Vec<permguard_client::authority::IdentityDocument>>,
+    identities: Option<Vec<permguard_authority_contract::management::IdentityDocument>>,
 }
 
 impl ApplyFile {
@@ -941,7 +943,7 @@ fn source_of_type(
     tenant: &str,
     name: &str,
     tenant_type: Option<&str>,
-) -> Result<permguard_client::authority::IdentitySourceGot, Failure> {
+) -> Result<permguard_authority_contract::management::IdentitySourceGot, Failure> {
     let got = authority.identity_source(tenant, name).map_err(failed)?;
     if let Some(wanted) = tenant_type
         && got.identity_source.r#type.as_deref() != Some(wanted)
@@ -974,7 +976,7 @@ fn identity_sources(
         &str,
         &str,
     ) -> Result<
-        permguard_client::authority::IdentitySourceAnswer,
+        permguard_authority_contract::management::IdentitySourceAnswer,
         permguard_client::failure::Failure,
     >|
      -> Result<(), Failure> {
@@ -1746,16 +1748,17 @@ fn bootstrap(
 }
 
 /// What a refusal of the Authority Plane says, with its code.
-fn refused_text(refusal: &permguard_authority_plane::authority::Refusal) -> String {
-    use permguard_authority_plane::authority::Refusal;
-    match refusal {
-        Refusal::Api(error) => format!(
-            "{}: {}",
-            error.code(),
-            error.disclosed_message(permguard_core::Disclosure::Full)
-        ),
-        Refusal::Denied(denial) => format!("{}: {}", denial.code(), denial.message()),
-    }
+fn refused_text(refusal: &permguard_core::Refusal) -> String {
+    refusal.error().map_or_else(
+        || refusal.to_string(),
+        |error| {
+            format!(
+                "{}: {}",
+                error.code(),
+                error.disclosed_message(permguard_core::Disclosure::Full)
+            )
+        },
+    )
 }
 
 #[cfg(test)]

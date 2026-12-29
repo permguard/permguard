@@ -29,25 +29,18 @@ mod publication;
 mod revocations;
 mod token;
 
-pub use answers::ManagementAnswer;
 pub use deletion::TenantRemoved;
 pub use fetched::{FirstJwks, Kept, NotKept, merged};
 pub use identities::{
-    ApplyIdentities, AssignmentList, AssignmentView, AttachAnswer, AttachPermission, Bootstrapped,
-    ChangeView, CreateIdentity, DEFAULT_MAX_SESSION, DestinationDocument, DestinationView,
-    DetachPermission, Explained, HolderList, HolderView, IdentitiesAnswer, IdentitiesDocument,
-    IdentityAnswer, IdentityChange, IdentityDocument, IdentityList, IdentitySummary, IdentityView,
-    PermissionList, TenantIdentities, UpdateIdentity,
+    ApplyIdentities, AttachPermission, Bootstrapped, ChangeIdentity, CreateIdentity,
+    DEFAULT_MAX_SESSION, DetachPermission, IdentitiesDocument, IdentityDocument, UpdateIdentity,
 };
 pub use identity_sources::{
-    ApplyAnswer, ApplyIdentitySources, FetchFailed, IdentitySourceAction, IdentitySourceAnswer,
-    IdentitySourceBody, IdentitySourceChange, IdentitySourceDeleted, IdentitySourceGot,
-    IdentitySourceList, IdentitySourcesDocument, JwksKeyView, JwksView, TenantIdentitySource,
-    WriteIdentitySource,
+    ApplyIdentitySources, IdentitySourceAction, IdentitySourcesDocument, WriteIdentitySource,
 };
 pub use plans::{
-    ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
-    PlanApproved, PlanView, STORE as PLANS_STORE,
+    ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan, PlanApproved,
+    STORE as PLANS_STORE,
 };
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
@@ -61,6 +54,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_authority_contract::claims::SCOPE_TYPE;
 use permguard_authority_contract::dpop;
+use permguard_authority_contract::management::{ManagementAnswer, Token, TokenList, TokenRevoked};
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
 use permguard_authority_contract::status::{StatusList, StatusListClaims};
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
@@ -69,7 +63,7 @@ use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
 use permguard_core::extension::{Admission, PermissionPolicy, TenantDirectory};
 use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
-use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
+use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Refusal, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
 use permguard_host::composition::{
     AccessTokenV1, AuditHandle, AuditSchema, Jws, MutationHandle, Signer, StatusListTokenV1,
@@ -347,27 +341,8 @@ impl TokenRefusal {
     }
 }
 
-/// What the facade refuses with.
-#[derive(Debug, Clone)]
-pub enum Refusal {
-    Api(ApiError),
-    Denied(AccessDenial),
-}
-
-impl From<ApiError> for Refusal {
-    fn from(error: ApiError) -> Self {
-        Self::Api(error)
-    }
-}
-
-impl From<AccessDenial> for Refusal {
-    fn from(denial: AccessDenial) -> Self {
-        Self::Denied(denial)
-    }
-}
-
 fn refused(class: ErrorClass, code: &'static str, message: impl Into<String>) -> Refusal {
-    Refusal::Api(ApiError::new(class, code, message))
+    Refusal::new(class, code, message)
 }
 
 fn invalid(message: impl Into<String>) -> Refusal {
@@ -433,6 +408,16 @@ pub enum ChangeError {
     Refused(ApiError),
     /// A rule denied the change: what a change judged on the state answers `403`.
     Denied(AccessDenial),
+}
+
+/// A rule's refusal, inside the change it is judged in.
+impl From<Refusal> for ChangeError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => Self::Refused(error),
+            Refusal::Denied(denial) => Self::Denied(denial),
+        }
+    }
 }
 
 impl std::fmt::Display for ChangeError {
@@ -524,41 +509,11 @@ fn mutation_refusal(error: MutationError<ChangeError>) -> Refusal {
     }
 }
 
-/// One token, as the API shows it: never the token itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenView {
-    pub jti: String,
-    /// Its `sub`.
-    pub subject: String,
-    /// The tenant its `sub` names, when it names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tenant: Option<String>,
-    /// Its `aud`.
-    pub audience: String,
-    pub authorization_details: Vec<AuthorizationDetail>,
-    /// The Identity Source that proved its credential, `<tenant>/<name>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_source: Option<String>,
-    pub issued_at: String,
-    pub expires_at: String,
-    /// `valid` or `invalid`.
-    pub status: String,
-    pub status_list: String,
-    pub index: u64,
-}
-
-/// What a token's revocation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenRevoked {
-    pub answer: ManagementAnswer,
-    pub token: TokenView,
-}
-
-/// `GET /authority/v1/tokens` and `…/identities/{name}/tokens`: one page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenList {
-    pub tokens: Vec<TokenView>,
-    pub next_page_token: String,
+/// `details` as an answer carries them, each in the contract's words.
+fn written(
+    details: &[AuthorizationDetail],
+) -> Vec<permguard_authority_contract::claims::AuthorizationDetail> {
+    details.iter().map(AuthorizationDetail::written).collect()
 }
 
 /// The most items a page of a list holds, and the page when none is asked (Management APIs, List).
@@ -1491,13 +1446,13 @@ impl Authority {
         )
     }
 
-    fn token_view(&self, token: &IssuedToken) -> TokenView {
-        TokenView {
+    fn token_view(&self, token: &IssuedToken) -> Token {
+        Token {
             jti: token.jti_text(),
             subject: token.subject.to_string(),
             tenant: Some(token.subject.tenant().to_string()),
             audience: token.audience.to_string(),
-            authorization_details: token.details.clone(),
+            authorization_details: written(&token.details),
             identity_source: token.identity_source.clone(),
             issued_at: rfc3339(token.issued_at),
             expires_at: rfc3339(token.expires_at),

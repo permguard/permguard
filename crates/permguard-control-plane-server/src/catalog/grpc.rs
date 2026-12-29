@@ -7,12 +7,12 @@
 //! the answer through [`crate::wire`]. The only knowledge of its own is the protobuf field layout.
 
 use permguard_core::identifier::Tenant;
-use permguard_core::{ApiError, ErrorClass, codes};
+use permguard_core::{ApiError, ErrorClass, Refusal, codes};
 use tonic::{Request, Response, Status};
 
+use crate::WIRE;
 use crate::v1;
 use crate::v1::zone_catalog_server::ZoneCatalog;
-use crate::wire;
 
 use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
 
@@ -41,7 +41,7 @@ fn tenant_named(facade: &CatalogFacade, tenant: &str) -> Result<Tenant, Status> 
 }
 
 /// A change's expected revision over gRPC, where 0 is none: required (WP-7.3a).
-fn expected(revision: u64) -> Result<u64, wire::Refusal> {
+fn expected(revision: u64) -> Result<u64, Refusal> {
     if revision == 0 {
         return Err(permguard_core::ApiError::new(
             permguard_core::ErrorClass::Validation,
@@ -110,12 +110,12 @@ fn wire_export(exported: exports::Exported) -> v1::ExportResponse {
 
 /// How a catalog rpc answers a domain refusal, the one way every rpc does.
 trait Refuses {
-    fn refuse(&self, refusal: wire::Refusal) -> Status;
+    fn refuse(&self, refusal: Refusal) -> Status;
 }
 
 impl Refuses for CatalogFacade {
-    fn refuse(&self, refusal: wire::Refusal) -> Status {
-        wire::grpc_refusal(&refusal, self.disclosure)
+    fn refuse(&self, refusal: Refusal) -> Status {
+        WIRE.grpc_refusal(&refusal, self.disclosure)
     }
 }
 
@@ -688,7 +688,7 @@ mod tests {
         let code = |status: tonic::Status| {
             status
                 .metadata()
-                .get(crate::wire::GRPC_ERROR_CODE)
+                .get(permguard_core::GRPC_ERROR_CODE)
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default()
                 .to_owned()
@@ -987,11 +987,16 @@ mod tests {
         assert_eq!(
             refused
                 .metadata()
-                .get(wire::GRPC_ERROR_CODE)
+                .get(permguard_core::GRPC_ERROR_CODE)
                 .and_then(|v| v.to_str().ok()),
             Some("unauthenticated")
         );
-        assert!(refused.metadata().get(wire::GRPC_ERROR_CLASS).is_none());
+        assert!(
+            refused
+                .metadata()
+                .get(permguard_core::GRPC_ERROR_CLASS)
+                .is_none()
+        );
 
         // Billing reads billing.
         let mut request = Request::new(v1::GetZoneRequest {

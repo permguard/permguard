@@ -83,7 +83,7 @@ impl Page<'_> {
         self,
         mut items: Vec<T>,
         key: impl Fn(&T) -> String,
-    ) -> Result<(Vec<T>, String), crate::refusal::Refusal> {
+    ) -> Result<(Vec<T>, String), Refusal> {
         let size = self.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
         if size == 0 || size > MAX_PAGE_SIZE {
             return Err(ApiError::new(
@@ -207,7 +207,7 @@ use permguard_core::catalog::{Catalog, CatalogError, Selector};
 use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics};
-use permguard_core::{ApiError, Disclosure, ErrorClass, Ledger, Subject, Zone, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Ledger, Refusal, Subject, Zone, codes};
 
 /// Administrative operations answered — `action` is the audit action name
 /// (a fixed set of compile-time literals), `outcome` `ok` or `refused`.
@@ -695,10 +695,10 @@ impl CatalogFacade {
     /// PostgreSQL or S3, blocks that thread and never an async worker, and its statements end with
     /// the request. A full pool refuses it at once, `overloaded` (503), as the surface's own budget
     /// does, rather than queue it behind work it cannot bound.
-    pub async fn pooled<T, F, Fut>(&self, call: F) -> Result<T, crate::refusal::Refusal>
+    pub async fn pooled<T, F, Fut>(&self, call: F) -> Result<T, Refusal>
     where
         F: FnOnce(CatalogFacade) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, crate::refusal::Refusal>>,
+        Fut: std::future::Future<Output = Result<T, Refusal>>,
         T: Send + 'static,
     {
         let facade = self.clone();
@@ -715,7 +715,7 @@ impl CatalogFacade {
         &self,
         tenant: permguard_core::identifier::Tenant,
         ledger: Ledger,
-    ) -> Result<Ledger, crate::refusal::Refusal> {
+    ) -> Result<Ledger, Refusal> {
         let mut ledger = ledger.public();
         if let Some(ledgers) = &self.ledgers {
             let store = ledgers.ledger(tenant, &ledger.zone_id, &ledger.id);
@@ -746,7 +746,7 @@ impl CatalogFacade {
             &permguard_host::composition::MutationHandle,
             permguard_host::operations::mutation::Begin,
         ),
-        crate::refusal::Refusal,
+        Refusal,
     > {
         use permguard_host::operations::journal::{Initiator, RequestKey};
 
@@ -782,7 +782,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         mutation: Mutation,
         change: &Change<'_>,
-    ) -> Result<Option<T>, crate::refusal::Refusal>
+    ) -> Result<Option<T>, Refusal>
     where
         T: Record + serde::de::DeserializeOwned,
     {
@@ -826,7 +826,7 @@ impl CatalogFacade {
         change: Change<'_>,
         target: String,
         mut apply: impl FnMut(&permguard_core::catalog::Write<'_>) -> Result<T, CatalogError>,
-    ) -> Result<T, crate::refusal::Refusal>
+    ) -> Result<T, Refusal>
     where
         T: Record + serde::Serialize + serde::de::DeserializeOwned,
     {
@@ -951,7 +951,7 @@ impl CatalogFacade {
         &self,
         mutation: Mutation,
         error: permguard_host::operations::mutation::MutationError<CatalogError>,
-    ) -> crate::refusal::Refusal {
+    ) -> Refusal {
         use permguard_host::operations::mutation::MutationError;
 
         match error {
@@ -1002,7 +1002,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         operation: &str,
         resource: &permguard_core::authz::Resource,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<(), Refusal> {
         self.authorization
             .authorize(actor, operation, resource)
             .map_err(Into::into)
@@ -1025,7 +1025,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: ZoneRef<'_>,
-    ) -> Result<Zone, crate::refusal::Refusal> {
+    ) -> Result<Zone, Refusal> {
         self.gate().zone(actor, operation, zone, gate::Reach::Zone)
     }
 
@@ -1036,7 +1036,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: ZoneRef<'_>,
-    ) -> Result<Zone, crate::refusal::Refusal> {
+    ) -> Result<Zone, Refusal> {
         gate::Gate {
             step: gate::Step::Deletion,
             ..self.gate()
@@ -1051,7 +1051,7 @@ impl CatalogFacade {
         operation: &str,
         zone: ZoneRef<'_>,
         ledger: &str,
-    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+    ) -> Result<(Zone, Ledger), Refusal> {
         gate::Gate {
             step: gate::Step::Deletion,
             ..self.gate()
@@ -1067,7 +1067,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: ZoneRef<'_>,
-    ) -> Result<Zone, crate::refusal::Refusal> {
+    ) -> Result<Zone, Refusal> {
         gate::Gate {
             step: gate::Step::Listing,
             ..self.gate()
@@ -1082,7 +1082,7 @@ impl CatalogFacade {
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: ZoneRef<'_>,
-    ) -> Result<Zone, crate::refusal::Refusal> {
+    ) -> Result<Zone, Refusal> {
         gate::Gate {
             step: gate::Step::Listing,
             ..self.gate()
@@ -1098,7 +1098,7 @@ impl CatalogFacade {
         operation: &str,
         zone: ZoneRef<'_>,
         ledger: &str,
-    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+    ) -> Result<(Zone, Ledger), Refusal> {
         gate::Gate {
             step: gate::Step::Listing,
             ..self.gate()
@@ -1114,7 +1114,7 @@ impl CatalogFacade {
         operation: &str,
         zone: ZoneRef<'_>,
         ledger: &str,
-    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+    ) -> Result<(Zone, Ledger), Refusal> {
         self.gate().ledger(actor, operation, zone, ledger)
     }
 }
@@ -1193,18 +1193,14 @@ impl CatalogFacade {
     /// Only the caller-caused classes are trail material even then: an `internal` failure is a
     /// fault of ours, already in the operational log at full fidelity, and a trail entry saying
     /// "we broke" attests to nothing about anybody's conduct.
-    pub async fn refused(
-        &self,
-        operation: &'static str,
-        error: CatalogError,
-    ) -> crate::refusal::Refusal {
+    pub async fn refused(&self, operation: &'static str, error: CatalogError) -> Refusal {
         self.metrics.count(
             &OPERATIONS,
             &[(labels::ACTION, operation), (labels::OUTCOME, "refused")],
         );
         let refusal = catalog_refusal(error);
 
-        if let crate::refusal::Refusal::Api(error) = &refusal
+        if let Refusal::Api(error) = &refusal
             && self.audit_refusals
             && matches!(
                 error.class(),
@@ -1225,7 +1221,7 @@ impl CatalogFacade {
 /// and files is operator material, attached as internal detail and disclosed only where the
 /// deployment allows it. A write the tenant's fence did not serve where it committed is refused as
 /// the fence refuses every call it does not serve, `tenant_fenced`.
-pub(crate) fn catalog_refusal(error: CatalogError) -> crate::refusal::Refusal {
+pub(crate) fn catalog_refusal(error: CatalogError) -> Refusal {
     let error = match &error {
         CatalogError::Fenced(fenced) => return fenced.refusal().into(),
         CatalogError::NotFound { kind, selector } => ApiError::new(
@@ -1306,8 +1302,8 @@ pub(crate) fn catalog_refusal(error: CatalogError) -> crate::refusal::Refusal {
 /// catalog never refuses one as fenced, and a store that did failed its contract.
 pub(crate) fn api_error(error: CatalogError) -> ApiError {
     match catalog_refusal(error) {
-        crate::refusal::Refusal::Api(error) => error,
-        crate::refusal::Refusal::Denied(denial) => ApiError::new(
+        Refusal::Api(error) | Refusal::Conflict { error, .. } => error,
+        Refusal::Denied(denial) => ApiError::new(
             ErrorClass::Internal,
             codes::catalog::CATALOG_FAILED,
             "the catalog store failed",

@@ -598,7 +598,7 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
             Some(&target.tenant.to_string()),
         )
         .ok()?;
-        let held = catalog.get_ledger(&zone, &ledger).ok()?;
+        let held = catalog.get_ledger(&zone, &ledger).ok()?.ledger;
         trace.say(format!(
             "{zone}/{ledger} is zone {} ledger {}",
             held.zone_id, held.id

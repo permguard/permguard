@@ -28,16 +28,15 @@ use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::identifier::PermguardId;
-use permguard_core::{AccessDenial, ErrorClass, codes};
+use permguard_core::{AccessDenial, Refusal, codes};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
-use super::registrar::{Caller, Registered, Registrar, Sessions};
+use super::registrar::{Caller, Registered, Registrar, Sessions, answer_of};
 use super::revocations::{Freshness, Learnt, Revoked};
-use crate::api::Refusal;
 use crate::authz::Authorization;
 use crate::identity::record::uuid_text;
 use crate::session::record::{Operation, Presentation};
@@ -69,19 +68,6 @@ impl std::fmt::Debug for ControlRegistrations {
         f.debug_struct("ControlRegistrations")
             .field("own", &self.own.to_string())
             .finish_non_exhaustive()
-    }
-}
-
-/// The registrar's refusal, as the Host's APIs answer it.
-fn refused(refusal: session::Refusal) -> Refusal {
-    let session::Refusal { code, reason } = refusal;
-    match code {
-        codes::common::FORBIDDEN => AccessDenial::forbidden(reason).into(),
-        codes::common::UNAUTHENTICATED => AccessDenial::unauthenticated(reason).into(),
-        codes::common::INVALID_ARGUMENT => Refusal::new(ErrorClass::Validation, code, reason),
-        codes::common::NOT_FOUND => Refusal::new(ErrorClass::NotFound, code, reason),
-        codes::common::UNAVAILABLE => Refusal::new(ErrorClass::Unavailable, code, reason),
-        _ => Refusal::new(ErrorClass::Conflict, code, reason),
     }
 }
 
@@ -145,17 +131,17 @@ impl ControlRegistrations {
     pub fn challenge(&self, actor: &Actor) -> Result<String, Refusal> {
         self.authorize(actor, ENROLL)
             .or_else(|_| self.authorize(actor, JOIN))?;
-        self.stands(actor).map_err(refused)?;
+        self.stands(actor).map_err(answer_of)?;
         self.registrar
             .challenge(principal_of(actor)?, self.time.now_secs())
-            .map_err(refused)
+            .map_err(answer_of)
     }
 
     /// Step 1, Host enrollment: the Host's identity key bound to its `host_id`, by the Host itself
     /// with its own token (`hosts.enroll`). Answers the revision of the registry.
     pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal> {
         self.authorize(actor, ENROLL)?;
-        self.stands(actor).map_err(refused)?;
+        self.stands(actor).map_err(answer_of)?;
         let stands = || self.stands(actor);
         self.registrar
             .enroll(
@@ -167,7 +153,7 @@ impl ControlRegistrations {
                 enrollment,
                 self.time.now_secs(),
             )
-            .map_err(refused)
+            .map_err(answer_of)
     }
 
     /// Step 2, space registration: a space's keys bound to its enrolled Host, by the space with
@@ -180,7 +166,7 @@ impl ControlRegistrations {
         registration: &[u8],
     ) -> Result<Registered, Refusal> {
         self.authorize(actor, JOIN)?;
-        self.stands(actor).map_err(refused)?;
+        self.stands(actor).map_err(answer_of)?;
         let stands = || self.stands(actor);
         self.registrar
             .register(
@@ -193,7 +179,7 @@ impl ControlRegistrations {
                 self.sessions.as_ref(),
                 self.time.now_secs(),
             )
-            .map_err(refused)
+            .map_err(answer_of)
     }
 
     /// Whether `actor`'s token holds `operation` anywhere under `plane/control`, toward this

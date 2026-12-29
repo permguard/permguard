@@ -198,7 +198,7 @@ pub fn register(
     generation: Generation,
     previous: Option<permguard_objects::digest::Digest>,
     now: u64,
-) -> Result<Registered, crate::api::Refusal> {
+) -> Result<Registered, permguard_core::Refusal> {
     let actor = space_token(
         space.identifier(),
         registrations.identifier(),

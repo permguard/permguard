@@ -22,6 +22,16 @@
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
 use permguard_authority_contract::claims::AuthorizationDetail;
+use permguard_authority_contract::management::{
+    Assignment, AssignmentList, Attach, AttachAnswer, Destination, DestinationDocument, Equivalent,
+    Explained, FetchFailed, Holder, HolderList, IdentitiesAnswer, IdentitiesDocument, Identity,
+    IdentityAnswer, IdentityChange, IdentityDocument, IdentityList, IdentitySource,
+    IdentitySourceAnswer, IdentitySourceChange, IdentitySourceDeleted, IdentitySourceGot,
+    IdentitySourceList, IdentitySourceOverlap, IdentitySourcesApplied, IdentitySourcesDocument,
+    IdentitySummary, IdentityUpdate, Jwks, JwksKey, ManagementAnswer, NewIdentity, Permission,
+    PermissionList, Plan, PlanApproval, RefusedMaterial, TenantIdentities, TenantIdentitySource,
+    Token, TokenList, TokenRevoked,
+};
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
 #[cfg(feature = "http")]
 use permguard_authority_contract::paths;
@@ -38,9 +48,6 @@ use crate::grpc::GrpcChannel;
 #[cfg(feature = "http")]
 use crate::http::Client;
 use crate::tls::TlsOptions;
-
-/// The tenant a list names to list every tenant the caller manages: never a tenant's name.
-pub const EVERY_TENANT: &str = "-";
 
 /// What a token is asked with: the credential the TLS options present, `client_id` the Permguard
 /// ID it proves, none when its Identity Source's rules map it, or an SVID's SPIFFE ID (RFC 8705);
@@ -74,195 +81,7 @@ impl std::fmt::Debug for TokenAsk {
     }
 }
 
-/// What every change of a management API answers (Management APIs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagementAnswer {
-    pub operation_id: String,
-    /// `committed`, or `dry_run`.
-    pub state: String,
-    pub revision: u64,
-    pub tokens_revoked: u64,
-    pub propagation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bounded_at: Option<String>,
-    pub witnessed: bool,
-}
-
-// ---- Identity Sources -------------------------------------------------------------------------
-
-/// One Identity Source as the API carries it: its `name`, its `kind`, its `state`, and the members
-/// of its kind's settings, certificates whole, as the kind's schema in discovery describes them,
-/// so a kind this client does not know is carried unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySource {
-    /// Its name, the `{id}` of its identifier: left empty on a create, the Authority Plane gives it
-    /// a UUID v7 and answers it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
-    /// `administration` or `application`, a source of `platform`'s: required at create, never
-    /// changed; none for an Account ID tenant's, of type `application` by its tenant.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    /// `x509`, `spiffe`, `oidc`, or a kind the Authority Plane's discovery declares.
-    pub kind: String,
-    /// `active`, `disabled` or `retired`: answered, and read by `apply`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    #[serde(flatten)]
-    pub settings: serde_json::Map<String, serde_json::Value>,
-}
-
-/// One Identity Source listed, with its tenant and the identities that admit it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantIdentitySource {
-    pub tenant: String,
-    /// The identities that admit it, of every tenant.
-    pub identities: u64,
-    #[serde(flatten)]
-    pub identity_source: IdentitySource,
-}
-
-/// One page of a tenant's Identity Sources, with its revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceList {
-    pub identity_sources: Vec<TenantIdentitySource>,
-    pub revision: u64,
-    /// Empty on the last page.
-    #[serde(default)]
-    pub next_page_token: String,
-    /// On the first page, every two sources listed that hold together what one source alone may
-    /// (One CA, one source), each pair once.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overlaps: Vec<IdentitySourceOverlap>,
-}
-
-/// Two Identity Sources that hold together what one source alone may: written before the rule
-/// judged them as it does now, or read by the fetcher before it judged what it read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceOverlap {
-    /// The two sources, each `<tenant>/<name>`.
-    pub sources: Vec<String>,
-    /// What they share: `trust_domain`, `issuer` (with its audience), a CA `certificate`, or the
-    /// CAs of one `chain`.
-    pub shared: String,
-}
-
-/// One Identity Source, with its tenant's revision, the identities that admit it, an `oidc`
-/// source's JWKS in force, the last bundle the fetcher read and did not keep, and each of its
-/// fetches that failed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceGot {
-    pub identity_source: IdentitySource,
-    pub revision: u64,
-    /// The identities that admit it, of every tenant.
-    pub identities: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jwks: Option<Jwks>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused_material: Option<RefusedMaterial>,
-    /// Each fetch of the source that failed, by the address it reads, while no fetch of that
-    /// address since was kept or read again unchanged.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fetch_failed: Vec<FetchFailed>,
-}
-
-/// A fetch of a source that failed, the material held serving: the address it reads, why,
-/// naming no source of another tenant and no credential, and since when.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FetchFailed {
-    pub url: String,
-    /// When it first failed for this reason, seconds.
-    pub at: u64,
-    pub reason: String,
-}
-
-/// Material the fetcher read and did not keep, the material held serving: why, and since when.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RefusedMaterial {
-    /// When it was first refused for this reason, seconds.
-    pub at: u64,
-    /// Why, naming no source of another tenant.
-    pub reason: String,
-}
-
-/// An `oidc` source's JWKS as the Authority Plane holds it: where it is read, each key in force,
-/// when it was read and until when it serves. Nothing of a JWT.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Jwks {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Whether the URL came from the issuer's discovery document.
-    pub from_discovery: bool,
-    pub keys: Vec<JwksKey>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fetched_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serves_until: Option<u64>,
-    /// Whether it serves now: when not, no token is issued under the source.
-    pub fresh: bool,
-    /// Why the one fetch a create or an update tried read no JWKS, which the fetcher then reads
-    /// on its schedule: none on `get`, and none once one is read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_fetched: Option<String>,
-}
-
-/// One key of a JWKS in force: its `kid`, its type, and its RFC 7638 thumbprint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JwksKey {
-    pub kid: String,
-    pub kty: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crv: Option<String>,
-    pub thumbprint: String,
-}
-
-/// What a change of one Identity Source answers: how far it went, the source, and an `oidc`
-/// source's JWKS after its create or its update, what the one fetch tried read or why it read
-/// none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceAnswer {
-    pub answer: ManagementAnswer,
-    pub identity_source: IdentitySource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jwks: Option<Jwks>,
-}
-
-/// What a source's `DELETE` answers: the source emptied, its name kept by its tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceDeleted {
-    pub answer: ManagementAnswer,
-    pub name: String,
-}
-
-/// One tenant's Identity Sources as `export` writes them and `apply` reads them: version 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourcesDocument {
-    pub version: u64,
-    pub tenant: String,
-    /// The type of `platform`'s sources it holds, each of them of it: required for `platform`,
-    /// none for an Account ID tenant's.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    /// The tenant's revision at export, which `apply` compares.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
-    pub identity_sources: Vec<IdentitySource>,
-}
-
-/// One source an apply adds, changes or retires.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourceChange {
-    pub name: String,
-    /// `added`, `changed` or `retired`.
-    pub action: String,
-}
-
-/// What an apply of Identity Sources answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySourcesApplied {
-    pub answer: ManagementAnswer,
-    pub changes: Vec<IdentitySourceChange>,
-}
+// ---- What a call is asked with -----------------------------------------------------------------
 
 /// How an Identity Source is changed: against which revision of its tenant, and, under
 /// `operations.dual_control`, the plan another principal approved.
@@ -270,83 +89,6 @@ pub struct IdentitySourcesApplied {
 pub struct SourceTerms {
     pub expected_revision: Option<u64>,
     pub plan: Option<String>,
-}
-
-// ---- Identities ---------------------------------------------------------------------------------
-
-/// One assignment: its id, a UUID kept until it is detached, and `<permission>@<selector>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assignment {
-    pub id: String,
-    pub assignment: String,
-}
-
-/// The assignments of an identity toward one destination.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Destination {
-    pub resource: String,
-    pub assignments: Vec<Assignment>,
-}
-
-/// One identity: exact, its Permguard ID and the subject it maps from, or a prefix ending with
-/// `/`; the sources it admits, its state and its permissions by destination. Never a credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Identity {
-    pub tenant: String,
-    pub name: String,
-    /// `administration` or `application`, for an identity in an identity pool; none for a
-    /// Host's or a Plane's.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    /// A bare name for its tenant's source, the source's identifier,
-    /// `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in an
-    /// Account ID tenant's identity.
-    pub sources: Vec<String>,
-    /// `active` or `suspended`.
-    pub state: String,
-    pub description: String,
-    pub permissions: Vec<Destination>,
-    pub created_at: String,
-    pub updated_at: String,
-    /// Its tenant's revision.
-    pub revision: u64,
-}
-
-/// One identity as a list shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySummary {
-    pub name: String,
-    /// `administration` or `application`, for an identity in an identity pool; none for a
-    /// Host's or a Plane's.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    pub sources: Vec<String>,
-    pub state: String,
-    pub assignments: usize,
-    /// Asked by identifier: whether it is the longest match, the one that applies.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub longest_match: bool,
-}
-
-/// The identities of one tenant, with its revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantIdentities {
-    pub tenant: String,
-    pub revision: u64,
-    pub identities: Vec<IdentitySummary>,
-}
-
-/// One page of identities, by tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityList {
-    pub tenants: Vec<TenantIdentities>,
-    /// Empty on the last page.
-    #[serde(default)]
-    pub next_page_token: String,
 }
 
 /// Which identities a list keeps: those that cover an identifier, longest first, and those that
@@ -357,64 +99,6 @@ pub struct IdentityFilter {
     pub source: Option<String>,
 }
 
-/// A new identity: its input by the kind of its source, `subject` for an exact identity, the
-/// prefix `identifier` for a prefix one (Identities and permissions, One way to create).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewIdentity {
-    pub name: String,
-    /// `administration` or `application`: required for an identity whose identifier or prefix
-    /// lies in an identity pool, refused for a Host's or a Plane's, never changed afterwards.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    #[serde(default)]
-    pub description: String,
-    pub sources: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identifier: Option<String>,
-}
-
-/// A change of an identity: its description, the sources a prefix identity admits, against its
-/// tenant's revision. Never its identifier, its subject or an exact identity's source.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityUpdate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sources: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_revision: Option<u64>,
-}
-
-/// What a change of one identity answers: how far it went, and the identity as it left it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityAnswer {
-    pub answer: ManagementAnswer,
-    pub identity: Identity,
-}
-
-/// One destination of one identity a change adds, removes or changes, before and after.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityChange {
-    pub action: String,
-    pub identity: String,
-    pub identifier: String,
-    pub resource: String,
-    pub before: Vec<String>,
-    pub after: Vec<String>,
-    /// What a shorter identity gives in its place, when one does (Widening).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub replaced_by: String,
-}
-
-/// What a change that removes, or applies a file, answers: how far it went, and each change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitiesAnswer {
-    pub answer: ManagementAnswer,
-    pub changes: Vec<IdentityChange>,
-}
-
 /// What a removal is taken against: the tenant's revision, and whether what a shorter identity
 /// would reach in its place is let through.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -423,120 +107,11 @@ pub struct Removal {
     pub allow_widen: bool,
 }
 
-/// An identity's assignments by destination, each with its id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssignmentList {
-    pub identity: String,
-    pub identifier: String,
-    pub permissions: Vec<Destination>,
-    pub revision: u64,
-}
-
-/// Permissions attached toward `resource`, one assignment for each `<permission>@<selector>`; for
-/// a moved Data Plane's new Control Plane, its barrier (Moving a Data Plane to another cluster).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attach {
-    pub resource: String,
-    pub assignments: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_revision: Option<u64>,
-    /// `stopped` or `expired`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub barrier: Option<String>,
-    /// With `expired`: seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expire_after: Option<u64>,
-    /// Seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_session: Option<u64>,
-    /// Under `operations.dual_control`, the plan of a `stopped` barrier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
-}
-
-/// What attaching answers: the destination, the assignments the identity holds there and their
-/// operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachAnswer {
-    pub answer: ManagementAnswer,
-    pub identity: String,
-    pub identifier: String,
-    pub resource: String,
-    pub assignments: Vec<Assignment>,
-    pub operations: Vec<String>,
-}
-
 /// What a detach takes away: one assignment by its id, or every assignment toward a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detached {
     Assignment(String),
     Destination(String),
-}
-
-/// An operation standing alone, and the permissions of the catalogue that give exactly it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Equivalent {
-    pub operation: String,
-    pub permissions: Vec<String>,
-}
-
-/// Which destination of an identity covers a resource, the permissions a token would carry and
-/// their operations; changes nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Explained {
-    pub identity: String,
-    /// `administration` or `application`, for an identity in an identity pool; none for a
-    /// Host's or a Plane's.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    /// The longest destination that covers the resource; empty when none does.
-    pub destination: String,
-    pub permissions: Vec<String>,
-    pub authorization_details: Vec<AuthorizationDetail>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub equivalents: Vec<Equivalent>,
-}
-
-/// One destination of an identity in a file: `<permission>@<selector>` each.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DestinationDocument {
-    pub resource: String,
-    pub assignments: Vec<String>,
-}
-
-/// One identity in a file, as `export` writes it and `apply` reads it: no credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdentityDocument {
-    pub name: String,
-    /// Its type, for an identity in an identity pool: as `create` gave it, never changed by
-    /// `apply`.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    pub sources: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub permissions: Vec<DestinationDocument>,
-}
-
-/// One tenant's identities in a file, version 1: `export` writes the tenant's revision, which
-/// `apply` compares.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdentitiesDocument {
-    pub version: u32,
-    pub tenant: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
-    pub identities: Vec<IdentityDocument>,
 }
 
 /// How a file is applied: with `prune` what the tenant holds and the file lacks is removed; with
@@ -548,108 +123,6 @@ pub struct ApplyTerms {
     pub dry_run: bool,
     pub allow_widen: bool,
     pub plan: Option<String>,
-}
-
-// ---- Permissions ------------------------------------------------------------------------------
-
-/// One permission of the catalogue: its class, `zone`, `member` or `platform`, its operations and
-/// what it is for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Permission {
-    pub name: String,
-    pub class: String,
-    pub operations: Vec<String>,
-    pub description: String,
-}
-
-/// One page of the catalogue, with its version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PermissionList {
-    pub version: String,
-    pub permissions: Vec<Permission>,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// One identity whose assignments name a permission, toward one destination.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Holder {
-    pub tenant: String,
-    pub name: String,
-    pub identifier: String,
-    pub resource: String,
-    pub assignment: String,
-}
-
-/// One page of a permission's holders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HolderList {
-    pub permission: String,
-    pub holders: Vec<Holder>,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-// ---- Tokens and plans --------------------------------------------------------------------------
-
-/// One token the Authority Plane issued; never the token itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Token {
-    pub jti: String,
-    pub subject: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tenant: Option<String>,
-    pub audience: String,
-    pub authorization_details: Vec<AuthorizationDetail>,
-    /// The Identity Source that proved its credential, `<tenant>/<name>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_source: Option<String>,
-    pub issued_at: String,
-    pub expires_at: String,
-    /// `valid` or `invalid`.
-    pub status: String,
-    pub status_list: String,
-    pub index: u64,
-}
-
-/// One page of tokens.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenList {
-    pub tokens: Vec<Token>,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
-/// What a token's revocation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenRevoked {
-    pub answer: ManagementAnswer,
-    pub token: Token,
-}
-
-/// One approval of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanApproval {
-    pub principal: String,
-    pub approved_at: String,
-    pub lapsed: bool,
-}
-
-/// A change `operations.dual_control` holds until a principal other than the one that asked it
-/// approves it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Plan {
-    pub plan_id: String,
-    pub operation: String,
-    pub approved_with: String,
-    pub resource: String,
-    pub target: String,
-    pub request: serde_json::Value,
-    pub principal: String,
-    pub expires: String,
-    pub approvals_required: u64,
-    pub approvals: Vec<PlanApproval>,
-    pub status: String,
 }
 
 // ---- The two levels ---------------------------------------------------------------------------
@@ -669,7 +142,7 @@ pub trait Authority {
 /// none when empty.
 pub trait Management {
     /// One page of `tenant`'s Identity Sources, or of every tenant's the caller manages for
-    /// [`EVERY_TENANT`]; of `platform`'s, those of `source_type` alone when it names one.
+    /// [`EVERY_TENANT`](permguard_authority_contract::management::EVERY_TENANT); of `platform`'s, those of `source_type` alone when it names one.
     fn identity_sources(
         &self,
         tenant: &str,
@@ -729,7 +202,7 @@ pub trait Management {
     ) -> Result<IdentitySourcesApplied, Failure>;
 
     /// One page of `tenant`'s identities, or of every tenant's the caller manages for
-    /// [`EVERY_TENANT`], those `filter` keeps.
+    /// [`EVERY_TENANT`](permguard_authority_contract::management::EVERY_TENANT), those `filter` keeps.
     fn identities(
         &self,
         tenant: &str,

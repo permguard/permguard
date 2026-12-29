@@ -86,6 +86,11 @@ pub struct TlsOptions {
     /// The key belonging to that certificate.
     pub key_file: Option<PathBuf>,
     /// The name to check the endpoint's certificate against, when it is not the endpoint's host.
+    ///
+    /// Every connection made with [`TlsOptions::client_config`] checks this name, whichever name
+    /// its connector asks for from the URL. The server is asked for (SNI) the connector's name:
+    /// [`TlsOptions::name_for`] gives the one to ask for, when the server picks its certificate
+    /// by it. `skip_verify` and `server_trust` check no DNS name, so this one neither.
     pub server_name: Option<String>,
     /// Whether to accept any certificate at all.
     pub skip_verify: bool,
@@ -166,8 +171,12 @@ impl TlsOptions {
         self.server_name.as_deref().unwrap_or(host)
     }
 
-    /// Builds the configuration a TLS connection is made with.
+    /// Builds the configuration a TLS connection is made with: every check these options ask is in
+    /// it, so a connector that takes a name from its URL checks no less than this client's own.
     pub fn client_config(&self) -> Result<Arc<ClientConfig>, Error> {
+        // A name no certificate can be checked against is refused here, whatever is checked: it is
+        // never left out of the check, nor discovered at the first connection.
+        let name = self.server_name.as_deref().map(server_name).transpose()?;
         // The provider is passed in rather than installed process-wide: a CLI has one job and then
         // exits, and process-global state that has to be installed before first use is a footgun in
         // a library that a later command might link.
@@ -191,14 +200,18 @@ impl TlsOptions {
                         provider: Arc::clone(&provider),
                     })
                 } else {
-                    rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
                         Arc::new(self.roots()?),
                         Arc::clone(&provider),
                     )
                     .build()
                     .map_err(|error| Error::Config {
                         detail: error.to_string(),
-                    })?
+                    })?;
+                    match name {
+                        Some(name) => Arc::new(CheckingName { inner, name }),
+                        None => inner,
+                    }
                 };
                 let verifier = match &self.expect_identifier {
                     Some(expected) => Arc::new(ExpectingIdentifier {
@@ -475,6 +488,51 @@ impl ServerCertVerifier for AcceptAnyServer {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// The server's certificate checked as `inner` checks it, against `name` in place of the name the
+/// connection asked for: [`TlsOptions::server_name`], enforced whichever connector the
+/// configuration is given to.
+#[derive(Debug)]
+struct CheckingName {
+    inner: Arc<dyn ServerCertVerifier>,
+    name: ServerName<'static>,
+}
+
+impl ServerCertVerifier for CheckingName {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _asked: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, &self.name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
     }
 }
 
@@ -936,6 +994,110 @@ mod tests {
             not_expected(&other).is_some_and(|why| why.contains("control-plane/payments")),
             "{other}"
         );
+    }
+
+    /// `server_name` is checked by the configuration itself: a connector that asks for its URL's
+    /// host, not for that name, reaches the server whose certificate holds the name and no other.
+    #[test]
+    fn a_server_name_is_checked_whatever_name_the_connection_asks_for() {
+        let dir = scratch();
+        let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+        let ca_file = dir.join("acme-ca.pem");
+        std::fs::write(&ca_file, ca.pem()).expect("written");
+        let checking = |name: Option<&str>| TlsOptions {
+            ca_file: Some(ca_file.clone()),
+            server_name: name.map(str::to_owned),
+            ..TlsOptions::default()
+        };
+        let reaching = |options: &TlsOptions, host: &str| {
+            handshake(
+                options.client_config().expect("a configuration"),
+                host,
+                served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+            )
+        };
+        let named = |refused: &rustls::Error| refused.to_string().contains("not valid for name");
+
+        // The URL's host is an address or another name: the name given is the one checked.
+        for host in ["10.0.0.9", "ingress.example.com", "cp.billing.acme.com"] {
+            reaching(&checking(Some("cp.billing.acme.com")), host).expect("the name it holds");
+            let refused = reaching(&checking(Some("cp.payments.acme.com")), host)
+                .expect_err("a name its certificate does not hold");
+            assert!(named(&refused), "{host}: {refused}");
+        }
+
+        // With none given, the name asked for is checked, as ever.
+        reaching(&checking(None), "cp.billing.acme.com").expect("the host's own name");
+        let refused = reaching(&checking(None), "10.0.0.9").expect_err("another host");
+        assert!(named(&refused), "{refused}");
+
+        // The name is checked beside the identifier expected, neither in place of the other.
+        let both = |name: &str, identifier: &str| TlsOptions {
+            expect_identifier: Some(identifier.to_owned()),
+            ..checking(Some(name))
+        };
+        let other = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
+        reaching(&both("cp.billing.acme.com", CONTROL_PLANE), "10.0.0.9").expect("both hold");
+        let refused = reaching(&both("cp.billing.acme.com", other), "10.0.0.9")
+            .expect_err("another identifier");
+        assert!(not_expected(&refused).is_some(), "{refused}");
+        let refused = reaching(&both("cp.payments.acme.com", CONTROL_PLANE), "10.0.0.9")
+            .expect_err("another name");
+        assert!(named(&refused), "{refused}");
+    }
+
+    /// Under `skip_verify` and `server_trust` no DNS name is checked, so a `server_name` changes
+    /// nothing there; the trust given still decides.
+    #[test]
+    fn a_server_name_changes_nothing_where_no_name_is_checked() {
+        struct Trusting(bool);
+        impl permguard_core::tls::ServerTrust for Trusting {
+            fn verify(&self, _: &[Vec<u8>], _: u64) -> Result<(), String> {
+                self.0.then_some(()).ok_or_else(|| "not trusted".to_owned())
+            }
+        }
+        let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+        let reaching = |options: TlsOptions| {
+            handshake(
+                TlsOptions {
+                    server_name: Some("cp.payments.acme.com".to_owned()),
+                    ..options
+                }
+                .client_config()
+                .expect("a configuration"),
+                "10.0.0.9",
+                served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+            )
+        };
+        reaching(TlsOptions {
+            skip_verify: true,
+            ..TlsOptions::default()
+        })
+        .expect("nothing is checked");
+        let trusting = |trusts| TlsOptions {
+            server_trust: Some(ServerTrusted(Arc::new(Trusting(trusts)))),
+            ..TlsOptions::default()
+        };
+        reaching(trusting(true)).expect("the trust given proves it");
+        reaching(trusting(false)).expect_err("the trust given refuses it");
+    }
+
+    /// A name that does not parse is refused before any connection, whatever would be checked: it
+    /// is never read as none.
+    #[test]
+    fn a_server_name_that_does_not_parse_is_refused() {
+        for skip_verify in [false, true] {
+            for name in ["", "not a name"] {
+                let refused = TlsOptions {
+                    server_name: Some(name.to_owned()),
+                    skip_verify,
+                    ..TlsOptions::default()
+                }
+                .client_config()
+                .expect_err("refused");
+                assert!(matches!(refused, Error::ServerName { .. }), "{refused:?}");
+            }
+        }
     }
 
     /// `--tls-ca-file` naming a CA that constrains URI names is refused before any connection,

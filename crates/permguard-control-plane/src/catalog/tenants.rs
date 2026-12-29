@@ -14,15 +14,14 @@ use permguard_core::authz::{
     TenantClaim, TokenGrant, operations,
 };
 use permguard_core::catalog::{Catalog, Selector};
-use permguard_core::codes;
 use permguard_core::fence::FenceState;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Tenant, TenantType};
+use permguard_core::{Refusal, codes};
 use permguard_host::composition::Authorization;
 use permguard_std::catalog::FileCatalog;
 
 use super::{CatalogFacade, ZoneRef, zone_resource, zones};
-use crate::refusal::Refusal;
 
 fn other() -> Tenant {
     Tenant::parse("2000000000000170").expect("a tenant")
@@ -76,7 +75,9 @@ fn administrator() -> Actor {
 
 fn code(refusal: Refusal) -> (&'static str, u16) {
     match refusal {
-        Refusal::Api(error) => (error.code(), error.http_status()),
+        Refusal::Api(error) | Refusal::Conflict { error, .. } => {
+            (error.code(), error.http_status())
+        }
         Refusal::Denied(denial) => (denial.code(), denial.http_status()),
     }
 }

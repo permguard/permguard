@@ -262,7 +262,7 @@ pub fn catalog_command(
                 let (zone, ledger, revision) = match expected_revision {
                     Some(revision) => (zone, ledger, revision),
                     None => {
-                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?;
+                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
                         (read.zone_id, read.id, read.revision)
                     }
                 };
@@ -289,7 +289,7 @@ pub fn catalog_command(
                 let (zone, ledger, revision) = match expected_revision {
                     Some(revision) => (zone, ledger, revision),
                     None => {
-                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?;
+                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
                         (read.zone_id, read.id, read.revision)
                     }
                 };
@@ -316,7 +316,7 @@ pub fn catalog_command(
                 let (zone, ledger, revision) = match expected_revision {
                     Some(revision) => (zone, ledger, revision),
                     None => {
-                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?;
+                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
                         (read.zone_id, read.id, read.revision)
                     }
                 };
@@ -343,7 +343,7 @@ pub fn catalog_command(
                 let (zone, ledger, revision) = match expected_revision {
                     Some(revision) => (zone, ledger, revision),
                     None => {
-                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?;
+                        let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
                         (read.zone_id, read.id, read.revision)
                     }
                 };

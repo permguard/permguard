@@ -206,13 +206,15 @@ impl TaskHandler for Mirror {
 }
 
 /// The refusal a task answers for a fence that does not serve the read.
-fn fenced(refusal: crate::refusal::Refusal) -> Refusal {
+fn fenced(refusal: permguard_core::Refusal) -> Refusal {
     match refusal {
-        crate::refusal::Refusal::Denied(denial) => Refusal {
+        permguard_core::Refusal::Denied(denial) => Refusal {
             code: denial.code(),
             reason: denial.message().to_owned(),
         },
-        crate::refusal::Refusal::Api(error) => refused(error),
+        permguard_core::Refusal::Api(error) | permguard_core::Refusal::Conflict { error, .. } => {
+            refused(error)
+        }
     }
 }
 

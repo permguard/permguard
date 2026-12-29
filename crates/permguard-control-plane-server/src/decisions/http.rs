@@ -33,7 +33,7 @@ use super::read::Scope;
 use super::{measure, read};
 
 pub use super::facade::*;
-use crate::wire;
+use crate::WIRE;
 
 /// The routes the control plane answers about decisions.
 pub(crate) fn routes(facade: DecisionFacade) -> Router {
@@ -59,7 +59,7 @@ async fn document(State(facade): State<DecisionFacade>) -> Response {
             header,
         ))
         .into_response(),
-        Err(refused) => crate::wire::http_error(&refused, facade.disclosure),
+        Err(refused) => WIRE.http_error(&refused, facade.disclosure),
     }
 }
 
@@ -181,7 +181,7 @@ async fn signers(
                 Err(ApiError::new(
                     ErrorClass::Unavailable,
                     permguard_core::codes::stream::STORE_UNAVAILABLE,
-                    crate::wire::shed(error),
+                    crate::shed(error),
                 ))
             })
     };
@@ -247,7 +247,7 @@ async fn serve(
                         .await
                         .unwrap_or_else(|error| {
                             Err(crate::evidence::Gated::Refused(
-                                read::ReadError::Unavailable(crate::wire::shed(error)),
+                                read::ReadError::Unavailable(crate::shed(error)),
                             ))
                         })
                 })
@@ -263,7 +263,7 @@ async fn serve(
                 &measure::READS,
                 &[(labels::SCOPE, kind), (labels::OUTCOME, "denied")],
             );
-            return crate::wire::http_denial(&denial);
+            return WIRE.http_denial(&denial);
         }
         Err(crate::evidence::Gated::Refused(error)) => Err(error),
     };
@@ -325,7 +325,7 @@ async fn serve(
 }
 
 fn refuse(facade: &DecisionFacade, error: ApiError) -> Response {
-    wire::http_error(&error, facade.disclosure)
+    WIRE.http_error(&error, facade.disclosure)
 }
 
 #[cfg(test)]

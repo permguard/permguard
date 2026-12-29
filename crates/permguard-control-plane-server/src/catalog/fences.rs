@@ -15,12 +15,12 @@ use tonic::Status;
 use permguard_control_plane::fences::{Approval, Changed, FenceRecord, HeldPlan, ManagementAnswer};
 use permguard_core::fence::{Barrier, FenceState};
 use permguard_core::identifier::Tenant;
-use permguard_core::{ApiError, ErrorClass, codes};
+use permguard_core::{ApiError, ErrorClass, Refusal, codes};
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::CatalogFacade;
+use crate::WIRE;
 use crate::v1;
-use crate::wire;
 
 /// The fence routes, beside the catalog's.
 pub(crate) fn routes(facade: CatalogFacade) -> Router {
@@ -199,7 +199,7 @@ fn answered(changed: &Changed) -> FenceAnswer {
     }
 }
 
-fn invalid(message: impl Into<String>) -> wire::Refusal {
+fn invalid(message: impl Into<String>) -> Refusal {
     ApiError::new(
         ErrorClass::Validation,
         codes::common::INVALID_ARGUMENT,
@@ -209,23 +209,23 @@ fn invalid(message: impl Into<String>) -> wire::Refusal {
 }
 
 /// The tenant a route names, `platform` or an Account ID, read as every route reads it.
-fn tenant(named: &str) -> Result<Tenant, wire::Refusal> {
+fn tenant(named: &str) -> Result<Tenant, Refusal> {
     permguard_core::identifier::named_tenant(Some(named)).map_err(Into::into)
 }
 
-fn state(named: &str) -> Result<FenceState, wire::Refusal> {
+fn state(named: &str) -> Result<FenceState, Refusal> {
     FenceState::parse(named)
         .ok_or_else(|| invalid("a fence's `state` is `open`, `suspended` or `deleting`"))
 }
 
-fn barrier(named: &str) -> Result<Barrier, wire::Refusal> {
+fn barrier(named: &str) -> Result<Barrier, Refusal> {
     Barrier::parse(named).ok_or_else(|| invalid("a `barrier` is `stopped` or `expired`"))
 }
 
-fn answer<T: Serialize>(facade: &CatalogFacade, outcome: Result<T, wire::Refusal>) -> Response {
+fn answer<T: Serialize>(facade: &CatalogFacade, outcome: Result<T, Refusal>) -> Response {
     match outcome {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, facade.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, facade.disclosure),
     }
 }
 
@@ -233,7 +233,7 @@ fn answer<T: Serialize>(facade: &CatalogFacade, outcome: Result<T, wire::Refusal
 async fn closed<T: serde::de::DeserializeOwned>(
     request: Request,
     what: &str,
-) -> Result<T, wire::Refusal> {
+) -> Result<T, Refusal> {
     let json = request
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -566,8 +566,8 @@ fn wire_answer(changed: &Changed) -> v1::FenceResponse {
     }
 }
 
-fn refused(facade: &CatalogFacade, refusal: wire::Refusal) -> Status {
-    wire::grpc_refusal(&refusal, facade.disclosure)
+fn refused(facade: &CatalogFacade, refusal: Refusal) -> Status {
+    WIRE.grpc_refusal(&refusal, facade.disclosure)
 }
 
 #[tonic::async_trait]

@@ -516,6 +516,86 @@ impl fmt::Display for AccessDenial {
 
 impl std::error::Error for AccessDenial {}
 
+/// What a facade answers in place of its payload, before any wire has shaped it: one error path
+/// for a refusal of the domain, a lost race, and a caller turned away.
+///
+/// Every Plane and the Host's own APIs answer this one type, and `permguard-server` renders it the
+/// one way on each transport. A refusal only one Plane makes is that Plane's own function.
+#[derive(Debug, Clone)]
+pub enum Refusal {
+    /// A domain refusal: the taxonomy's class and a stable code.
+    Api(ApiError),
+    /// A lost race: the revision the mutation expected is not the current one, which travels
+    /// beside the refusal so the caller can read, decide and retry.
+    Conflict { error: ApiError, revision: u64 },
+    /// No usable credential, or a principal without the grant.
+    Denied(AccessDenial),
+}
+
+impl Refusal {
+    /// A domain refusal of class `class` with the stable `code`.
+    pub fn new(class: ErrorClass, code: &'static str, message: impl Into<String>) -> Self {
+        Self::Api(ApiError::new(class, code, message))
+    }
+
+    /// A mutation that expected `expected` while the current revision is `current`.
+    pub fn revision_mismatch(expected: u64, current: u64) -> Self {
+        Self::Conflict {
+            error: ApiError::new(
+                ErrorClass::Conflict,
+                codes::host::REVISION_MISMATCH,
+                format!("the mutation expected revision {expected}, the current one is {current}"),
+            ),
+            revision: current,
+        }
+    }
+
+    /// The stable code it is answered with.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Api(error) | Self::Conflict { error, .. } => error.code(),
+            Self::Denied(denial) => denial.code(),
+        }
+    }
+
+    /// The sentence safe for any wire, without the internal detail.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Api(error) | Self::Conflict { error, .. } => error.message(),
+            Self::Denied(denial) => denial.message(),
+        }
+    }
+
+    /// The error of this refusal; a denial has none.
+    pub fn error(&self) -> Option<&ApiError> {
+        match self {
+            Self::Api(error) | Self::Conflict { error, .. } => Some(error),
+            Self::Denied(_) => None,
+        }
+    }
+}
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
+impl From<AccessDenial> for Refusal {
+    fn from(denial: AccessDenial) -> Self {
+        Self::Denied(denial)
+    }
+}
+
+/// The code and the sentence safe for any wire, never the internal detail.
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 /// An access denial as it is serialised.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireDenial {
@@ -669,6 +749,32 @@ mod tests {
             );
         }
         assert_eq!(GrpcCode::Aborted.as_str(), "ABORTED");
+    }
+
+    #[test]
+    fn test_a_refusal_says_the_same_whichever_way_it_was_refused() {
+        let error = ApiError::new(ErrorClass::NotFound, codes::common::NOT_FOUND, "no zone")
+            .with_internal("row 7 of zones");
+        let refusal = Refusal::from(error);
+        assert_eq!(refusal.code(), codes::common::NOT_FOUND);
+        assert_eq!(
+            refusal.error().map(ApiError::class),
+            Some(ErrorClass::NotFound)
+        );
+        // What only an operator may read stays out of the text.
+        assert_eq!(refusal.to_string(), "not_found: no zone");
+
+        let raced = Refusal::revision_mismatch(3, 5);
+        assert!(matches!(raced, Refusal::Conflict { revision: 5, .. }));
+        assert_eq!(raced.code(), codes::host::REVISION_MISMATCH);
+        assert_eq!(
+            raced.error().map(ApiError::class),
+            Some(ErrorClass::Conflict)
+        );
+
+        let denied = Refusal::from(AccessDenial::forbidden("not for you"));
+        assert!(denied.error().is_none());
+        assert_eq!(denied.to_string(), "forbidden: not for you");
     }
 
     #[test]

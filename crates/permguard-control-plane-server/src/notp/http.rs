@@ -14,14 +14,14 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
-use permguard_core::{ApiError, ErrorClass};
+use permguard_core::{ApiError, ErrorClass, Refusal};
 use permguard_notp::{
     self, CommitPushRequest, FetchObjectsRequest, NegotiatePullRequest, NegotiatePushRequest,
     UploadObjectsRequest,
 };
 
 use super::NotpFacade;
-use crate::wire;
+use crate::WIRE;
 
 /// The routes the control plane answers about ledger contents.
 pub(crate) fn routes(facade: NotpFacade) -> Router {
@@ -81,7 +81,7 @@ async fn declared_notp(
                     .eq_ignore_ascii_case(permguard_notp::MEDIA_TYPE)
             });
         if !declared {
-            return wire::http_error(
+            return WIRE.http_error(
                 &bad_body(format!(
                     "the body must be declared `Content-Type: {}`",
                     permguard_notp::MEDIA_TYPE
@@ -94,10 +94,10 @@ async fn declared_notp(
 }
 
 /// Shapes a CBOR answer, or the taxonomy's refusal.
-fn answer(facade: &NotpFacade, outcome: Result<Vec<u8>, wire::Refusal>) -> Response {
+fn answer(facade: &NotpFacade, outcome: Result<Vec<u8>, Refusal>) -> Response {
     match outcome {
         Ok(body) => cbor_response(StatusCode::OK, body),
-        Err(refusal) => wire::http_refusal(&refusal, facade.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, facade.disclosure),
     }
 }
 
@@ -182,7 +182,7 @@ async fn ring_statement(
             )
                 .into_response()
         }
-        Err(error) => wire::http_error(&error, facade.disclosure),
+        Err(error) => WIRE.http_error(&error, facade.disclosure),
     }
 }
 

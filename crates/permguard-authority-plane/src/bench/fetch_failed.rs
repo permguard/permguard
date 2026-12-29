@@ -13,9 +13,10 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::authority::{FetchFailed, Kept};
+use crate::authority::Kept;
 use crate::fetcher::{Egress, FETCH_FAILURES, Failure, Proxied, Read, Refused};
 use crate::identity_sources::settings::{FailedFetch, MAX_FAILED_FETCH_REASON, Material, pem_of};
+use permguard_authority_contract::management::FetchFailed;
 
 const ACME_CA: &str = "acme-ca";
 const ROOT_CRL: &str = "https://pki.acme.com/root.crl";

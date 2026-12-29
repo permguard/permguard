@@ -133,7 +133,8 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     ));
     stale.expected = Some((2, 0));
     // A refusal of the commit keeps nothing.
-    let refusal = crate::Refusal::Denied(permguard_core::AccessDenial::unauthenticated("expired"));
+    let refusal =
+        permguard_core::Refusal::Denied(permguard_core::AccessDenial::unauthenticated("expired"));
     let refused = store.keep(&stale, &|| Err(refusal.clone())).unwrap();
     assert!(refused.is_err());
     assert_eq!(store.trail(&digest).unwrap().unwrap().last_seq, 2);

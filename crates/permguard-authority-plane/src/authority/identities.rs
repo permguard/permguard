@@ -21,9 +21,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use permguard_authority_contract::management::{
+    self, AssignmentList, AttachAnswer, DestinationDocument, Equivalent, Explained, Holder,
+    HolderList, IdentitiesAnswer, IdentityAnswer, IdentityChange, IdentityList, IdentitySummary,
+    ManagementAnswer, PermissionList, TenantIdentities,
+};
 use permguard_authority_contract::permissions::Permission;
+use permguard_core::authz::Actor;
 use permguard_core::authz::Principal as Caller;
-use permguard_core::authz::{Actor, AuthorizationDetail};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Kind, PermguardId, Tenant, TenantType};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
@@ -32,8 +37,8 @@ use serde::{Deserialize, Serialize};
 
 use super::plans::{self, Controlled};
 use super::{
-    Authority, ChangeError, DEFAULT_PAGE, MAX_PAGE, ManagementAnswer, Refusal, RevokedTokens,
-    conflict, invalid, not_found, refusal_of, rfc3339, unavailable,
+    Authority, ChangeError, DEFAULT_PAGE, MAX_PAGE, Refusal, RevokedTokens, conflict, invalid,
+    not_found, refusal_of, rfc3339, unavailable, written,
 };
 use crate::identities::check::{self, Giver, Refused, Rules, identities_resource};
 use crate::identities::{self, Assignment, Identity, IdentityRef, IdentityState, Move, actions};
@@ -67,76 +72,6 @@ mod journal {
 
 // ---- what the API carries --------------------------------------------------------------------
 
-/// One assignment, as the API shows it: its id and `<permission>@<selector>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssignmentView {
-    pub id: String,
-    pub assignment: String,
-}
-
-/// The assignments toward one destination.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DestinationView {
-    pub resource: String,
-    pub assignments: Vec<AssignmentView>,
-}
-
-/// One identity, as `get` shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityView {
-    pub tenant: String,
-    pub name: String,
-    /// Its type, `administration` or `application`, when it lies in an identity pool.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    /// Its Permguard ID, or its prefix ending with `/`.
-    pub identifier: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    /// The sources it admits: a bare name for its tenant's, the source's identifier,
-    /// `…/platform/identity-pool/default/identity-source/<name>`, for the platform's in another
-    /// tenant's identity.
-    pub sources: Vec<String>,
-    /// `active` or `suspended`.
-    pub state: String,
-    pub description: String,
-    pub permissions: Vec<DestinationView>,
-    pub created_at: String,
-    pub updated_at: String,
-    /// Its tenant's revision.
-    pub revision: u64,
-}
-
-/// One identity, as `list` shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitySummary {
-    pub name: String,
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    pub sources: Vec<String>,
-    pub state: String,
-    pub assignments: usize,
-    /// With `identifier`: whether it is the longest match, the one that applies.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub longest_match: bool,
-}
-
-/// The identities of one tenant, with its revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantIdentities {
-    pub tenant: String,
-    pub revision: u64,
-    pub identities: Vec<IdentitySummary>,
-}
-
-/// `GET …/identities`: one page, by tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityList {
-    pub tenants: Vec<TenantIdentities>,
-    pub next_page_token: String,
-}
-
 /// `POST …/tenants/{tenant}/identities`: the input depends on the kind of its source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,14 +96,6 @@ pub struct CreateIdentity {
     pub identifier: Option<String>,
 }
 
-/// What a change of one identity answers: how far it went, and the identity as it left it, never
-/// a credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityAnswer {
-    pub answer: ManagementAnswer,
-    pub identity: IdentityView,
-}
-
 /// `PATCH …/identities/{name}`: the description, and the sources a prefix identity admits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,7 +115,7 @@ pub struct UpdateIdentity {
 /// A change that carries nothing but its request: `:suspend`, `:resume` and `DELETE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IdentityChange {
+pub struct ChangeIdentity {
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -198,58 +125,6 @@ pub struct IdentityChange {
     /// `DELETE` only: what a shorter identity would reach in its place is let through.
     #[serde(default)]
     pub allow_widen: bool,
-}
-
-/// One destination of one identity a change adds, removes or changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeView {
-    pub action: String,
-    pub identity: String,
-    pub identifier: String,
-    pub resource: String,
-    pub before: Vec<String>,
-    pub after: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub replaced_by: String,
-}
-
-/// What a change that removes, or applies a file, answers: how far it went, and, for each
-/// identity changed, the permissions before and after.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentitiesAnswer {
-    pub answer: ManagementAnswer,
-    pub changes: Vec<ChangeView>,
-}
-
-/// An operation standing for itself, and the permissions of the catalogue that give exactly it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Equivalent {
-    pub operation: String,
-    pub permissions: Vec<String>,
-}
-
-/// `GET …/identities/{name}:explain?resource=…`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Explained {
-    pub identity: String,
-    /// The identity's type, `administration` or `application`, when it lies in an identity pool.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    pub identifier: String,
-    /// The destination that covers the resource, the longest; empty when none does.
-    pub destination: String,
-    pub permissions: Vec<String>,
-    pub authorization_details: Vec<AuthorizationDetail>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub equivalents: Vec<Equivalent>,
-}
-
-/// One destination of an identity in a file: `<permission>@<selector>` each.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DestinationDocument {
-    pub resource: String,
-    pub assignments: Vec<String>,
 }
 
 /// One identity in a file, as `export` writes it and `apply` reads it: no credential.
@@ -302,15 +177,6 @@ pub struct ApplyIdentities {
     pub allow_widen: bool,
 }
 
-/// `GET …/identities/{name}/permissions`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssignmentList {
-    pub identity: String,
-    pub identifier: String,
-    pub permissions: Vec<DestinationView>,
-    pub revision: u64,
-}
-
 /// `POST …/identities/{name}/permissions`: toward `resource`, one assignment for each of
 /// `assignments`, beside those the identity holds; one held already is a success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,18 +204,6 @@ pub struct AttachPermission {
     pub plan: Option<String>,
 }
 
-/// What attaching answers: the identity, the destination, the assignments it holds there and
-/// their operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachAnswer {
-    pub answer: ManagementAnswer,
-    pub identity: String,
-    pub identifier: String,
-    pub resource: String,
-    pub assignments: Vec<AssignmentView>,
-    pub operations: Vec<String>,
-}
-
 /// `DELETE …/identities/{name}/permissions/{id}`, or `…/permissions?resource=…`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,32 +222,6 @@ pub struct DetachPermission {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub allow_widen: bool,
-}
-
-/// `GET /authority/v1/permissions`: one page, with the catalogue's version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PermissionList {
-    pub version: String,
-    pub permissions: Vec<Permission>,
-    pub next_page_token: String,
-}
-
-/// One identity whose assignments name a permission, toward one destination.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HolderView {
-    pub tenant: String,
-    pub name: String,
-    pub identifier: String,
-    pub resource: String,
-    pub assignment: String,
-}
-
-/// `GET /authority/v1/permissions/{name}/holders`: one page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HolderList {
-    pub permission: String,
-    pub holders: Vec<HolderView>,
-    pub next_page_token: String,
 }
 
 /// What `authority bootstrap` answers.
@@ -454,16 +282,26 @@ fn key_of(text: &str) -> Result<Subject, Refusal> {
         .map_err(|why| invalid(format!("`{text}` is not an identifier or a prefix: {why}")))
 }
 
+/// A permission of the catalogue as it is answered.
+fn permission_view(permission: Permission) -> management::Permission {
+    management::Permission {
+        name: permission.name,
+        class: permission.class.as_str().to_owned(),
+        operations: permission.operations,
+        description: permission.description,
+    }
+}
+
 /// The views of the assignments toward each destination.
-fn destination_views(identity: &Identity) -> Vec<DestinationView> {
+fn destination_views(identity: &Identity) -> Vec<management::Destination> {
     identity
         .destinations()
         .into_iter()
-        .map(|(resource, assignments)| DestinationView {
+        .map(|(resource, assignments)| management::Destination {
             resource: resource.to_string(),
             assignments: assignments
                 .into_iter()
-                .map(|assignment| AssignmentView {
+                .map(|assignment| management::Assignment {
                     id: assignment.id.clone(),
                     assignment: assignment.written(),
                 })
@@ -602,11 +440,11 @@ struct Wrote {
     revoked: RevokedTokens,
 }
 
-fn views(checked: &check::Checked) -> Vec<ChangeView> {
+fn views(checked: &check::Checked) -> Vec<IdentityChange> {
     checked
         .changes
         .iter()
-        .map(|change| ChangeView {
+        .map(|change| IdentityChange {
             action: change.action.to_owned(),
             identity: change.identity.clone(),
             identifier: change.identifier.clone(),
@@ -735,8 +573,8 @@ impl Authority {
         self.identities.tenant_revision(tenant).map_err(unavailable)
     }
 
-    fn view(&self, identity: &Identity, revision: u64) -> IdentityView {
-        IdentityView {
+    fn view(&self, identity: &Identity, revision: u64) -> management::Identity {
+        management::Identity {
             tenant: identity.tenant.to_string(),
             name: identity.name.clone(),
             r#type: identity.r#type.map(|tenant_type| tenant_type.to_string()),
@@ -1058,7 +896,7 @@ impl Authority {
         actor: &Actor,
         tenant: Tenant,
         name: &str,
-    ) -> Result<IdentityView, Refusal> {
+    ) -> Result<management::Identity, Refusal> {
         let (_, identity) = self.reached_identity(actor, op::READ, tenant, name)?;
         Ok(self.view(&identity, self.tenant_revision(tenant)?))
     }
@@ -1149,12 +987,12 @@ impl Authority {
                 .iter()
                 .map(|assignment| assignment.written())
                 .collect(),
-            authorization_details: identities::effective(
+            authorization_details: written(&identities::effective(
                 assignments.iter().copied(),
                 &catalog,
                 toward.kind(),
                 |_, _| true,
-            ),
+            )),
             equivalents,
         })
     }
@@ -1279,7 +1117,7 @@ impl Authority {
         };
         Ok(PermissionList {
             version: self.permissions.version().map_err(unavailable)?,
-            permissions,
+            permissions: permissions.into_iter().map(permission_view).collect(),
             next_page_token,
         })
     }
@@ -1298,9 +1136,13 @@ impl Authority {
     }
 
     /// `GET /authority/v1/permissions/{name}`.
-    pub fn get_permission(&self, actor: &Actor, name: &str) -> Result<Permission, Refusal> {
+    pub fn get_permission(
+        &self,
+        actor: &Actor,
+        name: &str,
+    ) -> Result<management::Permission, Refusal> {
         self.admit_catalog(actor)?;
-        self.permission_held(name)
+        self.permission_held(name).map(permission_view)
     }
 
     /// `GET /authority/v1/permissions/{name}/holders[?tenant=…]`: the identities whose
@@ -1319,7 +1161,7 @@ impl Authority {
             Some(tenant) => BTreeMap::from([(tenant, self.reach(actor, op::READ, tenant)?)]),
             None => self.tenants_managed(actor, op::READ)?.into_iter().collect(),
         };
-        let holders: Vec<HolderView> = self
+        let holders: Vec<Holder> = self
             .committed()?
             .iter()
             .filter(|identity| {
@@ -1332,7 +1174,7 @@ impl Authority {
                     .assignments
                     .iter()
                     .filter(|assignment| assignment.permission == permission.name)
-                    .map(|assignment| HolderView {
+                    .map(|assignment| Holder {
                         tenant: identity.tenant.to_string(),
                         name: identity.name.clone(),
                         identifier: identity.identifier.to_string(),
@@ -1606,7 +1448,7 @@ impl Authority {
         tenant: Tenant,
         name: &str,
         state: IdentityState,
-        change: IdentityChange,
+        change: ChangeIdentity,
     ) -> Result<IdentityAnswer, Refusal> {
         let (operation, action) = match state {
             IdentityState::Active => (journal::RESUME, actions::RESUMED),
@@ -1645,7 +1487,7 @@ impl Authority {
         actor: &Actor,
         tenant: Tenant,
         name: &str,
-        delete: IdentityChange,
+        delete: ChangeIdentity,
     ) -> Result<IdentitiesAnswer, Refusal> {
         let (principal, _) = self.reached_identity(actor, op::WRITE, tenant, name)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
@@ -1818,7 +1660,7 @@ impl Authority {
                     &permissions,
                     &mut id,
                 )
-                .map_err(|refused| Failure::Refused(Self::change_error(refused)))?;
+                .map_err(|refused| Failure::Refused(ChangeError::from(refused)))?;
                 let mut changed = held.clone();
                 for assignment in added {
                     if !changed
@@ -1870,7 +1712,7 @@ impl Authority {
                         resource: resource.to_string(),
                         assignments: toward
                             .iter()
-                            .map(|assignment| AssignmentView {
+                            .map(|assignment| management::Assignment {
                                 id: assignment.id.clone(),
                                 assignment: assignment.written(),
                             })
@@ -1886,13 +1728,6 @@ impl Authority {
             },
         )?;
         Ok(answer)
-    }
-
-    fn change_error(refusal: Refusal) -> ChangeError {
-        match refusal {
-            Refusal::Api(error) => ChangeError::Refused(error),
-            Refusal::Denied(denial) => ChangeError::Denied(denial),
-        }
     }
 
     /// `DELETE …/identities/{name}/permissions/{id}`, or every assignment toward `resource` in one
@@ -2164,7 +1999,7 @@ impl Authority {
             }
             let documents = self
                 .documented(tenant, &apply.document.identities, before, now)
-                .map_err(Self::change_error)?;
+                .map_err(ChangeError::from)?;
             let after = Self::applied_to(before, tenant, documents, apply.prune, reach);
             let checked = self.judge(&giver, before, &after, apply.allow_widen)?;
             let plan = self.plan_moves(before, after, None, now)?;
@@ -2265,9 +2100,9 @@ impl Authority {
                 let before = self.identities.all().map_err(backend_failure)?;
                 let documents = self
                     .documented(tenant, &bundle.identities, &before, now)
-                    .map_err(|refusal| Failure::Refused(Self::change_error(refusal)))?;
+                    .map_err(|refusal| Failure::Refused(ChangeError::from(refusal)))?;
                 self.bootstrap_holds_an_administrator(&documents, &bundle.identity_sources)
-                    .map_err(|refusal| Failure::Refused(Self::change_error(refusal)))?;
+                    .map_err(|refusal| Failure::Refused(ChangeError::from(refusal)))?;
                 let names: Vec<String> = documents
                     .iter()
                     .map(|identity| identity.name.clone())
@@ -2312,7 +2147,7 @@ impl Authority {
     fn bootstrap_holds_an_administrator(
         &self,
         identities: &[Identity],
-        sources: &[super::IdentitySourceBody],
+        sources: &[management::IdentitySource],
     ) -> Result<(), Refusal> {
         let authority = permguard_core::authz::Resource::plane(crate::PLANE);
         let permissions = self.permissions.permissions().map_err(unavailable)?;

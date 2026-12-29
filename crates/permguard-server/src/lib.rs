@@ -42,6 +42,7 @@ pub mod signal;
 /// A space's X.509-SVID and the published Identity Sources that name it, read by the client library.
 #[cfg(feature = "authority-refresh")]
 pub mod svid;
+pub mod wire;
 
 pub use app::{App, VerifiedTree};
 pub use banner::Banner;

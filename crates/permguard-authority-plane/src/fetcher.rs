@@ -37,6 +37,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use permguard_authority_contract::management::IdentitySourceAnswer;
 use permguard_core::network::Network;
 use permguard_host::spiffe::{self, SpiffeId};
 use permguard_host::x509;
@@ -714,8 +715,8 @@ pub async fn answer_jwks(
     authority: Arc<crate::authority::Authority>,
     fetcher: Option<Arc<dyn Fetch>>,
     tenant: String,
-    mut answer: crate::authority::IdentitySourceAnswer,
-) -> crate::authority::IdentitySourceAnswer {
+    mut answer: IdentitySourceAnswer,
+) -> IdentitySourceAnswer {
     use crate::authority::FirstJwks;
     let first = {
         let (authority, answer) = (Arc::clone(&authority), answer.clone());

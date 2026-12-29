@@ -598,7 +598,8 @@ fn two_replicas_serve_one_identity_sources_document_on_postgresql() {
 fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     use permguard_core::authz::operations;
 
-    use crate::authority::{AttachPermission, DetachPermission, Refusal};
+    use crate::authority::{AttachPermission, DetachPermission};
+    use permguard_core::Refusal;
     use permguard_core::identifier::Tenant;
 
     let Some(server) = server("sec_028_two_writers_racing_leave_one_control_plane_on_postgresql")
@@ -661,8 +662,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
         )
     });
     let code = |result: &Result<_, Refusal>| match result {
-        Err(Refusal::Api(error)) => error.code().to_owned(),
-        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Err(refusal) => refusal.code().to_owned(),
         Ok(_) => "ok".to_owned(),
     };
     let mut codes = [code(&first), code(&second)];
@@ -827,7 +827,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
     use permguard_core::authz::operations;
     use permguard_core::identifier::Tenant;
 
-    use crate::authority::{IdentityChange, TokenRefusal};
+    use crate::authority::{ChangeIdentity, TokenRefusal};
     use crate::identities::IdentityState;
 
     let Some(server) = server("sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql")
@@ -880,7 +880,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
             Tenant::Platform,
             "billing",
             IdentityState::Suspended,
-            IdentityChange {
+            ChangeIdentity {
                 idempotency: permguard_core::idempotency::Idempotency::keyed(
                     "pg-suspend".to_owned(),
                 ),
@@ -1329,7 +1329,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     use permguard_core::authz::operations;
     use permguard_core::identifier::Tenant;
 
-    use crate::authority::{IdentityChange, TokenRefusal};
+    use crate::authority::{ChangeIdentity, TokenRefusal};
     use crate::identities::{IdentityRef, IdentityState};
 
     const BILLING: &str =
@@ -1441,7 +1441,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
                 Tenant::Platform,
                 "billing",
                 IdentityState::Suspended,
-                IdentityChange {
+                ChangeIdentity {
                     idempotency: permguard_core::idempotency::Idempotency::keyed(
                         "pg-side-by-side-suspend".to_owned(),
                     ),

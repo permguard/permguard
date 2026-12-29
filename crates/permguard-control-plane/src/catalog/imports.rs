@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::Selector;
-use permguard_core::{ApiError, ErrorClass, Ledger, Provenance, Zone, codes};
+use permguard_core::{ApiError, ErrorClass, Ledger, Provenance, Refusal, Zone, codes};
 use permguard_host::exports::{self, Manifest};
 use permguard_objects::Digest;
 use permguard_objects::cbor::{self, Value};
@@ -44,7 +44,6 @@ use serde::{Deserialize, Serialize};
 use super::archives::{ArchiveStore, Keeping, Requested};
 use super::exports::{Exports, OBJECT, STATEMENT};
 use super::{CatalogFacade, zone_resource};
-use crate::refusal::Refusal;
 
 /// How an archive is imported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -925,7 +924,7 @@ mod tests {
 
     fn status(refused: Refusal) -> u16 {
         match refused {
-            Refusal::Api(error) => error.http_status(),
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => error.http_status(),
             Refusal::Denied(denial) => denial.http_status(),
         }
     }
@@ -1213,7 +1212,7 @@ mod tests {
     /// The code a refusal answers.
     fn code(refused: &Refusal) -> &'static str {
         match refused {
-            Refusal::Api(error) => error.code(),
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => error.code(),
             Refusal::Denied(_) => "denied",
         }
     }

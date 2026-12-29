@@ -1134,12 +1134,12 @@ fn a_failed_fetch_is_shown_the_same_over_both_and_counted() {
         assert_eq!(
             read.fetch_failed,
             [
-                permguard_client::authority::FetchFailed {
+                permguard_authority_contract::management::FetchFailed {
                     url: CRL.to_owned(),
                     at: failed[0]["at"].as_u64().expect("since when"),
                     reason: reason.to_owned(),
                 },
-                permguard_client::authority::FetchFailed {
+                permguard_authority_contract::management::FetchFailed {
                     url: BY_NAME.to_owned(),
                     at: failed[1]["at"].as_u64().expect("since when"),
                     reason: by_name.to_owned(),
@@ -1275,9 +1275,8 @@ fn a_caller_reads_its_own_identity_the_same_over_both() {
 /// read every answer.
 #[test]
 fn the_client_s_calls_are_the_served_routes_over_both() {
-    use permguard_client::authority::{
-        ApplyTerms, Attach, Detached, IdentityFilter, IdentityUpdate, NewIdentity, Removal,
-    };
+    use permguard_authority_contract::management::{Attach, IdentityUpdate, NewIdentity};
+    use permguard_client::authority::{ApplyTerms, Detached, IdentityFilter, Removal};
 
     let running = start("client");
     let api = Api::of(&running);

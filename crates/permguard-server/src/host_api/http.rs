@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 
 use permguard_core::authz::operations;
-use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::api::audit::{
     AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery,
 };
@@ -29,13 +29,13 @@ use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
 use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
 use permguard_host::api::streams::StreamQuery;
 use permguard_host::api::{
-    HostApi, KeyBundleQuery, PlanKeyRevoke, Refusal, RotateIdentity, RotateRing, RunKeyRevoke,
+    HostApi, KeyBundleQuery, PlanKeyRevoke, RotateIdentity, RotateRing, RunKeyRevoke,
     VerifyIdentity,
 };
 use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 
-use super::wire;
+use super::WIRE;
 
 /// What every handler reaches: the facade and how much a refusal says.
 #[derive(Clone)]
@@ -48,7 +48,7 @@ pub(crate) struct Served {
 
 impl Served {
     fn refuse(&self, refusal: &Refusal) -> Response {
-        wire::http_refusal(refusal, self.disclosure)
+        WIRE.http_refusal(refusal, self.disclosure)
     }
 }
 

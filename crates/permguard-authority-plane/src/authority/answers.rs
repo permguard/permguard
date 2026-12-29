@@ -4,27 +4,13 @@
 //! What every change of a management API answers (`req1-iam-community.md` Management APIs): how
 //! far it went, and whether the Audit Plane witnessed it.
 
-use serde::{Deserialize, Serialize};
-
+use permguard_authority_contract::management::{
+    AttachAnswer, IdentitiesAnswer, IdentityAnswer, IdentitySourceAnswer, IdentitySourceDeleted,
+    IdentitySourcesApplied, ManagementAnswer, TokenRevoked,
+};
 use permguard_host::operations::mutation::Failure;
 
 use super::ChangeError;
-
-/// What every change answers (Management APIs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagementAnswer {
-    pub operation_id: String,
-    /// `committed`, or `dry_run`.
-    pub state: String,
-    /// The owner's revision the change left; the one held, for a dry run.
-    pub revision: u64,
-    pub tokens_revoked: u64,
-    /// `bounded`: no Plane acknowledges a source.
-    pub propagation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bounded_at: Option<String>,
-    pub witnessed: bool,
-}
 
 /// What carries the answer of a change (Management APIs), whose `witnessed` the change's commit
 /// decides: `None` for what answers none.
@@ -50,16 +36,16 @@ macro_rules! answers_in_its_answer {
 }
 
 answers_in_its_answer!(
-    super::identity_sources::IdentitySourceAnswer,
-    super::identity_sources::ApplyAnswer,
-    super::identity_sources::IdentitySourceDeleted,
-    super::TokenRevoked,
+    IdentitySourceAnswer,
+    IdentitySourcesApplied,
+    IdentitySourceDeleted,
+    TokenRevoked,
     super::plans::PlanApproved,
     super::revocations::HostRevoked,
     super::revocations::KeysReported,
-    super::identities::IdentityAnswer,
-    super::identities::IdentitiesAnswer,
-    super::identities::AttachAnswer,
+    IdentityAnswer,
+    IdentitiesAnswer,
+    AttachAnswer,
 );
 
 /// A change that answers none: no `witnessed` to give, an offline bootstrap and what the Plane

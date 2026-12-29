@@ -7,10 +7,9 @@
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::{Ledger, LedgerState};
+use permguard_core::{Ledger, LedgerState, Refusal};
 
 use super::{CatalogFacade, ZoneRef, ledger_resource};
-use crate::refusal::Refusal;
 
 /// A retry learns the first answer before anything is resolved, which that answer may have
 /// renamed or deleted (after the review); the admission check comes first, as it does for a

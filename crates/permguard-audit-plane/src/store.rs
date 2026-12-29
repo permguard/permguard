@@ -26,10 +26,10 @@
 //! [`files`] keeps them on the volume, [`postgres`] in the database; [`suite`] is the
 //! conformance both pass.
 
+use permguard_core::Refusal;
 use permguard_core::identifier::Tenant;
 use serde::{Deserialize, Serialize};
 
-use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
 
 pub mod files;

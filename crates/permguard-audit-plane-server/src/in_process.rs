@@ -17,10 +17,10 @@
 use std::sync::Arc;
 
 use permguard_audit_plane::{AuditPlane, Composition};
+use permguard_core::Refusal as Answer;
 use permguard_core::authz::Actor;
 use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, ErrorClass, PlaneContext, PlaneTask, codes};
-use permguard_host::api::Refusal as Answer;
 use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
 use permguard_host::audit::ship::{
     Ack, AuditPlane as Link, Batch, Destination, Heartbeat, HeartbeatAck, Shipper,
@@ -32,7 +32,7 @@ use permguard_host::session::Refusal;
 use permguard_server::plane::in_process::Registrants;
 
 /// The Audit Plane's refusal, as a coordinator answers it.
-fn refused(refusal: &permguard_audit_plane::Refusal) -> Refusal {
+fn refused(refusal: &Answer) -> Refusal {
     Refusal {
         code: refusal.code(),
         reason: refusal.to_string(),
@@ -134,7 +134,7 @@ fn accept(
     actor: &Actor,
     credential: &CredentialKey,
     batch: &Batch,
-) -> Result<Ack, permguard_audit_plane::Refusal> {
+) -> Result<Ack, Answer> {
     plane
         .stream(actor)
         .and_then(|stream| stream.accept(actor, credential, batch))
@@ -157,11 +157,11 @@ impl PeerServed for Served {
     }
 
     fn challenge(&self, actor: &Actor) -> Result<String, Answer> {
-        Ok(self.0.challenge(actor)?)
+        self.0.challenge(actor)
     }
 
     fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Answer> {
-        Ok(self.0.enroll(actor, enrollment)?)
+        self.0.enroll(actor, enrollment)
     }
 
     fn register(
@@ -170,7 +170,7 @@ impl PeerServed for Served {
         credential: &CredentialKey,
         registration: &[u8],
     ) -> Result<Registered, Answer> {
-        Ok(self.0.register_keys(actor, credential, registration)?)
+        self.0.register_keys(actor, credential, registration)
     }
 
     fn deliver(

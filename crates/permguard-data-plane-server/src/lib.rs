@@ -22,7 +22,6 @@ pub mod v1;
 pub mod authz {
     pub use permguard_data_plane::authz::*;
 
-    pub mod gate;
     pub mod grpc;
     pub mod http;
     pub mod translate;
@@ -38,6 +37,11 @@ pub mod temporal {
 
 /// The domain the routes serve, under the names the routes were written against.
 use permguard_data_plane::{COMPONENT, PLANE, evaluation, handles};
+use permguard_server::wire::Wire;
+
+/// How this Plane's denials reach each wire: what they deny is an evaluation, so their records
+/// say `authz.denied`. Its other refusals follow the PDP contracts' own tables, in their routes.
+const WIRE: Wire = Wire::new(COMPONENT).denials_named("authz.denied");
 
 pub use permguard_data_plane::{report_panics_without_their_words, serve_if_worker};
 pub use service::{DataPlaneModule, module};

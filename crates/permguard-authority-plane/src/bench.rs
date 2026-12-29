@@ -31,14 +31,15 @@ mod witnessed;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use permguard_authority_contract::management;
 use permguard_authority_contract::token::CLIENT_CREDENTIALS;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
     Actor, ActorContext, Authentication, AuthorizationDetail, Confirmation, Principal, Selector,
     TokenGrant,
 };
-use permguard_core::codes;
 use permguard_core::identifier::{PermguardId, Tenant};
+use permguard_core::{Refusal, codes};
 use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::MutationHandle;
@@ -55,9 +56,8 @@ use permguard_host::time::TimeGuard;
 
 use crate::PLANE;
 use crate::authority::{
-    ApplyIdentitySources, Authority, IdentityChange, IdentitySourceAction, IdentitySourceBody,
-    IdentitySourcesDocument, Parts, Publishing, Refusal, TokenRefusal, TokenRequest,
-    WriteIdentitySource,
+    ApplyIdentitySources, Authority, ChangeIdentity, IdentitySourceAction, IdentitySourcesDocument,
+    Parts, Publishing, TokenRefusal, TokenRequest, WriteIdentitySource,
 };
 use crate::completion::complete_tokens;
 use crate::identities::local::LocalDirectory;
@@ -1122,8 +1122,8 @@ pub(crate) fn root() -> Identity {
     }
 }
 
-fn change(at: usize) -> IdentityChange {
-    IdentityChange {
+fn change(at: usize) -> ChangeIdentity {
+    ChangeIdentity {
         idempotency: permguard_core::idempotency::Idempotency::keyed(format!("bench-{at}")),
         expected_revision: None,
         allow_widen: false,
@@ -1576,8 +1576,8 @@ fn sec_032_no_token_on_a_credential_the_sources_in_force_refuse() {
 
 /// A body of the source `name` of `platform`, of type `application`, of `kind`, with
 /// `settings`.
-fn app_body(name: &str, kind: &str, settings: serde_json::Value) -> IdentitySourceBody {
-    IdentitySourceBody {
+fn app_body(name: &str, kind: &str, settings: serde_json::Value) -> management::IdentitySource {
+    management::IdentitySource {
         r#type: Some("application".to_owned()),
         ..source_body(name, kind, settings)
     }
@@ -1585,8 +1585,8 @@ fn app_body(name: &str, kind: &str, settings: serde_json::Value) -> IdentitySour
 
 /// A body of the source `name` of a tenant named by an Account ID, which has no type, of `kind`,
 /// with `settings`.
-fn account_body(name: &str, kind: &str, settings: serde_json::Value) -> IdentitySourceBody {
-    IdentitySourceBody {
+fn account_body(name: &str, kind: &str, settings: serde_json::Value) -> management::IdentitySource {
+    management::IdentitySource {
         r#type: None,
         ..source_body(name, kind, settings)
     }
@@ -1594,8 +1594,8 @@ fn account_body(name: &str, kind: &str, settings: serde_json::Value) -> Identity
 
 /// A body of the source `name` of `platform`, of type `administration`, of `kind`, with
 /// `settings`.
-fn source_body(name: &str, kind: &str, settings: serde_json::Value) -> IdentitySourceBody {
-    IdentitySourceBody {
+fn source_body(name: &str, kind: &str, settings: serde_json::Value) -> management::IdentitySource {
+    management::IdentitySource {
         name: name.to_owned(),
         kind: kind.to_owned(),
         r#type: Some("administration".to_owned()),
@@ -1605,7 +1605,7 @@ fn source_body(name: &str, kind: &str, settings: serde_json::Value) -> IdentityS
 }
 
 /// A write of `body`.
-fn write(body: IdentitySourceBody) -> WriteIdentitySource {
+fn write(body: management::IdentitySource) -> WriteIdentitySource {
     WriteIdentitySource {
         identity_source: body,
         expected_revision: None,
@@ -3830,7 +3830,7 @@ fn an_identity_that_admits_a_published_source_is_named_in_the_next_document_at_o
             &administrator,
             Tenant::Platform,
             "control-planes",
-            IdentityChange {
+            ChangeIdentity {
                 idempotency: Idempotency::keyed("published-3"),
                 expected_revision: None,
                 allow_widen: true,
@@ -3913,7 +3913,7 @@ fn a_source_listed_or_read_counts_the_identities_that_admit_it() {
             &administrator,
             Tenant::Platform,
             "control-planes",
-            IdentityChange {
+            ChangeIdentity {
                 idempotency: Idempotency::keyed("admitted-2"),
                 expected_revision: None,
                 allow_widen: true,

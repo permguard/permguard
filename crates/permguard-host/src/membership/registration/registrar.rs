@@ -31,9 +31,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Principal;
-use permguard_core::codes;
 use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::security::SecuritySeq;
+use permguard_core::{AccessDenial, ErrorClass, codes};
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 use serde::{Deserialize, Serialize};
@@ -450,6 +450,21 @@ fn invalid(reason: impl Into<String>) -> Refusal {
 
 fn unavailable(reason: impl Into<String>) -> Refusal {
     refusal(codes::common::UNAVAILABLE, reason)
+}
+
+/// A refusal of the registrar as an API answers it, its class read from its code: the Host's own
+/// API and every Plane that takes registrations answer it so.
+pub fn answer_of(refusal: Refusal) -> permguard_core::Refusal {
+    let Refusal { code, reason } = refusal;
+    let class = match code {
+        codes::common::FORBIDDEN => return AccessDenial::forbidden(reason).into(),
+        codes::common::UNAUTHENTICATED => return AccessDenial::unauthenticated(reason).into(),
+        codes::common::INVALID_ARGUMENT => ErrorClass::Validation,
+        codes::common::NOT_FOUND => ErrorClass::NotFound,
+        codes::common::UNAVAILABLE => ErrorClass::Unavailable,
+        _ => ErrorClass::Conflict,
+    };
+    permguard_core::Refusal::new(class, code, reason)
 }
 
 /// The registration the space `plane_id` holds in `registry`, of a Host enrolled and not revoked,

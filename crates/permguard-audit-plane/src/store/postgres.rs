@@ -21,6 +21,7 @@
 //! A record's bytes are kept in its row, committed with the trail's head it moves: no object of
 //! the bucket is named, so no row ever names bytes the bucket lacks.
 
+use permguard_core::Refusal;
 use permguard_core::identifier::Tenant;
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Row, ToSql, Unit};
@@ -29,7 +30,6 @@ use super::{
     Keep, Position, Quarantined, Query, Quota, Reach, Registered, Session, Stated, Store,
     StoreError,
 };
-use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
 
 /// The `space` of the Host's own registration: no space.

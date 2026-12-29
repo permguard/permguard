@@ -66,77 +66,15 @@ pub const PLANE: &str = PlaneId::AUDIT.as_str();
 /// Its name in logs and metrics.
 pub const COMPONENT: &str = PlaneId::AUDIT.public_name();
 
-/// Why the Audit Plane refuses a call: an answer of the API, or a denial of the caller.
-#[derive(Debug, Clone)]
-pub enum Refusal {
-    Api(permguard_core::ApiError),
-    Denied(permguard_core::AccessDenial),
-}
-
-impl Refusal {
-    /// The stable code it is answered with.
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Api(error) => error.code(),
-            Self::Denied(denial) => denial.code(),
-        }
-    }
-
-    pub(crate) fn api(
-        class: permguard_core::ErrorClass,
-        code: &'static str,
-        message: impl Into<String>,
-    ) -> Self {
-        Self::Api(permguard_core::ApiError::new(class, code, message))
-    }
-
-    /// The store did not answer: nothing is known of the call.
-    pub(crate) fn unavailable(error: impl std::fmt::Display) -> Self {
-        Self::api(
-            permguard_core::ErrorClass::Unavailable,
-            permguard_core::codes::common::UNAVAILABLE,
-            "the Audit Plane's store does not answer",
-        )
-        .with_internal(error.to_string())
-    }
-
-    fn with_internal(self, detail: String) -> Self {
-        match self {
-            Self::Api(error) => Self::Api(error.with_internal(detail)),
-            denied => denied,
-        }
-    }
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Api(error) => write!(f, "{}: {}", error.code(), error.message()),
-            Self::Denied(denial) => write!(f, "{}: {}", denial.code(), denial.message()),
-        }
-    }
-}
-
-impl From<permguard_core::AccessDenial> for Refusal {
-    fn from(denial: permguard_core::AccessDenial) -> Self {
-        Self::Denied(denial)
-    }
-}
-
-impl From<permguard_core::ApiError> for Refusal {
-    fn from(error: permguard_core::ApiError) -> Self {
-        Self::Api(error)
-    }
-}
-
-/// The Audit Plane's refusal as the Host's Peer API answers it.
-impl From<Refusal> for permguard_host::api::Refusal {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Api(error) => Self::Api(error),
-            Refusal::Denied(denial) => Self::Denied(denial),
-        }
-    }
+/// The refusal of a store that did not answer: nothing is known of the call.
+pub(crate) fn unavailable(error: impl std::fmt::Display) -> permguard_core::Refusal {
+    permguard_core::ApiError::new(
+        permguard_core::ErrorClass::Unavailable,
+        permguard_core::codes::common::UNAVAILABLE,
+        "the Audit Plane's store does not answer",
+    )
+    .with_internal(error.to_string())
+    .into()
 }
 
 #[cfg(test)]

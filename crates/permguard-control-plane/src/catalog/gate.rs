@@ -25,11 +25,10 @@ use permguard_core::authz::{Actor, Resource};
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::Tenant;
-use permguard_core::{Ledger, Zone};
+use permguard_core::{Ledger, Refusal, Zone};
 use permguard_host::composition::Authorization;
 
 use crate::fences::Fences;
-use crate::refusal::Refusal;
 
 /// A zone as a call names it: the tenant the call names, `platform` when it names none, and
 /// the zone by id or by name. A zone of another tenant is, to that call, a zone that does not
@@ -372,7 +371,7 @@ mod tests {
     fn status(refused: Refusal) -> u16 {
         match refused {
             Refusal::Denied(denial) => denial.http_status(),
-            Refusal::Api(error) => error.http_status(),
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => error.http_status(),
         }
     }
 

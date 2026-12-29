@@ -21,7 +21,7 @@
 
 use std::io::{self, Write};
 
-use permguard_client::authority::{
+use permguard_authority_contract::management::{
     AssignmentList, AttachAnswer, Destination, Explained, Holder, IdentitiesAnswer, Identity,
     IdentityAnswer, IdentitySource, IdentitySourceAnswer, IdentitySourceGot, IdentitySourceOverlap,
     IdentitySourcesApplied, Jwks, ManagementAnswer, Permission, Plan, TenantIdentities,
@@ -1137,7 +1137,7 @@ impl Terminal for BootstrappedView {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_client::authority::{
+    use permguard_authority_contract::management::{
         Assignment, FetchFailed, IdentitySummary, Jwks, JwksKey, RefusedMaterial,
     };
 
@@ -1613,7 +1613,7 @@ mod tests {
     /// an update names the tokens it revoked beside it.
     #[test]
     fn an_oidc_source_change_prints_its_jwks_or_why_none_was_read() {
-        use permguard_client::authority::JwksKey;
+        use permguard_authority_contract::management::JwksKey;
         let fetched = 1_798_020_000;
         let key = |kid: &str| JwksKey {
             kid: kid.to_owned(),
@@ -1696,7 +1696,7 @@ mod tests {
     /// over prints what it held before and what applies after.
     #[test]
     fn a_dry_run_prints_each_change_and_applies_nothing() {
-        use permguard_client::authority::IdentityChange;
+        use permguard_authority_contract::management::IdentityChange;
         let mut dry = answer(44, 0);
         dry.state = "dry_run".to_owned();
         let change =

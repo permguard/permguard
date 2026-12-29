@@ -17,11 +17,11 @@
 pub mod files;
 pub mod postgres;
 
+use permguard_core::Refusal;
 use serde::{Deserialize, Serialize};
 
 use permguard_host::inventory::Ack;
 
-use crate::Refusal;
 use crate::views::ReportView;
 
 /// How many reports a Host's history keeps: the newest, older ones forgotten.
@@ -218,7 +218,7 @@ pub(crate) mod suite {
             .expect("answered");
         let refused = store
             .change(&one, &|_| {
-                Err(crate::Refusal::unavailable("refused by the step"))
+                Err(crate::inventory::unavailable("refused by the step"))
             })
             .expect("stored");
         assert!(refused.is_err());

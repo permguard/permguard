@@ -269,7 +269,7 @@ mod tests {
         use crate::catalog::CatalogFacade;
         use crate::v1;
         use crate::v1::zone_catalog_server::ZoneCatalog as _;
-        use crate::wire::{GRPC_ERROR_CLASS, GRPC_ERROR_CODE};
+        use permguard_core::{GRPC_ERROR_CLASS, GRPC_ERROR_CODE};
 
         /// An idempotency key no other call of the run uses (WP-7.3a).
         pub(super) fn fresh() -> String {

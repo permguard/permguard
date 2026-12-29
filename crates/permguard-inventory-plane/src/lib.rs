@@ -30,7 +30,7 @@ mod inventory;
 pub mod plane;
 pub mod views;
 
-pub use inventory::{Inventory, Liveness, Refusal, SELECTOR_PLANE, Standing};
+pub use inventory::{Inventory, Liveness, SELECTOR_PLANE, Standing, to_registration};
 
 use permguard_core::planes::discovery::PlaneId;
 

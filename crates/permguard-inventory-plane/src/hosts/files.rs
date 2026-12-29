@@ -5,13 +5,13 @@
 //! replaced atomically through the storage library; the volume has one writer, its claim, and a
 //! change of one Host one at a time in it.
 
+use permguard_core::Refusal;
 use std::sync::{Mutex, PoisonError};
 
 use permguard_host::inventory::Ack;
 use permguard_host::storage::{Dir, format, write};
 
 use super::{Change, HostStore, Kept, StoreError};
-use crate::Refusal;
 
 /// The directory of the Hosts, below the space's data.
 pub const DIRECTORY: &str = "hosts";

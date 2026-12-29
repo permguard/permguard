@@ -14,6 +14,10 @@ mod http;
 mod in_process;
 mod module;
 mod revocations;
-mod wire;
+
+use permguard_server::wire::Wire;
 
 pub use module::{AuditPlaneModule, module};
+
+/// How this Plane's refusals reach each wire.
+const WIRE: Wire = Wire::new(permguard_audit_plane::COMPONENT);

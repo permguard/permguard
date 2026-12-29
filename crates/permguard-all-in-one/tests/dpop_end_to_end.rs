@@ -34,8 +34,9 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use permguard_authority_contract::management::{Attach, NewIdentity};
 use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{Attach, NewIdentity, TokenAsk};
+use permguard_client::authority::TokenAsk;
 use permguard_client::credentials::{Authorizer, Certificate, CertificateCredential, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;

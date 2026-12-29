@@ -17,24 +17,25 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use permguard_core::Disclosure;
+use permguard_core::{Disclosure, Refusal};
 
+use permguard_authority_contract::management::{
+    Assignment, Destination, DestinationDocument, Explained, IdentitiesAnswer, Identity,
+    IdentityAnswer, IdentityChange, IdentitySource, IdentitySourceAnswer, Jwks, ManagementAnswer,
+    Permission, Plan, Token,
+};
+
+use crate::WIRE;
 use crate::authority::{
-    ApplyIdentities, ApplyIdentitySources, ApprovePlan, AssignmentView, AttachPermission,
-    Authority, ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission,
-    Explained, IdentitiesAnswer, IdentitiesDocument, IdentityAnswer, IdentityChange,
-    IdentityDocument, IdentitySourceAction, IdentitySourceAnswer, IdentitySourceBody,
-    IdentitySourcesDocument, IdentityView, JwksView, Refusal, ReportKeys, RevokeHost, RevokeToken,
-    TokenRefusal, TokenView, UpdateIdentity, WriteIdentitySource,
+    ApplyIdentities, ApplyIdentitySources, ApprovePlan, AttachPermission, Authority,
+    ChangeIdentity, CreateIdentity, DetachPermission, IdentitiesDocument, IdentityDocument,
+    IdentitySourceAction, IdentitySourcesDocument, ReportKeys, RevokeHost, RevokeToken,
+    TokenRefusal, UpdateIdentity, WriteIdentitySource,
 };
 use crate::v1;
-use crate::wire;
 use permguard_authority_contract::claims;
-use permguard_authority_contract::permissions::Permission;
 use permguard_authority_contract::revocations::RevocationView;
-use permguard_authority_plane::authority::PlanView;
 use permguard_authority_plane::identities::IdentityState;
-use permguard_core::authz::AuthorizationDetail;
 use permguard_host::membership::registration::report::ReportedRegistration;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
@@ -70,7 +71,7 @@ pub(crate) struct Served {
 
 impl Served {
     fn refuse(&self, refusal: &Refusal) -> Status {
-        wire::grpc_refusal(refusal, self.disclosure)
+        WIRE.grpc_refusal(refusal, self.disclosure)
     }
 
     /// The token endpoint's current `DPoP-Nonce`, as `dpop-nonce` metadata.
@@ -177,11 +178,7 @@ fn explained_out(explained: Explained) -> v1::ExplainIdentityResponse {
     }
 }
 
-fn detail_out(detail: AuthorizationDetail) -> v1::AuthorizationDetail {
-    written_out(detail.written())
-}
-
-fn written_out(detail: claims::AuthorizationDetail) -> v1::AuthorizationDetail {
+fn detail_out(detail: claims::AuthorizationDetail) -> v1::AuthorizationDetail {
     v1::AuthorizationDetail {
         r#type: detail.detail_type,
         selector: detail.selector,
@@ -189,7 +186,7 @@ fn written_out(detail: claims::AuthorizationDetail) -> v1::AuthorizationDetail {
     }
 }
 
-fn token_out(token: TokenView) -> v1::TokenSummary {
+fn token_out(token: Token) -> v1::TokenSummary {
     v1::TokenSummary {
         jti: token.jti,
         subject: token.subject,
@@ -209,7 +206,7 @@ fn token_out(token: TokenView) -> v1::TokenSummary {
     }
 }
 
-fn answer_out(answer: crate::authority::ManagementAnswer) -> v1::ManagementAnswer {
+fn answer_out(answer: ManagementAnswer) -> v1::ManagementAnswer {
     v1::ManagementAnswer {
         operation_id: answer.operation_id,
         state: answer.state,
@@ -228,7 +225,7 @@ fn settings_out(settings: &permguard_authority_plane::identity_sources::Settings
 
 /// `source` as the service carries it: its name, kind, state and the members of its kind's
 /// settings, the same the REST body flattens beside them.
-fn source_out(source: IdentitySourceBody) -> v1::IdentitySource {
+fn source_out(source: IdentitySource) -> v1::IdentitySource {
     v1::IdentitySource {
         settings_json: settings_out(&source.settings),
         name: source.name,
@@ -239,7 +236,7 @@ fn source_out(source: IdentitySourceBody) -> v1::IdentitySource {
 }
 
 /// The source a request carries, read as the REST body is: its settings a JSON object.
-fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySourceBody, Status> {
+fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySource, Status> {
     let source = source.ok_or_else(|| Status::invalid_argument("the request names no source"))?;
     let settings = if source.settings_json.trim().is_empty() {
         permguard_authority_plane::identity_sources::Settings::new()
@@ -254,7 +251,7 @@ fn source_in(source: Option<v1::IdentitySource>) -> Result<IdentitySourceBody, S
             }
         }
     };
-    Ok(IdentitySourceBody {
+    Ok(IdentitySource {
         name: source.name,
         kind: source.kind,
         r#type: source.r#type,
@@ -271,7 +268,7 @@ fn source_answer(answer: IdentitySourceAnswer) -> v1::IdentitySourceResponse {
     }
 }
 
-fn jwks_out(jwks: JwksView) -> v1::Jwks {
+fn jwks_out(jwks: Jwks) -> v1::Jwks {
     v1::Jwks {
         url: jwks.url,
         from_discovery: jwks.from_discovery,
@@ -324,14 +321,14 @@ fn sources_document_in(
     })
 }
 
-fn assignment_out(assignment: AssignmentView) -> v1::Assignment {
+fn assignment_out(assignment: Assignment) -> v1::Assignment {
     v1::Assignment {
         id: assignment.id,
         assignment: assignment.assignment,
     }
 }
 
-fn destination_out(destination: DestinationView) -> v1::Destination {
+fn destination_out(destination: Destination) -> v1::Destination {
     v1::Destination {
         resource: destination.resource,
         assignments: destination
@@ -342,7 +339,7 @@ fn destination_out(destination: DestinationView) -> v1::Destination {
     }
 }
 
-fn identity_out(identity: IdentityView) -> v1::Identity {
+fn identity_out(identity: Identity) -> v1::Identity {
     v1::Identity {
         tenant: identity.tenant,
         name: identity.name,
@@ -370,7 +367,7 @@ fn identity_answer(answer: IdentityAnswer) -> v1::IdentityResponse {
     }
 }
 
-fn change_out(change: ChangeView) -> v1::DestinationChange {
+fn change_out(change: IdentityChange) -> v1::DestinationChange {
     v1::DestinationChange {
         action: change.action,
         identity: change.identity,
@@ -470,7 +467,7 @@ fn identities_document_in(
 fn permission_out(permission: Permission) -> v1::Permission {
     v1::Permission {
         name: permission.name,
-        class: permission.class.as_str().to_owned(),
+        class: permission.class,
         operations: permission.operations,
         description: permission.description,
     }
@@ -496,7 +493,7 @@ fn given(text: String) -> Option<String> {
     Some(text).filter(|text| !text.is_empty())
 }
 
-fn plan_out(plan: PlanView) -> v1::Plan {
+fn plan_out(plan: Plan) -> v1::Plan {
     v1::Plan {
         plan_id: plan.plan_id,
         operation: plan.operation,
@@ -677,7 +674,7 @@ impl v1::token_service_server::TokenService for Served {
                     authorization_details: answer
                         .authorization_details
                         .into_iter()
-                        .map(written_out)
+                        .map(detail_out)
                         .collect(),
                 });
                 if proved && let Some(nonce) = self.nonce() {
@@ -1077,7 +1074,7 @@ impl Served {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
         let tenant = self.tenant(&asked.tenant).await?;
-        let change = IdentityChange {
+        let change = ChangeIdentity {
             idempotency,
             expected_revision: asked.expected_revision,
             allow_widen: false,
@@ -1222,7 +1219,7 @@ impl v1::identity_service_server::IdentityService for Served {
         let (actor, idempotency) = change_of(&request, &request.get_ref().idempotency_key);
         let asked = request.into_inner();
         let tenant = self.tenant(&asked.tenant).await?;
-        let delete = IdentityChange {
+        let delete = ChangeIdentity {
             idempotency,
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,

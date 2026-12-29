@@ -15,23 +15,23 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use permguard_authority_contract::management::{EVERY_TENANT, IdentitySourceAnswer};
 use permguard_authority_contract::paths::{
     IDENTITY_SOURCES, KEYS, REVOCATIONS, REVOKED_HOSTS, REVOKED_KEYS, STATUS_LISTS, TOKEN,
 };
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
-use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use crate::WIRE;
 use crate::authority::{
-    ApplyIdentities, ApplyIdentitySources, AttachPermission, Authority, CreateIdentity,
-    DetachPermission, DpopProof, IdentityChange, IdentitySourceAction, IdentitySourceAnswer,
-    Refusal, ReportKeys, RevokeHost, RevokeToken, TokenRefusal, TokenRequest, UpdateIdentity,
-    WriteIdentitySource,
+    ApplyIdentities, ApplyIdentitySources, AttachPermission, Authority, ChangeIdentity,
+    CreateIdentity, DetachPermission, DpopProof, IdentitySourceAction, ReportKeys, RevokeHost,
+    RevokeToken, TokenRefusal, TokenRequest, UpdateIdentity, WriteIdentitySource,
 };
-use crate::wire;
 use permguard_authority_plane::identities::IdentityState;
 
 /// Every token issued, `TokenService`'s list; each token under it by its `jti`.
@@ -47,9 +47,6 @@ pub const PLANS_PATH: &str = "/authority/v1/plans";
 const DPOP: &str = "dpop";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
-/// The tenant a list names to list every tenant the caller manages (AIP-159): never a tenant's
-/// name, which holds no `-` alone.
-pub const EVERY_TENANT: &str = "-";
 
 #[derive(Clone)]
 pub(crate) struct Served {
@@ -170,7 +167,7 @@ fn answer<T: Serialize>(
 ) -> Response {
     match result {
         Ok(value) => (status, Json(value)).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -579,7 +576,7 @@ async fn keys(State(served): State<Served>) -> Response {
             );
             response
         }
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -594,14 +591,14 @@ async fn identity_sources(State(served): State<Served>) -> Response {
             );
             response
         }
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
 async fn status_lists(State(served): State<Served>) -> Response {
     match blocking(&served, Authority::list_ids).await {
         Ok(lists) => (StatusCode::OK, Json(StatusListIds { lists })).into_response(),
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -615,7 +612,7 @@ async fn status_list(State(served): State<Served>, Path(id): Path<String>) -> Re
             );
             response
         }
-        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => WIRE.http_refusal(&refusal, served.disclosure),
     }
 }
 
@@ -643,7 +640,7 @@ async fn token_action(
     bytes: Bytes,
 ) -> Response {
     let Some(jti) = named.strip_suffix(":revoke").map(str::to_owned) else {
-        return wire::http_refusal(&invalid_argument("POST `{jti}:revoke`"), served.disclosure);
+        return WIRE.http_refusal(&invalid_argument("POST `{jti}:revoke`"), served.disclosure);
     };
     let result = match body::<RevokeToken>(&bytes) {
         Ok(mut revoke) => {
@@ -888,7 +885,7 @@ async fn identity_source_action(
             change.idempotency = idempotency;
             change
         }
-        Err(refusal) => return wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => return WIRE.http_refusal(&refusal, served.disclosure),
     };
     let result = match action.as_str() {
         "disable" | "enable" => {
@@ -994,7 +991,7 @@ async fn get_identity(
 ) -> Response {
     let tenant = match tenant_of(&served, &tenant).await {
         Ok(tenant) => tenant,
-        Err(refusal) => return wire::http_refusal(&refusal, served.disclosure),
+        Err(refusal) => return WIRE.http_refusal(&refusal, served.disclosure),
     };
     match action_of(&named) {
         (name, None) => {
@@ -1022,7 +1019,7 @@ async fn get_identity(
                 .await,
             )
         }
-        _ => wire::http_refusal(
+        _ => WIRE.http_refusal(
             &invalid_argument("GET `{name}` or `{name}:explain?resource=…`"),
             served.disclosure,
         ),
@@ -1107,7 +1104,7 @@ async fn identity_action(
         Some("suspend") => IdentityState::Suspended,
         Some("resume") => IdentityState::Active,
         _ => {
-            return wire::http_refusal(
+            return WIRE.http_refusal(
                 &invalid_argument("POST `{name}:suspend` or `{name}:resume`"),
                 served.disclosure,
             );
@@ -1119,7 +1116,7 @@ async fn identity_action(
         body_or_default::<StateBody>(&bytes),
     ) {
         (Ok(tenant), Ok(asked)) => {
-            let change = IdentityChange {
+            let change = ChangeIdentity {
                 idempotency,
                 expected_revision: asked.expected_revision,
                 allow_widen: false,
@@ -1147,7 +1144,7 @@ async fn delete_identity(
         authority.tenant(&tenant).and_then(|tenant| {
             Ok((
                 tenant,
-                IdentityChange {
+                ChangeIdentity {
                     idempotency,
                     expected_revision: number(found[0].as_deref(), "expected_revision")?,
                     allow_widen: flag(found[1].as_deref(), "allow_widen")?,
@@ -1429,7 +1426,7 @@ async fn plan_action(
     bytes: Bytes,
 ) -> Response {
     let Some(id) = id.strip_suffix(":approve").map(str::to_owned) else {
-        return wire::http_refusal(&invalid_argument("POST `{id}:approve`"), served.disclosure);
+        return WIRE.http_refusal(&invalid_argument("POST `{id}:approve`"), served.disclosure);
     };
     let result = match body::<permguard_authority_plane::authority::ApprovePlan>(&bytes) {
         Ok(mut approve) => {

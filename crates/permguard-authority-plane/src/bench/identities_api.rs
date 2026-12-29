@@ -17,13 +17,12 @@ use crate::authority::{
     UpdateIdentity,
 };
 use crate::bootstrap::Bundle;
-use crate::identity_sources::check::Overlap;
+use permguard_authority_contract::management::{DestinationDocument, IdentitySourceOverlap};
 
 /// The code of a refusal, whichever its kind.
 fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
     match result {
-        Err(Refusal::Api(error)) => error.code().to_owned(),
-        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Err(refusal) => refusal.code().to_owned(),
         Ok(answer) => panic!("refused, not answered: {answer:?}"),
     }
 }
@@ -68,8 +67,8 @@ fn detach(id: Option<&str>, resource: Option<&str>, allow_widen: bool) -> Detach
     }
 }
 
-fn removal(allow_widen: bool) -> IdentityChange {
-    IdentityChange {
+fn removal(allow_widen: bool) -> ChangeIdentity {
+    ChangeIdentity {
         idempotency: Idempotency::none(),
         expected_revision: None,
         allow_widen,
@@ -719,7 +718,7 @@ fn an_overlap_stored_before_is_listed_and_reported_at_start() {
     bench.trust(&team_ca);
     let corp_pki = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity-source/corp-pki";
     let team_ca_id = "permguard://acme.com/global/eu-west-1/1048293746102938/identity-pool/default/identity-source/team-ca";
-    let overlap = Overlap {
+    let overlap = IdentitySourceOverlap {
         sources: vec![team_ca_id.to_owned(), corp_pki.to_owned()],
         shared: "chain".to_owned(),
     };
@@ -1565,7 +1564,7 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
             sources: vec!["people".to_owned()],
             state: None,
             description: None,
-            permissions: vec![crate::authority::DestinationDocument {
+            permissions: vec![DestinationDocument {
                 resource: AP.to_owned(),
                 assignments: assignments.into_iter().map(str::to_owned).collect(),
             }],
