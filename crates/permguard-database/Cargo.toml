@@ -28,6 +28,8 @@ rustls-native-certs.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 sha2.workspace = true
+# The blocking pool work runs on when an asynchronous caller asks for it.
+tokio.workspace = true
 
 [dev-dependencies]
 permguard-postgres = { workspace = true, features = ["test-support"] }

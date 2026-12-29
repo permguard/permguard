@@ -20,10 +20,10 @@
 //! | `testing`    | a test's schema at the versions of the owners it names: feature `test-support`       |
 //!
 //! Permguard's owners share the deployment's one schema and connection, opened by its storage
-//! backend, which checks them all at start; the Enterprise Planes keep a database, a role and a
-//! schema each, through [`settings`] and [`command`], and `permguard-server`'s feature `database`
-//! checks a Plane's at start. Both build on `permguard-postgres`: its connections, their TLS and
-//! its units of work.
+//! backend, which checks at start the Host's tables and those of the Planes the process serves; the
+//! Enterprise Planes keep a database, a role and a schema each, through [`settings`] and
+//! [`command`], and `permguard-server`'s feature `database` checks a Plane's at start. Both build on
+//! `permguard-postgres`: its connections, their TLS and its units of work.
 
 pub mod command;
 pub mod schema;
@@ -67,6 +67,48 @@ pub fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         Err(panic) => std::panic::resume_unwind(panic),
     })
 }
+
+/// Runs `work` as [`apart`] does, for a caller that is asynchronous: the runtime's threads keep
+/// driving tasks while the database answers. The caller waits on the runtime's blocking pool, whose
+/// size bounds how much of this work runs at once.
+///
+/// Work that gives no answer is an error the caller refuses on, never a panic of its own task: what
+/// it wrote is unknown, so it is reported as not done. A caller that stops waiting does not stop
+/// the work, which runs to its end.
+pub async fn apart_async<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Unanswered> {
+    tokio::task::spawn_blocking(move || apart(work))
+        .await
+        .map_err(|error| {
+            if error.is_panic() {
+                Unanswered::Panicked
+            } else {
+                Unanswered::Cancelled
+            }
+        })
+}
+
+/// Why work run by [`apart_async`] gave no answer. A panic's message is not carried: the panic hook
+/// already wrote it, and an answer to a caller must not repeat it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The work panicked.
+    Panicked,
+    /// The runtime was shutting down, and never started the work.
+    Cancelled,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Panicked => "the database work panicked before it answered",
+            Self::Cancelled => "the runtime was shutting down before the database work started",
+        })
+    }
+}
+
+impl std::error::Error for Unanswered {}
 
 /// A Plane's connections to its schema, kept for the process's life: they are closed apart from
 /// any asynchronous runtime when the value goes, as [`apart`] says why.
@@ -134,5 +176,50 @@ impl Drop for Connected {
         if let Some(database) = self.database.take() {
             apart(move || drop(database));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
+
+    use super::{Unanswered, apart_async};
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime")
+    }
+
+    /// The work runs on a thread that may block on a runtime of its own, as the PostgreSQL client
+    /// does, and its answer comes back to the caller.
+    #[test]
+    fn apart_async_answers_what_the_work_answered() {
+        let caller = std::thread::current().id();
+        let (thread, answer) = runtime()
+            .block_on(apart_async(|| {
+                (std::thread::current().id(), runtime().block_on(async { 7 }))
+            }))
+            .expect("answered");
+        assert_ne!(thread, caller);
+        assert_eq!(answer, 7);
+    }
+
+    #[test]
+    fn apart_async_answers_a_panic_as_an_error() {
+        let answer = runtime().block_on(apart_async(|| -> u8 { panic!("the work failed") }));
+        assert_eq!(answer, Err(Unanswered::Panicked));
+    }
+
+    /// A runtime that is shutting down starts no new work: the caller is told, and does not wait.
+    #[test]
+    fn apart_async_answers_work_never_started_as_cancelled() {
+        let stopped = runtime();
+        let handle = stopped.handle().clone();
+        stopped.shutdown_background();
+        assert_eq!(
+            handle.block_on(apart_async(|| 7)),
+            Err(Unanswered::Cancelled)
+        );
     }
 }
