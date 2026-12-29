@@ -1,0 +1,42 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-control-plane-postgres-s3"
+description = "The Control Plane on the postgresql-s3 backend of its Host: its catalog and fences in the database, its ledgers' objects and archives in the bucket, its evidence's cursor roots, and its import from a volume."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag. A crate
+# here is a compilation unit of that product, not something to depend on from outside it — and a name
+# taken on crates.io is taken permanently.
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+permguard-control-plane.workspace = true
+permguard-core.workspace = true
+permguard-host.workspace = true
+# The backend this Plane is composed into.
+permguard-host-postgres-s3.workspace = true
+# The Host's space registry, read when a cursor root rotates.
+permguard-host-postgres.workspace = true
+permguard-notp.workspace = true
+permguard-objects.workspace = true
+permguard-postgres.workspace = true
+permguard-s3.workspace = true
+# The file catalog an import reads.
+permguard-std = { workspace = true, features = ["catalog"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+permguard-conformance.workspace = true
+permguard-control-plane = { workspace = true, features = ["test-support"] }
+permguard-host = { workspace = true, features = ["test-support"] }
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-postgres = { workspace = true, features = ["test-support"] }
+permguard-s3 = { workspace = true, features = ["test-support"] }

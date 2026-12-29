@@ -13,8 +13,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The owners of the deployment's schema, in the order the command reads them.
-const OWNERS: [&str; 5] = ["host", "authority", "control", "audit", "inventory"];
+/// The owners of the deployment's schema, in the order the command reads them, and the version
+/// this build knows of each.
+const OWNERS: [(&str, u64); 5] = [
+    ("host", 2),
+    ("authority", 1),
+    ("control", 2),
+    ("audit", 1),
+    ("inventory", 1),
+];
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
@@ -133,6 +140,11 @@ fn owners(answer: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+/// The versions a schema at `known` holds, the version table's own among them.
+fn every_version(known: u64) -> serde_json::Value {
+    (0..=known).collect::<Vec<_>>().into()
+}
+
 /// An empty schema reads as every owner behind, exit 2; the plan prints each owner's statements
 /// and changes nothing; a run brings every owner to this build's version, the Host first, and a
 /// second run finds nothing to do and records nothing.
@@ -149,10 +161,10 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     assert_eq!(status["action"], "status");
     assert_eq!(status["mode"], "auto", "development migrates at start");
     assert_eq!(status["current"], false);
-    assert_eq!(owners(&status), OWNERS);
-    for owner in status["owners"].as_array().unwrap() {
+    assert_eq!(owners(&status), OWNERS.map(|(name, _)| name));
+    for (owner, (_, known)) in status["owners"].as_array().unwrap().iter().zip(OWNERS) {
         assert!(owner["version"].is_null(), "{owner}");
-        assert_eq!(owner["missing"], serde_json::json!([0, 1]), "{owner}");
+        assert_eq!(owner["missing"], every_version(known), "{owner}");
     }
 
     let plan = deployment.run(None, &["database", "plan"]);
@@ -177,10 +189,10 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     assert_eq!(code, Some(0), "{run}");
     assert_eq!(run["action"], "migrate");
     assert_eq!(run["current"], true);
-    assert_eq!(owners(&run), OWNERS);
-    for owner in run["owners"].as_array().unwrap() {
-        assert_eq!(owner["version"], 1, "{owner}");
-        assert_eq!(owner["applied"], serde_json::json!([0, 1]), "{owner}");
+    assert_eq!(owners(&run), OWNERS.map(|(name, _)| name));
+    for (owner, (_, known)) in run["owners"].as_array().unwrap().iter().zip(OWNERS) {
+        assert_eq!(owner["version"], known, "{owner}");
+        assert_eq!(owner["applied"], every_version(known), "{owner}");
         assert!(owner.get("missing").is_none(), "{owner}");
     }
 
@@ -199,7 +211,12 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     let text = deployment.run(None, &["database", "status"]);
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("`host` tables"), "{text}");
-    assert!(text.contains("at version 1, this build knows 1"), "{text}");
+    for known in [1, 2] {
+        assert!(
+            text.contains(&format!("at version {known}, this build knows {known}")),
+            "{text}"
+        );
+    }
     assert!(
         text.contains("migrate"),
         "the run is recorded as the command's: {text}"

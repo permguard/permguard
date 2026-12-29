@@ -9,6 +9,8 @@
 
 use std::path::Path;
 
+#[cfg(feature = "shared-backend")]
+use crate::backend::PLANES;
 use crate::failure::Failure;
 
 /// The shared backend `config` names, opened, its schema the build's, for an offline command that
@@ -54,7 +56,7 @@ fn forensic(backend: &str) -> Failure {
 fn opened(config: &permguard_core::Config) -> Result<permguard_host::backend::Shared, Failure> {
     let secrets = permguard_offline::factories::secret_store_for(config)
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-    permguard_s3::backend::open(config, secrets.as_deref()).map_err(|error| {
+    permguard_host_postgres_s3::open_with(PLANES)(config, secrets.as_deref()).map_err(|error| {
         Failure::unavailable(format!(
             "opening the `{}` storage backend: {error:#}",
             config.storage_backend().as_str()
@@ -187,9 +189,14 @@ fn imported(
         .sealer(host_id)
         .map_err(|error| Failure::usage(format!("the custody of the secrets: {error}")))?;
     let connected = connected(config)?;
-    let imported =
-        permguard_s3::import::volume(config, &held, &connected, std::sync::Arc::new(sealer))
-            .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
+    let import = permguard_host_postgres_s3::import::Import {
+        config,
+        volume: &held,
+        connected: &connected,
+        sealer: &std::sync::Arc::new(sealer),
+    };
+    let imported = permguard_host_postgres_s3::import::volume(&import, PLANES)
+        .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
     trace.say(format!(
         "imported {} store(s) of the volume",
         imported.stores.len()
@@ -289,9 +296,9 @@ fn database_on(
 ) -> Result<Database, Failure> {
     use crate::args::DatabaseAction;
     use permguard_database::schema;
-    use permguard_s3::backend::OWNERS;
 
-    let mode = permguard_s3::backend::mode(config)
+    let owners = permguard_host_postgres_s3::owners(PLANES);
+    let mode = permguard_host_postgres_s3::mode(config)
         .map_err(|error| Failure::usage(format!("{error:#}")))?;
     let backup = match &action {
         DatabaseAction::Migrate {
@@ -310,10 +317,10 @@ fn database_on(
     };
     let secrets = permguard_offline::factories::secret_store_for(config)
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-    let database = permguard_s3::backend::database(config, secrets.as_deref())
+    let database = permguard_host_postgres_s3::database(config, secrets.as_deref())
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     let read = |database: &permguard_postgres::Database| {
-        OWNERS
+        owners
             .iter()
             .map(|owner| schema::status(database, owner))
             .collect::<Result<Vec<_>, _>>()
@@ -321,7 +328,7 @@ fn database_on(
     };
     let mut applied = Vec::new();
     if let Some(backup) = &backup {
-        applied = schema::migrate_all(&database, OWNERS, backup.as_deref()).map_err(|error| {
+        applied = schema::migrate_all(&database, &owners, backup.as_deref()).map_err(|error| {
             Failure::not_passed(format!("nothing was migrated: {error}"), "database_blocked")
         })?;
         for (owner, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
@@ -402,10 +409,12 @@ fn shared_config(
 
 /// The database and the bucket `config` names, connected and checked as a start checks them.
 #[cfg(feature = "shared-backend")]
-fn connected(config: &permguard_core::Config) -> Result<permguard_s3::backend::Connected, Failure> {
+fn connected(
+    config: &permguard_core::Config,
+) -> Result<permguard_host_postgres_s3::Connected, Failure> {
     let secrets = permguard_offline::factories::secret_store_for(config)
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-    permguard_s3::backend::connect(config, secrets.as_deref()).map_err(|error| {
+    permguard_host_postgres_s3::connect(config, secrets.as_deref(), PLANES).map_err(|error| {
         Failure::unavailable(format!("opening the `postgresql-s3` backend: {error:#}"))
     })
 }
@@ -434,8 +443,9 @@ fn verified_backend(
     pin: &str,
 ) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
     let connected = connected(config)?;
-    Ok(permguard_s3::backup::verify(
+    Ok(permguard_host_postgres_s3::backup::verify(
         &connected,
+        PLANES,
         manifest,
         bundle_manifest,
         bundle_items,
@@ -502,7 +512,7 @@ fn audit_copied(config: &permguard_core::Config, out: &Path) -> Result<AuditCopi
     use permguard_host::storage::Dir;
 
     let connected = connected(config)?;
-    let (trails, ring) = permguard_s3::backend::audit(&connected);
+    let (trails, ring) = permguard_host_postgres_s3::audit(&connected);
     let written = |what: &str, error: &dyn std::fmt::Display| {
         Failure::unavailable(format!("writing {what} to {}: {error}", out.display()))
     };
@@ -592,12 +602,12 @@ pub(crate) fn rotate_cursor_root(
 fn rotated(config: &permguard_core::Config, store: &str) -> Result<bool, Failure> {
     let connected = connected(config)?;
     // An offline command that writes: never on a Host restored for forensics.
-    let marker = permguard_s3::restore::marker(&connected)
+    let marker = permguard_host_postgres_s3::restore::marker(&connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     if marker.is_some_and(|marker| marker.mode == permguard_host::restore::Mode::Forensic) {
         return Err(forensic(config.storage_backend().as_str()));
     }
-    permguard_s3::backend::rotate_cursor_root(&connected, store).map_err(|error| {
+    permguard_control_plane_postgres_s3::rotate_cursor_root(&connected, store).map_err(|error| {
         Failure::unavailable(format!("rotating the cursor root of `{store}`: {error:#}"))
     })
 }
@@ -624,7 +634,7 @@ pub(crate) fn remove_space(
         .get(plane_id)
         .ok_or_else(|| Failure::usage(format!("the Host's registry holds no space {plane_id}")))?;
     super::host::confirmed_space(space, confirm)?;
-    let removed = permguard_s3::restore::remove_space(
+    let removed = permguard_host_postgres_s3::restore::remove_space(
         &host.connected,
         host.mutations.as_ref(),
         plane_id,
@@ -657,7 +667,7 @@ pub(crate) fn remove_space(
 pub(crate) struct SharedBackend {
     pub(crate) config: permguard_core::Config,
     pub(crate) shared: permguard_host::backend::Shared,
-    pub(crate) connected: std::sync::Arc<permguard_s3::backend::Connected>,
+    pub(crate) connected: std::sync::Arc<permguard_host_postgres_s3::Connected>,
 }
 
 /// A Host on `postgresql-s3` opened offline, every instance stopped (`req1-iam-community.md`
@@ -670,7 +680,7 @@ pub(crate) struct SharedBackend {
 pub(crate) struct OfflineHost {
     pub(crate) config: permguard_core::Config,
     pub(crate) shared: permguard_host::backend::Shared,
-    pub(crate) connected: std::sync::Arc<permguard_s3::backend::Connected>,
+    pub(crate) connected: std::sync::Arc<permguard_host_postgres_s3::Connected>,
     pub(crate) custodian: std::sync::Arc<permguard_host::keys::custody::Custodian>,
     pub(crate) time: std::sync::Arc<permguard_host::time::TimeGuard>,
     /// The Host's last start before this open recorded its own, as a volume's `BOOT` holds it:
@@ -694,7 +704,7 @@ impl SharedBackend {
         let shared = opened(&config)?;
         trace.say(format!("backend: {}", shared.backend));
         let connected = shared
-            .handle::<permguard_s3::backend::Connected>()
+            .handle::<permguard_host_postgres_s3::Connected>()
             .ok_or_else(|| Failure::internal("the shared backend names no connection"))?;
         Ok(Self {
             config,
@@ -715,7 +725,7 @@ impl SharedBackend {
             shared,
             connected,
         } = self;
-        let last_start = permguard_s3::restore::last_start(&connected)
+        let last_start = permguard_host_postgres_s3::restore::last_start(&connected)
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
         let custodian = custodian_of(&config, &shared)?;
         let provisioned = identity::provisioned_in(shared.identity.as_ref(), &shared.home)
@@ -826,7 +836,7 @@ impl SharedBackend {
             self.config.time_max_clock_skew(),
         ));
         // Every ring the database holds, under the identity the reset retires.
-        let held = permguard_s3::restore::held_rings(&self.connected)
+        let held = permguard_host_postgres_s3::restore::held_rings(&self.connected)
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
         let opener = permguard_host::keys::registry::Opener {
             home: Box::new(Arc::clone(&self.shared.rings)),
@@ -933,7 +943,7 @@ impl OfflineHost {
     ) -> Result<Vec<std::sync::Arc<permguard_host::keys::ring::Ring>>, Failure> {
         use std::sync::Arc;
 
-        let held = permguard_s3::restore::held_rings(&self.connected)
+        let held = permguard_host_postgres_s3::restore::held_rings(&self.connected)
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
         let opener = permguard_host::keys::registry::Opener {
             home: Box::new(Arc::clone(&self.shared.rings)),

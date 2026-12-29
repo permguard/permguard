@@ -37,16 +37,22 @@ bin = [
     "permguard-server/authority-refresh",
     "permguard-server/otel",
     "permguard-server/kms",
-    # The postgresql-s3 backend's adapter (iteration 03, WP-28.1).
-    "dep:permguard-s3",
+    # The `postgresql-s3` backend of the binary's Host (iteration 03, WP-28.1), with the stores of the
+    # two Planes the binary serves.
+    "dep:permguard-host-postgres-s3",
+    "dep:permguard-control-plane-postgres-s3",
+    "dep:permguard-authority-plane-postgres-s3",
+    # The Authority Plane, which the binary registers beside this one (`runtime.planes` selects it).
+    "dep:permguard-authority-plane-server",
 ]
 
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
-# The Authority Plane, registered beside this one by the binary (`runtime.planes` selects it).
-permguard-authority-plane-server.workspace = true
+# What the binary registers beside this Plane's module: the Authority Plane, a composition the `bin`
+# feature selects. The package's library names no other Plane.
+permguard-authority-plane-server = { workspace = true, optional = true }
 permguard-control-plane.workspace = true
 permguard-core.workspace = true
 permguard-decisions.workspace = true
@@ -59,7 +65,9 @@ permguard-objects.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true
-permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
+permguard-host-postgres-s3 = { workspace = true, optional = true }
+permguard-control-plane-postgres-s3 = { workspace = true, optional = true }
+permguard-authority-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-stream.workspace = true
 # The actor a request carries, read where a route authorizes (WP-2.4).
 permguard-transport.workspace = true

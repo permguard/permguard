@@ -11,10 +11,10 @@
 //! operation that moved it. What a push may land, what a statement signs and what a collection
 //! may sweep are the Plane's, the same on every backend.
 //!
-//! | Backend            | Keeps a ledger in                                        |
-//! | ------------------ | -------------------------------------------------------- |
-//! | [`files`], default | `<zones>/<zone>/ledgers/<ledger>/` on the local filesystem |
-//! | `permguard-s3`     | objects on S3, the rest in PostgreSQL                    |
+//! | Backend                               | Keeps a ledger in                                          |
+//! | ------------------------------------- | ---------------------------------------------------------- |
+//! | [`files`], default                    | `<zones>/<zone>/ledgers/<ledger>/` on the local filesystem |
+//! | `permguard-control-plane-postgres-s3` | objects on S3, the rest in PostgreSQL                      |
 
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]

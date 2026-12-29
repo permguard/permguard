@@ -41,6 +41,8 @@ mod trace;
 mod version;
 mod workspace_out;
 
+#[cfg(feature = "shared-backend")]
+pub mod backend;
 pub mod check;
 pub mod decisions;
 pub mod engine;

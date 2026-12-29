@@ -24,7 +24,8 @@ use crate::{Bucket, Config, Tls};
 
 const SERVER: &str = "PERMGUARD_TEST_S3";
 const AUTHORITY: &str = "PERMGUARD_TEST_S3_CA";
-/// The servers the run's scripts set up, as `permguard_host_postgres::testing::SERVERS` says.
+/// The servers the run's scripts set up, by name: `postgres`, `s3`. A test that needs one of them
+/// fails without it, rather than being skipped.
 const SERVERS: &str = "PERMGUARD_TEST_SERVERS";
 
 static NEXT: AtomicU64 = AtomicU64::new(0);

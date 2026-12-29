@@ -34,7 +34,8 @@ bin = [
     "permguard-server/authority-refresh",
     "permguard-server/otel",
     "permguard-server/kms",
-    "dep:permguard-s3",
+    "dep:permguard-inventory-plane-postgres-s3",
+    "dep:permguard-host-postgres-s3",
 ]
 
 [dependencies]
@@ -46,7 +47,9 @@ permguard-inventory-plane.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true
-permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
+# The `postgresql-s3` backend of the binary's Host, and this Plane's stores on it.
+permguard-inventory-plane-postgres-s3 = { workspace = true, optional = true }
+permguard-host-postgres-s3 = { workspace = true, optional = true }
 # The actor a request carries, read where a route authorizes.
 permguard-transport.workspace = true
 # The contract this package speaks, generated once for the workspace.

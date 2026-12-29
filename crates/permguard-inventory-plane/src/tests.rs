@@ -919,7 +919,8 @@ fn arch_007_no_usage_allows_or_refuses_a_report() {
 }
 
 /// ARCH-007: no crate reads the Inventory to allow or refuse: the Inventory Plane is depended on
-/// only by what serves it, the composition roots that run it and the backend that stores it. A
+/// only by what serves it, the composition roots that run it, the backend that stores it and the
+/// command line, which migrates and restores that backend. A
 /// test's own dependency, a store a test writes, is on no path that decides.
 #[test]
 fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
@@ -931,7 +932,8 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
         "permguard-inventory-plane-server",
         "permguard-all-in-one",
         "permguard-embedded",
-        "permguard-s3",
+        "permguard-inventory-plane-postgres-s3",
+        "permguard-cli",
     ];
     let mut readers = Vec::new();
     for entry in std::fs::read_dir(crates).expect("the crates directory reads") {
@@ -954,6 +956,7 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
                 && (line.starts_with("permguard-inventory-plane ")
                     || line.starts_with("permguard-inventory-plane=")
                     || line.starts_with("permguard-inventory-plane.")
+                    || line.starts_with("permguard-inventory-plane-postgres-s3")
                     || line.starts_with("permguard-inventory-plane-server"))
         });
         if depends && !allowed.contains(&name.as_str()) {

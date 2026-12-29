@@ -61,6 +61,8 @@ authority-refresh = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
+    # A connection to the Plane's addresses, each within a bound of its own (req5 P6).
+    "dep:permguard-net",
     # Its tasks run on the caller's runtime.
     "dep:tokio",
     "dep:tokio-rustls",
@@ -132,6 +134,7 @@ permguard-tls.workspace = true
 # The frames of a peer channel, as a stream (`peer`).
 futures-core = { workspace = true, optional = true }
 # The asynchronous fetch of the Authority refresh.
+permguard-net = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
@@ -160,6 +163,8 @@ permguard-contracts = { workspace = true, features = ["control-server", "data-se
 # The tests call every surface over both transports.
 permguard-client = { path = ".", features = ["full"] }
 permguard-host = { workspace = true, features = ["test-support"] }
+# An address that drops every connection (`testing::Blackhole`).
+permguard-net = { workspace = true, features = ["test-support"] }
 # The fake plane the wire tests stand up: a tonic server on an ephemeral port.
 async-stream.workspace = true
 futures-core.workspace = true

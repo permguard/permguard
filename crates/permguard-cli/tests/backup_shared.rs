@@ -28,7 +28,7 @@ use permguard_host::keys::ring::Ring;
 use permguard_host::operations::backup::{self, BackupStore as _, Refused, Signing};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Begin, Engine, Failure, MutationError};
-use permguard_s3::backup::SharedBackups;
+use permguard_host_postgres_s3::backup::SharedBackups;
 
 const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
@@ -188,7 +188,7 @@ impl Deployment {
         let shared = self.backend();
         let engine = shared.offline_engine("test").expect("the engine");
         let connected = shared
-            .handle::<permguard_s3::backend::Connected>()
+            .handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
         let backups = SharedBackups::new((*connected).clone(), shared.home, Arc::clone(&engine));
         (engine, backups)
@@ -211,7 +211,11 @@ fn backend_of(path: &std::path::Path) -> permguard_host::backend::Shared {
     let config = config_of(path);
     let secrets =
         permguard_offline::factories::secret_store_for(&config).expect("the secret store");
-    permguard_s3::backend::open(&config, secrets.as_deref()).expect("the backend opens")
+    permguard_host_postgres_s3::open_with(permguard_cli::backend::PLANES)(
+        &config,
+        secrets.as_deref(),
+    )
+    .expect("the backend opens")
 }
 
 /// What a start of an instance of the Host the configuration at `path` names does: its identity
@@ -296,7 +300,7 @@ impl Opened {
     fn backups(&self, engine: Arc<dyn Engine>) -> SharedBackups {
         let connected = self
             .shared
-            .handle::<permguard_s3::backend::Connected>()
+            .handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
         SharedBackups::new((*connected).clone(), self.shared.home, engine)
     }
@@ -580,7 +584,7 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
     let host = deployment.start(&[AUTHORITY, CONTROL]);
     let connected = host
         .shared
-        .handle::<permguard_s3::backend::Connected>()
+        .handle::<permguard_host_postgres_s3::Connected>()
         .expect("the connection");
     connected
         .bucket
@@ -748,8 +752,8 @@ fn sec_007_a_restore_of_a_backup_checks_its_recovery_key_and_lowers_its_barrier_
 
 /// CL Offline restore and CL Verification (crash points; D-WP85-47): a backup on `postgresql-s3`
 /// interrupted between any two of its durable steps leaves a state the next call resolves. A child
-/// of this binary runs the step and aborts at the point `permguard_s3::backup::CRASH_POINTS` names;
-/// the parent then requires: past `backup.barrier_raised`, a barrier with no backup, holding every
+/// of this binary runs the step and aborts at the point
+/// `permguard_host_postgres_s3::backup::CRASH_POINTS` names; the parent then requires: past `backup.barrier_raised`, a barrier with no backup, holding every
 /// mutation until it expires at its own time, after which a backup is prepared and finalized again;
 /// past `backup.prepared`, the backup prepared and the manifest a restore reads, its token gone
 /// with the child, aborted once its barrier expires; past `backup.ended`, the backup finalized and
@@ -820,7 +824,7 @@ mod crashing {
         let engine = host.engine();
         let backups = host.backups(Arc::clone(&engine));
         let initiator = || Initiator::System("operator".to_owned());
-        assert_eq!(permguard_s3::backup::CRASH_POINTS.len(), 3);
+        assert_eq!(permguard_host_postgres_s3::backup::CRASH_POINTS.len(), 3);
 
         // A barrier raised, no backup kept.
         assert!(crash(&deployment, "backup.barrier_raised", None));
@@ -845,9 +849,9 @@ mod crashing {
         assert!(deployment.barrier_held());
         let connected = host
             .shared
-            .handle::<permguard_s3::backend::Connected>()
+            .handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
-        let restored = permguard_s3::backup::snapshot_manifest(&connected)
+        let restored = permguard_host_postgres_s3::backup::snapshot_manifest(&connected)
             .expect("read")
             .expect("what a restore of this state reads");
         assert_eq!(

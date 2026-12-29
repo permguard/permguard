@@ -10,10 +10,10 @@
 //! which zones keep an archive under a request id, which an import asks first, so the id names one
 //! import across the zones.
 //!
-//! | Backend            | Keeps a zone's archives in                                         |
-//! | ------------------ | ------------------------------------------------------------------ |
-//! | [`files`], default | `<zones>/<zone>/archives/<id>/{ARCHIVE, REQUEST.json, RECORD.json}` |
-//! | `permguard-s3`     | the bytes on S3, the record and the request in PostgreSQL         |
+//! | Backend                               | Keeps a zone's archives in                                          |
+//! | ------------------------------------- | ------------------------------------------------------------------- |
+//! | [`files`], default                    | `<zones>/<zone>/archives/<id>/{ARCHIVE, REQUEST.json, RECORD.json}` |
+//! | `permguard-control-plane-postgres-s3` | the bytes on S3, the record and the request in PostgreSQL           |
 
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]

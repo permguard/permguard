@@ -272,15 +272,19 @@ pub fn reconcile_shared(
         "reconcile/{}",
         permguard_host::identity::record::uuid_text(&rand16()?)
     );
-    let fence = permguard_s3::restore::Fence::take(&backend.connected, &holder, FENCE_LIFETIME)
-        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
-        .ok_or_else(|| {
-            Failure::usage(format!(
-                "the Host's lease on the `{}` backend is held: stop every instance of the Host, \
+    let fence = permguard_host_postgres_s3::restore::Fence::take(
+        &backend.connected,
+        &holder,
+        FENCE_LIFETIME,
+    )
+    .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+    .ok_or_else(|| {
+        Failure::usage(format!(
+            "the Host's lease on the `{}` backend is held: stop every instance of the Host, \
                  or wait for a restore planned under another fence to expire",
-                backend.shared.backend
-            ))
-        })?;
+            backend.shared.backend
+        ))
+    })?;
     let guard = fence.guard();
     let reconciled = reconciled_shared(globals, backend, &fence, keys, settling.as_ref(), trace);
     drop(guard);
@@ -311,7 +315,7 @@ fn rand16() -> Result<[u8; 16], Failure> {
 fn reconciled_shared(
     globals: &Globals,
     backend: super::shared::SharedBackend,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     keys: &[PathBuf],
     settling: Option<&Settling>,
     trace: &Trace,
@@ -1381,8 +1385,8 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                 .ok_or_else(|| Failure::internal("the shared backend keeps no registrations"))?;
             Ok(Stores::Control {
                 state: permguard_control_plane::security::State {
-                    catalog: (host.shared.catalog)(plane),
-                    fences: Arc::new(permguard_s3::control_plane::PostgresFences::new(
+                    catalog: host.shared.catalog(plane).map_err(Failure::internal)?,
+                    fences: Arc::new(permguard_control_plane_postgres_s3::PostgresFences::new(
                         host.connected.database.clone(),
                         plane,
                     )),

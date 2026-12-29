@@ -329,8 +329,14 @@ fn p1_a_slow_bucket_holds_the_store_pool_and_sheds_past_it_on_postgresql_and_s3(
     };
     let scratch = Scratch::new("slow-object-store");
     let dir = scratch.volume("host");
-    let schema =
-        permguard_host_postgres::testing::scratch_for(&server, 2, permguard_s3::backend::PLANES);
+    let schema = permguard_host_postgres::testing::scratch_for(
+        &server,
+        2,
+        &permguard_cli::backend::PLANES
+            .iter()
+            .map(|plane| plane.schema)
+            .collect::<Vec<_>>(),
+    );
     let database =
         permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
     // The bucket through the relay, under a prefix of the test's own.

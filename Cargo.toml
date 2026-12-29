@@ -6,15 +6,18 @@ resolver = "3"
 members = [
     "crates/permguard-all-in-one",
     "crates/permguard-audit-plane",
+    "crates/permguard-audit-plane-postgres-s3",
     "crates/permguard-audit-plane-server",
     "crates/permguard-authority-contract",
     "crates/permguard-authority-plane",
+    "crates/permguard-authority-plane-postgres-s3",
     "crates/permguard-authority-plane-server",
     "crates/permguard-canonical",
     "crates/permguard-cli",
     "crates/permguard-conformance",
     "crates/permguard-contracts",
     "crates/permguard-control-plane",
+    "crates/permguard-control-plane-postgres-s3",
     "crates/permguard-control-plane-server",
     "crates/permguard-core",
     "crates/permguard-data-plane",
@@ -26,8 +29,10 @@ members = [
     "crates/permguard-host",
     "crates/permguard-id",
     "crates/permguard-inventory-plane",
+    "crates/permguard-inventory-plane-postgres-s3",
     "crates/permguard-inventory-plane-server",
     "crates/permguard-mirror",
+    "crates/permguard-net",
     "crates/permguard-notp",
     "crates/permguard-client",
     "crates/permguard-objects",
@@ -38,6 +43,7 @@ members = [
     "crates/permguard-postgres",
     "crates/permguard-database",
     "crates/permguard-host-postgres",
+    "crates/permguard-host-postgres-s3",
     "crates/permguard-s3",
     "crates/permguard-evaluator",
     "crates/permguard-language-cedar",
@@ -89,14 +95,18 @@ permguard-conformance = { path = "crates/permguard-conformance", version = "0.1.
 permguard-contracts = { path = "crates/permguard-contracts", version = "0.1.0" }
 permguard-authority-contract = { path = "crates/permguard-authority-contract", version = "0.1.0" }
 permguard-authority-plane = { path = "crates/permguard-authority-plane", version = "0.1.0" }
+permguard-authority-plane-postgres-s3 = { path = "crates/permguard-authority-plane-postgres-s3", version = "0.1.0" }
 permguard-authority-plane-server = { path = "crates/permguard-authority-plane-server", version = "0.1.0", default-features = false }
 permguard-inventory-plane = { path = "crates/permguard-inventory-plane", version = "0.1.0" }
+permguard-inventory-plane-postgres-s3 = { path = "crates/permguard-inventory-plane-postgres-s3", version = "0.1.0" }
 permguard-inventory-plane-server = { path = "crates/permguard-inventory-plane-server", version = "0.1.0", default-features = false }
 permguard-platform-plane = { path = "crates/permguard-platform-plane", version = "0.1.0" }
 permguard-audit-plane = { path = "crates/permguard-audit-plane", version = "0.1.0" }
+permguard-audit-plane-postgres-s3 = { path = "crates/permguard-audit-plane-postgres-s3", version = "0.1.0" }
 permguard-audit-plane-server = { path = "crates/permguard-audit-plane-server", version = "0.1.0", default-features = false }
 permguard-platform-plane-server = { path = "crates/permguard-platform-plane-server", version = "0.1.0", default-features = false }
 permguard-control-plane = { path = "crates/permguard-control-plane", version = "0.1.0" }
+permguard-control-plane-postgres-s3 = { path = "crates/permguard-control-plane-postgres-s3", version = "0.1.0" }
 permguard-control-plane-server = { path = "crates/permguard-control-plane-server", version = "0.1.0", default-features = false }
 permguard-core = { path = "crates/permguard-core", version = "0.1.0" }
 permguard-data-plane = { path = "crates/permguard-data-plane", version = "0.1.0" }
@@ -107,6 +117,7 @@ permguard-events = { path = "crates/permguard-events", version = "0.1.0" }
 permguard-host = { path = "crates/permguard-host", version = "0.1.0" }
 permguard-id = { path = "crates/permguard-id", version = "0.1.0" }
 permguard-mirror = { path = "crates/permguard-mirror", version = "0.1.0" }
+permguard-net = { path = "crates/permguard-net", version = "0.1.0" }
 permguard-notp = { path = "crates/permguard-notp", version = "0.1.0" }
 permguard-client = { path = "crates/permguard-client", version = "0.1.0" }
 permguard-objects = { path = "crates/permguard-objects", version = "0.1.0" }
@@ -115,6 +126,7 @@ permguard-owner-only = { path = "crates/permguard-owner-only", version = "0.1.0"
 permguard-postgres = { path = "crates/permguard-postgres", version = "0.1.0" }
 permguard-database = { path = "crates/permguard-database", version = "0.1.0" }
 permguard-host-postgres = { path = "crates/permguard-host-postgres", version = "0.1.0" }
+permguard-host-postgres-s3 = { path = "crates/permguard-host-postgres-s3", version = "0.1.0" }
 permguard-s3 = { path = "crates/permguard-s3", version = "0.1.0" }
 permguard-evaluator = { path = "crates/permguard-evaluator", version = "0.1.0" }
 permguard-language-cedar = { path = "crates/permguard-language-cedar", version = "0.1.0" }

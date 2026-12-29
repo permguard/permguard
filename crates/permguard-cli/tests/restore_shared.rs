@@ -195,8 +195,11 @@ impl Snapshot {
                 .expect("the config");
         let secrets =
             permguard_offline::factories::secret_store_for(&config).expect("the secret store");
-        let shared =
-            permguard_s3::backend::open(&config, secrets.as_deref()).expect("the backend opens");
+        let shared = permguard_host_postgres_s3::open_with(permguard_cli::backend::PLANES)(
+            &config,
+            secrets.as_deref(),
+        )
+        .expect("the backend opens");
         (config, shared)
     }
 

@@ -919,7 +919,7 @@ fn every_file(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// resource persisted in a hold, its audit record and the mutation's journal keeps the canonical
 /// `profile/native` segment as text, no file or directory of the volume is a profile, and a
 /// resource with no profile, or another, is refused before anything is written. The same on
-/// `postgresql-s3`: `permguard-s3` `tests/profile.rs`.
+/// `postgresql-s3`: `permguard-cli` `tests/shared_profile.rs`.
 #[test]
 fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_profile_on_a_volume()
 {

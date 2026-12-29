@@ -1,0 +1,75 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The `postgresql-s3` backend of a Host (iteration 03, WP-28.1): one database and one bucket a
+//! process, opened from the configuration, every store of the Host over them, and the stores each
+//! Plane of the process adds.
+//!
+//! The runtime links neither: a build hands it what opens the backend, as it hands it the KMS
+//! custody, and the runtime composes the Host from the [`Shared`] it answers. This package names no
+//! Plane: a Plane's own adapter package says what the Plane adds, a [`Plane`], and a binary links
+//! the adapters of the Planes it serves and no other.
+//!
+//! | A process                             | Registers                                      |
+//! | ------------------------------------- | ---------------------------------------------- |
+//! | a Host whose Planes keep nothing here | [`open`]: the Host's own stores and tables     |
+//! | a Host serving Planes kept here       | [`open_with`], with the [`Plane`] of each      |
+//!
+//! | Step     | What it does                                                                         |
+//! | -------- | ------------------------------------------------------------------------------------ |
+//! | database | TLS verified against the CA named, or the system's roots; the tables of the Host and of each Plane composed checked ([`owners`]) |
+//! | bucket   | TLS likewise; the store must refuse a replacement before it is used (decision X112)  |
+//! | secrets  | the database's password and the bucket's keys resolved from the secret store, by reference |
+//!
+//! | Module      | What it is                                                                          |
+//! | ----------- | ----------------------------------------------------------------------------------- |
+//! | [`backup`]  | the backups: the barrier, the manifest of the rows and the objects, its verification |
+//! | [`import`]  | a stopped volume carried into an empty backend, the Host's stores and each Plane's  |
+//! | [`restore`] | the offline restore: the fence, the marker, what a clone and a removed space leave  |
+//! | [`streams`] | a stream consumer's runs: its batches and ring statements in the bucket             |
+
+mod arrivals;
+pub mod backup;
+mod connection;
+mod days;
+mod hints;
+pub mod import;
+mod plane;
+mod prefix;
+pub mod restore;
+mod stores;
+pub mod streams;
+
+use anyhow::Result;
+
+use permguard_core::Config;
+use permguard_core::secrets::SecretStore;
+use permguard_host::backend::Shared;
+
+pub use connection::{Connected, connect, database, mode};
+pub use plane::{Handle, Plane, Unpaused, owners};
+pub use prefix::{DEPLOYMENT_MARKER, claim_home, claim_prefix};
+pub use stores::{audit, shared, trails};
+
+/// Opens the backend `config` names for a Host whose Planes keep nothing on it, and makes every
+/// store of the Host over it: what such a Host's binary registers as its shared backend.
+pub fn open(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Shared> {
+    open_with(&[])(config, secrets)
+}
+
+/// What a binary serving `planes` registers as its shared backend: the backend `config` names,
+/// opened, with every store of the Host over it and those each of `planes` adds.
+pub fn open_with(
+    planes: &'static [Plane],
+) -> impl Fn(&Config, Option<&dyn SecretStore>) -> Result<Shared> + Send + Sync + 'static {
+    move |config, secrets| shared(&connect(config, secrets, planes)?, planes)
+}
+
+/// 16 bytes of the system's random source, as text: a name no other process draws.
+fn drawn() -> Result<String> {
+    use permguard_objects::crypto::random::{SystemEntropy, bytes};
+
+    let drawn: zeroize::Zeroizing<[u8; 16]> =
+        bytes(&SystemEntropy).map_err(|error| anyhow::anyhow!("drawing a name: {error}"))?;
+    Ok(permguard_core::encoding::hex(drawn.as_slice()))
+}

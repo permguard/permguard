@@ -677,8 +677,14 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
     // and a prefix of its own: the start the test bounds is the process's, never the database's
     // migration, whose length is the database server's load (D-WP83-10). The process finds the
     // schema at this build's version and changes nothing.
-    let schema =
-        permguard_host_postgres::testing::scratch_for(&server, 2, permguard_s3::backend::PLANES);
+    let schema = permguard_host_postgres::testing::scratch_for(
+        &server,
+        2,
+        &permguard_cli::backend::PLANES
+            .iter()
+            .map(|plane| plane.schema)
+            .collect::<Vec<_>>(),
+    );
     let database =
         permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
     let bucket = permguard_s3::Config {

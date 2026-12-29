@@ -20,13 +20,18 @@
 //! | the bootstrap commitment      | [`BootstrapStore`]                               |
 //! | the holds, the plans          | [`HoldStore`], [`ReplayStore`]                   |
 //! | the audit trails              | [`Trails`]                                       |
-//! | the catalog, by space         | [`Catalog`](permguard_core::catalog::Catalog)    |
 //! | the mutation engine           | [`Engine`], made over the audit's [`Projection`] |
 //! | the space registry            | [`SpaceStore`], under the Host's lease           |
 //! | the platform record           | [`PlatformStore`], under the Host's lease        |
 //! | the backups                   | [`BackupStore`], over the mutation engine        |
+//!
+//! What is not the Host's own comes among the [`handles`](Shared::handles), each found by its type:
+//! the catalog a Control Plane serves ([`SharedCatalogs`]), and the stores of the other crates and of
+//! the Planes the build composed into the backend.
 
 use std::sync::Arc;
+
+use permguard_core::catalog::Catalog;
 
 use crate::api::replay::ReplayStore;
 use crate::audit::store::Trails;
@@ -54,10 +59,12 @@ pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
 /// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
 pub type Members = Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
 
-/// The catalog of a backend, made for the Control Plane's space it is of: every row it keeps names
-/// that space's plane id.
-pub type Catalogs =
-    Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn permguard_core::catalog::Catalog> + Send + Sync>;
+/// The catalogs of a backend, each made for the Control Plane's space it is of: every row it keeps
+/// names that space's plane id. A handle the Control Plane adds to the backend, and what a Host that
+/// serves none of them goes without.
+pub struct SharedCatalogs(
+    pub Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn Catalog> + Send + Sync>,
+);
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
@@ -142,8 +149,6 @@ pub struct Shared {
     /// Whether the backend does not answer now: held by the check that asks [`Shared::ready`],
     /// read by the mutation engine and the token endpoint.
     pub outage: Outage,
-    /// The catalog of zones and ledgers a Control Plane serves, made for its space.
-    pub catalog: Catalogs,
     pub mutations: Mutations,
     /// The space registry, a table of the Host's shared state written under its lease.
     pub spaces: Spaces,
@@ -196,6 +201,20 @@ impl Shared {
             engine.name_audit_plane(record.audit().identifier.to_string());
         }
         Ok(Arc::new(engine))
+    }
+
+    /// The catalog of zones and ledgers the Control Plane of the space `space` serves. Refused when
+    /// the build composed no Control Plane into the backend: its space is never served without the
+    /// catalog the backend holds for it.
+    pub fn catalog(&self, space: crate::spaces::PlaneId) -> Result<Arc<dyn Catalog>, String> {
+        let catalogs = self.handle::<SharedCatalogs>().ok_or_else(|| {
+            format!(
+                "the `{}` backend of this build keeps no Control Plane's stores, and the space \
+                 {space} is a Control Plane's",
+                self.backend
+            )
+        })?;
+        Ok((catalogs.0)(space))
     }
 
     /// The handle of type `T`, when the backend made one.

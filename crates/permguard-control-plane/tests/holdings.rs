@@ -162,7 +162,7 @@ fn sec_042_a_control_planes_holdings_by_tenant_on_postgresql_and_s3() {
                 space,
             ),
         ),
-        Arc::new(permguard_s3::control_plane::PostgresLedgers::new(
+        Arc::new(permguard_control_plane_postgres_s3::PostgresLedgers::new(
             database, bucket, space,
         )),
     );

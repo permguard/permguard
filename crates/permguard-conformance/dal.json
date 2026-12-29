@@ -1,15 +1,20 @@
 {
   "note": "Every source of the crates in `scope` that reaches the filesystem or the storage library itself (iteration 03, WP-25.2). `backends` implement a contract or are the storage library. `configured` read or write what a configuration names, on any backend. `direct` reach storage today and name the package of iteration 03 that moves them behind a store contract; that package removes the entry. The Data Plane's crates and the command line are not in scope (decision E6).",
   "scope": [
+    "permguard-audit-plane-postgres-s3",
     "permguard-authority-plane",
+    "permguard-authority-plane-postgres-s3",
     "permguard-authority-plane-server",
     "permguard-control-plane",
+    "permguard-control-plane-postgres-s3",
     "permguard-control-plane-server",
     "permguard-database",
     "permguard-events",
     "permguard-host",
     "permguard-host-postgres",
+    "permguard-host-postgres-s3",
     "permguard-inventory-plane",
+    "permguard-inventory-plane-postgres-s3",
     "permguard-offline",
     "permguard-postgres",
     "permguard-runtime",
@@ -19,6 +24,14 @@
     "permguard-stream"
   ],
   "backends": [
+    {
+      "path": "crates/permguard-authority-plane-postgres-s3/src/import.rs",
+      "reason": "the import of the Authority Plane's stores of a volume into the `postgresql-s3` backend: reads the space's directories and layout through their file implementations"
+    },
+    {
+      "path": "crates/permguard-authority-plane-postgres-s3/src/lib.rs",
+      "reason": "the layout manifest of the Authority Plane's store on `postgresql-s3`, an object of the bucket: it takes the manifest's name and form from the storage library and reaches no file (SEC-055)"
+    },
     {
       "path": "crates/permguard-authority-plane/src/layout.rs",
       "reason": "the layout manifest of the Authority Plane's store on a volume, read and written through the Host's `storage::layout` before any store is opened (SEC-055)"
@@ -181,7 +194,7 @@
     },
     {
       "path": "crates/permguard-host/src/restore.rs",
-      "reason": "the restore of a volume, its marker `host/RESTORE` and the layout scan of its spaces; the shared backend's are `permguard-s3`'s restore over the Host's shared state"
+      "reason": "the restore of a volume, its marker `host/RESTORE` and the layout scan of its spaces; the shared backend's are `permguard-host-postgres-s3`'s restore over the Host's shared state"
     },
     {
       "path": "crates/permguard-host/src/restore/reconcile.rs",
@@ -244,15 +257,15 @@
       "reason": "the file backend's quota, measured from the volume's directories"
     },
     {
-      "path": "crates/permguard-s3/src/backup.rs",
+      "path": "crates/permguard-host-postgres-s3/src/backup.rs",
       "reason": "the Host's backups on `postgresql-s3`, the other implementation of `operations::backup::BackupStore`: it names the storage library's crash points between its transactions and reaches no file"
     },
     {
-      "path": "crates/permguard-s3/src/import.rs",
-      "reason": "the import of a volume into the `postgresql-s3` backend: reads the volume's layout, where its rings, streams and Planes' directories are, and its stores through their file implementations"
+      "path": "crates/permguard-host-postgres-s3/src/import.rs",
+      "reason": "the import of a volume into the `postgresql-s3` backend: reads the volume's layout, where its rings, streams and Planes' directories are, and the Host's stores through their file implementations; what a Plane keeps, its own adapter imports"
     },
     {
-      "path": "crates/permguard-s3/src/streams.rs",
+      "path": "crates/permguard-host-postgres-s3/src/streams.rs",
       "reason": "a stream consumer's runs on PostgreSQL and S3: the other implementation of `consumer::store::Runs`, whose errors are the storage library's; it names the error type and reaches no file"
     },
     {
@@ -334,7 +347,7 @@
       "reason": "reads the certificate authority file the configuration names for the KMS (`PERMGUARD_KEYS_KMS_CA`), to verify the KMS it calls"
     },
     {
-      "source": "crates/permguard-s3/src/backend.rs",
+      "source": "crates/permguard-host-postgres-s3/src/connection.rs",
       "reason": "reads the certificate authority files the configuration names for the database and the bucket (`PERMGUARD_STORAGE_POSTGRESQL_CA`, `PERMGUARD_STORAGE_S3_CA`), to verify the servers it connects to"
     },
     {

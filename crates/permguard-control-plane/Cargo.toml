@@ -73,7 +73,8 @@ permguard-host = { workspace = true, features = ["test-support"] }
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 # The stores of the second backend, for the push and pull scenarios run on it.
-permguard-s3 = { workspace = true, features = ["test-support", "control-plane"] }
+permguard-control-plane-postgres-s3.workspace = true
+permguard-s3 = { workspace = true, features = ["test-support"] }
 # Decoding an offset token, to prove that editing one is refused.
 base64.workspace = true
 # The producer half, so the shipping contract is exercised end to end rather

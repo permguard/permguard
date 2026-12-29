@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The object store of Permguard's second storage backend (iteration 03, phase 27): one client
-//! of one S3 bucket.
+//! of one S3 bucket. It knows no Host and no Plane: the stores kept in a bucket are built on it, the
+//! Host's in `permguard-host-postgres-s3` and each Plane's in its own adapter.
 //!
 //! | Request                         | What it is for                                             |
 //! | ------------------------------- | ---------------------------------------------------------- |
@@ -22,22 +23,8 @@
 //! waits for it, as it waits on a file. A request is bounded in time and an answer in size;
 //! a bucket that does not answer is said unavailable, and nothing is answered from memory.
 
-#[cfg(feature = "audit")]
-pub mod audit;
-#[cfg(feature = "backend")]
-pub mod backend;
-#[cfg(feature = "backend")]
-pub mod backup;
-#[cfg(feature = "control-plane")]
-pub mod control_plane;
-#[cfg(feature = "backend")]
-pub mod import;
 mod listing;
-#[cfg(feature = "backend")]
-pub mod restore;
 mod sign;
-#[cfg(feature = "streams")]
-pub mod streams;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
@@ -553,7 +540,7 @@ impl Inner {
                 .map_err(|error| unavailable(format!("resolving the store: {error}")))?
                 .map_err(|error| unavailable(format!("resolving the store: {error}")))?;
         // Each address within its own bound, the next tried when one does not connect (req5 P6).
-        let tcp = permguard_host::net::connect(&addresses)
+        let tcp = permguard_net::connect(&addresses)
             .await
             .map_err(|error| unavailable(format!("reaching the store: {error}")))?;
         let _ = tcp.set_nodelay(true);
@@ -771,20 +758,34 @@ mod tests {
         );
     }
 
+    /// A store's authority, in DER, and the certificate it issues `name`, with its key.
+    fn served_as(name: &str) -> (Vec<u8>, Vec<u8>, rcgen::KeyPair) {
+        let authority_key = rcgen::KeyPair::generate().expect("a key");
+        let mut authority = rcgen::CertificateParams::new(Vec::new()).expect("an authority");
+        authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let root = authority.self_signed(&authority_key).expect("a root");
+        let issuer = rcgen::Issuer::new(authority, authority_key);
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = rcgen::CertificateParams::new(vec![name.to_owned()])
+            .expect("a server")
+            .signed_by(&key, &issuer)
+            .expect("a certificate");
+        (root.der().to_vec(), certificate.der().to_vec(), key)
+    }
+
     /// req5 P6: a store whose first address drops packets is reached at its next one, that first
     /// address costing its own 5 seconds and no more.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[cfg_attr(
         windows,
         ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
-                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+                  retries, about 2 s, under the 5 s bound this proves (permguard_net::testing::Blackhole)"
     )]
     async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let name = "p6.s3.test";
-        let ca = permguard_host::x509::testing::Ca::new("store CA", None);
-        let (der, key) = ca.issue_server_dns(&[name]);
+        let (root, der, key) = served_as(name);
         #[allow(deprecated)]
         let served = Arc::new(
             rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -826,11 +827,11 @@ mod tests {
                 });
             }
         });
-        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let blackhole = permguard_net::testing::Blackhole::new().expect("a blackhole");
         permguard_core::resolve::testing::pin(name, vec![blackhole.address(), live]);
 
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.der().into()).expect("the store's CA");
+        roots.add(root.into()).expect("the store's CA");
         let mut config = config(name, Tls::Verified(Arc::new(roots)));
         config.port = live.port();
         config.timeout = Duration::from_secs(20);
@@ -841,7 +842,7 @@ mod tests {
             .expect("joined");
         let took = asked.elapsed();
         assert!(ready.is_ok(), "the next address answers: {ready:?}");
-        let bound = permguard_host::net::ADDRESS_BOUND;
+        let bound = permguard_net::ADDRESS_BOUND;
         assert!(
             took >= bound && took < bound + Duration::from_secs(2),
             "the first address cost its own bound, {bound:?}, and no more: {took:?}"

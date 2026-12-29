@@ -29,8 +29,15 @@ fn serve() -> ExitCode {
         brand::PERMGUARD_ART,
     );
     PlaneServer::new(identity, build_settings(build::VERSION))
-        // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1).
-        .with_shared_backend(permguard_s3::backend::open)
+        // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1): the Host's
+        // stores and those of every Plane below that keeps its state there; the Platform and the Data
+        // Plane keep none.
+        .with_shared_backend(permguard_host_postgres_s3::open_with(&[
+            permguard_authority_plane_postgres_s3::PLANE,
+            permguard_control_plane_postgres_s3::PLANE,
+            permguard_audit_plane_postgres_s3::PLANE,
+            permguard_inventory_plane_postgres_s3::PLANE,
+        ]))
         // The Platform Plane first: it needs no other Plane, and every Host of the process reads
         // the partition's Authority, Audit and Inventory Plane from it (`req1-iam-community.md`
         // Platform Plane, Starts alone).

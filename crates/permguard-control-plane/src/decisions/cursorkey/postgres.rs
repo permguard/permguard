@@ -3,8 +3,8 @@
 
 //! The PostgreSQL backend of [`CursorRoots`]: the root of one evidence store's cursor keys,
 //! sealed, a row a store of a space (iteration 03, WP-27.5): the Control Plane's space's, as a
-//! volume keeps it under `spaces/<plane_id>/data/cursors/<api>/`, or the Host's own, under the
-//! Host's plane id, for its audit queries.
+//! volume keeps it under `spaces/<plane_id>/data/cursors/<api>/`. The Host keeps the root of its
+//! audit queries in a table of its own (`permguard_host_postgres::audit_cursors`).
 //!
 //! The root is a secret every instance shares, so an offset one instance issued verifies at
 //! another: a row holds it sealed by the key-encryption key of the `file` custody, held outside

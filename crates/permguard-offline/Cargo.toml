@@ -27,6 +27,7 @@ kms = [
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
+    "dep:permguard-net",
     "dep:rustls",
     "dep:rustls-native-certs",
     "dep:tokio",
@@ -48,6 +49,8 @@ http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
+# A connection to the engine's addresses, each within a bound of its own (req5 P6).
+permguard-net = { workspace = true, optional = true }
 ring.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
@@ -60,3 +63,5 @@ zeroize.workspace = true
 [dev-dependencies]
 # The test names of the spaces' key sets (`keys::ring::testing`, `authz::testing`).
 permguard-host = { workspace = true, features = ["test-support"] }
+# An address that drops every connection (`testing::Blackhole`).
+permguard-net = { workspace = true, features = ["test-support"] }

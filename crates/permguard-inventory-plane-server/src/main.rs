@@ -29,7 +29,9 @@ fn main() -> ExitCode {
 
     PlaneServer::new(identity, build_settings(build::VERSION))
         // The postgresql-s3 backend, when the configuration names it.
-        .with_shared_backend(permguard_s3::backend::open)
+        .with_shared_backend(permguard_host_postgres_s3::open_with(&[
+            permguard_inventory_plane_postgres_s3::PLANE,
+        ]))
         .with_plane(
             permguard_inventory_plane_server::module(),
             addresses_for_plane("inventory").expect("inventory plane addresses are known"),

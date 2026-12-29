@@ -1487,7 +1487,7 @@ fn shared_target(
 /// space's tenant data is keyed by. Any finding refuses the restore.
 #[cfg(feature = "shared-backend")]
 fn shared_scan(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
-    let findings = permguard_s3::restore::layout_findings(&backend.connected)
+    let findings = permguard_host_postgres_s3::restore::layout_findings(&backend.connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     if !findings.is_empty() {
         return Err(damaged("the shared state", "record", &findings));
@@ -1501,8 +1501,8 @@ fn shared_scan(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
 /// checks its own: a database restored outside a barrier is crash-consistent, bound to no key.
 #[cfg(feature = "shared-backend")]
 fn shared_key_bound(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
-    let snapshot =
-        permguard_s3::backup::snapshot_manifest(&backend.connected).map_err(|error| {
+    let snapshot = permguard_host_postgres_s3::backup::snapshot_manifest(&backend.connected)
+        .map_err(|error| {
             Failure::unavailable(format!("reading the snapshot's manifest: {error}"))
         })?;
     if snapshot.is_none() {
@@ -1544,9 +1544,10 @@ fn plan_shared(
     no_clone_under_way(backend.shared.restore.as_ref())?;
     // The fence first: the identity's open below records a start.
     let holder = restore_holder()?;
-    let fence = permguard_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
-        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
-        .ok_or_else(|| lease_held(&backend))?;
+    let fence =
+        permguard_host_postgres_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
+            .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+            .ok_or_else(|| lease_held(&backend))?;
     let guard = fence.guard();
     let planned = planned_shared(globals, backend, &fence, &holder, mode, reason, out, trace);
     drop(guard);
@@ -1562,7 +1563,7 @@ fn plan_shared(
 fn planned_shared(
     globals: &Globals,
     backend: SharedBackend,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     holder: &str,
     mode: Mode,
     reason: String,
@@ -1583,7 +1584,7 @@ fn planned_shared(
         "the Host's lease held as the fence, generation {}",
         fence.generation()
     ));
-    let previous = permguard_s3::restore::last_start(&backend.connected)
+    let previous = permguard_host_postgres_s3::restore::last_start(&backend.connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?
         .ok_or_else(|| {
             Failure::usage(format!(
@@ -1595,7 +1596,7 @@ fn planned_shared(
     shared_key_bound(&backend, trace)?;
     // The barrier the snapshot was taken in, held by no instance of the restored Host: lowered
     // before the plan is recorded, which it would refuse.
-    permguard_s3::restore::lower_barrier(&backend.connected)
+    permguard_host_postgres_s3::restore::lower_barrier(&backend.connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     let deployment = hex(&backend.shared.home);
     let host = backend.open()?;
@@ -1728,9 +1729,10 @@ fn run_shared(
                 .ok_or_else(|| Failure::usage("--confirm-file is not a restore's receipt"))?,
             None => restore_holder()?,
         };
-        let fence = permguard_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
-            .map_err(|error| Failure::unavailable(format!("{error:#}")))?
-            .ok_or_else(|| lease_held(&backend))?;
+        let fence =
+            permguard_host_postgres_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
+                .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+                .ok_or_else(|| lease_held(&backend))?;
         let guard = fence.guard();
         let ran = resumable(&spent, mode, &receipt, fence.generation()).and_then(|()| {
             let resumed_after = spent.step.as_str().to_owned();
@@ -1805,9 +1807,10 @@ fn run_shared(
     }
     // The fence the plan took, still the plan's holder's at the plan's generation: any other
     // holding since, an instance's, raised the generation or holds the lease now.
-    let fence = permguard_s3::restore::Fence::take(&backend.connected, holder, LIFETIME)
-        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
-        .ok_or_else(|| lease_held(&backend))?;
+    let fence =
+        permguard_host_postgres_s3::restore::Fence::take(&backend.connected, holder, LIFETIME)
+            .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+            .ok_or_else(|| lease_held(&backend))?;
     if fence.generation() != plan.revision {
         let _ = fence.release();
         return Err(Failure::usage(format!(
@@ -1843,7 +1846,7 @@ fn ran_shared(
     globals: &Globals,
     server_config: Option<&Path>,
     backend: SharedBackend,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     (plan, receipt): (&permguard_host::api::replay::Plan, &[u8]),
     mode: Mode,
     (previous_boot_id, plan_boot_id): ([u8; 16], [u8; 16]),
@@ -1856,7 +1859,7 @@ fn ran_shared(
         })?;
     not_restored(marked, fence.generation(), mode, "plan again")?;
     // No instance started since the plan: its start would have recorded another boot.
-    let found = permguard_s3::restore::last_start(&backend.connected)
+    let found = permguard_host_postgres_s3::restore::last_start(&backend.connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     if found.map(|boot| boot.boot_id) != Some(plan_boot_id) {
         return Err(Failure::usage(
@@ -1908,7 +1911,7 @@ fn ran_shared(
     let spaces = host.spaces()?;
     let awaiting = match mode {
         Mode::Dr => {
-            let taken = permguard_s3::restore::security_seqs(&host.connected)
+            let taken = permguard_host_postgres_s3::restore::security_seqs(&host.connected)
                 .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
             restore::awaiting(&spaces, |space| taken.get(space).copied())
         }
@@ -1996,7 +1999,7 @@ fn ran_shared(
 #[cfg(feature = "shared-backend")]
 fn shared_progressed(
     host: &super::shared::OfflineHost,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     spent: &Spent,
     action: &'static str,
 ) -> Result<(), Failure> {
@@ -2016,7 +2019,7 @@ fn shared_progressed(
 #[cfg(feature = "shared-backend")]
 fn shared_retire_spent(
     host: &super::shared::OfflineHost,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     mut spent: Spent,
     trace: &Trace,
 ) -> Result<(Spent, Vec<String>), Failure> {
@@ -2039,7 +2042,7 @@ fn shared_retire_spent(
 fn resume_shared_clone(
     server_config: Option<&Path>,
     backend: SharedBackend,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     mut spent: Spent,
     now: u64,
     trace: &Trace,
@@ -2085,7 +2088,7 @@ fn resume_shared_clone(
 #[cfg(feature = "shared-backend")]
 fn finish_shared_clone(
     server_config: Option<&Path>,
-    fence: &permguard_s3::restore::Fence,
+    fence: &permguard_host_postgres_s3::restore::Fence,
     mut spent: Spent,
     resumption: bool,
     now: u64,

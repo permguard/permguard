@@ -236,7 +236,7 @@ impl Plane {
                 .expect("the bucket answers");
         Some(Self {
             root: root.to_path_buf(),
-            store: permguard_s3::control_plane::PostgresLedgers::new(
+            store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                 database.clone(),
                 bucket,
                 permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),

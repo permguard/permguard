@@ -55,6 +55,11 @@ impl Sealer {
         Self { keks, host_id }
     }
 
+    /// The Host the secrets are sealed for.
+    pub fn host_id(&self) -> &[u8; 16] {
+        &self.host_id
+    }
+
     /// The context a secret is bound to.
     fn context(
         &self,

@@ -131,7 +131,7 @@ impl Fixture {
         let database = (*scratch.database).clone();
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Some(Self {
-            store: permguard_s3::control_plane::PostgresLedgers::new(
+            store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                 database.clone(),
                 bucket,
                 permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
@@ -178,7 +178,7 @@ impl Fixture {
                     )
                     .expect("an instance connects");
                     Self {
-                        store: permguard_s3::control_plane::PostgresLedgers::new(
+                        store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                             database.clone(),
                             bucket.clone(),
                             permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),

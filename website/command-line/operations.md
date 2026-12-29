@@ -287,7 +287,9 @@ A connection in the clear is accepted only under `development_mode`, and only to
 | `storage.s3.ca`                   | `PERMGUARD_STORAGE_S3_CA`                   | the roots the object store's certificate is verified against                         |
 | `storage.s3.encryption`           | `PERMGUARD_STORAGE_S3_ENCRYPTION`           | `managed`, with the bucket's keys; `kms:<key>`; `none` only under `development_mode` |
 
-Permguard creates and upgrades its own tables at start, one instance at a time; a database whose tables are newer than the server refuses the start and is not changed.
+A start checks the tables of the Host and of the Planes the server can serve.
+Under the `development` profile it creates and upgrades them, one instance at a time; under any other it refuses tables behind the build, and an operator brings them up to date with `permguard database migrate`.
+A database whose tables are newer than the server refuses the start and is not changed.
 
 An instance is ready only while the database and the bucket answer.
 While either does not, it makes no change and issues no token, and a Data Plane goes on deciding with what it holds.
@@ -982,6 +984,7 @@ permguard migrate import --volume /var/lib/permguard --server-config /etc/permgu
 ```
 
 The server that imported starts on the backend as the same Host: its identity, keys, memberships, catalog and ledgers come with it.
+What an Audit Plane or an Inventory Plane keeps is not carried: the import warns `storage.import_left` for each, and it starts empty on the backend.
 
 ## database
 

@@ -2480,20 +2480,25 @@ dependencies = [
  "futures-core",
  "http",
  "permguard-audit-plane",
+ "permguard-audit-plane-postgres-s3",
  "permguard-audit-plane-server",
  "permguard-authority-contract",
  "permguard-authority-plane",
+ "permguard-authority-plane-postgres-s3",
  "permguard-authority-plane-server",
  "permguard-cli",
  "permguard-client",
  "permguard-conformance",
  "permguard-contracts",
+ "permguard-control-plane-postgres-s3",
  "permguard-control-plane-server",
  "permguard-core",
  "permguard-data-plane-server",
  "permguard-host",
  "permguard-host-postgres",
+ "permguard-host-postgres-s3",
  "permguard-inventory-plane",
+ "permguard-inventory-plane-postgres-s3",
  "permguard-inventory-plane-server",
  "permguard-languages",
  "permguard-notp",
@@ -2534,6 +2539,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-audit-plane-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "permguard-audit-plane",
+ "permguard-core",
+ "permguard-host",
+ "permguard-host-postgres-s3",
+]
+
+[[package]]
 name = "permguard-audit-plane-server"
 version = "0.1.0"
 dependencies = [
@@ -2541,11 +2556,12 @@ dependencies = [
  "axum",
  "http-body-util",
  "permguard-audit-plane",
+ "permguard-audit-plane-postgres-s3",
  "permguard-client",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",
- "permguard-s3",
+ "permguard-host-postgres-s3",
  "permguard-server",
  "permguard-transport",
  "serde",
@@ -2590,6 +2606,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-authority-plane-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-authority-plane",
+ "permguard-core",
+ "permguard-database",
+ "permguard-host",
+ "permguard-host-postgres",
+ "permguard-host-postgres-s3",
+ "permguard-postgres",
+ "permguard-s3",
+]
+
+[[package]]
 name = "permguard-authority-plane-server"
 version = "0.1.0"
 dependencies = [
@@ -2603,12 +2634,13 @@ dependencies = [
  "hyper-util",
  "permguard-authority-contract",
  "permguard-authority-plane",
+ "permguard-authority-plane-postgres-s3",
  "permguard-client",
  "permguard-conformance",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",
- "permguard-s3",
+ "permguard-host-postgres-s3",
  "permguard-server",
  "permguard-tls",
  "permguard-transport",
@@ -2649,20 +2681,25 @@ dependencies = [
  "clap_complete",
  "globset",
  "permguard-audit-plane",
+ "permguard-audit-plane-postgres-s3",
  "permguard-authority-contract",
  "permguard-authority-plane",
+ "permguard-authority-plane-postgres-s3",
  "permguard-authority-plane-server",
  "permguard-client",
  "permguard-conformance",
  "permguard-contracts",
  "permguard-control-plane",
+ "permguard-control-plane-postgres-s3",
  "permguard-core",
  "permguard-database",
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
  "permguard-host-postgres",
+ "permguard-host-postgres-s3",
  "permguard-inventory-plane",
+ "permguard-inventory-plane-postgres-s3",
  "permguard-languages",
  "permguard-notp",
  "permguard-objects",
@@ -2709,6 +2746,7 @@ dependencies = [
  "permguard-host",
  "permguard-language-core",
  "permguard-mirror",
+ "permguard-net",
  "permguard-notp",
  "permguard-objects",
  "permguard-tls",
@@ -2795,6 +2833,7 @@ dependencies = [
  "base64 0.23.1",
  "permguard-client",
  "permguard-conformance",
+ "permguard-control-plane-postgres-s3",
  "permguard-core",
  "permguard-data-plane",
  "permguard-database",
@@ -2818,6 +2857,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-control-plane-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-conformance",
+ "permguard-control-plane",
+ "permguard-core",
+ "permguard-host",
+ "permguard-host-postgres",
+ "permguard-host-postgres-s3",
+ "permguard-notp",
+ "permguard-objects",
+ "permguard-postgres",
+ "permguard-s3",
+ "permguard-std",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "permguard-control-plane-server"
 version = "0.1.0"
 dependencies = [
@@ -2826,20 +2885,22 @@ dependencies = [
  "base64 0.23.1",
  "http",
  "http-body-util",
+ "permguard-authority-plane-postgres-s3",
  "permguard-authority-plane-server",
  "permguard-client",
  "permguard-conformance",
  "permguard-contracts",
  "permguard-control-plane",
+ "permguard-control-plane-postgres-s3",
  "permguard-core",
  "permguard-data-plane",
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
+ "permguard-host-postgres-s3",
  "permguard-languages",
  "permguard-notp",
  "permguard-objects",
- "permguard-s3",
  "permguard-server",
  "permguard-std",
  "permguard-stream",
@@ -3104,6 +3165,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-host-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-core",
+ "permguard-database",
+ "permguard-host",
+ "permguard-host-postgres",
+ "permguard-objects",
+ "permguard-postgres",
+ "permguard-s3",
+ "permguard-stream",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "permguard-id"
 version = "0.1.0"
 dependencies = [
@@ -3128,6 +3210,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-inventory-plane-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "permguard-core",
+ "permguard-host",
+ "permguard-host-postgres-s3",
+ "permguard-inventory-plane",
+]
+
+[[package]]
 name = "permguard-inventory-plane-server"
 version = "0.1.0"
 dependencies = [
@@ -3137,8 +3229,9 @@ dependencies = [
  "permguard-contracts",
  "permguard-core",
  "permguard-host",
+ "permguard-host-postgres-s3",
  "permguard-inventory-plane",
- "permguard-s3",
+ "permguard-inventory-plane-postgres-s3",
  "permguard-server",
  "permguard-transport",
  "serde",
@@ -3239,6 +3332,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-net"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "permguard-notp"
 version = "0.1.0"
 dependencies = [
@@ -3278,6 +3378,7 @@ dependencies = [
  "hyper-util",
  "permguard-core",
  "permguard-host",
+ "permguard-net",
  "permguard-std",
  "ring",
  "rustls",
@@ -3358,37 +3459,21 @@ dependencies = [
 name = "permguard-s3"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bytes",
  "hmac",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
- "permguard-audit-plane",
- "permguard-authority-plane",
  "permguard-conformance",
- "permguard-control-plane",
  "permguard-core",
- "permguard-database",
- "permguard-host",
- "permguard-host-postgres",
- "permguard-inventory-plane",
- "permguard-notp",
- "permguard-objects",
- "permguard-postgres",
+ "permguard-net",
  "permguard-s3",
- "permguard-std",
- "permguard-stream",
- "ring",
+ "rcgen",
  "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
  "sha2",
  "tokio",
  "tokio-rustls",
- "tracing",
  "zeroize",
 ]
 

@@ -10,6 +10,7 @@
 //! | [`time`]            | the clock's high-water mark                                                          |
 //! | [`mutations`]       | the mutation engine's journal, every operation applied in one unit of work           |
 //! | [`audit`]           | the audit trails, their days and their checkpoints                                   |
+//! | [`audit_cursors`]   | the root the cursors of the audit queries are issued under                           |
 //! | [`host_state`]      | the Host's shared state: its spaces and its platform record, under the Host's lease  |
 //! | [`registrations`]   | a coordinating space's registry of key registrations, and the Host's own side        |
 //! | [`backups`]         | the backups' barrier every instance's mutation holds with, and the rows a manifest binds |
@@ -23,6 +24,7 @@
 //! are their crates'.
 
 pub mod audit;
+pub mod audit_cursors;
 pub mod backups;
 pub mod bootstrap;
 pub mod database;

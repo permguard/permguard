@@ -40,7 +40,7 @@ pub fn scratch(server: &Server) -> Scratch {
 /// operations run by the mutation engine of the case made last.
 pub struct Cases {
     server: Server,
-    owners: &'static [Schema],
+    owners: Vec<Schema>,
     made: std::sync::Mutex<Vec<Scratch>>,
 }
 
@@ -51,17 +51,17 @@ impl Cases {
     }
 
     /// Cases of the Host's tables and those of `owners`.
-    pub fn with(server: Server, owners: &'static [Schema]) -> Self {
+    pub fn with(server: Server, owners: &[Schema]) -> Self {
         Self {
             server,
-            owners,
+            owners: owners.to_vec(),
             made: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// The database of a new case, empty at this build's versions of its owners.
     pub fn next(&self) -> Database {
-        let case = scratch_for(&self.server, 8, self.owners);
+        let case = scratch_for(&self.server, 8, &self.owners);
         let database = Database::clone(&case.database);
         self.made.lock().expect("lock").push(case);
         database

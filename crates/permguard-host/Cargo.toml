@@ -41,9 +41,8 @@ serde_json.workspace = true
 # What the Host records as it starts and serves.
 tracing.workspace = true
 # The bounded pools every surface runs its blocking store calls in (`blocking`): a permit taken
-# before the work is handed to the runtime's blocking threads, and refused when none is free. A
-# connection to a name's addresses, each within a bound of its own (`net`).
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+# before the work is handed to the runtime's blocking threads, and refused when none is free.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
 # signatures (`authz`); the retry jitter (`jitter`).
 ring.workspace = true

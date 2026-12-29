@@ -25,8 +25,12 @@ fn main() -> ExitCode {
     );
 
     PlaneServer::new(identity, build_settings(build::VERSION))
-        // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1).
-        .with_shared_backend(permguard_s3::backend::open)
+        // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1): the Host's
+        // stores and those of the two Planes below.
+        .with_shared_backend(permguard_host_postgres_s3::open_with(&[
+            permguard_authority_plane_postgres_s3::PLANE,
+            permguard_control_plane_postgres_s3::PLANE,
+        ]))
         // The Authority Plane beside the others (`2-security/8` Where it runs): `runtime.planes`
         // selects which of them this process serves.
         .with_plane(

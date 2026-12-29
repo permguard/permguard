@@ -2574,7 +2574,12 @@ impl Composition {
             &volume,
             spaces.as_ref().and_then(|spaces| spaces.get("control")),
         ) {
-            (Some(shared), _, Some(control)) => Some((shared.catalog)(control.plane_id())),
+            (Some(shared), _, Some(control)) => Some(
+                shared
+                    .catalog(control.plane_id())
+                    .map_err(anyhow::Error::msg)
+                    .context("opening the Control Plane's catalog")?,
+            ),
             (None, Some(volume), Some(control)) => self.catalog_for(
                 config,
                 &volume
@@ -2597,7 +2602,12 @@ impl Composition {
             }
             let space = &placed.space;
             let catalog = match (&shared, &volume) {
-                (Some(shared), _) => Some((shared.catalog)(space.plane_id())),
+                (Some(shared), _) => Some(
+                    shared
+                        .catalog(space.plane_id())
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| format!("opening the catalog of `{}`", placed.key))?,
+                ),
                 (None, Some(volume)) => self.catalog_for(
                     &placed.served.config,
                     &volume

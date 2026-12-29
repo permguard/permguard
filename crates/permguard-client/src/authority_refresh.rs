@@ -39,7 +39,7 @@ pub const FIRST_RETRY: Duration = Duration::from_secs(5);
 pub const FIRST_PLATFORM_RETRY: Duration = Duration::from_secs(1);
 /// How long the name's resolution may take, and then each address it resolves to to accept a
 /// connection, before the next is tried (req5 P6).
-pub const CONNECT_TIMEOUT: Duration = permguard_host::net::ADDRESS_BOUND;
+pub const CONNECT_TIMEOUT: Duration = permguard_net::ADDRESS_BOUND;
 /// How long a whole fetch may take, connection included.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often the lists' standing is reported.
@@ -752,7 +752,7 @@ async fn get(url: &str, tls: &tokio_rustls::TlsConnector, max: usize) -> Result<
                     )
                 })?
                 .map_err(|error| format!("resolving {url}: {error}"))?;
-        let tcp = permguard_host::net::connect_within(&addresses, CONNECT_TIMEOUT)
+        let tcp = permguard_net::connect_within(&addresses, CONNECT_TIMEOUT)
             .await
             .map_err(|error| format!("connecting to {url}: {error}"))?;
         let name = rustls::pki_types::ServerName::try_from(host.clone())
@@ -1142,12 +1142,12 @@ mod tests {
     #[cfg_attr(
         windows,
         ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
-                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+                  retries, about 2 s, under the 5 s bound this proves (permguard_net::testing::Blackhole)"
     )]
     async fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         let authority = Arc::new(TestAuthority::new());
         let fixture = Fixture::serving(Arc::clone(&authority)).await;
-        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let blackhole = permguard_net::testing::Blackhole::new().expect("a blackhole");
         let name = "p6-authority.test";
         permguard_core::resolve::testing::pin(
             name,

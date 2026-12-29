@@ -32,9 +32,14 @@ COMPOSITION_ROOTS=(
     "crates/permguard-database/src/command.rs"
     "crates/permguard-server/src/database.rs"
     "crates/permguard-s3/src/testing.rs"
-    "crates/permguard-s3/src/backend.rs"
-    "crates/permguard-s3/src/import.rs"
-    "crates/permguard-s3/src/restore.rs"
+    "crates/permguard-host-postgres-s3/src/connection.rs"
+    "crates/permguard-host-postgres-s3/src/import.rs"
+    "crates/permguard-host-postgres-s3/src/restore.rs"
+    "crates/permguard-host-postgres-s3/src/stores.rs"
+    "crates/permguard-authority-plane-postgres-s3/src/lib.rs"
+    "crates/permguard-authority-plane-postgres-s3/src/import.rs"
+    "crates/permguard-control-plane-postgres-s3/src/lib.rs"
+    "crates/permguard-control-plane-postgres-s3/src/import.rs"
     "crates/permguard-control-plane-server/src/main.rs"
     "crates/permguard-data-plane-server/src/main.rs"
     "crates/permguard-authority-plane-server/src/main.rs"
@@ -182,6 +187,10 @@ PLANE_CRATES=(
     "crates/permguard-data-plane-server/src"
     "crates/permguard-authority-plane/src"
     "crates/permguard-authority-plane-server/src"
+    "crates/permguard-authority-plane-postgres-s3/src"
+    "crates/permguard-control-plane-postgres-s3/src"
+    "crates/permguard-audit-plane-postgres-s3/src"
+    "crates/permguard-inventory-plane-postgres-s3/src"
 )
 HOST_ONLY='ServerContext|(^|[^A-Za-z_])Health([^A-Za-z_]|$)|(context|ctx|cx|server)\.keys\(\)|(context|ctx|cx|server)\.audit\(\)|\.maintained_rings\(\)|\.with_plane_handles\(|\.with_maintained_ring\(|\.lifecycle\(\)|\.set_ready\(|\.set_live\('
 

@@ -17,7 +17,24 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **A server on the `postgresql-s3` backend checks and migrates only the Host's tables and those of the Planes its binary can serve.**
+  Before, every server checked, and under the `development` profile created, the tables of every Plane, so each standalone binary linked all of them.
+  A start still refuses tables at another version than its build's, and never reads another Plane's; the all-in-one serves every Plane, and checks every owner as before.
+  `permguard database status`, `plan` and `migrate` still cover every owner: beside a standalone server in development, they report the tables of the Planes it does not serve as not yet created.
+  A backup still binds every row of the deployment's schema and every object of its prefix, whoever owns them.
+- **The key that seals the Host's audit-query cursors on `postgresql-s3` is the Host's, in a table of its own, `permguard_audit_cursor_roots`, by the Host's identity.**
+  Before, the Control Plane's tables kept it, so a server without one could not have had it.
+  From the `production` profile up, run `permguard database migrate` before the first start: the Host's tables and the Control Plane's each move one version.
+  A cursor of an audit query answered before the upgrade is refused once, and the query starts again.
+- **`permguard migrate import` warns `storage.import_left` for each space of an Audit Plane or an Inventory Plane on the volume, whose state it does not carry.**
+  Before, it left them behind and said nothing.
+
+### Fixed
+
+- **A Host restored as a clone on `postgresql-s3` seals its audit-query cursors under a key of its own.**
+  Before, the key stayed sealed for the identity the clone was copied from, and could not be opened under the clone's.
 
 ## [0.4.3] - 2026-12-29
 

@@ -391,7 +391,7 @@ async fn request(
             .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?
             .map_err(|error| unreachable(format!("resolving the KMS: {error}")))?;
     // Each address within its own bound, the next tried when one does not connect (req5 P6).
-    let tcp = permguard_host::net::connect(&addresses)
+    let tcp = permguard_net::connect(&addresses)
         .await
         .map_err(|error| unreachable(format!("reaching the KMS: {error}")))?;
     // hyper's own buffers are not wiped: the limit the owner accepted for library internals.
@@ -1051,7 +1051,7 @@ mod tests {
     #[cfg_attr(
         windows,
         ignore = "no loopback address drops a connection on Windows: it refuses one after its SYN \
-                  retries, about 2 s, under the 5 s bound this proves (net::testing::Blackhole)"
+                  retries, about 2 s, under the 5 s bound this proves (permguard_net::testing::Blackhole)"
     )]
     fn a_first_address_that_drops_packets_costs_its_bound_and_the_next_is_used() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1059,7 +1059,7 @@ mod tests {
             .build()
             .expect("a runtime");
         let _entered = runtime.enter();
-        let blackhole = permguard_host::net::testing::Blackhole::new().expect("a blackhole");
+        let blackhole = permguard_net::testing::Blackhole::new().expect("a blackhole");
         let stub = Stub::start(true);
         let name = "p6.transit.test";
         permguard_core::resolve::testing::pin(name, vec![blackhole.address(), stub.address]);
@@ -1071,7 +1071,7 @@ mod tests {
             .expect("the next address answers");
         let took = asked.elapsed();
         assert_eq!(answered["answered"], true);
-        let bound = permguard_host::net::ADDRESS_BOUND;
+        let bound = permguard_net::ADDRESS_BOUND;
         assert!(
             took >= bound && took < bound + Duration::from_secs(2),
             "the first address cost its own bound, {bound:?}, and no more: {took:?}"

@@ -59,8 +59,8 @@ use permguard_objects::digest::Digest;
 use permguard_postgres::database::{Database, DbError, Failure, Unit};
 
 /// Where the sealed days of the trails rest once they are settled: an object store, reached
-/// through this and nothing else. This package reaches no network client itself, so what
-/// implements it is the bucket's own package's (`permguard-s3`).
+/// through this and nothing else. This package reaches no network client itself, so the
+/// package that composes the two implements it over the bucket (`permguard-host-postgres-s3`).
 pub trait Objects: Send + Sync + std::fmt::Debug {
     /// Publishes `bytes` under `key` where the key holds nothing; answers whether it wrote.
     fn put_new(&self, key: &str, bytes: &[u8]) -> Result<bool, String>;

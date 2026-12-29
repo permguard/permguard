@@ -32,7 +32,6 @@ pub mod jitter;
 pub mod jobs;
 pub mod keys;
 pub mod membership;
-pub mod net;
 pub mod operations;
 pub mod platform;
 pub mod process;
