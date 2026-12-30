@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.4.4] - 2026-12-30
+
 ### Changed
 
 - **A server on the `postgresql-s3` backend checks and migrates only the Host's tables and those of the Planes its binary can serve.**
