@@ -92,18 +92,25 @@ pub fn open_store(globals: &Globals, trace: &Trace) -> Result<Store, Failure> {
 pub fn render<R: Report>(report: &R, format: OutputFormat, trace: &Trace) -> Result<(), Failure> {
     match emit(report, format) {
         Ok(()) => Ok(()),
-        Err(error) => {
-            // `permguard inspect | head -1` closes the pipe, and a CLI that reports that as a
-            // failure is a CLI that cannot be piped.
-            if let Some(io) = error.downcast_ref::<std::io::Error>()
-                && io.kind() == std::io::ErrorKind::BrokenPipe
-            {
-                trace.say("output closed early");
+        Err(error) => match error.downcast::<std::io::Error>() {
+            Ok(error) => written(Err(error), trace),
+            Err(error) => Err(Failure::internal(format!("{error:#}"))),
+        },
+    }
+}
 
-                return Ok(());
-            }
+/// What a write to the output, `outcome`, makes of the run.
+///
+/// A reader that stopped early, `permguard inspect | head -1`, had what it wanted: that is how a
+/// pipe ends, not a failure. Any other error left the answer incomplete, and the run fails.
+pub fn written(outcome: std::io::Result<()>, trace: &Trace) -> Result<(), Failure> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            trace.say("output closed early");
 
-            Err(Failure::internal(format!("{error:#}")))
+            Ok(())
         }
+        Err(error) => Err(Failure::internal(format!("writing the output: {error}"))),
     }
 }

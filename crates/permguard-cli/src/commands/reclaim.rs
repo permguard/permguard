@@ -736,7 +736,7 @@ pub fn run(
             "outcome": outcome.label(),
             "detail": outcome.detail(),
         });
-        let _ = crate::streams::out(|out| writeln!(out, "{line}"));
+        crate::session::written(crate::streams::out(|out| writeln!(out, "{line}")), trace)?;
     }
     // Keeping a claim is the answer when the proof is missing, not a failure of this run.
     let _ = kept;

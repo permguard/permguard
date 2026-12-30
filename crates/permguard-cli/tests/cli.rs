@@ -702,6 +702,54 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
     assert_eq!(failure["code"], "object_corrupt");
 }
 
+/// An object that could not be written whole fails the command: a file cut short, by a full disk,
+/// is never left behind a success.
+#[cfg(unix)]
+#[test]
+fn every_cat_view_fails_when_its_output_does_not_take_it() {
+    let dir = scratch("objects-refused-output");
+    write_sources(&dir);
+    assert!(run(&dir, &["init", "cli-test"]).status.success());
+    assert!(run(&dir, &["refresh"]).status.success());
+    let list = run(&dir, &["-o", "json", "objects", "list"]);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
+    let blob = parsed["objects"]
+        .as_array()
+        .expect("objects")
+        .iter()
+        .find(|o| o["kind"] == "blob")
+        .expect("a blob exists")["digest"]
+        .as_str()
+        .expect("a digest")
+        .to_owned();
+
+    for view in ["--raw", "--content", "--human", "--inspect"] {
+        // A datagram socket with no peer: every write to it fails, and none as a closed pipe.
+        let refusing = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let output = permguard()
+            .arg("-w")
+            .arg(&dir)
+            .args(["objects", "cat", &blob, view])
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                refusing,
+            )))
+            .output()
+            .expect("runs");
+        assert_eq!(
+            output.status.code(),
+            Some(70),
+            "{view}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("writing the output"),
+            "{view}: {}",
+            stderr(&output)
+        );
+    }
+}
+
 #[test]
 fn objects_list_and_every_cat_view_answer() {
     let dir = scratch("objects");

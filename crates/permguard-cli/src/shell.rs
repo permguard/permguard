@@ -920,14 +920,11 @@ fn dispatch(cli: Cli, extensions: &Extensions) -> Result<ExitCode, Failure> {
             // report wrapper would be syntax errors in someone's rc file.
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut extensions.tree(), "permguard", &mut script);
-            // A reader that stopped early, `| head -n 1`, closed the pipe on a script it had what
-            // it wanted of: that is how a pipe ends, not a failure of this command (BUG-0248), as
-            // every report already treats it.
-            match crate::streams::out(|out| std::io::Write::write_all(out, &script)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
-                Err(error) => return Err(Failure::internal(error)),
-            }
+            // A reader that stopped early, `| head -n 1`, is no failure of this command (BUG-0248).
+            crate::session::written(
+                crate::streams::out(|out| std::io::Write::write_all(out, &script)),
+                &trace,
+            )?;
 
             Ok(ExitCode::from(EXIT_READY))
         }

@@ -14,7 +14,7 @@ use crate::args::{Globals, ObjectsAction, RemoteAction};
 use crate::commands::objects::{inspect_report, write_human};
 use crate::failure::{EXIT_NOT_READY, EXIT_READY, Failure};
 use crate::narrator;
-use crate::session::{open_store, render};
+use crate::session::{open_store, render, written};
 use crate::trace::{self, Trace};
 use permguard_client::AnyRemote;
 use permguard_client::anchored::Anchored;
@@ -1570,7 +1570,7 @@ pub fn workspace_command(
                     .ok_or_else(|| Failure::usage("no such local object"))?;
                 if raw {
                     // The exact stored bytes, no banner: this view exists to be piped.
-                    let _ = crate::streams::out(|out| out.write_all(&bytes));
+                    written(crate::streams::out(|out| out.write_all(&bytes)), trace)?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 let decoded = object::decode(&bytes)
@@ -1584,13 +1584,13 @@ pub fn workspace_command(
                 match (&decoded, content, human) {
                     // Explicit `--content` always streams the exact blob payload bytes.
                     (Object::Blob(blob), true, _) => {
-                        let _ = crate::streams::out(|out| out.write_all(&blob.data));
+                        written(crate::streams::out(|out| out.write_all(&blob.data)), trace)?;
                     }
                     // Default for non-CBOR blobs is their content; CBOR blobs (such as
                     // the manifest) fall through to the decoded human view so terminals
                     // never receive raw binary bytes by default.
                     (Object::Blob(blob), false, false) if !blob.media_type.ends_with("+cbor") => {
-                        let _ = crate::streams::out(|out| out.write_all(&blob.data));
+                        written(crate::streams::out(|out| out.write_all(&blob.data)), trace)?;
                     }
                     (_, true, _) => {
                         return Err(Failure::usage(format!(
@@ -1599,7 +1599,10 @@ pub fn workspace_command(
                     }
                     _ => {
                         // The human reading, also the default for trees, commits, and CBOR blobs.
-                        let _ = crate::streams::out(|out| write_human(out, &digest, &decoded));
+                        written(
+                            crate::streams::out(|out| write_human(out, &digest, &decoded)),
+                            trace,
+                        )?;
                     }
                 }
             }
