@@ -32,7 +32,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 fn stamp() -> Stamp {
     Stamp {
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         build: "9.9.9".to_owned(),
         config_revision: Digest::compute(b"settings"),
@@ -538,7 +538,7 @@ fn bare(at: u64) -> record::AuditRecord {
         seq: 0,
         operation_id: None,
         phase: None,
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         plane_id: None,
         component: "host".to_owned(),
@@ -1348,7 +1348,12 @@ fn an_anchor_is_written_before_a_prefix_goes_and_verifies() {
     }
     let today = trail::day_name((START + 5 * DAY) as u64);
     opened
-        .seal_before(&today, ring.as_ref(), [1; 16], (START + 5 * DAY) as u64)
+        .seal_before(
+            &today,
+            ring.as_ref(),
+            HostId::from_bytes([1; 16]),
+            (START + 5 * DAY) as u64,
+        )
         .expect("sealed");
     let dir = trail::directory(&trails, Class::Operations, HOST, false).expect("trail");
     // The anchor cannot be written: nothing goes.
@@ -1408,7 +1413,12 @@ fn a_sealed_day_takes_no_record_when_the_clock_steps_back() {
     opened.append(bare(START as u64)).expect("appended");
     let tomorrow = trail::day_name((START + DAY) as u64);
     opened
-        .seal_before(&tomorrow, ring.as_ref(), [1; 16], (START + DAY) as u64)
+        .seal_before(
+            &tomorrow,
+            ring.as_ref(),
+            HostId::from_bytes([1; 16]),
+            (START + DAY) as u64,
+        )
         .expect("sealed");
     opened.append(bare(START as u64 + 10)).expect("appended");
     let dir = trail::directory(&trails, Class::Operations, HOST, false).expect("trail");
@@ -1837,7 +1847,12 @@ fn a_checkpoint_by_a_revoked_key_stands_only_where_a_later_one_covers_it() {
     opened.append(bare(START as u64)).expect("appended");
     opened.append(bare((START + DAY) as u64)).expect("appended");
     opened
-        .seal_before(&day(DAY), first.as_ref(), [1; 16], (START + DAY) as u64)
+        .seal_before(
+            &day(DAY),
+            first.as_ref(),
+            HostId::from_bytes([1; 16]),
+            (START + DAY) as u64,
+        )
         .expect("sealed by the key revoked later");
     let dir = trail::directory(&trails, Class::Operations, HOST, false).expect("trail");
     // Nothing by a key that is not revoked covers it yet.
@@ -1858,7 +1873,7 @@ fn a_checkpoint_by_a_revoked_key_stands_only_where_a_later_one_covers_it() {
         .seal_before(
             &day(2 * DAY),
             second.as_ref(),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             (START + 2 * DAY) as u64,
         )
         .expect("sealed by a key that is not revoked");
@@ -2847,7 +2862,7 @@ mod shipping {
         let batch = |audit_plane: Option<PermguardId>| Batch {
             audit_plane,
             trail: "operations:host".to_owned(),
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             plane_id: None,
             tenant: "platform".to_owned(),
             zone: None,

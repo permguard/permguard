@@ -19,6 +19,7 @@ use http_body_util::BodyExt as _;
 use permguard_core::config::{
     SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
 };
+use permguard_core::identifier::HostId;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
@@ -146,7 +147,7 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
     let module = permguard_control_plane_server::module();
     // Registered on a Host that knows its `host_id`, the salt of the store's cursor keys (WP-3.3).
     let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
-        .host_id([1; 16])
+        .host_id(HostId::from_bytes([1; 16]))
         .build()
         .register(module.declaration(&config))
         .expect("the control plane registers");
@@ -247,7 +248,7 @@ async fn the_event_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() 
     let audit = RecordingAuditSink::new();
     let module = permguard_control_plane_server::module();
     let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
-        .host_id([1; 16])
+        .host_id(HostId::from_bytes([1; 16]))
         .build()
         .register(module.declaration(&config))
         .expect("the control plane registers");

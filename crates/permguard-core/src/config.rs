@@ -2363,7 +2363,7 @@ impl Config {
         self.mirror_aliases = aliases.into_iter().collect();
         let mut seen = std::collections::BTreeSet::new();
         for alias in &self.mirror_aliases {
-            crate::mirrors::check_alias(alias)?;
+            crate::mirrors::check_alias_names(&alias.zone, &alias.ledger)?;
             if !seen.insert((alias.zone.clone(), alias.ledger.clone())) {
                 anyhow::bail!(
                     "the alias `{}/{}` is assigned twice: an alias names one ledger, and no order \

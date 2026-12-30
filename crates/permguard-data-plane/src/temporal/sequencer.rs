@@ -50,6 +50,7 @@
 //! one that does gives it up, refused, and is skipped in turn, so a wait the ledger cannot end
 //! never holds a blocking permit for good.
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -244,7 +245,7 @@ impl Drop for Turn {
 /// Every ledger's sequencer, by `(zone, ledger)`.
 #[derive(Default)]
 pub struct Sequencers {
-    held: Mutex<BTreeMap<(String, String), Arc<Sequencer>>>,
+    held: Mutex<BTreeMap<(ZoneId, LedgerId), Arc<Sequencer>>>,
 }
 
 impl Sequencers {
@@ -253,8 +254,8 @@ impl Sequencers {
     /// `applied_through` is only consulted when the sequencer is created: afterwards the sequencer
     /// is the authority, and a later reader's view of the journal — which may already include
     /// sequences whose turn has not come — must not move the mark.
-    pub fn of(&self, zone: &str, ledger: &str, applied_through: u64) -> Arc<Sequencer> {
-        let key = (zone.to_owned(), ledger.to_owned());
+    pub fn of(&self, zone: ZoneId, ledger: LedgerId, applied_through: u64) -> Arc<Sequencer> {
+        let key = (zone, ledger);
         let mut held = match self.held.lock() {
             Ok(held) => held,
             Err(poisoned) => poisoned.into_inner(),
@@ -271,6 +272,8 @@ impl Sequencers {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    const ZONE: ZoneId = ZoneId::from_bytes([0xac; 16]);
 
     /// Turns are handed out in sequence order, whatever order they are asked for in.
     #[test]
@@ -405,8 +408,8 @@ mod tests {
     #[test]
     fn ledgers_do_not_wait_for_each_other() {
         let sequencers = Sequencers::default();
-        let one = sequencers.of("zone", "ledger-a", 0);
-        let two = sequencers.of("zone", "ledger-b", 0);
+        let one = sequencers.of(ZONE, LedgerId::from_bytes([0xa; 16]), 0);
+        let two = sequencers.of(ZONE, LedgerId::from_bytes([0xb; 16]), 0);
 
         let held = one.turn(1);
         // `ledger-b` is untouched by `ledger-a` holding its first turn.
@@ -416,7 +419,10 @@ mod tests {
         drop(held);
 
         assert!(
-            Arc::ptr_eq(&sequencers.of("zone", "ledger-a", 0), &one),
+            Arc::ptr_eq(
+                &sequencers.of(ZONE, LedgerId::from_bytes([0xa; 16]), 0),
+                &one
+            ),
             "one sequencer per ledger, not one per call"
         );
     }

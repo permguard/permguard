@@ -27,7 +27,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::identifier::Tenant;
+use crate::identifier::{HostId, LedgerId, Tenant, Uuid, ZoneId, host_id};
 
 /// The shortest and longest a name may be.
 const NAME_SHORTEST: usize = 3;
@@ -37,7 +37,7 @@ const NAME_LONGEST: usize = 63;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Zone {
     /// The permanent identity, a GUID minted at creation.
-    pub id: String,
+    pub id: ZoneId,
     /// The human name, unique across the deployment, free to change.
     pub name: String,
     /// The tenant the zone belongs to, given at its creation and never changed: `platform`
@@ -74,9 +74,9 @@ impl Zone {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ledger {
     /// The permanent identity, a GUID minted at creation.
-    pub id: String,
+    pub id: LedgerId,
     /// The zone this ledger belongs to, by id.
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     /// The human name, unique within the zone.
     pub name: String,
     /// The ref this ledger considers its default line, `main` unless said
@@ -117,9 +117,10 @@ pub struct Provenance {
     /// `sha256:` over the export manifest's COSE_Sign1 bytes.
     pub manifest_digest: String,
     /// The source Host, 32 lowercase hex characters.
-    pub source_host_id: String,
-    pub source_zone_id: String,
-    pub source_ledger_id: String,
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
+    pub source_ledger_id: LedgerId,
     /// When the source exported it, seconds since the Unix epoch.
     pub exported_at: u64,
     /// The source's refs and the heads they named, which the ledger keeps as roots (BUG-0185): a
@@ -172,10 +173,11 @@ impl Ledger {
 /// operation that deleted it, for recovery. Never on the wire in 7.3b.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tombstone {
-    pub id: String,
+    /// The id of the zone, or of the ledger where `zone_id` names its zone.
+    pub id: Uuid,
     /// The zone a deleted ledger belonged to; absent for a zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone_id: Option<String>,
+    pub zone_id: Option<ZoneId>,
     pub name: String,
     pub deleted_at: u64,
     pub revision: u64,
@@ -231,7 +233,7 @@ pub struct Exported {
     /// The highest revision each zone name reached, by tenant: a zone's name is its tenant's.
     pub zone_names: std::collections::BTreeMap<Tenant, std::collections::BTreeMap<String, u64>>,
     /// The highest revision each ledger name reached, by the id of its zone.
-    pub ledger_names: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
+    pub ledger_names: std::collections::BTreeMap<ZoneId, std::collections::BTreeMap<String, u64>>,
     /// The highest revision each path `<zone name>/<ledger name>` reached, by tenant.
     pub ledger_paths: std::collections::BTreeMap<Tenant, std::collections::BTreeMap<String, u64>>,
 }
@@ -283,41 +285,60 @@ fn default_ref() -> String {
     DEFAULT_REF.to_owned()
 }
 
-/// A zone or ledger as somebody referred to it: by id, or by name.
+/// The id of what a catalog holds, a zone or a ledger: what a [`Selector`] of that kind refers by.
+pub trait CatalogId: Copy + fmt::Display {
+    /// The id `uuid` is.
+    fn from_uuid(uuid: Uuid) -> Self;
+}
+
+impl CatalogId for ZoneId {
+    fn from_uuid(uuid: Uuid) -> Self {
+        Self::from_uuid(uuid)
+    }
+}
+
+impl CatalogId for LedgerId {
+    fn from_uuid(uuid: Uuid) -> Self {
+        Self::from_uuid(uuid)
+    }
+}
+
+/// A zone (`Selector<ZoneId>`) or a ledger (`Selector<LedgerId>`) as somebody referred to it: by
+/// id, or by name.
 ///
 /// Parsing is what keeps "name or id" unambiguous: a GUID-shaped value is an id, everything else is
 /// a name — and names shaped like GUIDs cannot be created, so the rule never guesses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Selector {
+pub enum Selector<I> {
     /// Referred to by its GUID.
-    Id(String),
+    Id(I),
     /// Referred to by its name.
     Name(String),
 }
 
-impl Selector {
-    /// Reads a reference the way every interface does.
+impl<I: CatalogId> Selector<I> {
+    /// Reads a reference the way every interface does. An id is read in either case, and is one
+    /// id: what a [`Uuid`] reads is the lower case alone.
     pub fn parse(value: &str) -> Self {
         let value = value.trim();
 
-        if is_guid_shaped(value) {
-            Self::Id(value.to_ascii_lowercase())
-        } else {
-            Self::Name(value.to_owned())
-        }
-    }
-
-    /// What was written, for an error message that quotes it back.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Id(value) | Self::Name(value) => value,
+        match is_guid_shaped(value)
+            .then(|| Uuid::parse(&value.to_ascii_lowercase()))
+            .flatten()
+        {
+            Some(uuid) => Self::Id(I::from_uuid(uuid)),
+            None => Self::Name(value.to_owned()),
         }
     }
 }
 
-impl fmt::Display for Selector {
+/// What was written, for an error message that quotes it back.
+impl<I: fmt::Display> fmt::Display for Selector<I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        match self {
+            Self::Id(id) => id.fmt(f),
+            Self::Name(name) => f.write_str(name),
+        }
     }
 }
 
@@ -364,18 +385,9 @@ pub fn validate_name(name: &str) -> Result<(), CatalogError> {
     Ok(())
 }
 
-/// Whether `value` has the 8-4-4-4-12 hexadecimal shape of a GUID.
+/// Whether `value` has the 8-4-4-4-12 hexadecimal shape of a GUID, in either case.
 pub fn is_guid_shaped(value: &str) -> bool {
-    let bytes = value.as_bytes();
-
-    if bytes.len() != 36 {
-        return false;
-    }
-
-    bytes.iter().enumerate().all(|(at, byte)| match at {
-        8 | 13 | 18 | 23 => *byte == b'-',
-        _ => byte.is_ascii_hexdigit(),
-    })
+    Uuid::parse(&value.to_ascii_lowercase()).is_some()
 }
 
 /// The contract for keeping zones and ledgers.
@@ -420,18 +432,18 @@ pub trait Catalog: Send + Sync {
         for tenant in self.tenants()? {
             zones.extend(self.list_zones(tenant)?);
         }
-        zones.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        zones.sort_by_key(|zone| (zone.created_at, zone.id));
         Ok(zones)
     }
 
     /// Returns `tenant`'s zone a selector refers to.
-    fn get_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone, CatalogError>;
+    fn get_zone(&self, tenant: Tenant, zone: &Selector<ZoneId>) -> Result<Zone, CatalogError>;
 
     /// Renames a zone. The id never changes; that is what it is for.
     fn rename_zone(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
     ) -> Result<Zone, CatalogError> {
         self.rename_zone_with(tenant, zone, name, &Write::default())
@@ -441,14 +453,14 @@ pub trait Catalog: Send + Sync {
     fn rename_zone_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Zone, CatalogError>;
 
     /// Deletes a zone. Fails with [`CatalogError::NotEmpty`] while it still holds ledgers:
     /// deleting a tenant's containers should never be a side effect of a one-line command.
-    fn delete_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone, CatalogError> {
+    fn delete_zone(&self, tenant: Tenant, zone: &Selector<ZoneId>) -> Result<Zone, CatalogError> {
         self.delete_zone_with(tenant, zone, &Write::default())
     }
 
@@ -456,7 +468,7 @@ pub trait Catalog: Send + Sync {
     fn delete_zone_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         write: &Write<'_>,
     ) -> Result<Zone, CatalogError>;
 
@@ -464,7 +476,7 @@ pub trait Catalog: Send + Sync {
     fn create_ledger(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
     ) -> Result<Ledger, CatalogError> {
         self.create_ledger_with(tenant, zone, name, &Write::default())
@@ -474,13 +486,17 @@ pub trait Catalog: Send + Sync {
     fn create_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
 
     /// Lists a zone's ledgers, ordered by creation.
-    fn list_ledgers(&self, tenant: Tenant, zone: &Selector) -> Result<Vec<Ledger>, CatalogError>;
+    fn list_ledgers(
+        &self,
+        tenant: Tenant,
+        zone: &Selector<ZoneId>,
+    ) -> Result<Vec<Ledger>, CatalogError>;
 
     /// How many zones and ledgers the catalog holds: what the holdings gauges report after every
     /// change. By default each zone's ledgers are listed, which a local catalog answers from its
@@ -490,7 +506,7 @@ pub trait Catalog: Send + Sync {
         let mut ledgers = 0;
         for zone in &zones {
             ledgers += self
-                .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))?
+                .list_ledgers(zone.tenant, &Selector::Id(zone.id))?
                 .len();
         }
         Ok((zones.len(), ledgers))
@@ -500,16 +516,16 @@ pub trait Catalog: Send + Sync {
     fn get_ledger(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
     ) -> Result<Ledger, CatalogError>;
 
     /// Renames a ledger within its zone.
     fn rename_ledger(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         name: &str,
     ) -> Result<Ledger, CatalogError> {
         self.rename_ledger_with(tenant, zone, ledger, name, &Write::default())
@@ -519,8 +535,8 @@ pub trait Catalog: Send + Sync {
     fn rename_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
@@ -529,8 +545,8 @@ pub trait Catalog: Send + Sync {
     fn delete_ledger(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
     ) -> Result<Ledger, CatalogError> {
         self.delete_ledger_with(tenant, zone, ledger, &Write::default())
     }
@@ -540,8 +556,8 @@ pub trait Catalog: Send + Sync {
     fn delete_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
 
@@ -550,7 +566,7 @@ pub trait Catalog: Send + Sync {
     fn zone_tombstone(
         &self,
         tenant: Tenant,
-        zone_id: &str,
+        zone_id: ZoneId,
     ) -> Result<Option<Tombstone>, CatalogError> {
         let _ = (tenant, zone_id);
         Ok(None)
@@ -560,8 +576,8 @@ pub trait Catalog: Send + Sync {
     fn ledger_tombstone(
         &self,
         tenant: Tenant,
-        zone_id: &str,
-        ledger_id: &str,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
     ) -> Result<Option<Tombstone>, CatalogError> {
         let _ = (tenant, zone_id, ledger_id);
         Ok(None)
@@ -622,8 +638,8 @@ pub trait Catalog: Send + Sync {
     fn set_ledger_state_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         state: LedgerState,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
@@ -730,6 +746,8 @@ impl std::error::Error for CatalogError {}
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     #[test]
@@ -760,22 +778,23 @@ mod tests {
 
     #[test]
     fn test_a_reference_is_an_id_or_a_name_and_never_a_guess() {
+        let id = ZoneId::parse("0198f2a0-1234-7abc-8def-0123456789ab").expect("a zone's id");
         assert_eq!(
-            Selector::parse("0198f2a0-1234-7abc-8def-0123456789ab"),
-            Selector::Id("0198f2a0-1234-7abc-8def-0123456789ab".to_owned())
+            Selector::<ZoneId>::parse("0198f2a0-1234-7abc-8def-0123456789ab"),
+            Selector::Id(id)
         );
         // Ids are compared case-insensitively by lowering at the door.
         assert_eq!(
-            Selector::parse("0198F2A0-1234-7ABC-8DEF-0123456789AB"),
-            Selector::Id("0198f2a0-1234-7abc-8def-0123456789ab".to_owned())
+            Selector::<ZoneId>::parse("0198F2A0-1234-7ABC-8DEF-0123456789AB"),
+            Selector::Id(id)
         );
         assert_eq!(
-            Selector::parse("delivery-authz"),
+            Selector::<ZoneId>::parse("delivery-authz"),
             Selector::Name("delivery-authz".to_owned())
         );
         // 36 characters but not hex in the right places: a name.
         assert_eq!(
-            Selector::parse("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"),
+            Selector::<ZoneId>::parse("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"),
             Selector::Name("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz".to_owned())
         );
     }

@@ -20,6 +20,7 @@
 //! | the clock in anomaly                | no new lease (`unavailable`)                              |
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, Uuid};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,7 +42,7 @@ use super::{
     APPRAISE, AUDIT_APPRAISED, AUDIT_SUSPENDED, DOMAIN, Held, MembershipError, Offered, SUSPEND,
 };
 use crate::identity::Verified;
-use crate::identity::record::{subject, uuid_text};
+use crate::identity::record::subject;
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, Outcome};
@@ -361,7 +362,7 @@ pub struct TaskContext {
     /// The task's signed selector, as the lease carries it (WP-7.2a): whether the session's
     /// resource reaches below itself is the task's to say, never the handler's to assume.
     pub selector: permguard_core::authz::Selector,
-    pub member: [u8; 16],
+    pub member: HostId,
     /// The member's space, as its lease names it: whose registered keys verify what it signs.
     pub member_plane_id: [u8; 16],
     pub request_id: String,
@@ -431,7 +432,7 @@ impl Incidents for SessionIncidents<'_> {
         self.coordinating.observe(
             AUDIT_STREAM_FORKED,
             self.peer,
-            &uuid_text(&self.membership_id),
+            &Uuid::from_bytes(self.membership_id).to_string(),
             &[
                 ("task", Fact::Text(self.task_id)),
                 ("stream", Fact::Text(stream)),
@@ -648,7 +649,7 @@ impl super::service::Coordinating {
         now: u64,
     ) -> Result<(), Refusal> {
         let id = held.request.membership_id;
-        let target = uuid_text(&id);
+        let target = Uuid::from_bytes(id).to_string();
         let current = held.epoch();
         if named < current {
             self.observe(
@@ -709,7 +710,7 @@ impl super::service::Coordinating {
                     action: AUDIT_HELD,
                     initiator: Initiator::System(subject(&peer.host_id)),
                     request: None,
-                    target: Some(uuid_text(id)),
+                    target: Some(Uuid::from_bytes(*id).to_string()),
                 },
                 |applying| {
                     self.store
@@ -717,7 +718,7 @@ impl super::service::Coordinating {
                         .map_err(Failure::Refused)?;
                     Ok(Applied {
                         revision: 0,
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                         value: (),
                     })
                 },
@@ -747,7 +748,7 @@ impl super::service::Coordinating {
                     action: AUDIT_SUSPENDED,
                     initiator: Initiator::System(subject(&peer.host_id)),
                     request: None,
-                    target: Some(uuid_text(id)),
+                    target: Some(Uuid::from_bytes(*id).to_string()),
                 },
                 |applying| {
                     self.store
@@ -755,7 +756,7 @@ impl super::service::Coordinating {
                         .map_err(Failure::Refused)?;
                     Ok(Applied {
                         revision: 0,
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                         value: (),
                     })
                 },
@@ -803,7 +804,7 @@ impl super::service::Coordinating {
                     action: AUDIT_APPRAISED,
                     initiator: Initiator::System(who.clone()),
                     request: None,
-                    target: Some(uuid_text(id)),
+                    target: Some(Uuid::from_bytes(*id).to_string()),
                 },
                 |applying| {
                     let (envelope, _) = self
@@ -812,7 +813,7 @@ impl super::service::Coordinating {
                         .map_err(Failure::Refused)?;
                     Ok(Applied {
                         revision: 0,
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                         value: envelope,
                     })
                 },
@@ -841,7 +842,7 @@ impl super::service::Coordinating {
             .map_err(|error| refusal(codes::common::INVALID_ARGUMENT, error.0))?;
         let id = request.membership_id;
         // The hello named the membership and the task; the request may name no other.
-        if session.membership_id.as_deref() != Some(uuid_text(&id).as_str())
+        if session.membership_id.as_deref() != Some(Uuid::from_bytes(id).to_string().as_str())
             || session.task.as_deref() != Some(request.task_id.as_str())
         {
             return Err(refusal(
@@ -938,7 +939,7 @@ impl super::service::Coordinating {
         // A task is an operation: its session opens only under a token that holds it on the
         // task's selector, whatever the grant and the membership say (SEC-025).
         session.holds(granted.task_type.as_str(), &granted.selector)?;
-        let target = uuid_text(&id);
+        let target = Uuid::from_bytes(id).to_string();
         if let Some(other) = self.tasks.live.conflict(&id, &request.member_boot_id, now) {
             return Err(self.conflicted(peer, &id, &request, &other, now));
         }
@@ -1157,7 +1158,7 @@ impl super::service::Coordinating {
                 tracing::warn!(
                     event.name = "host.membership.clone_suspected",
                     component = "host",
-                    membership_id = %uuid_text(id),
+                    membership_id = %Uuid::from_bytes(*id),
                     task = request.task_id.as_str(),
                     open_boot_id = %hex(&other.member_boot_id),
                     new_boot_id = %hex(&request.member_boot_id),
@@ -1190,7 +1191,7 @@ impl super::service::Coordinating {
         other: &Live,
         now: u64,
     ) -> Refusal {
-        let target = uuid_text(id);
+        let target = Uuid::from_bytes(*id).to_string();
         let (open, new) = (hex(&other.member_boot_id), hex(&request.member_boot_id));
         self.observe(
             AUDIT_CLONE_ALARM,
@@ -1515,7 +1516,9 @@ impl TaskSession for CoordinatorTask {
             tracing::warn!(
                 event.name = "host.task_message_refused",
                 component = "host",
-                membership = crate::identity::record::uuid_text(&self.lease.membership_id).as_str(),
+                membership = Uuid::from_bytes(self.lease.membership_id)
+                    .to_string()
+                    .as_str(),
                 task = self.lease.task_id.as_str(),
                 code = codes::host::RATE_LIMITED,
                 max_rate_per_minute = self.lease.limits.max_rate_per_minute,

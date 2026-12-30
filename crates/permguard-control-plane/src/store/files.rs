@@ -37,7 +37,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::write::{Published, publish_immutable};
@@ -740,7 +740,7 @@ impl TransferSessions for FileSessions<'_> {
 /// sessions are its store's, so every reader and writer of a ledger has to meet in the same one.
 pub struct FileLedgers {
     root: PathBuf,
-    stores: Mutex<HashMap<(Tenant, String, String), Arc<FileObjectStore>>>,
+    stores: Mutex<HashMap<(Tenant, ZoneId, LedgerId), Arc<FileObjectStore>>>,
 }
 
 impl FileLedgers {
@@ -759,44 +759,40 @@ impl FileLedgers {
     }
 
     /// The file store of one ledger: [`Ledgers::ledger`], for what needs its directory.
-    pub fn file(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<FileObjectStore> {
+    pub fn file(&self, tenant: Tenant, zone: ZoneId, ledger: LedgerId) -> Arc<FileObjectStore> {
         // The map is whole whatever a holder of its lock was doing when it panicked.
         let mut stores = self
             .stores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(
-            stores
-                .entry((tenant, zone.to_owned(), ledger.to_owned()))
-                .or_insert_with(|| {
-                    Arc::new(FileObjectStore::new(
-                        permguard_host::spaces::tenants::zone_directory(&self.root, tenant, zone)
-                            .join("ledgers")
-                            .join(ledger),
-                    ))
-                }),
-        )
+        Arc::clone(stores.entry((tenant, zone, ledger)).or_insert_with(|| {
+            Arc::new(FileObjectStore::new(
+                permguard_host::spaces::tenants::zone_directory(&self.root, tenant, zone)
+                    .join("ledgers")
+                    .join(ledger.to_string()),
+            ))
+        }))
     }
 }
 
 impl Ledgers for FileLedgers {
-    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
+    fn ledger(&self, tenant: Tenant, zone: ZoneId, ledger: LedgerId) -> Arc<dyn LedgerStore> {
         self.file(tenant, zone, ledger)
     }
 
-    fn remove_zone(&self, tenant: Tenant, zone: &str) -> Result<bool> {
+    fn remove_zone(&self, tenant: Tenant, zone: ZoneId) -> Result<bool> {
         // The stores held of the zone go first, so nothing writes into what is removed.
         self.stores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(_, held, _), _| held != zone);
+            .retain(|(_, held, _), _| *held != zone);
         let zones = permguard_host::spaces::tenants::tenant_directory(&self.root, tenant)
             .join(permguard_host::spaces::tenants::ZONES);
         if !zones.is_dir() {
             return Ok(false);
         }
         permguard_host::storage::Dir::open(&zones)
-            .and_then(|root| root.remove_tree(zone))
+            .and_then(|root| root.remove_tree(&zone.to_string()))
             .map_err(|error| StoreError::Backend {
                 detail: format!("removing the zone {zone}: {error}"),
             })
@@ -1147,6 +1143,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
     use permguard_objects::object::Blob;
 
     fn scratch() -> PathBuf {
@@ -1209,18 +1206,34 @@ mod tests {
     fn a_ledger_has_one_store_however_often_it_is_asked() {
         let ledgers = FileLedgers::new(scratch());
         let app = Tenant::Platform;
-        let first = ledgers.file(app, "zone-a", "ledger-1");
+        let first = ledgers.file(
+            app,
+            ZoneId::from_bytes([0xaa; 16]),
+            LedgerId::from_bytes([0xb3; 16]),
+        );
         assert!(Arc::ptr_eq(
             &first,
-            &ledgers.file(app, "zone-a", "ledger-1")
+            &ledgers.file(
+                app,
+                ZoneId::from_bytes([0xaa; 16]),
+                LedgerId::from_bytes([0xb3; 16])
+            )
         ));
         assert!(!Arc::ptr_eq(
             &first,
-            &ledgers.file(app, "zone-a", "ledger-2")
+            &ledgers.file(
+                app,
+                ZoneId::from_bytes([0xaa; 16]),
+                LedgerId::from_bytes([0xb9; 16])
+            )
         ));
         assert!(!Arc::ptr_eq(
             &first,
-            &ledgers.file(app, "zone-b", "ledger-1")
+            &ledgers.file(
+                app,
+                ZoneId::from_bytes([0xab; 16]),
+                LedgerId::from_bytes([0xb3; 16])
+            )
         ));
         assert_eq!(
             first.root(),
@@ -1229,12 +1242,16 @@ mod tests {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join("zone-a")
+                .join("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
                 .join("ledgers")
-                .join("ledger-1"),
+                .join("b3b3b3b3-b3b3-b3b3-b3b3-b3b3b3b3b3b3"),
             "a ledger is kept under its tenant's zone"
         );
-        let held = ledgers.ledger(app, "zone-a", "ledger-1");
+        let held = ledgers.ledger(
+            app,
+            ZoneId::from_bytes([0xaa; 16]),
+            LedgerId::from_bytes([0xb3; 16]),
+        );
         let _sessions = held.transfers().unwrap();
         assert!(
             first.transfers_lock.try_lock().is_err(),

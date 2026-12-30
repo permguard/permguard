@@ -338,7 +338,9 @@ async fn enrolled_asking(
         .expect("the join checks")
         .new
         .into_iter()
-        .find(|(pending, _)| uuid_text(&pending.grant_id) == created.grant.grant_id)
+        .find(|(pending, _)| {
+            Uuid::from_bytes(pending.grant_id).to_string() == created.grant.grant_id
+        })
         .expect("a membership under the grant");
     store
         .enroll(
@@ -347,7 +349,7 @@ async fn enrolled_asking(
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
-    (uuid_text(&pending.membership_id), pending)
+    (Uuid::from_bytes(pending.membership_id).to_string(), pending)
 }
 
 /// Grants and delegation (`grants list`, `get`: `membership.read` on the space's selector): a
@@ -586,7 +588,7 @@ async fn arch_006_the_grants_keep_the_management_api_contract() {
         .expect_err("revoked for good");
     assert_eq!(code(&terminal), codes::host::GRANT_TERMINAL);
     let unknown = api
-        .grant(&admin(), &uuid_text(&[0x11; 16]))
+        .grant(&admin(), &Uuid::from_bytes([0x11; 16]).to_string())
         .expect_err("no such grant");
     assert_eq!(code(&unknown), codes::host::GRANT_UNKNOWN);
 }
@@ -1033,7 +1035,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
     let malformed = api.member(&admin(), "not-an-id").expect_err("not an id");
     assert_eq!(code(&malformed), codes::common::INVALID_ARGUMENT);
     let unknown = api
-        .member(&admin(), &uuid_text(&[0x22; 16]))
+        .member(&admin(), &Uuid::from_bytes([0x22; 16]).to_string())
         .expect_err("no such membership");
     assert_eq!(code(&unknown), codes::host::MEMBERSHIP_UNKNOWN);
     assert_eq!(
@@ -1063,7 +1065,10 @@ fn a_task_view_refuses_roles_its_type_does_not_have() {
     assert!(unknown.task().is_err());
     assert!(id_of("0190a5c3-0000-7000-8000-00000000000G").is_err());
     let id = [0x5a; 16];
-    assert_eq!(id_of(&uuid_text(&id)).expect("reads back"), id);
+    assert_eq!(
+        id_of(&Uuid::from_bytes(id).to_string()).expect("reads back"),
+        id
+    );
 }
 
 /// Every item of the bundle for `resource`, one page, with its manifest.
@@ -1143,7 +1148,7 @@ async fn one_bundle_verifies_the_coordinator_and_its_member() {
     let verified = bundle::verify(&manifest, &items, &pin, "plane/data").expect("verifies");
     assert_eq!(verified.peers.len(), 1);
     let peer = &verified.peers[0];
-    assert_eq!(uuid_text(&peer.membership_id), id);
+    assert_eq!(Uuid::from_bytes(peer.membership_id).to_string(), id);
     assert_eq!(peer.identity.host_id, member.identity.host_id());
     // A bundle for a resource no task covers carries no peer.
     let (manifest, items) = bundle_of(&api, "plane/control");
@@ -1577,7 +1582,10 @@ async fn a_later_page_rebuilds_the_same_peers_after_the_memberships_moved() {
         .to_owned();
     let verified = bundle::verify(&manifest, &items, &pin, "plane/data").expect("verifies");
     assert_eq!(verified.peers.len(), 1, "the frontier's peer, as it stood");
-    assert_eq!(uuid_text(&verified.peers[0].membership_id), id);
+    assert_eq!(
+        Uuid::from_bytes(verified.peers[0].membership_id).to_string(),
+        id
+    );
 }
 
 /// WP-4.2: an approval of a task requiring a control stands only on the evidence the policy
@@ -2188,7 +2196,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     let one = &serving[0];
     assert_eq!(one.membership_id, id);
     assert_eq!(one.task_id, "mirror");
-    assert_eq!(one.host_id, uuid_text(&member.identity.host_id()));
+    assert_eq!(one.host_id, member.identity.host_id());
     assert_eq!(one.declared_assurance, "production");
     assert!(one.assurance_binding_status.is_none());
     assert_eq!(one.lease_state, "none", "no session open");
@@ -2208,7 +2216,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
 
     // A `zone.secrets` receipt shows its coordinates, the epoch and the transcript digest: the
     // member view's projection of what the store keeps, never a key (WP-4.7).
-    let zone = [7; 16];
+    let zone = ZoneId::from_bytes([7; 16]);
     memberships
         .store
         .keep_zone_receipt(
@@ -2221,13 +2229,10 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 tuples: vec![crate::membership::zone::Tuple {
                     purpose: crate::secrets::ZonePurpose::AuditPseudonym,
                     zone,
-                    scope: zone,
+                    scope: zone.uuid(),
                     version: 2,
                 }],
-                resource: format!(
-                    "plane/data/tenant/platform/profile/native/zone/{}",
-                    uuid_text(&zone)
-                ),
+                resource: format!("plane/data/tenant/platform/profile/native/zone/{}", zone),
             },
         )
         .expect("kept");
@@ -2236,10 +2241,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(
         receipts[0].resource,
-        format!(
-            "plane/data/tenant/platform/profile/native/zone/{}",
-            uuid_text(&zone)
-        )
+        format!("plane/data/tenant/platform/profile/native/zone/{}", zone)
     );
     assert_eq!(receipts[0].manifest_epoch, 1);
     assert_eq!(receipts[0].confirmed_at, rfc3339(at));
@@ -2251,8 +2253,8 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         receipts[0].keys,
         vec![crate::api::members::ZoneTupleView {
             purpose: permguard_core::domains::kdf::AUDIT_PSEUDONYM.to_owned(),
-            zone_id: uuid_text(&zone),
-            scope: uuid_text(&zone),
+            zone_id: zone,
+            scope: zone.uuid(),
             version: 2,
         }]
     );
@@ -2304,7 +2306,7 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("import-origins-m");
     let pending = shipping_events(&api, &member, "origins-1").await;
-    let id = uuid_text(&pending.membership_id);
+    let id = Uuid::from_bytes(pending.membership_id).to_string();
     let ledger = permguard_core::authz::Resource::parse(
         "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
     )
@@ -2368,7 +2370,12 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
     )
     .expect("a resource");
     let first = shipping_events(&api, &member, "held-1").await;
-    approved(&api, &uuid_text(&first.membership_id), "held-2").await;
+    approved(
+        &api,
+        &Uuid::from_bytes(first.membership_id).to_string(),
+        "held-2",
+    )
+    .await;
     assert_eq!(api.import_origins(&ledger).expect("read").origins.len(), 1);
     api.memberships
         .first()
@@ -2391,9 +2398,19 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
 
     let other = Host::new("import-held-twice");
     let one = shipping_events(&api, &other, "twice-1").await;
-    approved(&api, &uuid_text(&one.membership_id), "twice-2").await;
+    approved(
+        &api,
+        &Uuid::from_bytes(one.membership_id).to_string(),
+        "twice-2",
+    )
+    .await;
     let two = shipping_events(&api, &other, "twice-3").await;
-    approved(&api, &uuid_text(&two.membership_id), "twice-4").await;
+    approved(
+        &api,
+        &Uuid::from_bytes(two.membership_id).to_string(),
+        "twice-4",
+    )
+    .await;
     assert!(api.import_origins(&ledger).is_err());
 }
 
@@ -2540,7 +2557,7 @@ async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_heal
     api.ship_due().await;
     let named = degraded(&api).expect("named");
     for part in [
-        uuid_text(&pending.membership_id).as_str(),
+        Uuid::from_bytes(pending.membership_id).to_string().as_str(),
         "answers as another Host",
         "revoke plan",
     ] {
@@ -2604,13 +2621,16 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
     );
     let named = degraded(&api).expect("the ignored membership is named");
     assert!(
-        named.reason.contains(&uuid_text(&newest))
-            && named.reason.contains(&uuid_text(&o.identity.host_id()))
-            && !named.reason.contains(&uuid_text(&oldest)),
+        named.reason.contains(&Uuid::from_bytes(newest).to_string())
+            && named.reason.contains(&o.identity.host_id().hyphenated())
+            && !named.reason.contains(&Uuid::from_bytes(oldest).to_string()),
         "{}",
         named.reason
     );
-    assert_eq!(api.ignored_memberships(), vec![uuid_text(&newest)]);
+    assert_eq!(
+        api.ignored_memberships(),
+        vec![Uuid::from_bytes(newest).to_string()]
+    );
 
     // A Host running a Control Plane is its own coordinator: both are ignored.
     member.store.hold_control_plane(true);
@@ -2644,7 +2664,10 @@ async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
     assert!(api.check_memberships().is_empty());
     assert!(degraded(&api).is_none());
 
-    let (one, two) = ([0x61; 16], [0x62; 16]);
+    let (one, two) = (
+        HostId::from_bytes([0x61; 16]),
+        HostId::from_bytes([0x62; 16]),
+    );
     member
         .store
         .note_zone_ambiguity(std::collections::BTreeMap::from([(
@@ -2660,8 +2683,8 @@ async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
         named
             .reason
             .contains(crate::secrets::ZonePurpose::AuditPseudonym.as_str())
-            && named.reason.contains(&uuid_text(&one))
-            && named.reason.contains(&uuid_text(&two)),
+            && named.reason.contains(&one.hyphenated())
+            && named.reason.contains(&two.hyphenated()),
         "{}",
         named.reason
     );
@@ -2724,7 +2747,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
     assert_eq!(api.check_authority().len(), 1);
     let named = degraded(&api).expect("the membership is named");
     assert!(
-        named.reason.contains(&uuid_text(&id))
+        named.reason.contains(&Uuid::from_bytes(id).to_string())
             && named.reason.contains("https://authority.acme")
             && named.reason.contains("https://authority.other"),
         "{}",
@@ -2818,7 +2841,7 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
     let of = |byte: u8| {
         views
             .iter()
-            .find(|view| view.membership_id == uuid_text(&[byte; 16]))
+            .find(|view| view.membership_id == Uuid::from_bytes([byte; 16]).to_string())
             .expect("listed")
     };
     let (in_force, ignored) = (of(0x61), of(0x62));
@@ -2890,8 +2913,8 @@ fn a_receipt_older_than_the_root_is_shown_behind() {
         transcript_digest: [0; 32],
         tuples: vec![Tuple {
             purpose: ZonePurpose::AuditPseudonym,
-            zone: [1; 16],
-            scope: [1; 16],
+            zone: ZoneId::from_bytes([1; 16]),
+            scope: Uuid::from_bytes([1; 16]),
             version: 1,
         }],
         resource: "plane/data/tenant/platform/profile/native/zone/z".to_owned(),
@@ -2968,7 +2991,7 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
         revoke_after_seconds: 1200,
     };
     let raw = active(&c, &m, Some(policy)).await;
-    let id = uuid_text(&raw);
+    let id = Uuid::from_bytes(raw).to_string();
     let boot_id = api.host_identity().expect("an identity").boot_id();
     let (manifest, ..) = m
         .host
@@ -3399,7 +3422,10 @@ async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_befor
         .expect("left")
         .expect("the old cluster's state");
     assert_eq!(left.control, *new.control_space().identifier());
-    assert_eq!(left.orphaned, vec![uuid_text(&[0x41; 16])]);
+    assert_eq!(
+        left.orphaned,
+        vec![Uuid::from_bytes([0x41; 16]).to_string()]
+    );
     assert!(left.dropped);
     for file in planted {
         assert!(!dir.join(file).exists(), "{file} dropped");

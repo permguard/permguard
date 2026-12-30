@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -138,8 +139,8 @@ impl Fixture {
             )
             .ledger(
                 permguard_core::identifier::Tenant::Platform,
-                "zone-1",
-                "ledger-1",
+                ZoneId::from_bytes([0xa3; 16]),
+                LedgerId::from_bytes([0xb3; 16]),
             ),
             root: PathBuf::new(),
             _backend: Some(Box::new(scratch)),
@@ -185,8 +186,8 @@ impl Fixture {
                         )
                         .ledger(
                             permguard_core::identifier::Tenant::Platform,
-                            "zone-1",
-                            "ledger-1",
+                            ZoneId::from_bytes([0xa3; 16]),
+                            LedgerId::from_bytes([0xb3; 16]),
                         ),
                         root: PathBuf::new(),
                         _backend: Some(Box::new(std::sync::Arc::clone(&scratch))),
@@ -212,7 +213,7 @@ impl Fixture {
     fn engine(&self) -> Engine<'_> {
         Engine {
             store: self.store.as_ref(),
-            authority: [0x11; 16],
+            authority: HostId::from_bytes([0x11; 16]),
             // A test signer binds no ring: the engine names none.
             ring: (0, permguard_objects::Digest::from_raw([0; 32])),
             caller: "tester".into(),
@@ -223,8 +224,8 @@ impl Fixture {
             },
             identity: LedgerIdentity {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: "zone-1".into(),
-                ledger_id: "ledger-1".into(),
+                zone_id: ZoneId::from_bytes([0xa3; 16]),
+                ledger_id: LedgerId::from_bytes([0xb3; 16]),
             },
             limits: limits(),
             // A test has no deployment to consult: what the build carries is what it sees.
@@ -1820,21 +1821,22 @@ fn a_ref_update_names_its_operation_for_recovery() {
         .unwrap();
 
     let ledger = fixture.root.as_path();
+    let ledger_id = LedgerId::from_bytes([0xb3; 16]);
     let zones = ledger.parent().unwrap().join("zones");
     let zone = permguard_host::spaces::tenants::zone_directory(
         &zones,
         permguard_core::identifier::Tenant::Platform,
-        "zone-1",
+        ZoneId::from_bytes([0xa3; 16]),
     );
     std::fs::create_dir_all(zone.join("ledgers")).unwrap();
-    std::fs::rename(ledger, zone.join("ledgers").join("ledger-1")).unwrap();
+    std::fs::rename(ledger, zone.join("ledgers").join(ledger_id.to_string())).unwrap();
     let domain = permguard_control_plane::store::RefDomain {
         ledgers: std::sync::Arc::new(permguard_control_plane::store::FileLedgers::new(zones)),
     };
     let target = permguard_control_plane::store::RefDomain::target(
         permguard_core::identifier::Tenant::Platform,
-        "zone-1",
-        "ledger-1",
+        ZoneId::from_bytes([0xa3; 16]),
+        ledger_id,
         "main",
     );
     let observed = domain

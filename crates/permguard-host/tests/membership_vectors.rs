@@ -9,6 +9,7 @@
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
+use permguard_core::identifier::{HostId, Uuid, ZoneId};
 use permguard_host::membership::record::{
     Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, LeasePolicy, Limits,
     Manifest, Pending, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
@@ -64,14 +65,14 @@ fn parties(v: &Value) -> (SpaceRef, SpaceRef) {
     (
         SpaceRef {
             identifier: identifier(&p["control_plane"]),
-            host_id: id(&v["coordinator"]["host_id"]),
+            host_id: HostId::from_bytes(id(&v["coordinator"]["host_id"])),
             plane_id: id(&p["coordinator_plane_id"]),
             epoch: 1,
             fingerprint: text(&v["coordinator"]["fingerprint"]),
         },
         SpaceRef {
             identifier: identifier(&p["data_plane"]),
-            host_id: id(&v["member"]["host_id"]),
+            host_id: HostId::from_bytes(id(&v["member"]["host_id"])),
             plane_id: id(&p["member_plane_id"]),
             epoch: 1,
             fingerprint: text(&v["member"]["fingerprint"]),
@@ -453,8 +454,8 @@ fn the_task_session_records_are_the_bytes_the_independent_generator_computed() {
         membership_id,
         task_id: "decisions".to_owned(),
         epoch: 1,
-        coordinator: id(&v["coordinator"]["host_id"]),
-        member: id(&v["member"]["host_id"]),
+        coordinator: HostId::from_bytes(id(&v["coordinator"]["host_id"])),
+        member: HostId::from_bytes(id(&v["member"]["host_id"])),
         coordinator_plane_id: id(&v["parties"]["coordinator_plane_id"]),
         member_plane_id: id(&v["parties"]["member_plane_id"]),
         coordinator_boot_id: coordinator_boot,
@@ -698,14 +699,14 @@ fn the_zone_secrets_records_are_the_bytes_the_independent_generator_computed() {
     let (zone, ledger) = (id(&z["zone"]), id(&z["ledger"]));
     let pseudonym = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
-        zone,
-        scope: zone,
+        zone: ZoneId::from_bytes(zone),
+        scope: Uuid::from_bytes(zone),
         version: 1,
     };
     let tag = Tuple {
         purpose: ZonePurpose::DecisionCommitment,
-        zone,
-        scope: ledger,
+        zone: ZoneId::from_bytes(zone),
+        scope: Uuid::from_bytes(ledger),
         version: 1,
     };
     let request = Request::Deliver.encode().expect("encodes");
@@ -754,7 +755,7 @@ fn the_zone_secrets_records_are_the_bytes_the_independent_generator_computed() {
 fn member_record(v: &serde_json::Value) -> permguard_host::membership::record::MemberRecord {
     let id = hex(&v["member_record"]["member_id"]);
     permguard_host::membership::record::MemberRecord {
-        member_id: id.try_into().expect("16 bytes"),
+        member_id: HostId::from_slice(&id).expect("16 bytes"),
         name: "dp-eu-1".to_owned(),
         groups: vec!["eu".to_owned()],
     }

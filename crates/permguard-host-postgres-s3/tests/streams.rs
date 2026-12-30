@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_host_postgres_s3::streams::PostgresRuns;
 
@@ -21,15 +22,34 @@ fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
         return;
     };
     let cases = Cases::new(server);
-    permguard_stream::engine::consumer::suite::run(&|| {
-        let bucket = permguard_s3::testing::scratch(test).expect("the run names a bucket");
-        Arc::new(PostgresRuns::new(
-            cases.next(),
-            bucket,
-            SPACE,
-            "decisions/1",
-        ))
-    });
+    permguard_stream::engine::consumer::suite::run(
+        &|| {
+            let bucket = permguard_s3::testing::scratch(test).expect("the run names a bucket");
+            Arc::new(PostgresRuns::new(
+                cases.next(),
+                bucket,
+                SPACE,
+                "decisions/1",
+            ))
+        },
+        // A row of the case made last, whose runs these are.
+        &|_, component, producer, run| {
+            let tenant = component
+                .split('/')
+                .nth(1)
+                .expect("a component names its tenant");
+            cases
+                .current()
+                .write(|unit| {
+                    unit.execute(
+                        "INSERT INTO permguard_stream_runs (plane_id, tenant, consumer, component, producer, run, first_index, next_index)
+                         VALUES ($1, $2, 'decisions/1', $3, $4, $5, 0, 0)",
+                        &[&&SPACE.as_bytes()[..], &tenant, &component, &producer, &run],
+                    )
+                })
+                .expect("kept");
+        },
+    );
 }
 
 /// The Control Plane's space the runs of these tests are of.
@@ -53,7 +73,7 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
     let ours = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
     let theirs = PostgresRuns::new(database.clone(), bucket.clone(), elsewhere, "decisions/1");
-    let (producer, run) = ("b2".repeat(16), "c3".repeat(16));
+    let (producer, run) = (HostId::from_bytes([0xb2; 16]), "c3".repeat(16));
     let application = format!("tenants/platform/{}", "a1".repeat(32));
     let other = format!("tenants/2000000000000009/{}", "a1".repeat(32));
     for (runs, component) in [
@@ -62,7 +82,7 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
         (&theirs, &application),
     ] {
         let mut held = runs
-            .open(component, &producer, &run, true)
+            .open(component, producer, &run, true)
             .expect("opened")
             .expect("created");
         held.append(1, b"a frame").expect("appended");
@@ -91,18 +111,18 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
         );
     }
     // A component that names no tenant is no run of a consumer.
-    assert!(ours.open(&"a1".repeat(32), &producer, &run, true).is_err());
+    assert!(ours.open(&"a1".repeat(32), producer, &run, true).is_err());
 
     assert!(ours.remove_tenant("platform").expect("removed"));
     assert!(
-        ours.peek(&application, &producer, &run)
+        ours.peek(&application, producer, &run)
             .expect("read")
             .is_none()
     );
-    assert!(ours.peek(&other, &producer, &run).expect("read").is_some());
+    assert!(ours.peek(&other, producer, &run).expect("read").is_some());
     assert!(
         theirs
-            .peek(&application, &producer, &run)
+            .peek(&application, producer, &run)
             .expect("read")
             .is_some()
     );
@@ -142,11 +162,11 @@ fn a_consumers_runs_are_imported_as_they_were() {
     );
     let (component, producer) = (
         format!("tenants/platform/{}", "a1".repeat(32)),
-        "b2".repeat(16),
+        HostId::from_bytes([0xb2; 16]),
     );
     for run in ["c3".repeat(16), "d4".repeat(16)] {
         let mut held = files
-            .open(&component, &producer, &run, true)
+            .open(&component, producer, &run, true)
             .expect("opened")
             .expect("created");
         for n in 0..6u8 {
@@ -161,7 +181,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
             .expect("kept");
     }
     files
-        .replace_producer_view(&component, &producer, "FORKED", b"forked")
+        .replace_producer_view(&component, producer, "FORKED", b"forked")
         .expect("kept");
     files
         .replace_resource_view(&component, "IMPORT", b"import")
@@ -186,7 +206,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
     assert_eq!(read, carried);
     // The next frame follows the last one carried.
     let mut held = target
-        .open(&component, &producer, &"c3".repeat(16), false)
+        .open(&component, producer, &"c3".repeat(16), false)
         .expect("opened")
         .expect("held");
     assert_eq!(held.append(1, &[9; 40]).expect("appended"), 6);

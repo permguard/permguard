@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use permguard_core::identifier::{HostId, Uuid, host_id};
 #[cfg(test)]
 use permguard_core::keys::Signature;
 use permguard_core::keys::{Jwk, KeyId, KeyManager, SigningRing};
@@ -607,7 +608,7 @@ pub struct Host {
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
-    host_id: Option<[u8; 16]>,
+    host_id: Option<HostId>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
@@ -687,7 +688,7 @@ pub struct HostBuilder {
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
-    host_id: Option<[u8; 16]>,
+    host_id: Option<HostId>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
@@ -779,7 +780,7 @@ impl HostBuilder {
 
     /// This Host's `host_id`, the salt of every Host-local key a Plane derives from a root of
     /// its own (WP-3.3).
-    pub fn host_id(mut self, host_id: [u8; 16]) -> Self {
+    pub fn host_id(mut self, host_id: HostId) -> Self {
         self.host_id = Some(host_id);
         self
     }
@@ -1451,7 +1452,7 @@ pub struct Registration {
     declared_streams: Vec<String>,
     consumers: BTreeMap<String, Arc<dyn StreamConsumerReads>>,
     declared_reads: Vec<String>,
-    host_id: Option<[u8; 16]>,
+    host_id: Option<HostId>,
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
     memberships: Option<Arc<dyn ServingMembers>>,
@@ -1479,7 +1480,8 @@ pub struct Registration {
 /// joins a record's Host id to, without a members list of its own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MemberName {
-    pub member_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub member_id: HostId,
     pub name: String,
 }
 
@@ -1504,7 +1506,7 @@ pub trait ServingMembers: Send + Sync {
 
     /// The member this Host coordinates whose Host id is `host_id`, active or suspended, by the
     /// id and the name its record carries; `None` for a Host id no membership names.
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
         let _ = host_id;
         None
     }
@@ -1516,7 +1518,7 @@ pub struct MirrorTask {
     pub membership_id: [u8; 16],
     pub task_id: String,
     /// The coordinator: the authority of every ledger the task serves.
-    pub coordinator: [u8; 16],
+    pub coordinator: HostId,
     /// The epoch of the manifest the task was read from: the task's revision.
     pub revision: u64,
     /// The resource the task's selector covers, which a session reads under.
@@ -1774,7 +1776,7 @@ impl ServingMembers for crate::api::HostApi {
         crate::api::HostApi::import_origins(self, resource)
     }
 
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
         crate::api::HostApi::member_named(self, host_id)
     }
 }
@@ -1810,7 +1812,7 @@ impl MirrorTasks for SpaceSide {
                 side.store
                     .ignored()
                     .keys()
-                    .map(crate::identity::record::uuid_text)
+                    .map(|id| Uuid::from_bytes(*id).to_string())
                     .collect()
             })
             .unwrap_or_default()
@@ -1862,10 +1864,10 @@ impl ServingMembers for SpaceSide {
         )
     }
 
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
         let record = self.api.side(self.space)?.store.live_member(host_id)?;
         Some(MemberName {
-            member_id: crate::identity::record::uuid_text(&record.member_id),
+            member_id: record.member_id,
             name: record.name,
         })
     }
@@ -2132,7 +2134,7 @@ impl Registration {
 
     /// This Host's `host_id`, when the composition knows it: public, the salt of a Host-local
     /// key a Plane derives from its own root.
-    pub fn host_id(&self) -> Option<[u8; 16]> {
+    pub fn host_id(&self) -> Option<HostId> {
         self.host_id
     }
 
@@ -2319,7 +2321,7 @@ impl Registration {
     pub fn member_named(
         &self,
         task: crate::membership::record::TaskType,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Option<MemberName> {
         if !self.declared_tasks.contains(&task) {
             return None;
@@ -3255,9 +3257,12 @@ impl ClusterData {
     pub fn remove(&self) -> Result<bool, String> {
         let mut removed = false;
         for consumer in &self.consumers {
-            // A resource that names no tenant is the platform's, filed under `platform`.
+            // A resource that names no tenant is the platform's, filed under `platform`. Every one
+            // is needed: a run held under a name that is no id may be the only one of its tenant,
+            // and would stay while the cluster's data is said to be gone.
             let tenants: std::collections::BTreeSet<_> = consumer
                 .resources()?
+                .whole()?
                 .iter()
                 .map(permguard_core::authz::Resource::filed_under)
                 .collect();
@@ -3690,7 +3695,7 @@ pub struct Retired {
     /// The resource the stream is of, as its first run statement names it.
     pub resource: String,
     /// The identity that produced it, which a reset retired.
-    pub producer: [u8; 16],
+    pub producer: HostId,
     /// The records of its last run no subscription acknowledged.
     pub records: u64,
 }
@@ -3738,7 +3743,7 @@ pub trait RunReceipt: Send + Sync {
 pub trait RevokedHosts: Send + Sync {
     /// Takes `hosts`, every Host revoked as the Authority Plane's revocations read whole now, by
     /// `host_id`, and holds the read as fresh; answers what it learnt.
-    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked;
+    fn revoked(&self, hosts: &std::collections::BTreeSet<HostId>) -> HostsRevoked;
 
     /// Whether the coordinator runs degraded now: the revocations not read within
     /// `revocation.max_staleness`, so it admits no enrollment and no lease
@@ -3770,7 +3775,7 @@ impl RevocationSlot {
 }
 
 impl RevokedHosts for RevocationSlot {
-    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked {
+    fn revoked(&self, hosts: &std::collections::BTreeSet<HostId>) -> HostsRevoked {
         self.0
             .get()
             .map(|coordinator| coordinator.revoked(hosts))
@@ -3820,7 +3825,7 @@ pub trait MemberKeys: Send + Sync {
 
     /// The Host identity the Host `host_id` enrolled here with: what its own key sets verify
     /// under. Refused for a Host not enrolled here, or revoked.
-    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String>;
+    fn identity(&self, host_id: &HostId) -> Result<crate::identity::Verified, String>;
 
     /// Every public key of `purpose` [`MemberKeys::check`] accepts of the space `plane_id`: what
     /// a coordinator signs into an import checkpoint for the origin it names.
@@ -3839,7 +3844,7 @@ impl MemberKeys for RegistrationSlot {
             .map_err(|refusal| refusal.reason)
     }
 
-    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String> {
+    fn identity(&self, host_id: &HostId) -> Result<crate::identity::Verified, String> {
         let registrations = self
             .get()
             .ok_or("the space serves no registrations yet: no member Host is known")?;
@@ -4013,7 +4018,7 @@ pub trait StreamEngine: Send + Sync {
 /// One producer run the Host's consumer holds (WP-6.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumedRun {
-    pub producer: [u8; 16],
+    pub producer: HostId,
     pub run: [u8; 16],
     /// The highest contiguous sequence held.
     pub acked: u64,
@@ -4025,7 +4030,7 @@ pub struct ConsumedRun {
 /// public JWK as JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumedSigners {
-    pub producer: [u8; 16],
+    pub producer: HostId,
     pub run: [u8; 16],
     pub acked: u64,
     /// `(from_seq, kid, jwk)`, in sequence order.
@@ -4047,7 +4052,7 @@ pub struct ConsumedPage {
 pub struct ImportOrigin<'a> {
     pub membership_id: [u8; 16],
     pub epoch: u64,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub keys: &'a [Vec<u8>],
 }
 
@@ -4072,7 +4077,7 @@ pub enum Imported {
 /// origin shipped it, and the import's state per ledger, kept beside the runs.
 pub trait StreamImport: Send + Sync {
     /// The last sequence held of `origin`'s run `run` over `resource`; 0 when none.
-    fn held(&self, resource: &Resource, origin: &[u8; 16], run: &[u8; 16]) -> Result<u64, String>;
+    fn held(&self, resource: &Resource, origin: &HostId, run: &[u8; 16]) -> Result<u64, String>;
 
     /// Ingests `body`, a `ship_message` as `origin` shipped it, into `origin`'s own run.
     fn import(
@@ -4101,7 +4106,7 @@ pub trait StreamImport: Send + Sync {
     fn start_run(
         &self,
         resource: &Resource,
-        origin: &[u8; 16],
+        origin: &HostId,
         run: &[u8; 16],
         first_seq: u64,
         previous_head: &str,
@@ -4130,7 +4135,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn locate(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<Resource>, String>;
 
@@ -4146,7 +4151,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn records(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -4159,7 +4164,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn records_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<(u64, Vec<u8>)>, String> {
@@ -4179,7 +4184,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn batch(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String>;
@@ -4191,7 +4196,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn batches(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<Vec<u8>>, String> {
@@ -4218,7 +4223,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn statement(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         kid: &str,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -4231,7 +4236,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn prefix_head(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<String>, String> {
         let _ = (resource, producer, run);
@@ -4243,7 +4248,7 @@ pub trait StreamConsumerReads: Send + Sync {
     fn admitted_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<u64>, String> {
         let _ = (resource, producer, run);
@@ -4268,9 +4273,9 @@ pub trait StreamConsumerReads: Send + Sync {
     }
 
     /// Every resource the consumer holds a run of (WP-6.2c2b1, after the review): what a floor is
-    /// measured over, read or not.
-    fn resources(&self) -> Result<Vec<Resource>, String> {
-        Ok(Vec::new())
+    /// measured over, read or not. A place whose name is no id is answered beside them.
+    fn resources(&self) -> Result<crate::listed::Listed<Resource>, String> {
+        Ok(crate::listed::Listed::default())
     }
 }
 
@@ -4311,7 +4316,7 @@ impl StreamConsumer {
     pub fn statement(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         kid: &str,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -4331,8 +4336,8 @@ impl StreamConsumer {
         self.reads.retain_above(floor)
     }
 
-    /// Every resource the consumer holds a run of.
-    pub fn resources(&self) -> Result<Vec<Resource>, String> {
+    /// Every resource the consumer holds a run of, and what it could not name.
+    pub fn resources(&self) -> Result<crate::listed::Listed<Resource>, String> {
         self.reads.resources()
     }
 
@@ -4340,7 +4345,7 @@ impl StreamConsumer {
     pub fn prefix_head(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<String>, String> {
         self.reads.prefix_head(resource, producer, run)
@@ -4350,7 +4355,7 @@ impl StreamConsumer {
     pub fn admitted_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<u64>, String> {
         self.reads.admitted_at(resource, producer, run)
@@ -4360,7 +4365,7 @@ impl StreamConsumer {
     pub fn locate(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<Resource>, String> {
         self.reads.locate(tenant, producer, run)
@@ -4377,7 +4382,7 @@ impl StreamConsumer {
     pub fn records(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -4389,7 +4394,7 @@ impl StreamConsumer {
     pub fn records_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<(u64, Vec<u8>)>, String> {
@@ -4399,7 +4404,7 @@ impl StreamConsumer {
     pub fn batch(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -4409,7 +4414,7 @@ impl StreamConsumer {
     pub fn batches(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<Vec<u8>>, String> {
@@ -4748,7 +4753,7 @@ mod tests {
             version: 1,
             epoch: 1,
             resource: resource.to_owned(),
-            member: [2; 16],
+            member: HostId::from_bytes([2; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: crate::membership::record::Limits {
@@ -4835,9 +4840,9 @@ mod tests {
                 Vec::new()
             }
 
-            fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
-                (host_id == &[7; 16]).then(|| MemberName {
-                    member_id: "member-1".to_owned(),
+            fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
+                (*host_id == HostId::from_bytes([7; 16])).then(|| MemberName {
+                    member_id: *host_id,
                     name: "edge-1".to_owned(),
                 })
             }
@@ -4853,18 +4858,18 @@ mod tests {
             .expect("registers");
         assert_eq!(
             control
-                .member_named(TaskType::DecisionsShip, &[7; 16])
+                .member_named(TaskType::DecisionsShip, &HostId::from_bytes([7; 16]))
                 .map(|named| named.name),
             Some("edge-1".to_owned())
         );
         assert!(
             control
-                .member_named(TaskType::DecisionsShip, &[8; 16])
+                .member_named(TaskType::DecisionsShip, &HostId::from_bytes([8; 16]))
                 .is_none()
         );
         assert!(
             control
-                .member_named(TaskType::EventsShip, &[7; 16])
+                .member_named(TaskType::EventsShip, &HostId::from_bytes([7; 16]))
                 .is_none(),
             "a task the Plane did not declare names no member"
         );
@@ -4949,8 +4954,8 @@ mod tests {
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
             epoch: 1,
-            coordinator: [2; 16],
-            member: [3; 16],
+            coordinator: HostId::from_bytes([2; 16]),
+            member: HostId::from_bytes([3; 16]),
             coordinator_plane_id: [6; 16],
             member_plane_id: [7; 16],
             coordinator_boot_id: [4; 16],
@@ -4979,12 +4984,10 @@ mod tests {
                 },
             )
             .expect("subscribes");
-        let resource = permguard_core::authz::Resource::ledger(
-            "control",
-            permguard_core::identifier::Tenant::Platform,
-            "z",
-            "l",
-        );
+        let resource = permguard_core::authz::Resource::parse(
+            "plane/control/tenant/platform/profile/native/zone/z/ledger/l",
+        )
+        .expect("a resource");
         let hint = |counter| WatchHint {
             key: "z/l/main".to_owned(),
             head: "sha256:00".to_owned(),
@@ -5030,7 +5033,7 @@ mod tests {
             digest: permguard_objects::digest::Digest::compute(b"head"),
             counter: 1,
             signed_at: 1_800_000_000,
-            authority_host_id: [1; 16],
+            authority_host_id: HostId::from_bytes([1; 16]),
             ref_digest: permguard_objects::digest::Digest::compute(b"state"),
             ring_epoch: 0,
             key_set_digest: permguard_objects::digest::Digest::from_raw([0; 32]),
@@ -5306,7 +5309,7 @@ mod tests {
         struct Coordinator(std::sync::atomic::AtomicUsize);
 
         impl RevokedHosts for Coordinator {
-            fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked {
+            fn revoked(&self, hosts: &std::collections::BTreeSet<HostId>) -> HostsRevoked {
                 self.0
                     .fetch_add(hosts.len(), std::sync::atomic::Ordering::SeqCst);
                 HostsRevoked {
@@ -5398,7 +5401,7 @@ mod tests {
         billing_slot
             .fill(Arc::clone(&coordinator) as Arc<dyn RevokedHosts>)
             .expect("filled");
-        let revoked = std::collections::BTreeSet::from([[9; 16]]);
+        let revoked = std::collections::BTreeSet::from([HostId::from_bytes([9; 16])]);
         assert_eq!(
             billing
                 .revoked_hosts()
@@ -5982,7 +5985,7 @@ mod tests {
             std::time::Duration::from_secs(30),
         ));
         let stamp = Stamp {
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             boot_id: [2; 16],
             build: "9.9.9".to_owned(),
             config_revision: permguard_objects::digest::Digest::compute(b"settings"),
@@ -6151,7 +6154,7 @@ mod tests {
         impl StreamConsumerReads for Reads {
             fn runs(&self, _: &Resource) -> Result<Vec<ConsumedRun>, String> {
                 Ok(vec![ConsumedRun {
-                    producer: [1; 16],
+                    producer: HostId::from_bytes([1; 16]),
                     run: [2; 16],
                     acked: 3,
                     oldest_retained: 1,
@@ -6160,7 +6163,7 @@ mod tests {
             fn locate(
                 &self,
                 _: permguard_core::identifier::Tenant,
-                _: &[u8; 16],
+                _: &HostId,
                 _: &[u8; 16],
             ) -> Result<Option<Resource>, String> {
                 Ok(None)
@@ -6168,7 +6171,7 @@ mod tests {
             fn records(
                 &self,
                 _: &Resource,
-                _: &[u8; 16],
+                _: &HostId,
                 _: &[u8; 16],
                 _: u64,
                 _: usize,
@@ -6178,7 +6181,7 @@ mod tests {
             fn batch(
                 &self,
                 _: &Resource,
-                _: &[u8; 16],
+                _: &HostId,
                 _: &[u8; 16],
                 _: u64,
             ) -> Result<Option<Vec<u8>>, String> {
@@ -6208,8 +6211,8 @@ mod tests {
                 .runs(&Resource::ledger(
                     "data",
                     permguard_core::identifier::Tenant::Platform,
-                    "z",
-                    "l"
+                    permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+                    permguard_core::identifier::LedgerId::from_bytes([0x0b; 16])
                 ))
                 .expect("runs")[0]
                 .acked,

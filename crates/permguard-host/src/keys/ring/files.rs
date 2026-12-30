@@ -21,6 +21,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 
@@ -344,7 +345,7 @@ impl RingStore for FileRing {
         Ok(())
     }
 
-    fn retire(&self, _applying: &Applying<'_>, old_host_id: &[u8; 16]) -> Result<(), RingError> {
+    fn retire(&self, _applying: &Applying<'_>, old_host_id: &HostId) -> Result<(), RingError> {
         self.writable()?;
         let keys = Dir::open(
             self.dir
@@ -354,7 +355,7 @@ impl RingStore for FileRing {
         )?;
         let kept = keys
             .subdir(RETIRED, true)?
-            .subdir(&crate::identity::record::uuid_text(old_host_id), true)?
+            .subdir(&old_host_id.hyphenated(), true)?
             .subdir(&self.ring, true)?;
         for name in [JOURNAL, VIEW, BINDING] {
             if let Some(bytes) = self.dir.read(name)? {

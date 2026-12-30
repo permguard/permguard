@@ -322,7 +322,7 @@ pub fn languages(config: &permguard_core::Config) -> Vec<serde_json::Value> {
 pub fn base_url(context: &PlaneContext<'_>) -> String {
     permguard_core::planes::discovery::plane_http_base(
         context.config(),
-        permguard_core::planes::discovery::PlaneId::DATA,
+        permguard_core::planes::discovery::PlaneName::DATA,
     )
     .unwrap_or_default()
 }

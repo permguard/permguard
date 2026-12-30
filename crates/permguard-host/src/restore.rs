@@ -51,7 +51,7 @@ pub mod reconcile;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_core::codes::iam::RESTORE_NOT_RECONCILED as NOT_RECONCILED;
-use permguard_core::identifier::Kind;
+use permguard_core::identifier::{HostId, Kind, Uuid};
 use permguard_core::security::SecuritySeq;
 
 use crate::identity::record::Boot;
@@ -262,7 +262,7 @@ pub struct Spent {
     /// The generation of the storage fence the run began under.
     pub generation: u64,
     /// The Host identity the receipt names, the snapshot's, which the run resets.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The boot id the snapshot's last start recorded, which the marker names.
     pub previous_boot_id: [u8; 16],
     /// The last durable step reached.
@@ -284,7 +284,10 @@ impl Spent {
                 Value::Int(4),
                 uint(self.generation, "the fence generation")?,
             ),
-            (Value::Int(5), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(5),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(6), Value::Bytes(self.previous_boot_id.to_vec())),
             (Value::Int(7), Value::Text(self.step.as_str().to_owned())),
             (Value::Int(8), uint(self.resumed, "the resumptions")?),
@@ -307,7 +310,7 @@ impl Spent {
         let plan_id = map.id(2).map_err(corrupt)?;
         let receipt = map.fixed::<32>(3).map_err(corrupt)?;
         let generation = map.uint(4).map_err(corrupt)?;
-        let host_id = map.id(5).map_err(corrupt)?;
+        let host_id = HostId::from_bytes(map.id(5).map_err(corrupt)?);
         let previous_boot_id = map.id(6).map_err(corrupt)?;
         let step = map.text(7).map_err(corrupt)?;
         let resumed = map.uint(8).map_err(corrupt)?;
@@ -782,7 +785,7 @@ pub fn refused_start(store: &dyn RestoreStore) -> Result<Option<String>, String>
             "a `clone` restore of this Host stopped after it spent its plan {}, at the step `{}`: \
              nothing starts on it until `restore run --mode clone` with the same receipt \
              completes it",
-            crate::identity::record::uuid_text(&spent.plan_id),
+            Uuid::from_bytes(spent.plan_id),
             spent.step.as_str()
         )
     }))
@@ -792,7 +795,7 @@ pub fn refused_start(store: &dyn RestoreStore) -> Result<Option<String>, String>
 fn clone_target(spent: &Spent) -> String {
     format!(
         "clone:{}:{}:{}",
-        crate::identity::record::uuid_text(&spent.plan_id),
+        Uuid::from_bytes(spent.plan_id),
         spent.step.as_str(),
         spent.resumed
     )
@@ -850,15 +853,12 @@ pub fn marked(volume: &Volume) -> Result<Option<Marker>, StorageError> {
 
 /// The target a run names: the plan it consumed, which the marker records.
 fn run_target(plan_id: &[u8; 16]) -> String {
-    format!("restore:{}", crate::identity::record::uuid_text(plan_id))
+    format!("restore:{}", Uuid::from_bytes(*plan_id))
 }
 
 /// The target `restore reconcile` names for the plan `plan_id` it records.
 pub fn risk_plan_target(plan_id: &[u8; 16]) -> String {
-    format!(
-        "reconcile-plan:{}",
-        crate::identity::record::uuid_text(plan_id)
-    )
+    format!("reconcile-plan:{}", Uuid::from_bytes(*plan_id))
 }
 
 /// The target `restore reconcile` names for the space it settles.
@@ -1056,7 +1056,7 @@ pub fn layout_findings(root: &std::path::Path) -> Vec<Finding> {
     }
     let spaces = root.join(crate::spaces::DIRECTORY);
     for (path, name, is_dir) in entries(&spaces, &mut found) {
-        let space = crate::secrets::parse_uuid(&name).map(PlaneId::from_bytes);
+        let space = PlaneId::parse(&name);
         if !is_dir || space.is_none_or(|space| space == PlaneId::HOST) {
             found(
                 path,
@@ -1359,7 +1359,7 @@ mod tests {
             plan_id: [8; 16],
             receipt: [5; 32],
             generation: 3,
-            host_id: [6; 16],
+            host_id: HostId::from_bytes([6; 16]),
             previous_boot_id: [7; 16],
             step,
             resumed: 0,

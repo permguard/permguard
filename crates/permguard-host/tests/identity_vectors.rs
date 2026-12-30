@@ -7,8 +7,9 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::{HostId, Uuid};
 use permguard_host::identity::record::{
-    self, Boot, Document, Init, Succession, succession_digest, uuid_v7, witness,
+    self, Boot, Document, Init, Succession, succession_digest, witness,
 };
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::{SigningKey, Suite};
@@ -61,13 +62,13 @@ fn sign(key: &SigningKey, content_type: &str, kid: &[u8], payload: Vec<u8>) -> V
 #[test]
 fn the_identity_records_are_the_bytes_the_independent_generator_computed() {
     let v = vectors();
-    let host_id: [u8; 16] = hex(&v["host_id"]).try_into().expect("16 bytes");
+    let host_id = HostId::from_slice(&hex(&v["host_id"])).expect("16 bytes");
     assert_eq!(
-        uuid_v7(1_800_000_000_000, [0x11; 10]),
+        HostId::from_uuid(Uuid::v7(1_800_000_000_000, [0x11; 10])),
         host_id,
         "the UUIDv7"
     );
-    assert_eq!(record::uuid_text(&host_id), text(&v["uuid"]));
+    assert_eq!(host_id.hyphenated(), text(&v["uuid"]));
     assert_eq!(record::subject(&host_id), text(&v["subject"]));
     let first = key(&v["epoch_1"]);
     let second = key(&v["epoch_2"]);

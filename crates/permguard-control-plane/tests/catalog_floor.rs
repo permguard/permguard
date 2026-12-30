@@ -97,7 +97,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
             ledgers::create(
                 &facade,
                 &actor,
-                &zone.id,
+                &zone.id.to_string(),
                 &format!("ledger-{n:02}"),
                 &Idempotency::keyed(format!("request-ledger-{n}")),
             )
@@ -130,8 +130,8 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     let refused = ledgers::delete(
         &facade,
         &actor,
-        &zone.id,
-        &first.id,
+        &zone.id.to_string(),
+        &first.id.to_string(),
         first.revision,
         &Idempotency::keyed("request-delete"),
     )
@@ -147,16 +147,16 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     catalog
         .get_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
-            &Selector::Id(first.id.clone()),
+            &Selector::Id(zone.id),
+            &Selector::Id(first.id),
         )
         .expect("still held");
     assert!(
         catalog
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &first.id
+                zone.id,
+                first.id
             )
             .expect("read")
             .is_none(),
@@ -168,8 +168,8 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     ledgers::delete(
         &facade,
         &actor,
-        &zone.id,
-        &first.id,
+        &zone.id.to_string(),
+        &first.id.to_string(),
         first.revision,
         &Idempotency::keyed("request-delete-again"),
     )

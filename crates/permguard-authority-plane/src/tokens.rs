@@ -25,8 +25,7 @@
 //! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 
 use permguard_core::authz::AuthorizationDetail;
-use permguard_core::identifier::{PermguardId, Tenant};
-use permguard_host::identity::record::uuid_text;
+use permguard_core::identifier::{PermguardId, Tenant, Uuid};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
 use permguard_objects::status_list::StatusList;
@@ -82,17 +81,9 @@ pub fn usable(token: &IssuedToken, now: u64) -> bool {
     token.status == status::VALID && token.expires_at > now
 }
 
-/// The id `text` names, as a UUID's text.
+/// The id `text` names, as a UUID's text: a caller may write it in either case, as it always could.
 pub fn parse_id(text: &str) -> Option<[u8; 16]> {
-    let hex: String = text.chars().filter(|c| *c != '-').collect();
-    if hex.len() != 32 || text.len() != 36 {
-        return None;
-    }
-    let mut id = [0u8; 16];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    (uuid_text(&id) == text.to_ascii_lowercase()).then_some(id)
+    Uuid::parse(&text.to_ascii_lowercase()).map(|id| *id.as_bytes())
 }
 
 /// What a store refuses, and what it could not do.
@@ -271,7 +262,7 @@ impl IssuedToken {
 impl IssuedToken {
     /// Its id, as a UUID.
     pub fn jti_text(&self) -> String {
-        uuid_text(&self.jti)
+        Uuid::from_bytes(self.jti).to_string()
     }
 }
 
@@ -427,7 +418,7 @@ mod tests {
 
     #[test]
     fn ids_read_as_uuids() {
-        let text = uuid_text(&[0xab; 16]);
+        let text = Uuid::from_bytes([0xab; 16]).to_string();
         assert_eq!(parse_id(&text), Some([0xab; 16]));
         assert_eq!(parse_id("../x"), None);
         assert_eq!(parse_id(&text.replace('-', "")), None);

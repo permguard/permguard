@@ -26,10 +26,9 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::Refusal;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid};
 use permguard_host::audit::record::AuditRecord;
 use permguard_host::audit::ship::Batch;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::storage::dir::Dir;
 use permguard_host::storage::journal::Options;
 use permguard_host::storage::{format, write};
@@ -79,11 +78,11 @@ struct Entry {
 struct State {
     /// Every trail by its digest, with the directory it is kept in.
     trails: BTreeMap<String, (Held, PathBuf)>,
-    contacts: BTreeMap<[u8; 16], u64>,
+    contacts: BTreeMap<HostId, u64>,
     registrations: Vec<Registered>,
-    quarantine: BTreeMap<[u8; 16], Vec<Entry>>,
+    quarantine: BTreeMap<HostId, Vec<Entry>>,
     sessions: Vec<Session>,
-    stated: BTreeMap<[u8; 16], Stated>,
+    stated: BTreeMap<HostId, Stated>,
 }
 
 /// The Audit Plane's store on a volume.
@@ -222,7 +221,10 @@ impl FileStore {
             }
         }
         if let Some(contacts) = view::<Vec<([u8; 16], u64)>>(&root, CONTACTS)? {
-            state.contacts = contacts.into_iter().collect();
+            state.contacts = contacts
+                .into_iter()
+                .map(|(host_id, at)| (HostId::from_bytes(host_id), at))
+                .collect();
         }
         state.registrations = view(&root, REGISTRATIONS)?.unwrap_or_default();
         state.sessions = view(&root, SESSIONS)?.unwrap_or_default();
@@ -252,17 +254,16 @@ impl FileStore {
 
     /// The directory a trail is kept in, below its tenant, its Host and its space.
     fn trail_dir(&self, trail: &Trail) -> Result<Dir, StoreError> {
-        let space = trail
-            .key
-            .plane_id
-            .as_ref()
-            .map_or_else(|| "host".to_owned(), uuid_text);
+        let space = trail.key.plane_id.map_or_else(
+            || "host".to_owned(),
+            |space| Uuid::from_bytes(space).to_string(),
+        );
         Ok(self
             .root
             .subdir(TENANTS, true)?
             .subdir(&trail.tenant.to_string(), true)?
             .subdir(HOSTS, true)?
-            .subdir(&uuid_text(&trail.key.host_id), true)?
+            .subdir(&trail.key.host_id.hyphenated(), true)?
             .subdir(&space, true)?
             .subdir(TRAILS, true)?
             .subdir(trail.key.class(), true)?
@@ -300,17 +301,17 @@ impl FileStore {
         Ok(found)
     }
 
-    fn save_quarantine(&self, host_id: &[u8; 16], entries: &[Entry]) -> Result<(), StoreError> {
+    fn save_quarantine(&self, host_id: &HostId, entries: &[Entry]) -> Result<(), StoreError> {
         let dir = self
             .root
             .subdir(QUARANTINE, true)?
-            .subdir(&uuid_text(host_id), true)?;
+            .subdir(&host_id.hyphenated(), true)?;
         keep_view(&dir, INDEX, &entries)
     }
 }
 
 /// The quarantine's bytes held: of `host_id` and in all.
-fn usage(state: &State, host_id: &[u8; 16]) -> (u64, u64) {
+fn usage(state: &State, host_id: &HostId) -> (u64, u64) {
     let held = |entries: &Vec<Entry>| -> u64 {
         entries
             .iter()
@@ -354,7 +355,7 @@ impl Store for FileStore {
             .collect())
     }
 
-    fn host_trails(&self, host_id: &[u8; 16]) -> Result<Vec<Trail>, StoreError> {
+    fn host_trails(&self, host_id: &HostId) -> Result<Vec<Trail>, StoreError> {
         Ok(self
             .state()
             .trails
@@ -522,7 +523,7 @@ impl Store for FileStore {
         let dir = self
             .root
             .subdir(QUARANTINE, true)?
-            .subdir(&uuid_text(&entry.host_id), true)?;
+            .subdir(&entry.host_id.hyphenated(), true)?;
         let file = format!(
             "{}-{}{BATCH_SUFFIX}",
             entry.arrived_at,
@@ -548,11 +549,11 @@ impl Store for FileStore {
         Ok(true)
     }
 
-    fn quarantine_usage(&self, host_id: &[u8; 16]) -> Result<(u64, u64), StoreError> {
+    fn quarantine_usage(&self, host_id: &HostId) -> Result<(u64, u64), StoreError> {
         Ok(usage(&self.state(), host_id))
     }
 
-    fn quarantined(&self, host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError> {
+    fn quarantined(&self, host_id: &HostId) -> Result<Vec<Quarantined>, StoreError> {
         Ok(self
             .state()
             .quarantine
@@ -569,18 +570,18 @@ impl Store for FileStore {
     fn expire_quarantine(
         &self,
         before: u64,
-        held: &dyn Fn(&[u8; 16], &str) -> bool,
+        held: &dyn Fn(&HostId, &str) -> bool,
     ) -> Result<u64, StoreError> {
         let mut state = self.state();
         let mut expired = 0;
-        let hosts: Vec<[u8; 16]> = state.quarantine.keys().copied().collect();
+        let hosts: Vec<HostId> = state.quarantine.keys().copied().collect();
         for host_id in hosts {
             let mut entries = state.quarantine.get(&host_id).cloned().unwrap_or_default();
             let mut changed = false;
             let dir = self
                 .root
                 .subdir(QUARANTINE, true)?
-                .subdir(&uuid_text(&host_id), true)?;
+                .subdir(&host_id.hyphenated(), true)?;
             for entry in &mut entries {
                 if entry.quarantined.arrived_at < before
                     && !held(&host_id, &entry.quarantined.digest)
@@ -599,12 +600,15 @@ impl Store for FileStore {
         Ok(expired)
     }
 
-    fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), StoreError> {
+    fn contact(&self, host_id: &HostId, at: u64) -> Result<(), StoreError> {
         let mut state = self.state();
         let mut contacts = state.contacts.clone();
         let last = contacts.entry(*host_id).or_insert(at);
         *last = (*last).max(at);
-        let listed: Vec<([u8; 16], u64)> = contacts.iter().map(|(id, at)| (*id, *at)).collect();
+        let listed: Vec<([u8; 16], u64)> = contacts
+            .iter()
+            .map(|(id, at)| (*id.as_bytes(), *at))
+            .collect();
         keep_view(&self.root, CONTACTS, &listed)?;
         state.contacts = contacts;
         Ok(())
@@ -612,9 +616,9 @@ impl Store for FileStore {
 
     fn contacts(
         &self,
-        after: Option<&[u8; 16]>,
+        after: Option<&HostId>,
         limit: usize,
-    ) -> Result<Vec<([u8; 16], u64)>, StoreError> {
+    ) -> Result<Vec<(HostId, u64)>, StoreError> {
         Ok(self
             .state()
             .contacts
@@ -625,13 +629,13 @@ impl Store for FileStore {
             .collect())
     }
 
-    fn contact_of(&self, host_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+    fn contact_of(&self, host_id: &HostId) -> Result<Option<u64>, StoreError> {
         Ok(self.state().contacts.get(host_id).copied())
     }
 
     fn registered(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         plane_id: Option<&[u8; 16]>,
     ) -> Result<Option<Registered>, StoreError> {
         Ok(self
@@ -717,7 +721,7 @@ impl Store for FileStore {
             .max())
     }
 
-    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError> {
+    fn close_sessions(&self, host_id: &HostId, boot_id: &[u8; 16]) -> Result<usize, StoreError> {
         let mut state = self.state();
         let sessions: Vec<Session> = state
             .sessions
@@ -750,7 +754,7 @@ impl Store for FileStore {
         Ok(Ok(()))
     }
 
-    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+    fn stated(&self, host_id: &HostId) -> Result<Option<Stated>, StoreError> {
         Ok(self.state().stated.get(host_id).cloned())
     }
 }

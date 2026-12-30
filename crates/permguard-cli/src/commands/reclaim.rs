@@ -24,6 +24,7 @@
 //! short of both keeps the claim, and the line printed for it says which check failed.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::path::PathBuf;
 
 use base64::Engine as _;
@@ -91,17 +92,17 @@ pub trait Cluster {
 
 /// What this command asks of the coordinator the group's replicas ship to.
 pub trait Coordinator {
-    /// The first identity fingerprint the coordinator pins for the member Host `host_id` (UUID
-    /// text), from its memberships; `None` when it holds no membership of that Host.
-    fn pin_of(&self, host_id: &str) -> Result<Option<String>, String>;
-    /// How far the coordinator acknowledges the run `run` of the producer `producer` (hex) of
+    /// The first identity fingerprint the coordinator pins for the member Host `host_id`,
+    /// from its memberships; `None` when it holds no membership of that Host.
+    fn pin_of(&self, host_id: HostId) -> Result<Option<String>, String>;
+    /// How far the coordinator acknowledges the run `run` of the producer `producer` of
     /// the stream `plane`/`stream_type` of `resource`; `None` when it holds no such run.
     fn acknowledged(
         &self,
         plane: &str,
         stream_type: &str,
         resource: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<u64>, String>;
 }
@@ -120,7 +121,7 @@ pub enum Outcome {
     /// Kept: why.
     Kept(String),
     /// Deleted, its drain receipt and the coordinator's frontier having proven it shipped.
-    Reclaimed { host_id: String, streams: usize },
+    Reclaimed { host_id: HostId, streams: usize },
 }
 
 impl Outcome {
@@ -143,8 +144,9 @@ impl Outcome {
             Self::Draining(job) => format!("the drain Job {job} is running"),
             Self::Kept(why) => why.clone(),
             Self::Reclaimed { host_id, streams } => format!(
-                "Host {host_id} drained: its receipt verifies and the coordinator acknowledges \
-                 its {streams} stream run(s); the claim is deleted"
+                "Host {} drained: its receipt verifies and the coordinator acknowledges \
+                 its {streams} stream run(s); the claim is deleted",
+                host_id.hyphenated()
             ),
         }
     }
@@ -259,7 +261,7 @@ fn prove(
     cluster: &dyn Cluster,
     coordinator: &dyn Coordinator,
     job: &str,
-) -> Result<Result<(String, usize), String>, String> {
+) -> Result<Result<(HostId, usize), String>, String> {
     let claimed = cluster.job_log(job, CLAIM_CONTAINER)?;
     let Some(claimed) = claimed_volume(&claimed) else {
         return Ok(Err(format!(
@@ -316,7 +318,7 @@ pub fn check(
     coordinator: &dyn Coordinator,
     export: &DrainReceiptExport,
     job_claim: &Claimed,
-) -> Result<(String, usize), String> {
+) -> Result<(HostId, usize), String> {
     let decode = |text: &str, what: &str| {
         B64.decode(text)
             .map_err(|_| format!("the receipt's {what} is not base64url"))
@@ -334,8 +336,8 @@ pub fn check(
     let claimed = permguard_objects::cose::Sign1::decode(&envelope)
         .map_err(|error| format!("the receipt is not a signed envelope: {error}"))
         .and_then(|sign1| DrainReceipt::decode(sign1.payload_unverified()))?;
-    let host_id = uuid_text(&claimed.host_id);
-    let pin = coordinator.pin_of(&host_id)?.ok_or_else(|| {
+    let host_id = claimed.host_id.hyphenated();
+    let pin = coordinator.pin_of(claimed.host_id)?.ok_or_else(|| {
         format!(
             "the coordinator holds no membership of Host {host_id}: nothing pins the identity \
              the receipt names"
@@ -358,13 +360,12 @@ pub fn check(
             job_claim.volume_id
         ));
     }
-    let producer = hex(&receipt.host_id);
     for stream in &receipt.streams {
         let acknowledged = coordinator.acknowledged(
             &stream.plane,
             &stream.stream_type,
             &stream.resource,
-            &producer,
+            receipt.host_id,
             &stream.run,
         )?;
         match acknowledged {
@@ -383,27 +384,14 @@ pub fn check(
             }
         }
     }
-    Ok((host_id, receipt.streams.len()))
-}
-
-/// A 16-byte id as a UUID's text.
-fn uuid_text(bytes: &[u8; 16]) -> String {
-    let hex = hex(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    Ok((receipt.host_id, receipt.streams.len()))
 }
 
 /// The coordinator, through its Operations API.
 pub struct HostCoordinator(pub Box<dyn permguard_client::host::Host>);
 
 impl Coordinator for HostCoordinator {
-    fn pin_of(&self, host_id: &str) -> Result<Option<String>, String> {
+    fn pin_of(&self, host_id: HostId) -> Result<Option<String>, String> {
         let members = permguard_client::host::every_member(self.0.as_ref(), None)
             .map_err(|failure| failure.to_string())?;
         Ok(members
@@ -425,7 +413,7 @@ impl Coordinator for HostCoordinator {
         plane: &str,
         stream_type: &str,
         resource: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<u64>, String> {
         let frontier = self

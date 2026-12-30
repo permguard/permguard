@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use permguard_core::domains;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_data_plane::mirrors::layout::{Mirror, on_disk};
 use permguard_mirror::checkpoint::{self, Checkpoint};
 use permguard_mirror::objects;
@@ -52,8 +53,8 @@ fn copy_dir(from: &Path, to: &Path) {
 fn mirror() -> Mirror {
     Mirror {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone_id: "zone-a".to_owned(),
-        ledger_id: "ledger-a".to_owned(),
+        zone_id: ZoneId::from_bytes([0xaa; 16]),
+        ledger_id: LedgerId::from_bytes([0xc1; 16]),
     }
 }
 

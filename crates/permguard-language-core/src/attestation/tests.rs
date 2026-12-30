@@ -7,6 +7,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use serde_json::json;
 
 use super::*;
@@ -39,7 +40,8 @@ fn a_nonce_is_canonical_base64url_of_16_to_64_bytes() {
 
 fn position() -> Position {
     Position {
-        host_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+        host_id: HostId::parse_hyphenated("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+            .expect("a Host's id"),
         run: "0102030405060708090a0b0c0d0e0f10".to_owned(),
         sequence: "7".to_owned(),
     }
@@ -113,17 +115,6 @@ fn the_evidence_object_agrees_with_its_mode_and_names_a_record_only_when_durable
             },
             false,
             "a record named by a status that has none",
-        ),
-        (
-            Evidence {
-                position: Some(Position {
-                    host_id: "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B".to_owned(),
-                    ..position()
-                }),
-                ..durable.clone()
-            },
-            false,
-            "an uppercase UUID",
         ),
         (
             Evidence {
@@ -287,8 +278,6 @@ fn the_response_digest_covers_the_answer_without_its_attestation() {
 
 #[test]
 fn the_canonical_forms_are_exact() {
-    assert!(is_uuid("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"));
-    assert!(!is_uuid("0193a1b2c3d47e5f8a9b0c1d2e3f4a5b"));
     assert!(is_decimal_u64("0") && is_decimal_u64("18446744073709551615"));
     assert!(!is_decimal_u64("18446744073709551616") && !is_decimal_u64("-1"));
     assert!(!is_decimal_u64("") && !is_decimal_u64("01") && !is_decimal_u64("1.0"));
@@ -351,9 +340,11 @@ fn payload() -> Payload {
         request_ids: vec![None, Some("two".to_owned())],
         audience: "spiffe://acme/pep".to_owned(),
         policy: Policy {
-            authority_host_id: "01937000-0000-7000-8000-00000000a0a0".to_owned(),
-            zone_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
-            ledger_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c".to_owned(),
+            authority_host_id: HostId::parse_hyphenated("01937000-0000-7000-8000-00000000a0a0")
+                .expect("a Host's id"),
+            zone_id: ZoneId::parse("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").expect("a zone's id"),
+            ledger_id: LedgerId::parse("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c")
+                .expect("a ledger's id"),
             reference: "main".to_owned(),
             commit: format!("sha256:{}", "b".repeat(64)),
             counter: "18446744073709551615".to_owned(),
@@ -408,14 +399,6 @@ fn the_payload_is_closed_canonical_and_every_form_is_checked() {
         ("nonce", Box::new(|p| p.request_nonce = "short".to_owned())),
         ("no evaluation", Box::new(|p| p.request_ids.clear())),
         ("no audience", Box::new(|p| p.audience.clear())),
-        (
-            "authority",
-            Box::new(|p| p.policy.authority_host_id = "nope".to_owned()),
-        ),
-        (
-            "zone",
-            Box::new(|p| p.policy.zone_id = p.policy.zone_id.to_uppercase()),
-        ),
         ("counter", Box::new(|p| p.policy.counter = "01".to_owned())),
         ("commit", Box::new(|p| p.policy.commit = "abc".to_owned())),
         ("ref", Box::new(|p| p.policy.reference.clear())),
@@ -446,6 +429,29 @@ fn the_payload_is_closed_canonical_and_every_form_is_checked() {
         let mut altered = payload();
         alter(&mut altered);
         assert!(altered.check().is_err(), "{why}: {altered:?}");
+    }
+    // An id in another spelling than the contract's is refused at reading.
+    let read = |altered: serde_json::Value| serde_json::from_value::<Payload>(altered);
+    for (pointer, spelling) in [
+        ("/policy/authority_host_id", "nope"),
+        (
+            "/policy/authority_host_id",
+            "0193700000007000800000000000a0a0",
+        ),
+        ("/policy/zone_id", "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"),
+        ("/policy/ledger_id", "main-ledger"),
+        (
+            "/evidence/position/host_id",
+            "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B",
+        ),
+        (
+            "/evidence/position/host_id",
+            "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b",
+        ),
+    ] {
+        let mut altered = serde_json::to_value(payload()).expect("JSON");
+        *altered.pointer_mut(pointer).expect("the member") = json!(spelling);
+        assert!(read(altered).is_err(), "{pointer}: {spelling}");
     }
     // Closed: a member the contract does not name is refused at reading.
     let mut extra = serde_json::to_value(payload()).expect("JSON");

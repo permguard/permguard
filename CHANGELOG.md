@@ -41,6 +41,19 @@ is cut.
   The client's catalog answers `permguard_core::catalog::Zone` and `Ledger`, their tenant and their state typed, and `get_ledger` a `ServedLedger`, the ledger with the members that serve it.
   A revision or a default ref an older Control Plane leaves out reads as `1` and `main`, before as `0` and an empty text; a ledger in a state the client does not know is refused with `decode_failed`, before shown as it came.
   In an exported file, an Identity Source of `platform` has its `kind` before its `type`.
+- **For Rust callers, a Host, a zone and a ledger are named by an id of their own type: `HostId`, `ZoneId` and `LedgerId` of `permguard-id`.**
+  Before, each was a `String` or a `[u8; 16]`, and one could be passed where another was expected.
+  A `ZoneId` and a `LedgerId` are read with `parse` and written with `Display`; a `HostId` has two spellings and says which, `hyphenated()` or `hex()`, `parse_hyphenated` or `parse_hex`, and a document's field names it with `permguard_id::host_id`.
+  No document, file, table or key changes: what was written before reads as before.
+  A stored or answered id that does not parse is refused as the damaged record it is, in place of being carried on as text; the client answers `decode_failed`.
+  `Uuid` of `permguard-id` is the one that reads, writes and mints a UUID, `permguard_core::time` the one that reads and writes a date; the helpers of `permguard-host`, `permguard-canonical`, `permguard-events` and `permguard-language-core` that did it apart are gone.
+  `permguard_core::planes::discovery::PlaneId` is `PlaneName`: `PlaneId` is a space's id alone, `permguard_host::spaces::PlaneId`.
+- **A policy workspace whose `.permguard` records no ids for the ledger it tracks is refused before a push or a pull, and says to check the ledger out again.**
+  Before, the call was made and its answer failed to verify.
+  An id in that file edited into what is no id does not parse.
+- **A directory or a row named by no id, where the Host keeps its streams and the Inventory Plane its Hosts, is said, no longer passed over in silence.**
+  It is logged as `host.storage.misnamed` with its path or key, never deleted and never counted, and the rest goes on.
+  What is only right about everything refuses instead: an export of the imported streams, the reads of the one ledger it lies under, the removal of a cluster's data, and a Host's drain receipt.
 
 ### Fixed
 

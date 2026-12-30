@@ -11,6 +11,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_conformance::schema::Document;
+use permguard_core::identifier::HostId;
 use permguard_languages::request::{
     ActionBody, CheckRequest, CheckResponse, Decision, DecisionContext, EntityBody, EvaluationBody,
     OptionsBody, PartitionInputBody, Reason, Semantic,
@@ -51,7 +52,8 @@ fn context() -> DecisionContext {
             permguard_languages::attestation::EvidenceMode::Required,
             "decision-1".to_owned(),
             permguard_languages::attestation::Position {
-                host_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+                host_id: HostId::parse_hyphenated("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+                    .expect("a host's id"),
                 run: "0102030405060708090a0b0c0d0e0f10".to_owned(),
                 sequence: "7".to_owned(),
             },
@@ -177,7 +179,8 @@ fn test_pdp_native_v1_document_describes_what_the_wire_types_serialise() {
     doc.check(
         "EvidencePosition",
         &permguard_languages::attestation::Position {
-            host_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+            host_id: HostId::parse_hyphenated("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+                .expect("a host's id"),
             run: "0102030405060708090a0b0c0d0e0f10".to_owned(),
             sequence: "0".to_owned(),
         },

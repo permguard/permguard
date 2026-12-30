@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use permguard_core::Metrics;
 use permguard_core::authz::Resource;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use permguard_core::metrics::{Aggregate, labels};
 use permguard_decisions::Commitment;
 use permguard_decisions::record::{
@@ -137,7 +137,9 @@ impl RecordKeys {
             witnessed_as: Some(Arc::clone(&commitment)),
             commitment: Commitment::with_scoped_mac(
                 commitment.version().to_string(),
-                move |(tenant, zone, ledger), parts| commitment.mac(*tenant, zone, ledger, parts),
+                move |(tenant, zone, ledger), parts| {
+                    commitment.mac(*tenant, zone, &ledger.uuid(), parts)
+                },
             ),
             pseudonyms: Some(pseudonyms),
         }
@@ -190,8 +192,8 @@ type Mark = ([u8; 16], u64, Named);
 /// The writing half of the decision log on the Host's producer.
 pub struct HostLog {
     producer: StreamProducer,
-    /// The `host_id`, 32 lowercase hex digits: every record's `stream.id`.
-    host_id: String,
+    /// This Host, every record's `stream.id`, there in hex.
+    host_id: HostId,
     epoch: Epoch,
     permit_rate: f64,
     /// The keys a decision is recorded under now; `None` while the Host holds none for it.
@@ -217,7 +219,7 @@ impl HostLog {
     /// A log appending to `producer` as the Host `host_id`, under `commitment` for good.
     pub fn new(
         producer: StreamProducer,
-        host_id: [u8; 16],
+        host_id: HostId,
         epoch: Epoch,
         commitment: Commitment,
         bounds: Bounds,
@@ -235,7 +237,7 @@ impl HostLog {
     /// the Host holds them: none until [`HostLog::refresh_keys`] read them (BUG-0344).
     pub fn following(
         producer: StreamProducer,
-        host_id: [u8; 16],
+        host_id: HostId,
         epoch: Epoch,
         keys: HostKeys,
         bounds: Bounds,
@@ -258,7 +260,7 @@ impl HostLog {
 
     fn with_keys(
         producer: StreamProducer,
-        host_id: [u8; 16],
+        host_id: HostId,
         epoch: Epoch,
         keys: Option<RecordKeys>,
         following: Option<Following>,
@@ -267,7 +269,7 @@ impl HostLog {
     ) -> Self {
         Self {
             producer,
-            host_id: hex(&host_id),
+            host_id,
             permit_rate: epoch.sampling.parse().unwrap_or(1.0),
             epoch,
             keys: RwLock::new(keys.map(Arc::new)),
@@ -404,9 +406,6 @@ impl HostLog {
             self.metrics.count(&measure::SAMPLED_OUT, &[]);
             return Ok((Written::SampledOut, None));
         }
-        if decided.zone_id.is_empty() || decided.ledger_id.is_empty() {
-            return Err("the decision names no zone or ledger id to record it under".to_owned());
-        }
         // The keys the decider pseudonymised under, or those in force: one set for the record
         // and its marker (BUG-0344).
         let Some(keys) = decided.keys.clone().or_else(|| self.keys()) else {
@@ -427,7 +426,7 @@ impl HostLog {
             &self.epoch,
             &keys.commitment,
             keys.pseudonyms.as_deref(),
-            decided.scope.as_ref(),
+            Some(&decided.scope()),
             None,
         );
         let named: Named = (marker.commitments.clone(), marker.pseudonyms.clone());
@@ -450,7 +449,7 @@ impl HostLog {
             if marker {
                 let bytes = self.encode(Record {
                     v: VERSION,
-                    stream: Stream::new(self.host_id.clone(), instance.clone()),
+                    stream: Stream::new(self.host_id.hex(), instance.clone()),
                     seq,
                     prev,
                     at: now(),
@@ -468,7 +467,7 @@ impl HostLog {
             }
             records.push(self.encode(Record {
                 v: VERSION,
-                stream: Stream::new(self.host_id.clone(), instance),
+                stream: Stream::new(self.host_id.hex(), instance),
                 seq,
                 prev,
                 at: decided.at.clone(),
@@ -532,7 +531,7 @@ impl HostLog {
         Ok((
             Written::Recorded { seq: receipt.seq },
             Some(permguard_languages::attestation::Position {
-                host_id: uuid_text(&self.host_id),
+                host_id: self.host_id,
                 run: hex(&receipt.run_id),
                 sequence: receipt.seq.to_string(),
             }),
@@ -790,21 +789,6 @@ fn previous(position: &StreamPosition) -> String {
     }
 }
 
-/// The `host_id`, 32 hex digits, in its canonical UUID form: lowercase, hyphenated.
-fn uuid_text(host_id: &str) -> String {
-    if host_id.len() != 32 {
-        return host_id.to_owned();
-    }
-    format!(
-        "{}-{}-{}-{}-{}",
-        &host_id[..8],
-        &host_id[8..12],
-        &host_id[12..16],
-        &host_id[16..20],
-        &host_id[20..]
-    )
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -867,6 +851,7 @@ mod pressure_tests {
     use permguard_host::composition::{BuildRecords, StreamAppender, StreamReceipt};
 
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     /// A producer whose streams are past their bounds, or unmeasurable, as the test says.
     #[derive(Default)]
@@ -901,7 +886,7 @@ mod pressure_tests {
         let pressed = Arc::new(Pressed::default());
         let log = HostLog::new(
             StreamProducer::over(pressed.clone()),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             Epoch {
                 version: "test".to_owned(),
                 build: None,
@@ -917,13 +902,13 @@ mod pressure_tests {
         );
         let one = crate::authz::gate::ledger_resource(
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "one",
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([0xbc; 16]),
         );
         let two = crate::authz::gate::ledger_resource(
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "two",
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([0xbd; 16]),
         );
         assert_eq!(log.unrecordable(), None, "nothing recorded yet");
 
@@ -999,7 +984,7 @@ mod pressure_tests {
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let log = HostLog::new(
             StreamProducer::over(holding.clone()),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             Epoch {
                 version: "test".to_owned(),
                 build: None,
@@ -1024,14 +1009,14 @@ mod pressure_tests {
                 })
                 .collect()
         };
-        let resource = |ledger: &str| {
+        let resource = |ledger: u8| {
             crate::authz::gate::ledger_resource(
                 permguard_core::identifier::Tenant::Platform,
-                "zone",
-                ledger,
+                ZoneId::from_bytes([0xa1; 16]),
+                LedgerId::from_bytes([ledger; 16]),
             )
         };
-        let (one, two) = (resource("one"), resource("two"));
+        let (one, two) = (resource(1), resource(2));
         lock(&holding.0).insert(one.to_string(), 4_096);
         lock(&holding.0).insert(two.to_string(), 512);
         assert_eq!(log.pressure_of(&one, &one.to_string()), None);
@@ -1056,7 +1041,7 @@ mod pressure_tests {
     fn an_append_under_way_across_a_measure_stays_counted() {
         let log = HostLog::new(
             StreamProducer::over(Arc::new(Pressed::default())),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             Epoch {
                 version: "test".to_owned(),
                 build: None,
@@ -1072,8 +1057,8 @@ mod pressure_tests {
         );
         let one = crate::authz::gate::ledger_resource(
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "one",
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([0xbc; 16]),
         );
         assert_eq!(log.pressure_of(&one, &one.to_string()), None);
         let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
@@ -1104,9 +1089,10 @@ mod key_tests {
     use permguard_host::secrets::{Coordinator, KeyVersion, Root, ZoneKeyring};
 
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
-    const ZONE: [u8; 16] = [2; 16];
-    const LEDGER: [u8; 16] = [3; 16];
+    const ZONE: ZoneId = ZoneId::from_bytes([2; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([3; 16]);
 
     /// One run of one stream, kept in memory: each record built at the next sequence, chained to
     /// the one before as the Host's engine chains it.
@@ -1173,7 +1159,7 @@ mod key_tests {
                 KeyVersion::new(version).expect("a version"),
             )
             .expect("a root"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
         )
     }
 
@@ -1191,7 +1177,7 @@ mod key_tests {
         let refused = refused.to_owned();
         HostLog::following(
             StreamProducer::over(Arc::clone(journal) as Arc<dyn StreamAppender>),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             Epoch {
                 version: "test".to_owned(),
                 build: None,
@@ -1227,9 +1213,8 @@ mod key_tests {
             at: "2026-12-13T10:00:00Z".to_owned(),
             zone: "acme",
             ledger: "main-ledger",
-            zone_id: "zone-1",
-            ledger_id: "ledger-1",
-            scope: Some((permguard_core::identifier::Tenant::Platform, ZONE, LEDGER)),
+            zone_id: ZONE,
+            ledger_id: LEDGER,
             commit: "sha256:ec1773bf",
             counter: 3,
             profile: "default",
@@ -1284,10 +1269,18 @@ mod key_tests {
         let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone());
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
         (
-            tags.fingerprint(permguard_core::identifier::Tenant::Platform, &ZONE, &LEDGER)
-                .expect("a key"),
+            tags.fingerprint(
+                permguard_core::identifier::Tenant::Platform,
+                &ZONE,
+                &LEDGER.uuid(),
+            )
+            .expect("a key"),
             subjects
-                .fingerprint(permguard_core::identifier::Tenant::Platform, &ZONE, &ZONE)
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Platform,
+                    &ZONE,
+                    &ZONE.uuid(),
+                )
                 .expect("a key"),
         )
     }

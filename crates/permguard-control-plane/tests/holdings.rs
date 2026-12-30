@@ -58,7 +58,7 @@ fn read(
                 .iter()
                 .map(|id| {
                     catalog
-                        .get_zone(parsed, &Selector::Id(id.clone()))
+                        .get_zone(parsed, &Selector::Id(*id))
                         .expect("a zone held")
                         .name
                 })
@@ -84,13 +84,9 @@ fn holdings_follow_the_catalog_and_the_ledgers(
         .expect("created");
     let billing = catalog.create_zone("billing", other).expect("created");
     let ledger = catalog
-        .create_ledger(
-            Tenant::Platform,
-            &Selector::Id(payroll.id.clone()),
-            "salaries",
-        )
+        .create_ledger(Tenant::Platform, &Selector::Id(payroll.id), "salaries")
         .expect("created");
-    let store = ledgers.ledger(Tenant::Platform, &payroll.id, &ledger.id);
+    let store = ledgers.ledger(Tenant::Platform, payroll.id, ledger.id);
     store.put_object(&blob(300, b'a')).expect("an object");
     let holdings = TenantHoldings {
         catalog: Arc::clone(&catalog),

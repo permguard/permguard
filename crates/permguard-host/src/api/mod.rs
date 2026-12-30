@@ -1225,7 +1225,7 @@ pub(crate) mod testing {
             expires: u64::MAX >> 2,
             nonce: [0; 16],
             approvals_required: 0,
-            host_id: [0; 16],
+            host_id: permguard_core::identifier::HostId::from_bytes([0; 16]),
             created_at: 0,
             issuer: None,
         };

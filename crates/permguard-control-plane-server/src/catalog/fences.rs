@@ -156,7 +156,7 @@ fn view(record: &FenceRecord, deletion: Option<&'static str>) -> FenceView {
             .iter()
             .map(|participant| ParticipantView {
                 data_plane: participant.data_plane.clone(),
-                host_id: participant.host_id.clone(),
+                host_id: participant.host_id.hyphenated(),
                 plane_id: participant.plane_id.clone(),
                 acknowledged_generation: participant.acknowledged,
                 cleanup: record.cleanup(participant),
@@ -372,10 +372,12 @@ async fn approve(
 #[cfg(test)]
 pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
     use permguard_control_plane::fences::{Exclusion, Participant};
+    use permguard_core::identifier::HostId;
+
     let participant = |host: u8, cleaned: bool, exclusion: Option<Exclusion>| Participant {
         data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
             .to_owned(),
-        host_id: format!("{host:032x}"),
+        host_id: HostId::from_bytes((host as u128).to_be_bytes()),
         plane_id: String::new(),
         acknowledged: 2,
         cleaned,
@@ -496,7 +498,7 @@ fn wire_fence(record: &FenceRecord, deletion: Option<&'static str>) -> v1::Fence
             .iter()
             .map(|participant| v1::FenceParticipant {
                 data_plane: participant.data_plane.clone(),
-                host_id: participant.host_id.clone(),
+                host_id: participant.host_id.hyphenated(),
                 plane_id: participant.plane_id.clone(),
                 acknowledged_generation: participant.acknowledged,
                 cleanup: record.cleanup(participant).map(str::to_owned),

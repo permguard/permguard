@@ -52,7 +52,7 @@
 use std::fmt;
 
 use permguard_core::authz::Resource;
-use permguard_core::catalog::is_guid_shaped;
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use serde::{Deserialize, Serialize};
 
@@ -168,46 +168,51 @@ impl Hold {
 
     /// Whether the hold keeps the ledger `zone_id`/`ledger_id` at `now`: one it names, or one of
     /// the zone it names, unless it expired.
-    pub fn keeps(&self, zone_id: &str, ledger_id: &str, now: u64) -> bool {
+    pub fn keeps(&self, zone_id: ZoneId, ledger_id: LedgerId, now: u64) -> bool {
         if self.status(now) == Status::Expired {
             return false;
         }
         match Resource::parse(&self.resource) {
             Ok(Resource::Zone {
                 plane, zone_id: z, ..
-            }) => plane == PLANE && z == zone_id,
+            }) => plane == PLANE && ZoneId::parse(&z) == Some(zone_id),
             Ok(Resource::Ledger {
                 plane,
                 zone_id: z,
                 ledger_id: l,
                 ..
-            }) => plane == PLANE && z == zone_id && l == ledger_id,
+            }) => {
+                plane == PLANE
+                    && ZoneId::parse(&z) == Some(zone_id)
+                    && LedgerId::parse(&l) == Some(ledger_id)
+            }
             _ => false,
         }
     }
 
     /// Whether the hold keeps the bytes of the batch `digest` the Audit Plane quarantined from the
     /// Host `host_id` at `now`, past their retention: the one it names, unless it expired.
-    pub fn keeps_batch(&self, host_id: &str, digest: &str, now: u64) -> bool {
+    pub fn keeps_batch(&self, host_id: HostId, digest: &str, now: u64) -> bool {
         self.status(now) != Status::Expired && batch_of(&self.resource) == Some((host_id, digest))
     }
 }
 
 /// The resource a hold names the batch `digest`, `sha256:<hex>`, the Audit Plane quarantined from
 /// the Host `host_id` with: the two as `permguard audit hosts` prints them.
-pub fn quarantined_batch(host_id: &str, digest: &str) -> String {
-    format!("{QUARANTINE}{host_id}/{digest}")
+pub fn quarantined_batch(host_id: HostId, digest: &str) -> String {
+    format!("{QUARANTINE}{}/{digest}", host_id.hyphenated())
 }
 
 /// The Host's id and the batch's digest a quarantined batch's resource names, when it is one.
-fn batch_of(resource: &str) -> Option<(&str, &str)> {
+fn batch_of(resource: &str) -> Option<(HostId, &str)> {
     let (host_id, digest) = resource.strip_prefix(QUARANTINE)?.split_once('/')?;
     let hex = digest.strip_prefix("sha256:")?;
     let lowercase_hex = hex.len() == 64
         && hex
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    (is_catalog_id(host_id) && lowercase_hex).then_some((host_id, digest))
+    let host_id = HostId::parse_hyphenated(host_id)?;
+    lowercase_hex.then_some((host_id, digest))
 }
 
 /// Why a hold operation did not happen.
@@ -239,12 +244,6 @@ impl fmt::Display for HoldError {
 
 impl std::error::Error for HoldError {}
 
-/// Whether `id` is an id as the catalog mints them: a GUID in lowercase hex, compared byte for
-/// byte (after the review).
-pub(crate) fn is_catalog_id(id: &str) -> bool {
-    is_guid_shaped(id) && !id.chars().any(|c| c.is_ascii_uppercase())
-}
-
 /// An invisible formatting character: a soft hyphen, a zero-width or joining character, a
 /// bidirectional control, a word joiner or a byte order mark; a report prints the text as it is.
 fn is_format(c: char) -> bool {
@@ -272,7 +271,7 @@ pub(crate) fn holdable(resource: &str) -> bool {
         }) if plane == PLANE => vec![zone_id, ledger_id],
         _ => return batch_of(resource).is_some(),
     };
-    ids.iter().all(|id| is_catalog_id(id))
+    ids.iter().all(|id| Uuid::parse(id).is_some())
 }
 
 /// Whether `text` is an owner or a reason a hold carries.
@@ -303,7 +302,7 @@ pub fn validate(new: &NewHold, now: u64) -> Result<(), HoldError> {
         }
     };
     match ids {
-        Some(ids) if !ids.iter().all(|id| is_catalog_id(id)) => {
+        Some(ids) if !ids.iter().all(|id| Uuid::parse(id).is_some()) => {
             return Err(HoldError::Invalid(
                 "a hold names its zone and ledger by their ids, lowercase as the catalog mints \
                  them, never by names"
@@ -368,7 +367,7 @@ pub trait HoldStore: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<Hold>, HoldError>;
 
     /// Whether any hold keeps the ledger `zone_id`/`ledger_id` at `now`.
-    fn keeps(&self, zone_id: &str, ledger_id: &str, now: u64) -> Result<bool, HoldError> {
+    fn keeps(&self, zone_id: ZoneId, ledger_id: LedgerId, now: u64) -> Result<bool, HoldError> {
         Ok(self
             .list()?
             .iter()
@@ -434,9 +433,7 @@ fn mint() -> Result<String, HoldError> {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
-    Ok(crate::identity::record::uuid_text(
-        &crate::identity::record::uuid_v7(millis, random),
-    ))
+    Ok(Uuid::v7(millis, random).to_string())
 }
 
 /// How a store error ends an operation: a write that failed may have landed.

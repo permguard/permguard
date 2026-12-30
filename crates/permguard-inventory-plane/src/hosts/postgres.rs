@@ -7,7 +7,9 @@
 //! and writes it: every instance behind one address answers, and a write runs once.
 
 use permguard_core::Refusal;
+use permguard_core::identifier::HostId;
 use permguard_host::inventory::Ack;
+use permguard_host::listed::Listed;
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure};
 
@@ -41,7 +43,7 @@ fn kept_of(row: &permguard_postgres::Row) -> Result<Kept, String> {
 impl HostStore for PostgresHosts {
     fn change(
         &self,
-        host_id: &str,
+        host_id: HostId,
         change: Change<'_>,
     ) -> Result<Result<Ack, Refusal>, StoreError> {
         self.database
@@ -50,7 +52,7 @@ impl HostStore for PostgresHosts {
                     .query_opt(
                         "SELECT kept FROM permguard_inventory_hosts
                          WHERE plane_id = $1 AND host_id = $2 FOR UPDATE",
-                        &[&self.plane(), &host_id],
+                        &[&self.plane(), &host_id.hyphenated()],
                     )?
                     .map(|row| kept_of(&row))
                     .transpose()
@@ -64,7 +66,7 @@ impl HostStore for PostgresHosts {
                         "INSERT INTO permguard_inventory_hosts (plane_id, host_id, kept)
                          VALUES ($1, $2, $3)
                          ON CONFLICT (plane_id, host_id) DO UPDATE SET kept = EXCLUDED.kept",
-                        &[&self.plane(), &host_id, &body],
+                        &[&self.plane(), &host_id.hyphenated(), &body],
                     )?;
                 }
                 Ok(step.ack)
@@ -72,34 +74,41 @@ impl HostStore for PostgresHosts {
             .map_err(failed)
     }
 
-    fn get(&self, host_id: &str) -> Result<Option<Kept>, StoreError> {
+    fn get(&self, host_id: HostId) -> Result<Option<Kept>, StoreError> {
         let row = self
             .database
             .write(|unit| {
                 unit.query_opt(
                     "SELECT kept FROM permguard_inventory_hosts
                      WHERE plane_id = $1 AND host_id = $2",
-                    &[&self.plane(), &host_id],
+                    &[&self.plane(), &host_id.hyphenated()],
                 )
             })
             .map_err(failed)?;
         row.map(|row| kept_of(&row).map_err(StoreError)).transpose()
     }
 
-    fn all(&self) -> Result<Vec<Kept>, StoreError> {
+    fn all(&self) -> Result<Listed<Kept>, StoreError> {
         let rows = self
             .database
             .write(|unit| {
                 unit.query(
-                    "SELECT kept FROM permguard_inventory_hosts
+                    "SELECT kept, host_id FROM permguard_inventory_hosts
                      WHERE plane_id = $1 ORDER BY host_id",
                     &[&self.plane()],
                 )
             })
             .map_err(failed)?;
-        rows.iter()
-            .map(|row| kept_of(row).map_err(StoreError))
-            .collect()
+        let mut kept = Listed::default();
+        for row in &rows {
+            let named: String = row.get(1);
+            // Named as a volume names it, below its directory of the Hosts.
+            match HostId::parse_hyphenated(&named) {
+                Some(_) => kept.push(kept_of(row).map_err(StoreError)?),
+                None => kept.misname(format!("{}/{named}", super::files::DIRECTORY)),
+            }
+        }
+        Ok(kept)
     }
 }
 
@@ -115,10 +124,25 @@ mod tests {
         };
         let scratch = scratch_for(&server, 8, &[crate::database::SCHEMA]);
         let plane = PlaneId::from_bytes([0x1a; 16]);
-        crate::hosts::suite::contract(&PostgresHosts::new((*scratch.database).clone(), plane));
+        crate::hosts::suite::contract(
+            &PostgresHosts::new((*scratch.database).clone(), plane),
+            &|name, kept| {
+                let body = kept.encode().expect("encoded");
+                scratch
+                    .database
+                    .write(|unit| {
+                        unit.execute(
+                            "INSERT INTO permguard_inventory_hosts (plane_id, host_id, kept)
+                             VALUES ($1, $2, $3)",
+                            &[&&plane.as_bytes()[..], &name, &body],
+                        )
+                    })
+                    .expect("kept");
+            },
+        );
         // Another space of the same database keeps its own Hosts.
         let other =
             PostgresHosts::new((*scratch.database).clone(), PlaneId::from_bytes([0x2b; 16]));
-        assert!(other.all().expect("read").is_empty());
+        assert_eq!(other.all().expect("read").whole(), Ok(Vec::new()));
     }
 }

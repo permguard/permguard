@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use permguard_core::domains::digest::{HOST_IDENTITY_WITNESS, HOST_SUCCESSION};
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -35,40 +36,12 @@ impl fmt::Display for RecordError {
 impl std::error::Error for RecordError {}
 
 /// The subject of a Host: `urn:permguard:host:v1:<host_id>`.
-pub fn subject(host_id: &[u8; 16]) -> String {
+pub fn subject(host_id: &HostId) -> String {
     format!(
         "{}{}",
         permguard_core::domains::subject::HOST_V1_PREFIX,
-        uuid_text(host_id)
+        host_id.hyphenated()
     )
-}
-
-/// A UUID's canonical text: 8-4-4-4-12 lowercase hex.
-pub fn uuid_text(id: &[u8; 16]) -> String {
-    let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
-
-/// A UUIDv7 (RFC 9562): 48 bits of Unix milliseconds, version 7, the variant, and random bits.
-pub fn uuid_v7(unix_millis: u64, random: [u8; 10]) -> [u8; 16] {
-    let mut id = [0u8; 16];
-    id[..6].copy_from_slice(&unix_millis.to_be_bytes()[2..]);
-    id[6..].copy_from_slice(&random);
-    id[6] = (id[6] & 0x0f) | 0x70;
-    id[8] = (id[8] & 0x3f) | 0x80;
-    id
-}
-
-/// Whether `id` is a UUIDv7.
-pub fn is_uuid_v7(id: &[u8; 16]) -> bool {
-    id[6] >> 4 == 7 && id[8] >> 6 == 0b10
 }
 
 /// The zero digest: what the first succession record cites as previous.
@@ -97,7 +70,7 @@ pub fn witness(init: &[u8], volume_id: &[u8; 16], fingerprint: &str) -> String {
 /// The payload of the identity document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub subject: String,
     pub epoch: u64,
     pub suite: Suite,
@@ -113,7 +86,10 @@ pub struct Document {
 impl Document {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut pairs = vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Text(self.subject.clone())),
             (Value::Int(3), uint(self.epoch)?),
             (Value::Int(4), Value::Text(self.suite.name().to_owned())),
@@ -140,7 +116,7 @@ impl Document {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         let mut map = Labelled::read(bytes, "an identity document")?;
         let document = Self {
-            host_id: map.id(1)?,
+            host_id: HostId::from_bytes(map.id(1)?),
             subject: map.text(2)?,
             epoch: map.uint(3)?,
             suite: map.suite(4)?,
@@ -159,7 +135,7 @@ impl Document {
 /// The payload of a succession record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub from_epoch: u64,
     pub to_epoch: u64,
     /// The new key's fingerprint.
@@ -174,7 +150,10 @@ pub struct Succession {
 impl Succession {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), uint(self.from_epoch)?),
             (Value::Int(3), uint(self.to_epoch)?),
             (Value::Int(4), Value::Text(self.fingerprint.clone())),
@@ -187,7 +166,7 @@ impl Succession {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         let mut map = Labelled::read(bytes, "a succession record")?;
         let record = Self {
-            host_id: map.id(1)?,
+            host_id: HostId::from_bytes(map.id(1)?),
             from_epoch: map.uint(2)?,
             to_epoch: map.uint(3)?,
             fingerprint: map.text(4)?,
@@ -203,7 +182,7 @@ impl Succession {
 /// `host/identity/INIT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Init {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub volume_id: [u8; 16],
     pub fingerprint: String,
     pub created_at: u64,
@@ -212,7 +191,10 @@ pub struct Init {
 impl Init {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Bytes(self.volume_id.to_vec())),
             (Value::Int(3), Value::Text(self.fingerprint.clone())),
             (Value::Int(4), uint(self.created_at)?),
@@ -222,7 +204,7 @@ impl Init {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         let mut map = Labelled::read(bytes, "INIT")?;
         let init = Self {
-            host_id: map.id(1)?,
+            host_id: HostId::from_bytes(map.id(1)?),
             volume_id: map.id(2)?,
             fingerprint: map.text(3)?,
             created_at: map.uint(4)?,

@@ -24,6 +24,7 @@ use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServ
 use permguard_client::v1::zone_catalog_server::{ZoneCatalog, ZoneCatalogServer};
 use permguard_client::v1::{self as proto};
 use permguard_client::{catalog, grpc};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, FetchObjectsRequest, NegotiatePullRequest, NegotiatePushRequest,
     ObjectClaim, UploadObjectsRequest,
@@ -100,6 +101,14 @@ fn zone(id: &str, name: &str) -> proto::Zone {
     }
 }
 
+const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0x1e; 16]);
+
+/// The id of the zone a call named by its name or by its id.
+fn zone_id_of(asked: &str) -> String {
+    ZoneId::parse(asked).unwrap_or(ZONE).to_string()
+}
+
 fn ledger(id: &str, zone_id: &str, name: &str) -> proto::Ledger {
     proto::Ledger {
         serving_members: Vec::new(),
@@ -129,7 +138,10 @@ impl ZoneCatalog for FakePlane {
             ));
         }
         Ok(Response::new(proto::ZoneResponse {
-            zone: Some(zone("z-new", &asked.name)),
+            zone: Some(zone(
+                &ZoneId::from_bytes([0x4e; 16]).to_string(),
+                &asked.name,
+            )),
             answer: None,
         }))
     }
@@ -139,7 +151,10 @@ impl ZoneCatalog for FakePlane {
         _request: Request<proto::ListZonesRequest>,
     ) -> Result<Response<proto::ListZonesResponse>, Status> {
         Ok(Response::new(proto::ListZonesResponse {
-            zones: vec![zone("z-1", "acme"), zone("z-2", "beta")],
+            zones: vec![
+                zone(&ZONE.to_string(), "acme"),
+                zone(&ZoneId::from_bytes([0x5b; 16]).to_string(), "beta"),
+            ],
             next_page_token: String::new(),
         }))
     }
@@ -157,7 +172,7 @@ impl ZoneCatalog for FakePlane {
             return Err(Status::permission_denied("the zone itself is not granted"));
         }
         Ok(Response::new(proto::GetZoneResponse {
-            zone: Some(zone("z-1", &asked)),
+            zone: Some(zone(&ZONE.to_string(), &asked)),
         }))
     }
 
@@ -166,7 +181,7 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::RenameZoneRequest>,
     ) -> Result<Response<proto::ZoneResponse>, Status> {
         Ok(Response::new(proto::ZoneResponse {
-            zone: Some(zone("z-1", &request.into_inner().name)),
+            zone: Some(zone(&ZONE.to_string(), &request.into_inner().name)),
             answer: None,
         }))
     }
@@ -182,7 +197,7 @@ impl ZoneCatalog for FakePlane {
             ));
         }
         Ok(Response::new(proto::ZoneResponse {
-            zone: Some(zone("z-1", "acme")),
+            zone: Some(zone(&ZONE.to_string(), "acme")),
             answer: None,
         }))
     }
@@ -193,7 +208,11 @@ impl ZoneCatalog for FakePlane {
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         let asked = request.into_inner();
         Ok(Response::new(proto::LedgerResponse {
-            ledger: Some(ledger("l-1", &asked.zone, &asked.name)),
+            ledger: Some(ledger(
+                &LEDGER.to_string(),
+                &zone_id_of(&asked.zone),
+                &asked.name,
+            )),
         }))
     }
 
@@ -201,11 +220,15 @@ impl ZoneCatalog for FakePlane {
         &self,
         request: Request<proto::ListLedgersRequest>,
     ) -> Result<Response<proto::ListLedgersResponse>, Status> {
-        let zone_id = request.into_inner().zone;
+        let zone_id = zone_id_of(&request.into_inner().zone);
         Ok(Response::new(proto::ListLedgersResponse {
             ledgers: vec![
-                ledger("l-1", &zone_id, "main-ledger"),
-                ledger("l-2", &zone_id, "staging"),
+                ledger(&LEDGER.to_string(), &zone_id, "main-ledger"),
+                ledger(
+                    &LedgerId::from_bytes([0x1f; 16]).to_string(),
+                    &zone_id,
+                    "staging",
+                ),
             ],
         }))
     }
@@ -215,13 +238,14 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::GetLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         let asked = request.into_inner();
-        // A zone named by its name or by its id: the ledger answers its zone's id.
+        // A zone named by its name or by its id: the ledger answers its zone's id, but in the zone
+        // whose answers name no id.
         let zone_id = match asked.zone.as_str() {
-            "acme" | "scoped" => "z-1",
-            other => other,
+            "unnamed" => "z-1".to_owned(),
+            zone => zone_id_of(zone),
         };
         Ok(Response::new(proto::LedgerResponse {
-            ledger: Some(ledger("l-1", zone_id, &asked.ledger)),
+            ledger: Some(ledger(&LEDGER.to_string(), &zone_id, &asked.ledger)),
         }))
     }
 
@@ -239,7 +263,7 @@ impl ZoneCatalog for FakePlane {
         Ok(Response::new(proto::LedgerResponse {
             ledger: Some(proto::Ledger {
                 revision: asked.expected_revision + 1,
-                ..ledger("l-1", &asked.zone, &asked.name)
+                ..ledger(&LEDGER.to_string(), &zone_id_of(&asked.zone), &asked.name)
             }),
         }))
     }
@@ -258,7 +282,7 @@ impl ZoneCatalog for FakePlane {
             ledger: Some(proto::Ledger {
                 revision: asked.expected_revision + 1,
                 state: "archived".into(),
-                ..ledger("l-1", &asked.zone, "main-ledger")
+                ..ledger(&LEDGER.to_string(), &zone_id_of(&asked.zone), "main-ledger")
             }),
         }))
     }
@@ -273,7 +297,7 @@ impl ZoneCatalog for FakePlane {
             ledger: Some(proto::Ledger {
                 revision: asked.expected_revision + 1,
                 state: String::new(),
-                ..ledger("l-1", &asked.zone, "main-ledger")
+                ..ledger(&LEDGER.to_string(), &zone_id_of(&asked.zone), "main-ledger")
             }),
         }))
     }
@@ -290,7 +314,7 @@ impl ZoneCatalog for FakePlane {
             bundle_bytes: 1,
             exported_at: 1_800_000_000,
             ledgers: vec![proto::ExportedLedger {
-                id: "l-1".to_owned(),
+                id: LEDGER.to_string(),
                 name: asked.ledger,
                 refs: 1,
                 objects: 2,
@@ -318,7 +342,11 @@ impl ZoneCatalog for FakePlane {
         _request: Request<proto::DeleteLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         Ok(Response::new(proto::LedgerResponse {
-            ledger: Some(ledger("l-1", "z-1", "main-ledger")),
+            ledger: Some(ledger(
+                &LEDGER.to_string(),
+                &ZONE.to_string(),
+                "main-ledger",
+            )),
         }))
     }
 }
@@ -479,7 +507,7 @@ fn tokio_stream_of(
 fn remote(url: &str) -> grpc::GrpcRemote {
     let remote = grpc::GrpcRemote::connect(url, &TlsOptions::default(), Box::new(Silent))
         .expect("the endpoint parses");
-    remote.bind("z-1", "l-1");
+    remote.bind(ZONE, LEDGER);
     remote
 }
 
@@ -507,29 +535,30 @@ fn the_catalog_answers_over_grpc() {
     let created = admin.create_zone("gamma").expect("a zone is created");
     assert_eq!(created.name, "gamma");
 
-    let ledgers = admin.list_ledgers("z-1", None, None).expect("ledgers list");
+    let (zone, ledger) = (&ZONE.to_string(), &LEDGER.to_string());
+    let ledgers = admin.list_ledgers(zone, None, None).expect("ledgers list");
     assert_eq!(ledgers.len(), 2);
     assert_eq!(ledgers[0].default_ref, "main");
 
     let renamed = admin
-        .rename_ledger("z-1", "l-1", "renamed", 3)
+        .rename_ledger(zone, ledger, "renamed", 3)
         .expect("a ledger is renamed");
     assert_eq!(renamed.name, "renamed");
     assert_eq!(renamed.revision, 4, "the revision named reached the server");
     let archived = admin
-        .archive_ledger("z-1", "l-1", 4)
+        .archive_ledger(zone, ledger, 4)
         .expect("a ledger is archived");
     assert_eq!(
         (archived.state.as_str(), archived.revision),
         ("archived", 5)
     );
     let restored = admin
-        .restore_ledger("z-1", "l-1", 5)
+        .restore_ledger(zone, ledger, 5)
         .expect("a ledger is restored");
     assert_eq!((restored.state.as_str(), restored.revision), ("active", 6));
 
-    assert!(admin.delete_zone("z-1", 1).is_ok());
-    assert!(admin.get_ledger("z-1", "l-1").is_ok());
+    assert!(admin.delete_zone(&ZONE.to_string(), 1).is_ok());
+    assert!(admin.get_ledger(zone, ledger).is_ok());
 
     // A refusal keeps the server's words and lands in the shared taxonomy.
     let refusal: catalog::Failure = admin.get_zone("missing").expect_err("not found");
@@ -543,12 +572,22 @@ fn the_catalog_answers_over_grpc() {
 #[test]
 fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
     let (url, _) = serve();
-    for zone in ["acme", "scoped", "z-1"] {
+    for zone in ["acme", "scoped", &ZONE.to_string()] {
         let resolved = remote(&url)
             .resolve(zone, "main-ledger")
             .expect("names resolve");
-        assert_eq!(resolved, ("z-1".to_owned(), "l-1".to_owned()), "{zone}");
+        assert_eq!(resolved, (ZONE, LEDGER), "{zone}");
     }
+}
+
+/// An answer that names a zone by what is not an id is unreadable, as over REST: it binds nothing.
+#[test]
+fn an_answer_named_by_no_id_is_refused() {
+    let (url, _) = serve();
+    let refused = remote(&url)
+        .resolve("unnamed", "main-ledger")
+        .expect_err("the zone's id is no id");
+    assert!(refused.contains("`z-1`"), "{refused}");
 }
 
 #[test]
@@ -769,7 +808,7 @@ fn a_push_over_grpcs_carries_the_operators_token() {
         Box::new(Silent),
     )
     .expect("connects lazily");
-    remote.bind("z", "l");
+    remote.bind(ZONE, LEDGER);
     let digest = Digest::compute(b"1");
     remote
         .negotiate_push(&NegotiatePushRequest {

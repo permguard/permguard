@@ -14,6 +14,7 @@
 use permguard_authority_plane::tokens::postgres::PostgresTokens;
 use permguard_authority_plane::tokens::{TokenDraft, TokenStore as _};
 use permguard_core::authz::{AuthorizationDetail, Selector};
+use permguard_core::identifier::HostId;
 use permguard_host::holds::{self, Deadline, HoldError, NewHold};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::MutationError;
@@ -138,7 +139,12 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         permguard_host::x509::sha256_hex(ledger().as_bytes())
     );
     let mut run = runs
-        .open(&component, &"b2".repeat(16), &"c3".repeat(16), true)
+        .open(
+            &component,
+            HostId::from_bytes([0xb2; 16]),
+            &"c3".repeat(16),
+            true,
+        )
         .expect("opened")
         .expect("created");
     run.append(1, b"a frame").expect("appended");

@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use permguard_core::authz::{Resource, Selector};
 use permguard_core::fence::FencedCall;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{ApiError, codes};
 use permguard_host::membership::task::{TaskContext, TaskHandler};
 use permguard_host::session::Refusal;
@@ -110,7 +110,10 @@ impl TaskHandler for Mirror {
         // The zone's tenant names the ledger's resource, the one the session names when it
         // names one: a zone this Control Plane does not hold in it is out of the session's reach,
         // as any ledger outside it.
-        let zone = permguard_core::catalog::Selector::Id(request.zone.clone());
+        let Some(zone_id) = ZoneId::parse(&request.zone) else {
+            return Err(forbidden());
+        };
+        let zone = permguard_core::catalog::Selector::Id(zone_id);
         let held = match session.tenant() {
             Some(tenant) => self.facade.catalog.get_zone(tenant, &zone),
             // A session over the whole Plane reaches the tenants its resource covers.
@@ -123,11 +126,13 @@ impl TaskHandler for Mirror {
         let Ok(held) = held else {
             return Err(forbidden());
         };
-        if !reading.contains(&crate::catalog::ledger_resource(
-            held.tenant,
-            &request.zone,
-            &request.ledger,
-        )) {
+        // The ledger by the text asked: a name is refused below, once it resolved to an id.
+        if !reading.contains(&Resource::Ledger {
+            plane: crate::PLANE.to_owned(),
+            tenant: held.tenant,
+            zone_id: request.zone.clone(),
+            ledger_id: request.ledger.clone(),
+        }) {
             return Err(forbidden());
         }
         // A member is a workload: a fence other than `open` serves it no read of the tenant.
@@ -145,10 +150,11 @@ impl TaskHandler for Mirror {
             .facade
             .ledger_ids(held.tenant, &request.zone, &request.ledger)
             .map_err(refused)?;
-        if (zone.as_str(), ledger.as_str()) != (request.zone.as_str(), request.ledger.as_str()) {
+        if (zone, Some(ledger)) != (zone_id, LedgerId::parse(&request.ledger)) {
             // A name that resolves to an id: the message names ledgers by id only.
             return Err(forbidden());
         }
+        let (zone, ledger) = (request.zone.as_str(), request.ledger.as_str());
         let caller = format!(
             "membership:{}",
             permguard_core::encoding::hex(&context.membership_id)
@@ -165,7 +171,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a ref read: {error}")))?;
                 encoded(
                     self.facade
-                        .get_ref_as(&caller, held.tenant, &zone, &ledger, &asked.r#ref)
+                        .get_ref_as(&caller, held.tenant, zone, ledger, &asked.r#ref)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -175,7 +181,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a pull negotiation: {error}")))?;
                 encoded(
                     self.facade
-                        .negotiate_pull_as(&caller, held.tenant, &zone, &ledger, &asked)
+                        .negotiate_pull_as(&caller, held.tenant, zone, ledger, &asked)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -189,8 +195,8 @@ impl TaskHandler for Mirror {
                         .fetch_as(
                             &caller,
                             held.tenant,
-                            &zone,
-                            &ledger,
+                            zone,
+                            ledger,
                             &asked,
                             Some(answer_bound(context)),
                         )
@@ -268,13 +274,10 @@ impl Mirror {
             expire_after: round.expire_after,
             acknowledged,
         };
-        // The member's Host by its `host_id`, a UUID in its one text form, as an operator names it
-        // to `tenants fence exclude --host` and every other record names a Host.
-        let host_id = permguard_host::identity::record::uuid_text(&context.member);
         let fences = self
             .facade
             .fences
-            .round(&host_id, &report, &tenants)
+            .round(context.member, &report, &tenants)
             .map_err(|detail| Refusal {
                 code: codes::common::UNAVAILABLE,
                 reason: format!("the round could not be recorded: {detail}"),
@@ -314,29 +317,24 @@ impl Mirror {
         for tenant in &tenants {
             zones.extend(catalog.list_zones(*tenant).map_err(unread)?);
         }
-        zones.sort_by(|a, b| a.id.cmp(&b.id));
+        zones.sort_by_key(|a| a.id);
         let mut ledgers = Vec::new();
         for zone in zones {
             for ledger in catalog
-                .list_ledgers(
-                    zone.tenant,
-                    &permguard_core::catalog::Selector::Id(zone.id.clone()),
-                )
+                .list_ledgers(zone.tenant, &permguard_core::catalog::Selector::Id(zone.id))
                 .map_err(unread)?
             {
-                let past = after.is_none_or(|after| {
-                    (zone.id.as_str(), ledger.id.as_str())
-                        > (after.zone_id.as_str(), after.ledger_id.as_str())
-                });
+                let past = after
+                    .is_none_or(|after| (zone.id, ledger.id) > (after.zone_id, after.ledger_id));
                 if past
                     && under.contains(&crate::catalog::ledger_resource(
                         zone.tenant,
-                        &zone.id,
-                        &ledger.id,
+                        zone.id,
+                        ledger.id,
                     ))
                 {
                     ledgers.push(ListedLedger {
-                        zone_id: zone.id.clone(),
+                        zone_id: zone.id,
                         zone_name: zone.name.clone(),
                         ledger_id: ledger.id,
                         ledger_name: ledger.name,
@@ -355,19 +353,19 @@ impl Mirror {
             for ids in held {
                 if !under.contains(&crate::catalog::ledger_resource(
                     tenant,
-                    &ids.zone_id,
-                    &ids.ledger_id,
+                    ids.zone_id,
+                    ids.ledger_id,
                 )) {
                     continue;
                 }
                 let mut gone = false;
                 for tenant in &tenants {
                     gone |= catalog
-                        .ledger_tombstone(*tenant, &ids.zone_id, &ids.ledger_id)
+                        .ledger_tombstone(*tenant, ids.zone_id, ids.ledger_id)
                         .map_err(unread)?
                         .is_some()
                         || catalog
-                            .zone_tombstone(*tenant, &ids.zone_id)
+                            .zone_tombstone(*tenant, ids.zone_id)
                             .map_err(unread)?
                             .is_some();
                 }
@@ -398,9 +396,9 @@ fn answer_bound(context: &TaskContext) -> usize {
 /// What one ledger adds to a listing at most: its four texts, each with the longest CBOR head a
 /// name takes, and its map's head and labels.
 fn listed_bytes(ledger: &ListedLedger) -> usize {
-    ledger.zone_id.len()
+    ledger.zone_id.to_string().len()
         + ledger.zone_name.len()
-        + ledger.ledger_id.len()
+        + ledger.ledger_id.to_string().len()
         + ledger.ledger_name.len()
         + ledger.tenant.to_string().len()
         + 29
@@ -408,7 +406,7 @@ fn listed_bytes(ledger: &ListedLedger) -> usize {
 
 /// What one ledger's ids add to a listing's `deleted` at most.
 fn ids_bytes(ids: &LedgerIds) -> usize {
-    ids.zone_id.len() + ids.ledger_id.len() + 13
+    ids.zone_id.to_string().len() + ids.ledger_id.to_string().len() + 13
 }
 
 /// `ledgers` as a page: sorted by `(zone_id, ledger_id)`, the first ones up to
@@ -443,9 +441,9 @@ mod tests {
 
     fn ledger(at: usize) -> ListedLedger {
         ListedLedger {
-            zone_id: "zone".to_owned(),
+            zone_id: ZoneId::from_bytes([0xe0; 16]),
             zone_name: "acme".to_owned(),
-            ledger_id: format!("{at:06}"),
+            ledger_id: LedgerId::from_bytes((at as u128).to_be_bytes()),
             ledger_name: format!("ledger-{at}"),
             tenant: Tenant::Platform,
         }
@@ -479,9 +477,9 @@ mod tests {
     #[test]
     fn a_page_holds_what_its_budget_carries() {
         let long = |at: usize| ListedLedger {
-            zone_id: format!("{at:036}"),
+            zone_id: ZoneId::from_bytes((at as u128).to_be_bytes()),
             zone_name: "z".repeat(63),
-            ledger_id: format!("{at:036}"),
+            ledger_id: LedgerId::from_bytes((at as u128).to_be_bytes()),
             ledger_name: "l".repeat(63),
             tenant: Tenant::Platform,
         };

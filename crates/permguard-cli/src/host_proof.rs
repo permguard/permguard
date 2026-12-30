@@ -6,6 +6,7 @@
 //! both read them, and only them, when they verify a page.
 
 use permguard_core::Jwk;
+use permguard_core::identifier::HostId;
 use permguard_stream::engine::batch::{Jws, envelope_of, verify_signature};
 use permguard_stream::engine::verify::{Keys, Standing};
 use serde_json::Value;
@@ -17,8 +18,8 @@ pub const HOST_FORMAT: &str = "host-batch-v1";
 /// its records' inclusion paths reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostBatch {
-    /// The producing Host's `host_id`, 32 lowercase hex digits.
-    pub producer: String,
+    /// The producing Host.
+    pub producer: HostId,
     /// The run, 32 lowercase hex digits.
     pub run: String,
     pub first_seq: u64,
@@ -41,7 +42,7 @@ impl HostBatch {
     /// each side uses: the envelope names its producer as UUID text, a record as 32 hex digits
     /// (BUG-0112, BUG-0113).
     pub fn covers(&self, producer: &str, run: &str, seq: u64) -> bool {
-        same_id(&self.producer, producer)
+        same_id(&self.producer.hex(), producer)
             && same_id(&self.run, run)
             && (self.first_seq..=self.last_seq).contains(&seq)
     }
@@ -134,7 +135,10 @@ pub fn screen(batches: Vec<HostBatch>, keys: &Keys) -> Screened {
     for (index, batch) in batches.iter().enumerate() {
         let named = format!(
             "batch {}-{} of {}/{}",
-            batch.first_seq, batch.last_seq, batch.producer, batch.run
+            batch.first_seq,
+            batch.last_seq,
+            batch.producer.hyphenated(),
+            batch.run
         );
         match &standings[index] {
             Standing::Sound => screened.kept.push(batch.clone()),
@@ -177,7 +181,7 @@ fn vouched<'a>(
     // Each step moves past `current.last_seq`, so the walk ends.
     loop {
         let (next, standing) = batches.iter().zip(standings).find(|(next, _)| {
-            same_id(&next.producer, &current.producer)
+            next.producer == current.producer
                 && same_id(&next.run, &current.run)
                 && next.first_seq == current.last_seq + 1
                 && next.previous_head == current.head
@@ -214,7 +218,7 @@ mod tests {
 
     fn batch(first: u64, last: u64, previous: &str, head: &str, kid: &str) -> HostBatch {
         HostBatch {
-            producer: "01".repeat(16),
+            producer: HostId::from_bytes([1; 16]),
             run: "07".repeat(16),
             first_seq: first,
             last_seq: last,

@@ -22,6 +22,7 @@
 //! | ------------------------- | ------------------- |
 //! | [`files`](super::files), default | `host/keys/<ring>/` |
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 
 use super::RingError;
@@ -104,7 +105,7 @@ pub trait RingStore: Send + Sync {
     /// Keeps the public records of the ring, its entries, view, bindings and public keys, as the
     /// evidence of the retired Host `old_host_id`, inside the operation `applying`. What is held
     /// stays as it is.
-    fn retire(&self, applying: &Applying<'_>, old_host_id: &[u8; 16]) -> Result<(), RingError>;
+    fn retire(&self, applying: &Applying<'_>, old_host_id: &HostId) -> Result<(), RingError>;
 
     /// Removes every entry: what a retired ring loses first, so that it opens as a new ring.
     fn forget_entries(&self) -> Result<(), RingError>;

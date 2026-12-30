@@ -7,6 +7,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::HostId;
 use permguard_host::keys::PublicKey;
 use permguard_host::keys::record::{Binding, Entry, KeyView, Kind, State, View};
 use permguard_host::keys::ring::{BINDING_LIFETIME, jwk_of, verify_binding};
@@ -41,7 +42,7 @@ const AT: u64 = 1_800_000_000;
 #[test]
 fn the_ring_records_are_the_bytes_the_independent_generator_computed() {
     let v = vectors();
-    let host_id: [u8; 16] = hex(&v["host_id"]).try_into().expect("16 bytes");
+    let host_id = HostId::from_slice(&hex(&v["host_id"])).expect("16 bytes");
     let ring = text(&v["ring"]);
     let public = PublicKey {
         suite: Suite::Ed25519Sha256V1,

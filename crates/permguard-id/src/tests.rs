@@ -1368,3 +1368,258 @@ fn has_scheme_reads_the_scheme_alone() {
         assert!(!crate::has_scheme(other), "{other}");
     }
 }
+
+/// Every UUID has one spelling: what the helpers this type replaced were lenient about, a sign
+/// `from_str_radix` takes, upper case, a hyphen moved, a character of several bytes, is refused.
+#[test]
+fn a_uuid_is_read_in_its_one_spelling() {
+    let uuid = Uuid::parse(UUID).expect("a UUID");
+    assert_eq!(uuid.to_string(), UUID);
+    assert_eq!(Uuid::from_bytes(*uuid.as_bytes()), uuid);
+    for refused in [
+        "",
+        "0198f2aa000070008000000000000010",
+        "0198F2AA-0000-7000-8000-000000000010",
+        "+198f2aa-0000-7000-8000-000000000010",
+        "0198f2aa-0000-7000-8000-0000000000+1",
+        "0198f2a-a0000-7000-8000-000000000010",
+        "0198f2aa-0000-7000-8000-00000000001",
+        "0198f2aa-0000-7000-8000-0000000000100",
+        "0198f2aa-0000-7000-8000-0000000000é",
+        "é198f2a-0000-7000-8000-000000000010",
+        "{198f2aa-0000-7000-8000-00000000001}",
+        " 198f2aa-0000-7000-8000-000000000010",
+    ] {
+        assert_eq!(Uuid::parse(refused), None, "{refused}");
+        assert_eq!(ZoneId::parse(refused), None, "{refused}");
+        assert_eq!(LedgerId::parse(refused), None, "{refused}");
+        assert_eq!(HostId::parse_hyphenated(refused), None, "{refused}");
+    }
+}
+
+/// A Host's id is read and written in the spelling its caller names, never in the other's.
+#[test]
+fn a_host_id_names_its_spelling() {
+    const HYPHENATED: &str = "0198f2aa-0000-7000-8000-00000000abcd";
+    const HEX: &str = "0198f2aa00007000800000000000abcd";
+    let host = HostId::parse_hyphenated(HYPHENATED).expect("a Host's id");
+    assert_eq!(HostId::parse_hex(HEX), Some(host));
+    assert_eq!(host.hyphenated(), HYPHENATED);
+    assert_eq!(host.hex(), HEX);
+    assert_eq!(HostId::from_bytes(*host.as_bytes()), host);
+    assert_eq!(HostId::from_uuid(host.uuid()), host);
+    assert_eq!(HostId::parse_hyphenated(HEX), None);
+    for refused in [
+        HYPHENATED,
+        "",
+        "0198F2AA00007000800000000000ABCD",
+        "0198f2aa00007000800000000000abc",
+        "0198f2aa00007000800000000000abcde",
+        "+198f2aa00007000800000000000abcd",
+        "0198f2aa00007000800000000000abcg",
+        "0198f2aa00007000800000000000abé",
+    ] {
+        assert_eq!(HostId::parse_hex(refused), None, "{refused}");
+    }
+}
+
+/// The three ids say which they are, order as their bytes and hash apart by type only.
+#[test]
+fn an_id_names_its_type_and_orders_as_its_bytes() {
+    let (low, high) = ([1u8; 16], [2u8; 16]);
+    assert!(HostId::from_bytes(low) < HostId::from_bytes(high));
+    assert!(ZoneId::from_bytes(low) < ZoneId::from_bytes(high));
+    assert!(LedgerId::from_bytes(low) < LedgerId::from_bytes(high));
+    let text = "01010101-0101-0101-0101-010101010101";
+    assert_eq!(
+        format!("{:?}", HostId::from_bytes(low)),
+        format!("HostId({text})")
+    );
+    assert_eq!(
+        format!("{:?}", ZoneId::from_bytes(low)),
+        format!("ZoneId({text})")
+    );
+    assert_eq!(
+        format!("{:?}", LedgerId::from_bytes(low)),
+        format!("LedgerId({text})")
+    );
+}
+
+/// A zone's and a ledger's id are carried by serde as their text, as a value and as a map's key,
+/// and what is not one is refused with what it should have been.
+#[test]
+fn a_zone_s_and_a_ledger_s_id_are_carried_as_their_text() {
+    let zone = ZoneId::parse(UUID).expect("a zone's id");
+    let ledger = LedgerId::parse(UUID).expect("a ledger's id");
+    let json = format!("\"{UUID}\"");
+    assert_eq!(serde_json::to_string(&zone).expect("written"), json);
+    assert_eq!(serde_json::to_string(&ledger).expect("written"), json);
+    assert_eq!(serde_json::from_str::<ZoneId>(&json).expect("read"), zone);
+    assert_eq!(
+        serde_json::from_str::<LedgerId>(&json).expect("read"),
+        ledger
+    );
+    let keyed = std::collections::BTreeMap::from([(zone, 1)]);
+    let json = serde_json::to_string(&keyed).expect("written");
+    assert_eq!(json, format!("{{\"{UUID}\":1}}"));
+    assert_eq!(
+        serde_json::from_str::<std::collections::BTreeMap<ZoneId, i32>>(&json).expect("read"),
+        keyed
+    );
+    let refused = serde_json::from_str::<ZoneId>("\"zone-1\"").expect_err("refused");
+    assert!(
+        refused.to_string().contains("`zone-1` is not a zone's id"),
+        "{refused}"
+    );
+    assert!(serde_json::from_str::<LedgerId>("\"ledger-1\"").is_err());
+}
+
+/// A document's field names the spelling of the Host's id it carries, and reads no other.
+#[test]
+fn a_document_names_the_spelling_of_a_host_id() {
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Document {
+        #[serde(with = "crate::host_id::hex")]
+        hex: HostId,
+        #[serde(with = "crate::host_id::hyphenated")]
+        hyphenated: HostId,
+    }
+    const HEX: &str = "0198f2aa000070008000000000000010";
+    let host = HostId::parse_hex(HEX).expect("a Host's id");
+    let document = Document {
+        hex: host,
+        hyphenated: host,
+    };
+    let json = format!("{{\"hex\":\"{HEX}\",\"hyphenated\":\"{UUID}\"}}");
+    assert_eq!(serde_json::to_string(&document).expect("written"), json);
+    assert_eq!(
+        serde_json::from_str::<Document>(&json).expect("read"),
+        document
+    );
+    for (hex, hyphenated) in [(UUID, UUID), (HEX, HEX), ("host-1", UUID), (HEX, "host-1")] {
+        let json = format!("{{\"hex\":\"{hex}\",\"hyphenated\":\"{hyphenated}\"}}");
+        let refused = serde_json::from_str::<Document>(&json).expect_err("another spelling");
+        assert!(
+            refused.to_string().contains("is not a Host's id"),
+            "{refused}"
+        );
+    }
+}
+
+/// A record that keeps the sixteen bytes themselves holds them in JSON as an array of sixteen
+/// numbers: what the Audit Plane's records on a volume hold today, read back after an upgrade.
+#[test]
+fn a_record_keeps_a_host_id_as_sixteen_numbers() {
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Record {
+        #[serde(with = "crate::host_id::bytes")]
+        host_id: HostId,
+    }
+    let record = Record {
+        host_id: HostId::from_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255]),
+    };
+    let json = r#"{"host_id":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]}"#;
+    assert_eq!(serde_json::to_string(&record).expect("written"), json);
+    assert_eq!(serde_json::from_str::<Record>(json).expect("read"), record);
+    for refused in [
+        r#"{"host_id":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]}"#.to_owned(),
+        r#"{"host_id":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255,16]}"#.to_owned(),
+        r#"{"host_id":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,256]}"#.to_owned(),
+        format!("{{\"host_id\":\"{UUID}\"}}"),
+    ] {
+        assert!(
+            serde_json::from_str::<Record>(&refused).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// An id with no type of its own is 32 hexadecimal digits in either case, and nothing else: a sign
+/// `from_str_radix` takes is no digit.
+#[test]
+fn an_id_without_a_type_is_read_in_either_case() {
+    let id = [0xab, 0xcd, 0xef, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+    for text in [
+        "abcdef0102030405060708090a0b0c0d",
+        "ABCDEF0102030405060708090A0B0C0D",
+        "aBcDeF0102030405060708090a0B0c0D",
+    ] {
+        assert_eq!(crate::read_hex(text), Some(id), "{text}");
+    }
+    for refused in [
+        "",
+        "abcdef0102030405060708090a0b0c0",
+        "abcdef0102030405060708090a0b0c0d0",
+        "+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1",
+        "gbcdef0102030405060708090a0b0c0d",
+        "abcdef0102030405060708090a0b0cé",
+        "abcdef01-0203-0405-0607-08090a0b",
+    ] {
+        assert_eq!(crate::read_hex(refused), None, "{refused}");
+    }
+}
+
+/// A field that may name no Host is `null` then, and reads the same spelling otherwise.
+#[test]
+fn a_document_may_name_no_host() {
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Document {
+        #[serde(default, with = "crate::host_id::hex::optional")]
+        hex: Option<HostId>,
+        #[serde(default, with = "crate::host_id::hyphenated::optional")]
+        hyphenated: Option<HostId>,
+    }
+    let read = |json: &str| serde_json::from_str::<Document>(json);
+    let host = HostId::parse_hyphenated(UUID);
+    assert!(host.is_some());
+    for (document, json) in [
+        (
+            Document {
+                hex: None,
+                hyphenated: None,
+            },
+            r#"{"hex":null,"hyphenated":null}"#.to_owned(),
+        ),
+        (
+            Document {
+                hex: host,
+                hyphenated: host,
+            },
+            format!("{{\"hex\":\"0198f2aa000070008000000000000010\",\"hyphenated\":\"{UUID}\"}}"),
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&document).expect("written"), json);
+        assert_eq!(read(&json).expect("read"), document);
+    }
+    let absent = read("{}").expect("both absent");
+    assert_eq!((absent.hex, absent.hyphenated), (None, None));
+    assert!(read(&format!("{{\"hex\":\"{UUID}\"}}")).is_err());
+    assert!(read(r#"{"hyphenated":"host-1"}"#).is_err());
+}
+
+/// A map by Host names each in the field's spelling, and refuses a key that names none.
+#[test]
+fn a_document_maps_by_host() {
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Document {
+        #[serde(default, with = "crate::host_id::hex::keys")]
+        hex: BTreeMap<HostId, u64>,
+        #[serde(default, with = "crate::host_id::hyphenated::keys")]
+        hyphenated: BTreeMap<HostId, u64>,
+    }
+    let read = |json: &str| serde_json::from_str::<Document>(json);
+    let host = HostId::parse_hyphenated(UUID).expect("a Host's id");
+    let document = Document {
+        hex: BTreeMap::from([(host, 1)]),
+        hyphenated: BTreeMap::from([(host, 2)]),
+    };
+    let json = format!(
+        "{{\"hex\":{{\"0198f2aa000070008000000000000010\":1}},\"hyphenated\":{{\"{UUID}\":2}}}}"
+    );
+    assert_eq!(serde_json::to_string(&document).expect("written"), json);
+    assert_eq!(read(&json).expect("read"), document);
+    assert!(read(&format!("{{\"hex\":{{\"{UUID}\":1}}}}")).is_err());
+    assert!(read(r#"{"hyphenated":{"host-1":1}}"#).is_err());
+}

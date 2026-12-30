@@ -132,9 +132,11 @@ mod tests {
     use http_body_util::BodyExt as _;
     use permguard_core::Refusal;
     use permguard_core::authz::{Resource, Selector};
+    use permguard_core::identifier::HostId;
     use permguard_host::authz::{Authorization, PublicGrant};
     use permguard_host::blocking::{Blocking, Store};
     use permguard_host::inventory::Ack;
+    use permguard_host::listed::Listed;
     use permguard_host::membership::registration::testing::registrar_on;
     use permguard_host::platform::HeldPlatform;
     use permguard_host::spaces::PlaneId;
@@ -151,21 +153,21 @@ mod tests {
     impl HostStore for SlowHosts {
         fn change(
             &self,
-            _host_id: &str,
+            _host_id: HostId,
             _change: Change<'_>,
         ) -> Result<Result<Ack, Refusal>, StoreError> {
             std::thread::sleep(self.0);
             Err(StoreError("slow".to_owned()))
         }
 
-        fn get(&self, _host_id: &str) -> Result<Option<Kept>, StoreError> {
+        fn get(&self, _host_id: HostId) -> Result<Option<Kept>, StoreError> {
             std::thread::sleep(self.0);
             Ok(None)
         }
 
-        fn all(&self) -> Result<Vec<Kept>, StoreError> {
+        fn all(&self) -> Result<Listed<Kept>, StoreError> {
             std::thread::sleep(self.0);
-            Ok(Vec::new())
+            Ok(Listed::default())
         }
     }
 

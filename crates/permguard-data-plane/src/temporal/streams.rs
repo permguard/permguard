@@ -34,6 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use permguard_core::Metrics;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_events::journal::{Bounds, JournalError, KnownOccurrence};
 use permguard_events::record::{PRODUCER_CLASS_DATA_PLANE, Producer, Record};
 use permguard_host::composition::{StreamFloor, StreamProducer};
@@ -180,7 +181,7 @@ impl Drop for Leadership {
 type OpenLedger = Arc<Mutex<Held>>;
 
 /// Every ledger this plane has open, by `(zone, ledger)`.
-type OpenLedgers = Mutex<BTreeMap<(String, String), OpenLedger>>;
+type OpenLedgers = Mutex<BTreeMap<(ZoneId, LedgerId), OpenLedger>>;
 
 /// The gate one ledger's first opener holds while it opens.
 type Opening = Arc<Mutex<()>>;
@@ -189,7 +190,7 @@ type Opening = Arc<Mutex<()>>;
 #[derive(Debug, Clone)]
 pub struct HostSide {
     pub producer: StreamProducer,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
 }
 
 /// The floor this plane registers on `data/events`: per resource and run, the last sequence no
@@ -217,7 +218,7 @@ pub struct Streams {
     bounds: Bounds,
     open: OpenLedgers,
     /// One group-commit gate per ledger, created with its streams.
-    gates: Mutex<BTreeMap<(String, String), Arc<Gate>>>,
+    gates: Mutex<BTreeMap<(ZoneId, LedgerId), Arc<Gate>>>,
     /// One turn-taker per ledger, created with its streams.
     ///
     /// Created here rather than on first use, and this is not tidiness: its starting mark is "every
@@ -231,7 +232,7 @@ pub struct Streams {
     /// Two threads that both find a ledger closed must not both do it: the first opens and the rest
     /// wait for it, per ledger, leaving other ledgers' first requests free to proceed in
     /// parallel.
-    opening: Mutex<BTreeMap<(String, String), Opening>>,
+    opening: Mutex<BTreeMap<(ZoneId, LedgerId), Opening>>,
     /// What the streams count about themselves — flushes, and how many records each covered.
     metrics: Metrics,
     /// How long a leader may keep a batch open once submissions are demonstrably overlapping.
@@ -305,6 +306,7 @@ impl Streams {
             id: self
                 .host
                 .host_id
+                .as_bytes()
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
@@ -323,8 +325,8 @@ impl Streams {
     }
 
     /// The streams of one ledger, opening them on first use.
-    fn held(&self, zone: &str, ledger: &str) -> Result<OpenLedger, JournalError> {
-        let key = (zone.to_owned(), ledger.to_owned());
+    fn held(&self, zone: ZoneId, ledger: LedgerId) -> Result<OpenLedger, JournalError> {
+        let key = (zone, ledger);
         if let Some(held) = self.already_open(&key)? {
             return Ok(held);
         }
@@ -339,7 +341,7 @@ impl Streams {
                 Err(poisoned) => poisoned.into_inner(),
             };
 
-            Arc::clone(opening.entry(key.clone()).or_default())
+            Arc::clone(opening.entry(key).or_default())
         };
         let _first = match opening.lock() {
             Ok(first) => first,
@@ -379,7 +381,7 @@ impl Streams {
     }
 
     /// The streams of one ledger if this process already has them open.
-    fn already_open(&self, key: &(String, String)) -> Result<Option<OpenLedger>, JournalError> {
+    fn already_open(&self, key: &(ZoneId, LedgerId)) -> Result<Option<OpenLedger>, JournalError> {
         let open = self
             .open
             .lock()
@@ -400,7 +402,12 @@ impl Streams {
     /// leads; whoever arrives while it is leading joins its batch and sleeps until the leader has
     /// an answer for them. Nobody is answered before the flush that covers their record returns —
     /// what a batch amortises is the cost of the flush, never the rule that a receipt follows it.
-    pub fn append(&self, zone: &str, ledger: &str, record: Record) -> Result<Answered, Failed> {
+    pub fn append(
+        &self,
+        zone: ZoneId,
+        ledger: LedgerId,
+        record: Record,
+    ) -> Result<Answered, Failed> {
         // Judged alone, before it joins anybody's batch: a record the stream would refuse would
         // otherwise fail every submission written with it (BUG-0200).
         let limit = self.max_record_bytes();
@@ -694,8 +701,8 @@ impl Streams {
     }
 
     /// One ledger's group-commit gate, created on first use.
-    fn gate(&self, zone: &str, ledger: &str) -> Result<Arc<Gate>, JournalError> {
-        let key = (zone.to_owned(), ledger.to_owned());
+    fn gate(&self, zone: ZoneId, ledger: LedgerId) -> Result<Arc<Gate>, JournalError> {
+        let key = (zone, ledger);
         let mut gates = match self.gates.lock() {
             Ok(gates) => gates,
             Err(poisoned) => poisoned.into_inner(),
@@ -710,8 +717,8 @@ impl Streams {
     /// caller that had not opened it yet would be handed one starting from nothing.
     pub fn sequencer(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
     ) -> Result<Arc<crate::temporal::sequencer::Sequencer>, JournalError> {
         let held = self.held(zone, ledger)?;
         let applied_through = lock(&held)?.host.last();
@@ -720,7 +727,7 @@ impl Streams {
     }
 
     /// The run this ledger's stream last wrote in.
-    pub fn instance(&self, zone: &str, ledger: &str) -> Result<String, JournalError> {
+    pub fn instance(&self, zone: ZoneId, ledger: LedgerId) -> Result<String, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
         Ok(held.host.current_run().unwrap_or_default())
@@ -731,8 +738,8 @@ impl Streams {
     /// first run: what orders them here is the local position.
     pub fn read_from(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         after: u64,
         limit: usize,
     ) -> Result<Vec<serde_json::Value>, JournalError> {
@@ -750,8 +757,8 @@ impl Streams {
     /// submission.
     pub fn record_at(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         sequence: u64,
     ) -> Result<serde_json::Value, JournalError> {
         let held = self.held(zone, ledger)?;
@@ -770,8 +777,8 @@ impl Streams {
     /// relevant part costs, rather than what the tenant's whole traffic costs.
     pub fn scan(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         query: &permguard_events::index::Query,
     ) -> Result<Vec<(u64, serde_json::Value)>, JournalError> {
         let held = self.held(zone, ledger)?;
@@ -786,8 +793,8 @@ impl Streams {
     /// that was not known yet at that point.
     pub fn record_outcome(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
         routed: Routed<'_>,
@@ -818,8 +825,8 @@ impl Streams {
     /// recorded — the bytes, the routing — and those live beside the answer, not in it.
     pub fn known(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<Option<KnownOccurrence>, JournalError> {
@@ -831,8 +838,8 @@ impl Streams {
     /// The answer given for one occurrence, when this ledger still holds it.
     pub fn outcome(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<Option<serde_json::Value>, JournalError> {
@@ -845,8 +852,8 @@ impl Streams {
     /// Reserves and durably keeps the one decision identity of an occurrence.
     pub fn decision_id(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<String, JournalError> {
@@ -869,7 +876,7 @@ impl Streams {
     }
 
     /// The ledgers this plane has recorded on the Host's producer, whether or not they are open.
-    pub fn host_ledgers(&self) -> Vec<(String, String)> {
+    pub fn host_ledgers(&self) -> Result<Vec<(ZoneId, LedgerId)>, JournalError> {
         children_holding(&self.planes, super::host::LEDGER_MARK)
     }
 
@@ -877,8 +884,8 @@ impl Streams {
     /// observed before `horizon` (epoch seconds) — and what the producer deleted is forgotten:
     /// what the Host's garbage collection then reads, without touching a ledger.
     pub fn refresh_floors(&self, horizon: i64) -> Result<(), JournalError> {
-        for (zone, ledger) in self.host_ledgers() {
-            let held = self.held(&zone, &ledger)?;
+        for (zone, ledger) in self.host_ledgers()? {
+            let held = self.held(zone, ledger)?;
             let mut held = lock(&held)?;
             held.host.forget_deleted()?;
             let resource = held.host.resource().to_string();
@@ -987,8 +994,8 @@ fn seen(
 impl super::imported::Local for Streams {
     fn copy(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<Option<serde_json::Value>, JournalError> {
@@ -1005,8 +1012,8 @@ impl super::imported::Local for Streams {
     /// Read under the ledger's lock, as `read_from` is.
     fn after(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         after: u64,
         limit: usize,
     ) -> Result<Vec<(u64, serde_json::Value)>, JournalError> {
@@ -1034,11 +1041,12 @@ fn lock(held: &OpenLedger) -> Result<MutexGuard<'_, Held>, JournalError> {
         .map_err(|_| JournalError::Io("the ledger is poisoned".to_owned()))
 }
 
-/// The `<zone>/<ledger>` directories below `root` holding `marker`.
-fn children_holding(root: &Path, marker: &str) -> Vec<(String, String)> {
+/// The `<zone>/<ledger>` directories below `root` holding `marker`: one this plane marked is named
+/// by their ids, and any other name is not a directory it wrote.
+fn children_holding(root: &Path, marker: &str) -> Result<Vec<(ZoneId, LedgerId)>, JournalError> {
     let mut found = Vec::new();
     let Ok(zones) = std::fs::read_dir(root) else {
-        return found;
+        return Ok(found);
     };
     for zone in zones.flatten() {
         let Ok(name) = zone.file_name().into_string() else {
@@ -1052,13 +1060,18 @@ fn children_holding(root: &Path, marker: &str) -> Vec<(String, String)> {
                 continue;
             }
             if let Ok(held) = ledger.file_name().into_string() {
-                found.push((name.clone(), held));
+                let ids = ZoneId::parse(&name)
+                    .zip(LedgerId::parse(&held))
+                    .ok_or_else(|| {
+                        JournalError::Io(format!("`{name}/{held}` is not a ledger by its ids"))
+                    })?;
+                found.push(ids);
             }
         }
     }
     found.sort();
 
-    found
+    Ok(found)
 }
 
 /// How far an `observed_at` is moved forward to follow the record sequenced ahead of it: the
@@ -1085,17 +1098,17 @@ fn observed_floor(held: &Held, records: &mut [Record]) -> Option<i64> {
                 record
                     .get("observed_at")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(permguard_events::index::epoch_seconds)
+                    .and_then(permguard_core::time::from_canonical)
             })
     });
     for record in records.iter_mut() {
-        let Some(at) = permguard_events::index::epoch_seconds(&record.observed_at) else {
+        let Some(at) = permguard_core::time::from_canonical(&record.observed_at) else {
             continue;
         };
         match floor {
             Some(before) if at < before => {
                 if before - at <= OBSERVED_LIFT_SECS
-                    && let Some(moved) = permguard_events::index::render_epoch_seconds(before)
+                    && let Some(moved) = permguard_core::time::to_canonical(before)
                 {
                     record.observed_at = moved;
                 }
@@ -1114,6 +1127,9 @@ mod tests {
     use permguard_events::record::Stream;
     use serde_json::json;
 
+    const ACME: ZoneId = ZoneId::from_bytes([0xac; 16]);
+    const MAIN: LedgerId = LedgerId::from_bytes([0xa1; 16]);
+
     /// Streams over a producer in memory, under a directory nothing else is using.
     fn on_host(tag: &str, delay: Duration) -> Streams {
         let root = scratch(tag);
@@ -1123,7 +1139,7 @@ mod tests {
                 producer: StreamProducer::over(Arc::new(
                     crate::temporal::testing::MemoryProducer::default(),
                 )),
-                host_id: [0xab; 16],
+                host_id: HostId::from_bytes([0xab; 16]),
             },
             Bounds::default(),
             delay,
@@ -1146,8 +1162,7 @@ mod tests {
 
     /// One submission, identified by `id` and carrying `id` as its content.
     fn occurrence(id: u64) -> Record {
-        let at = permguard_events::index::render_epoch_seconds(1_700_000_000 + id as i64)
-            .expect("an instant");
+        let at = permguard_core::time::to_canonical(1_700_000_000 + id as i64).expect("an instant");
 
         let event = json!({"event_id": format!("e-{id}"), "kind": "response"});
         Record {
@@ -1160,8 +1175,8 @@ mod tests {
                     id: String::new(),
                     instance: String::new(),
                 },
-                zone: "acme".to_owned(),
-                ledger: "main".to_owned(),
+                zone: ACME.to_string(),
+                ledger: MAIN.to_string(),
             },
             seq: 0,
             prev: String::new(),
@@ -1205,13 +1220,13 @@ mod tests {
             root.join("planes"),
             HostSide {
                 producer: StreamProducer::over(Arc::clone(&producer) as Arc<_>),
-                host_id: [0xab; 16],
+                host_id: HostId::from_bytes([0xab; 16]),
             },
             Bounds::default(),
             Duration::ZERO,
         )
         .expect("the floor is registered");
-        let sequencer = streams.sequencer("acme", "main").expect("the ledger opens");
+        let sequencer = streams.sequencer(ACME, MAIN).expect("the ledger opens");
         let applied = |seq| {
             drop(
                 sequencer
@@ -1220,9 +1235,8 @@ mod tests {
             );
         };
         for id in 1..=3 {
-            let (Written::Appended { seq, .. }, _) = streams
-                .append("acme", "main", occurrence(id))
-                .expect("durable")
+            let (Written::Appended { seq, .. }, _) =
+                streams.append(ACME, MAIN, occurrence(id)).expect("durable")
             else {
                 panic!("a fresh occurrence");
             };
@@ -1232,15 +1246,14 @@ mod tests {
             &permguard_core::authz::Resource::ledger(
                 crate::PLANE,
                 permguard_core::identifier::Tenant::Platform,
-                "acme",
-                "main",
+                ACME,
+                MAIN,
             ),
             3,
         );
 
-        let (Written::Appended { seq, .. }, _) = streams
-            .append("acme", "main", occurrence(4))
-            .expect("durable")
+        let (Written::Appended { seq, .. }, _) =
+            streams.append(ACME, MAIN, occurrence(4)).expect("durable")
         else {
             panic!("a fresh occurrence");
         };
@@ -1281,7 +1294,7 @@ mod tests {
             writers.push(std::thread::spawn(move || {
                 ready.wait();
                 streams
-                    .append("acme", "main", occurrence(id))
+                    .append(ACME, MAIN, occurrence(id))
                     .expect("every submission is durable")
             }));
         }
@@ -1312,7 +1325,7 @@ mod tests {
             "sixty submissions occupy sixty consecutive positions, with no gap and no collision"
         );
         let records = streams
-            .read_from("acme", "main", 0, 100)
+            .read_from(ACME, MAIN, 0, 100)
             .expect("the journal reads back");
         assert_eq!(records.len(), 60, "and all sixty are on disk");
         permguard_events::chain::verify(&records, None).expect("in one unbroken chain");
@@ -1339,7 +1352,7 @@ mod tests {
             let streams = Arc::clone(&streams);
             writers.push(std::thread::spawn(move || {
                 streams
-                    .append("acme", "main", occurrence(id))
+                    .append(ACME, MAIN, occurrence(id))
                     .expect("every submission is durable")
             }));
         }
@@ -1348,7 +1361,7 @@ mod tests {
         }
 
         let records = streams
-            .read_from("acme", "main", 0, 100)
+            .read_from(ACME, MAIN, 0, 100)
             .expect("the journal reads back");
         assert_eq!(records.len(), 20);
         permguard_events::chain::verify(&records, None).expect("in one unbroken chain");
@@ -1368,7 +1381,7 @@ mod tests {
             let streams = Arc::clone(&streams);
             writers.push(std::thread::spawn(move || {
                 streams
-                    .append("acme", "main", occurrence(7))
+                    .append(ACME, MAIN, occurrence(7))
                     .expect("a retry is an answer, not a failure")
                     .0
             }));
@@ -1392,7 +1405,7 @@ mod tests {
             "and the other seven were answered as the retries they are"
         );
         let records = streams
-            .read_from("acme", "main", 0, 100)
+            .read_from(ACME, MAIN, 0, 100)
             .expect("the journal reads back");
         assert_eq!(records.len(), 1, "one occurrence, one record");
     }
@@ -1403,7 +1416,7 @@ mod tests {
         let streams = on_host("conflict", Duration::ZERO);
 
         streams
-            .append("acme", "main", occurrence(1))
+            .append(ACME, MAIN, occurrence(1))
             .expect("the first is durable");
 
         // The same id, different content.
@@ -1412,15 +1425,15 @@ mod tests {
         impostor.occurrence_digest =
             permguard_events::occurrence_digest_of(&impostor.event).expect("a digest");
         let refused = streams
-            .append("acme", "main", impostor)
+            .append(ACME, MAIN, impostor)
             .expect_err("one id, two occurrences, is never resolved by choosing one");
         assert!(matches!(refused, Failed::Conflict { seq: 1, .. }));
 
         streams
-            .append("acme", "main", occurrence(2))
+            .append(ACME, MAIN, occurrence(2))
             .expect("and the ledger goes on accepting");
         let records = streams
-            .read_from("acme", "main", 0, 100)
+            .read_from(ACME, MAIN, 0, 100)
             .expect("the journal reads back");
         assert_eq!(records.len(), 2, "the conflict was refused, not recorded");
     }
@@ -1440,11 +1453,11 @@ mod tests {
             record
         };
         let answers = std::thread::scope(|scope| {
-            let large = scope.spawn(|| streams.append("acme", "main", sized(100, limit + 1)));
+            let large = scope.spawn(|| streams.append(ACME, MAIN, sized(100, limit + 1)));
             let small: Vec<_> = (1..=4)
                 .map(|id| {
                     let streams = &streams;
-                    scope.spawn(move || streams.append("acme", "main", occurrence(id)))
+                    scope.spawn(move || streams.append(ACME, MAIN, occurrence(id)))
                 })
                 .collect();
             (
@@ -1467,7 +1480,7 @@ mod tests {
         for answer in &answers.1 {
             assert!(answer.is_ok(), "a valid submission beside it: {answer:?}");
         }
-        let records = streams.read_from("acme", "main", 0, 100).expect("read");
+        let records = streams.read_from(ACME, MAIN, 0, 100).expect("read");
         assert_eq!(records.len(), 4, "the four valid ones, and only them");
 
         // Exactly at the bound once its place is filled in, one ASCII byte a padding character:
@@ -1479,7 +1492,7 @@ mod tests {
             limit
         );
         streams
-            .append("acme", "main", at_bound)
+            .append(ACME, MAIN, at_bound)
             .expect("a record at the bound is taken");
     }
 
@@ -1492,7 +1505,7 @@ mod tests {
                 producer: StreamProducer::over(
                     Arc::clone(producer) as Arc<dyn permguard_host::composition::StreamAppender>
                 ),
-                host_id: [0xab; 16],
+                host_id: HostId::from_bytes([0xab; 16]),
             },
             Bounds::default(),
         )
@@ -1508,7 +1521,7 @@ mod tests {
         *producer.pressure.lock().expect("the lock") =
             Some(permguard_core::codes::stream::SPOOL_FULL);
         let refused = streams
-            .append("acme", "main", occurrence(1))
+            .append(ACME, MAIN, occurrence(1))
             .expect_err("past its bounds");
         assert!(
             matches!(refused, Failed::Journal(JournalError::Full)),
@@ -1516,17 +1529,17 @@ mod tests {
         );
         // Relieved, and still refused while the measure is trusted.
         *producer.pressure.lock().expect("the lock") = None;
-        assert!(streams.append("acme", "main", occurrence(1)).is_err());
+        assert!(streams.append(ACME, MAIN, occurrence(1)).is_err());
         std::thread::sleep(PRESSURE_FOR + Duration::from_millis(100));
         streams
-            .append("acme", "main", occurrence(1))
+            .append(ACME, MAIN, occurrence(1))
             .expect("measured again");
 
         let producer = Arc::new(crate::temporal::testing::MemoryProducer::default());
         let streams = over("pressure-unknown", &producer);
         *producer.pressure_error.lock().expect("the lock") = Some("no ring".to_owned());
         let refused = streams
-            .append("acme", "main", occurrence(1))
+            .append(ACME, MAIN, occurrence(1))
             .expect_err("unmeasured is refused");
         assert!(
             matches!(refused, Failed::Journal(JournalError::Full)),
@@ -1534,7 +1547,7 @@ mod tests {
         );
         assert!(
             streams
-                .read_from("acme", "main", 0, 10)
+                .read_from(ACME, MAIN, 0, 10)
                 .expect("read")
                 .is_empty(),
             "nothing recorded"
@@ -1553,33 +1566,28 @@ mod tests {
                 producer: StreamProducer::over(
                     Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamAppender>
                 ),
-                host_id: [0xab; 16],
+                host_id: HostId::from_bytes([0xab; 16]),
             },
             Bounds::default(),
         )
         .expect("the floor is registered");
         // The ledger open, so what fails below is the entries of a durable record.
-        streams
-            .append("acme", "main", occurrence(0))
-            .expect("durable");
+        streams.append(ACME, MAIN, occurrence(0)).expect("durable");
         {
             let _failing = permguard_core::fault::inject(
                 root.join("planes"),
                 permguard_core::fault::Fault::WriteFails,
             );
             streams
-                .append("acme", "main", occurrence(1))
+                .append(ACME, MAIN, occurrence(1))
                 .expect_err("durable on the stream, its entries not");
         }
         let (retried, _) = streams
-            .append("acme", "main", occurrence(1))
+            .append(ACME, MAIN, occurrence(1))
             .expect("the retry is answered");
         assert_eq!(retried, Written::Idempotent { seq: 2 });
         assert_eq!(
-            streams
-                .read_from("acme", "main", 0, 10)
-                .expect("read")
-                .len(),
+            streams.read_from(ACME, MAIN, 0, 10).expect("read").len(),
             2,
             "one record per occurrence"
         );
@@ -1590,7 +1598,7 @@ mod tests {
     #[test]
     fn one_id_from_two_sources_in_a_batch_is_two_occurrences() {
         let streams = on_host("two-sources", Duration::ZERO);
-        let held = streams.held("acme", "main").expect("opened");
+        let held = streams.held(ACME, MAIN).expect("opened");
         let from = |source: &str| {
             let mut record = occurrence(7);
             record.source = Some(source.to_owned());
@@ -1618,12 +1626,6 @@ mod tests {
                 .any(|written| matches!(written, Written::Idempotent { .. })),
             "{written:?}"
         );
-        assert_eq!(
-            streams
-                .read_from("acme", "main", 0, 10)
-                .expect("read")
-                .len(),
-            2
-        );
+        assert_eq!(streams.read_from(ACME, MAIN, 0, 10).expect("read").len(), 2);
     }
 }

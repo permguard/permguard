@@ -10,6 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use permguard_core::identifier::HostId;
 use permguard_core::{BuildSettings, Config, Layers, Pseudonymizer, config::*};
 use permguard_server::witness;
 
@@ -251,27 +252,28 @@ fn test_after_an_identity_reset_the_new_host_starts_under_the_same_version() {
         key: "derived-for-new-host",
         version: "v1",
     };
-    let scope = |host: &str, reset: bool| HostScope {
-        host_id: host.to_owned(),
-        reset,
-    };
-    witness::check_for(&versions(&fresh), Some(&old), &scope("old-host", false))
+    let (old_host, new_host) = (HostId::from_bytes([1; 16]), HostId::from_bytes([2; 16]));
+    let scope = |host_id: HostId, reset: bool| HostScope { host_id, reset };
+    witness::check_for(&versions(&fresh), Some(&old), &scope(old_host, false))
         .expect("the old Host");
-    witness::check_for(&versions(&fresh), Some(&new), &scope("new-host", false))
+    witness::check_for(&versions(&fresh), Some(&new), &scope(new_host, false))
         .expect("another Host's witness is not this one's");
-    witness::check_for(&versions(&fresh), Some(&new), &scope("new-host", true)).expect("and again");
-    witness::check_for(&versions(&fresh), Some(&old), &scope("new-host", true))
+    witness::check_for(&versions(&fresh), Some(&new), &scope(new_host, true)).expect("and again");
+    witness::check_for(&versions(&fresh), Some(&old), &scope(new_host, true))
         .expect_err("the new Host's own label now names another key");
 
     // A witness written before entries named a Host: the old Host's key under `v1`.
     let legacy = volume("reset-legacy");
     let before = config(&legacy);
     witness::check(&versions(&before), Some(&old)).expect("recorded by version alone");
-    witness::check_for(&versions(&before), Some(&new), &scope("new-host", false))
+    witness::check_for(&versions(&before), Some(&new), &scope(new_host, false))
         .expect_err("no reset explains another key");
-    witness::check_for(&versions(&before), Some(&new), &scope("new-host", true))
+    witness::check_for(&versions(&before), Some(&new), &scope(new_host, true))
         .expect("the reset's new Host starts with the configuration unchanged");
     let text = fs::read_to_string(witness::witness_path(&before)).expect("the file reads");
     assert!(text.starts_with("v1@retired\t"), "{text}");
-    assert!(text.contains("v1@new-host\t"), "{text}");
+    assert!(
+        text.contains(&format!("v1@{}\t", new_host.hyphenated())),
+        "{text}"
+    );
 }

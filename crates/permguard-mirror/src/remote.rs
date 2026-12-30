@@ -7,6 +7,7 @@
 //! implements it over HTTP; tests implement it over an in-process engine;
 //! the data plane brings its own.
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
     NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest, NegotiatePushResponse,
@@ -28,7 +29,7 @@ pub struct RefAnswer {
 pub trait Remote {
     /// Resolves the zone and ledger the caller named (name or GUID) to
     /// their permanent GUIDs.
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String>;
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String>;
 
     /// The key ring verifying head statements: the JWKS document bytes.
     fn keyring(&self) -> Result<Vec<u8>, String>;

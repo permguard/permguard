@@ -29,6 +29,7 @@ use permguard_control_plane::engine::{
 use permguard_control_plane::store::Ledgers as _;
 use permguard_control_plane::store::{FileLedgers, FileObjectStore, LedgerStore, RefDomain};
 use permguard_control_plane::transfer::{Direction, State};
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::MutationHandle;
 use permguard_host::operations::mutation::Mutations;
 use permguard_notp::{CommitPushRequest, NegotiatePushRequest, ObjectClaim, UploadObjectsRequest};
@@ -46,8 +47,8 @@ const CHILD_DIRECTORY: &str = "PERMGUARD_PUSH_CRASH_DIRECTORY";
 /// On `postgresql-s3`, the schema and the bucket's prefix of the ledger the child pushes to.
 const CHILD_SCHEMA: &str = "PERMGUARD_PUSH_CRASH_SCHEMA";
 const CHILD_PREFIX: &str = "PERMGUARD_PUSH_CRASH_PREFIX";
-const ZONE: &str = "zone-1";
-const LEDGER: &str = "ledger-1";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 const REQUEST: &str = "push-1";
 /// A fixed key: the child and the parent sign alike.
 const SEED: [u8; 32] = [0x2a; 32];
@@ -206,9 +207,9 @@ impl Plane {
                     .join("tenants")
                     .join("platform")
                     .join("zones")
-                    .join(ZONE)
+                    .join(ZONE.to_string())
                     .join("ledgers")
-                    .join(LEDGER),
+                    .join(LEDGER.to_string()),
             )),
             mutations: MutationHandle::new(
                 Arc::clone(&engine),
@@ -263,10 +264,10 @@ impl Plane {
             store: &*self.store,
             identity: LedgerIdentity {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: ZONE.into(),
-                ledger_id: LEDGER.into(),
+                zone_id: ZONE,
+                ledger_id: LEDGER,
             },
-            authority: [0x11; 16],
+            authority: HostId::from_bytes([0x11; 16]),
             ring: (0, Digest::from_raw([0; 32])),
             limits: EngineLimits {
                 max_batch_bytes: 8 * 1024 * 1024,

@@ -164,7 +164,7 @@ pub fn backup_command(
         operation_id: hex(&verdict.manifest.operation_id),
         volume_id: (!shared).then(|| hex(&verdict.manifest.volume_id)),
         deployment: shared.then(|| hex(&verdict.manifest.volume_id)),
-        host_id: hex(&verdict.manifest.host_id),
+        host_id: verdict.manifest.host_id.hex(),
         at: permguard_core::time::to_rfc3339(
             i64::try_from(verdict.manifest.at).unwrap_or(i64::MAX),
         ),

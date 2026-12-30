@@ -103,10 +103,10 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
         .create_zone("billing", Tenant::Platform)
         .expect("a name is one in its space");
     assert_ne!(mine.id, yours.id);
-    ours.create_ledger(Tenant::Platform, &Selector::Id(mine.id.clone()), "main")
+    ours.create_ledger(Tenant::Platform, &Selector::Id(mine.id), "main")
         .expect("a ledger");
     assert!(matches!(
-        theirs.get_zone(Tenant::Platform, &Selector::Id(mine.id.clone())),
+        theirs.get_zone(Tenant::Platform, &Selector::Id(mine.id)),
         Err(CatalogError::NotFound { .. })
     ));
     assert_eq!(
@@ -134,7 +134,7 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
 
     // The tenant deleted in one space: its rows there go, its tombstone stays, and nothing of
     // the other space or of the other tenant moves.
-    ours.delete_zone(other, &Selector::Id(apart.id.clone()))
+    ours.delete_zone(other, &Selector::Id(apart.id))
         .expect("deleted");
     let tombstone = TenantTombstone {
         tenant: other,
@@ -176,7 +176,7 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     let zone = files
         .create_zone("payments", permguard_core::identifier::Tenant::Platform)
         .expect("created");
-    let by_id = Selector::Id(zone.id.clone());
+    let by_id = Selector::Id(zone.id);
     files
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
@@ -212,7 +212,7 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     files
         .delete_zone(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(doomed.id.clone()),
+            &Selector::Id(doomed.id),
         )
         .expect("deleted");
     files
@@ -247,15 +247,15 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
         target
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &gone.id
+                zone.id,
+                gone.id
             )
             .expect("read"),
         files
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &gone.id
+                zone.id,
+                gone.id
             )
             .expect("read")
     );
@@ -263,18 +263,18 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
         target
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &gone.id
+                zone.id,
+                gone.id
             )
             .expect("read")
             .is_some()
     );
     assert_eq!(
         target
-            .zone_tombstone(permguard_core::identifier::Tenant::Platform, &doomed.id)
+            .zone_tombstone(permguard_core::identifier::Tenant::Platform, doomed.id)
             .expect("read"),
         files
-            .zone_tombstone(permguard_core::identifier::Tenant::Platform, &doomed.id)
+            .zone_tombstone(permguard_core::identifier::Tenant::Platform, doomed.id)
             .expect("read")
     );
     // A name a record left starts above what it reached, on both.

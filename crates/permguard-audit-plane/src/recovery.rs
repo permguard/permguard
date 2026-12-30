@@ -19,14 +19,13 @@
 use permguard_host::membership::registration::registrar::answer_of;
 use serde::Serialize;
 
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::planes::settings::RecoveryPrincipal;
 use permguard_core::{AccessDenial, AuditEvent, Fact, Refusal, Subject};
 use permguard_host::composition::AuditSchema;
-use permguard_host::identity::record::uuid_text;
 
 use crate::plane::AuditPlane;
-use crate::reads::{TrailExport, host_id_of, not_found};
+use crate::reads::{TrailExport, host_id_of, not_found, space_id_of};
 
 /// The record of each recovery read, in the Audit Plane's own trail.
 pub const AUDIT_RECOVERY_READ: &str = "audit.recovery.read";
@@ -54,7 +53,7 @@ pub struct SpaceExport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovering {
     pub fingerprint: String,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
 }
 
 impl AuditPlane {
@@ -78,10 +77,10 @@ impl AuditPlane {
                  but a restored Authority Plane's export asks an access token",
             )));
         }
-        let host = uuid_text(&host_id);
+        let host = host_id.hyphenated();
         if !principals
             .iter()
-            .any(|principal| host_of(&principal.host).as_deref() == Some(host.as_str()))
+            .any(|principal| host_of(&principal.host) == Some(host_id))
         {
             return Err(Refusal::Denied(AccessDenial::forbidden(format!(
                 "the recovery principal is not the one of the Host {host}"
@@ -97,13 +96,13 @@ impl AuditPlane {
     /// seals, as it stands here.
     pub fn recovery_export(&self, recovering: &Recovering) -> Result<SpaceExport, Refusal> {
         self.readable()?;
-        let host = uuid_text(&recovering.host_id);
+        let host = recovering.host_id.hyphenated();
         let registry = self.registrar().registry().map_err(answer_of)?;
         let (plane_id, identifier) = registry
             .spaces
             .iter()
             .find(|(_, held)| {
-                held.host_id == host && held.identifier.kind() == Kind::AuthorityPlane
+                held.host_id == recovering.host_id && held.identifier.kind() == Kind::AuthorityPlane
             })
             .map(|(plane_id, held)| (plane_id.clone(), held.identifier.clone()))
             .ok_or_else(|| {
@@ -111,7 +110,7 @@ impl AuditPlane {
                     "the Host {host} registered no Authority Plane at this Audit Plane"
                 ))
             })?;
-        let space = host_id_of(&plane_id)?;
+        let space = space_id_of(&plane_id)?;
         let mut trails = Vec::new();
         for trail in self
             .store()
@@ -158,6 +157,6 @@ impl AuditPlane {
 }
 
 /// The `host_id` of a Host's identifier.
-fn host_of(identifier: &PermguardId) -> Option<String> {
-    identifier.name().map(ToString::to_string)
+fn host_of(identifier: &PermguardId) -> Option<HostId> {
+    HostId::parse_hyphenated(identifier.name()?.as_str())
 }

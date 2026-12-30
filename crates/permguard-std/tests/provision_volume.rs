@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use permguard_core::identifier::HostId;
 use permguard_core::{BuildSettings, Config, Layers};
 use permguard_std::provision::{Volume, prepare};
 
@@ -334,8 +335,11 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
     }
     // The Host's, once its identity names it.
     let host_id = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    permguard_std::provision::prepare_host_credential(&generating(&root, &[]), host_id)
-        .expect("the Host's credential");
+    permguard_std::provision::prepare_host_credential(
+        &generating(&root, &[]),
+        HostId::parse_hyphenated(host_id).expect("a Host's id"),
+    )
+    .expect("the Host's credential");
     assert_eq!(
         permguard_host::credential::identifier_of(&root.join("tls/host.pem"))
             .expect("one identifier")
@@ -538,7 +542,7 @@ fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
     prepare(&config).expect("the volume is prepared");
     permguard_std::provision::prepare_host_credential(
         &config,
-        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a Host's id"),
     )
     .expect("the Host's credential");
 
@@ -612,7 +616,7 @@ fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
     prepare(&config).expect("the volume is prepared");
     permguard_std::provision::prepare_host_credential(
         &config,
-        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a Host's id"),
     )
     .expect("the Host's credential");
 

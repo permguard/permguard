@@ -45,13 +45,13 @@ fn a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id() {
     let root = scratch("open");
     let (host_id, witness, boot) = {
         let (_volume, identity) = provisioned(&root);
-        assert!(record::is_uuid_v7(&identity.host_id()));
+        assert!(identity.host_id().uuid().is_v7());
         assert_eq!(
             identity.subject(),
             format!(
                 "{}{}",
                 permguard_core::domains::subject::HOST_V1_PREFIX,
-                identity.host_id_text()
+                identity.host_id().hyphenated()
             )
         );
         assert_eq!(identity.epoch(), 1);
@@ -912,4 +912,22 @@ fn the_file_backend_tells_the_keys_it_holds_by_their_files() {
     // Clearing removes every file of the keys, named for an epoch or not.
     store.clear().expect("cleared");
     assert!(keys.names().expect("names").is_empty());
+}
+
+/// A directory of `retired/` named by no `host_id` is a damaged volume, never one retired identity
+/// fewer: the Host refuses to state whose evidence it holds.
+#[test]
+fn a_retired_directory_named_by_no_host_id_is_corrupt() {
+    let root = scratch("retired-by-none");
+    let (volume, identity) = provisioned(&root);
+    drop(identity);
+    let store = files::FileIdentity::open(&volume).expect("opens");
+    assert!(store.retired().expect("reads").is_empty());
+    let retired = root.join("host").join(DIRECTORY).join(files::RETIRED);
+    std::fs::create_dir_all(retired.join("a-host")).expect("made");
+    assert!(matches!(
+        store.retired(),
+        Err(IdentityError::Corrupt(why)) if why.contains("retired/a-host")
+    ));
+    let _ = std::fs::remove_dir_all(root);
 }

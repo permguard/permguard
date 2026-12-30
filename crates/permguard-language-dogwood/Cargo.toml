@@ -22,8 +22,6 @@ publish = false
 evaluate = []
 
 [dependencies]
-# The canonical instant an occurrence is rendered with.
-permguard-canonical.workspace = true
 permguard-core.workspace = true
 permguard-objects.workspace = true
 permguard-language-core.workspace = true

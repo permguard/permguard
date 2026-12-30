@@ -3273,7 +3273,6 @@ version = "0.1.0"
 dependencies = [
  "cedar-policy",
  "dogwood-language",
- "permguard-canonical",
  "permguard-core",
  "permguard-language-core",
  "permguard-objects",

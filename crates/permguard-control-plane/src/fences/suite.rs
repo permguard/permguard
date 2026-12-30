@@ -16,7 +16,7 @@
 use std::sync::{Arc, Barrier};
 
 use permguard_core::fence::FenceState;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 
 use super::{FenceRecord, FenceStore, Refused, Round};
 
@@ -93,26 +93,31 @@ fn a_refusal_writes_nothing(store: &dyn FenceStore) {
     );
 }
 
+/// The Host `n`.
+fn host(n: u8) -> HostId {
+    HostId::from_bytes([n; 16])
+}
+
 fn a_round_is_kept_per_replica(store: &dyn FenceStore) {
-    assert_eq!(store.round("h1", "p1").expect("read"), None);
-    let round = |host: &str, at: u64| Round {
-        host_id: host.to_owned(),
+    assert_eq!(store.round(host(1), "p1").expect("read"), None);
+    let round = |host_id: HostId, at: u64| Round {
+        host_id,
         plane_id: "p1".to_owned(),
         data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
             .to_owned(),
         at,
         expire_after: Some(60),
     };
-    store.record_round(&round("h1", 10)).expect("kept");
-    store.record_round(&round("h2", 20)).expect("kept");
-    store.record_round(&round("h1", 30)).expect("kept");
+    store.record_round(&round(host(1), 10)).expect("kept");
+    store.record_round(&round(host(2), 20)).expect("kept");
+    store.record_round(&round(host(1), 30)).expect("kept");
     assert_eq!(
-        store.round("h1", "p1").expect("read"),
-        Some(round("h1", 30))
+        store.round(host(1), "p1").expect("read"),
+        Some(round(host(1), 30))
     );
     assert_eq!(
-        store.round("h2", "p1").expect("read"),
-        Some(round("h2", 20))
+        store.round(host(2), "p1").expect("read"),
+        Some(round(host(2), 20))
     );
 }
 

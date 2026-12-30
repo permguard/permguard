@@ -17,8 +17,8 @@
 //! No private key rests here: the keys of an identity kept on this backend are its custody's,
 //! which every instance reaches, so no epoch is ever answered as holding one.
 
+use permguard_core::identifier::HostId;
 use permguard_host::identity::IdentityError;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::identity::store::{HeldEpoch, IdentityStore, Records, Retired};
 use permguard_host::operations::mutation::Applying;
 use permguard_objects::cbor::{self, Value};
@@ -46,6 +46,16 @@ pub struct PostgresIdentity {
 
 fn refused(detail: &str) -> Failure<IdentityError> {
     Failure::Refused(IdentityError::Unavailable(detail.into()))
+}
+
+/// The Host a retired row is about. A row named by no `host_id` is a corrupt record, as a
+/// `retired/` directory named by none is on a volume.
+fn retired_host(text: &str) -> Step<HostId> {
+    HostId::parse_hyphenated(text).ok_or_else(|| {
+        Failure::Refused(IdentityError::Corrupt(format!(
+            "a retired identity is named `{text}`, which is no host_id"
+        )))
+    })
 }
 
 fn epoch_of(epoch: u64) -> Step<i64> {
@@ -78,11 +88,11 @@ fn remove(unit: &Unit, name: &str) -> Step<()> {
     Ok(())
 }
 
-fn keep(unit: &Unit, host_id: &str, kind: &str, position: i64, bytes: &[u8]) -> Step<()> {
+fn keep(unit: &Unit, host_id: &HostId, kind: &str, position: i64, bytes: &[u8]) -> Step<()> {
     unit.execute(
         "INSERT INTO permguard_identity_evidence (host_id, kind, position, record)
          VALUES ($1, $2, $3, $4)",
-        &[&host_id, &kind, &position, &bytes],
+        &[&host_id.hyphenated(), &kind, &position, &bytes],
     )?;
     Ok(())
 }
@@ -139,7 +149,7 @@ impl PostgresIdentity {
             for (host_id, reset, evidence) in &records.retired {
                 unit.execute(
                     "INSERT INTO permguard_identity_retired (host_id, reset) VALUES ($1, $2)",
-                    &[host_id, reset],
+                    &[&host_id.hyphenated(), reset],
                 )?;
                 for (name, bytes) in [(INIT, &evidence.init), (DOCUMENT, &evidence.document)] {
                     if let Some(bytes) = bytes {
@@ -337,9 +347,9 @@ impl IdentityStore for PostgresIdentity {
     fn mark_resetting(
         &self,
         _applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<(), IdentityError> {
-        self.unit(|unit| replace(unit, RESETTING, host_id))
+        self.unit(|unit| replace(unit, RESETTING, host_id.as_bytes()))
     }
 
     fn clear_resetting(&self) -> Result<(), IdentityError> {
@@ -349,10 +359,10 @@ impl IdentityStore for PostgresIdentity {
     fn retire(
         &self,
         _applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        retiring: &HostId,
         reset: &[u8],
     ) -> Result<(), IdentityError> {
-        let host_id = uuid_text(host_id);
+        let host_id = retiring.hyphenated();
         self.unit(|unit| {
             // The evidence and the record of the reset are one write: a retired identity is
             // never held with one and not the other.
@@ -367,7 +377,7 @@ impl IdentityStore for PostgresIdentity {
             )?;
             for name in [INIT, DOCUMENT] {
                 if let Some(bytes) = record(unit, name)? {
-                    keep(unit, &host_id, name, 0, &bytes)?;
+                    keep(unit, retiring, name, 0, &bytes)?;
                 }
             }
             unit.execute(
@@ -386,21 +396,41 @@ impl IdentityStore for PostgresIdentity {
 
     fn retired(&self) -> Result<Vec<Retired>, IdentityError> {
         self.unit(|unit| {
-            Ok(unit
-                .query(
-                    "SELECT retired.host_id, retired.reset, EXISTS (
-                         SELECT 1 FROM permguard_identity_evidence AS evidence
-                         WHERE evidence.host_id = retired.host_id AND evidence.kind = 'init')
-                     FROM permguard_identity_retired AS retired ORDER BY retired.host_id",
-                    &[],
-                )?
-                .into_iter()
-                .map(|row| Retired {
-                    host_id: row.get(0),
+            unit.query(
+                "SELECT retired.host_id, retired.reset, EXISTS (
+                     SELECT 1 FROM permguard_identity_evidence AS evidence
+                     WHERE evidence.host_id = retired.host_id AND evidence.kind = 'init')
+                 FROM permguard_identity_retired AS retired ORDER BY retired.host_id",
+                &[],
+            )?
+            .into_iter()
+            .map(|row| {
+                Ok(Retired {
+                    host_id: retired_host(row.get(0))?,
                     reset: Some(row.get(1)),
                     init: row.get(2),
                 })
-                .collect())
+            })
+            .collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retired_row_named_by_no_host_id_is_a_corrupt_record() {
+        let host = HostId::from_bytes([0xa7; 16]);
+        let read = retired_host(&host.hyphenated());
+        assert!(matches!(read, Ok(held) if held == host));
+        for text in ["", "a-host", &host.hex(), &host.hyphenated().to_uppercase()] {
+            let refused = retired_host(text);
+            assert!(
+                matches!(refused, Err(Failure::Refused(IdentityError::Corrupt(_)))),
+                "`{text}` was read"
+            );
+        }
     }
 }

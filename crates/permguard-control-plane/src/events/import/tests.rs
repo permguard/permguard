@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
 use permguard_host::membership::import::{Checkpoint, Origin};
 use permguard_host::membership::record::{Limits, TaskType};
@@ -17,14 +18,14 @@ use permguard_stream::engine::batch::{Jws, SealedBatch};
 
 use super::*;
 
-const ZONE: &str = "zone-1";
-const LEDGER: &str = "ledger-1";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 /// The member asking.
-const MEMBER: [u8; 16] = [9; 16];
+const MEMBER: HostId = HostId::from_bytes([9; 16]);
 /// Two other origins, and a producer the set does not name.
-const A: [u8; 16] = [1; 16];
-const B: [u8; 16] = [2; 16];
-const STRANGER: [u8; 16] = [3; 16];
+const A: HostId = HostId::from_bytes([1; 16]);
+const B: HostId = HostId::from_bytes([2; 16]);
+const STRANGER: HostId = HostId::from_bytes([3; 16]);
 
 /// A's space at the coordinator.
 const A_SPACE: [u8; 16] = [0xA5; 16];
@@ -41,7 +42,7 @@ impl permguard_host::composition::MemberKeys for Registered {
             .ok_or_else(|| "not registered".to_owned())
     }
 
-    fn identity(&self, _host_id: &[u8; 16]) -> Result<permguard_host::identity::Verified, String> {
+    fn identity(&self, _host_id: &HostId) -> Result<permguard_host::identity::Verified, String> {
         Err("no Host enrolled".to_owned())
     }
 
@@ -110,7 +111,7 @@ impl StreamConsumerReads for Held {
     fn locate(
         &self,
         _: permguard_core::identifier::Tenant,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
     ) -> Result<Option<Resource>, String> {
         Ok(None)
@@ -119,7 +120,7 @@ impl StreamConsumerReads for Held {
     fn records(
         &self,
         _: &Resource,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
         _: u64,
         _: usize,
@@ -133,7 +134,7 @@ impl StreamConsumerReads for Held {
     fn batch(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -148,7 +149,7 @@ impl StreamConsumerReads for Held {
     fn statement(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         kid: &str,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -163,7 +164,7 @@ impl StreamConsumerReads for Held {
     fn admitted_at(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<u64>, String> {
         let runs = self.runs.lock().unwrap();
@@ -174,7 +175,7 @@ impl StreamConsumerReads for Held {
     }
 }
 
-fn run(producer: [u8; 16], run: u8, acked: u64, oldest_retained: u64) -> Run {
+fn run(producer: HostId, run: u8, acked: u64, oldest_retained: u64) -> Run {
     Run {
         held: ConsumedRun {
             producer,
@@ -210,14 +211,19 @@ fn fixture(tag: &str) -> Fixture {
         run(MEMBER, 6, 2, 1),
         run(STRANGER, 8, 1, 1),
     ]);
-    let origin = |host_id: [u8; 16]| Origin {
+    let origin = |host_id: HostId| Origin {
         host_id,
-        membership_id: [host_id[0] + 0x10; 16],
-        manifest: vec![host_id[0]; 4],
+        membership_id: [host_id.as_bytes()[0] + 0x10; 16],
+        manifest: vec![host_id.as_bytes()[0]; 4],
     };
     let set = OriginSet {
         revision: [0x5E; 32],
-        origins: vec![origin(A), origin(B), origin([4; 16]), origin(MEMBER)],
+        origins: vec![
+            origin(A),
+            origin(B),
+            origin(HostId::from_bytes([4; 16])),
+            origin(MEMBER),
+        ],
         // A's space and B's: whose registered keys its batches verify under, signed into the
         // checkpoint.
         spaces: vec![(A, A_SPACE), (B, [0xB5; 16])],
@@ -230,7 +236,7 @@ fn fixture(tag: &str) -> Fixture {
                 Ok(set.clone())
             }),
             signer: crate::handles::import_signer_for_tests(Arc::clone(&keys)),
-            coordinator: [0xC0; 16],
+            coordinator: HostId::from_bytes([0xC0; 16]),
             keys: Arc::new(Registered),
             fences: None,
         },
@@ -301,15 +307,19 @@ fn the_origins_come_with_a_checkpoint_of_what_the_consumer_holds_of_each() {
             .expect("answered"),
     )
     .expect("an answer");
-    let hosts: Vec<[u8; 16]> = answer.origins.iter().map(|origin| origin.host_id).collect();
-    assert_eq!(hosts, vec![A, B, [4; 16], MEMBER], "the required set");
+    let hosts: Vec<HostId> = answer.origins.iter().map(|origin| origin.host_id).collect();
+    assert_eq!(
+        hosts,
+        vec![A, B, HostId::from_bytes([4; 16]), MEMBER],
+        "the required set"
+    );
     assert_eq!(
         answer.origins[0].manifest,
         vec![1; 4],
         "each manifest as held"
     );
     let checkpoint = verified(&fixture, &answer.checkpoint);
-    assert_eq!(checkpoint.coordinator, [0xC0; 16]);
+    assert_eq!(checkpoint.coordinator, HostId::from_bytes([0xC0; 16]));
     assert_eq!(checkpoint.resource, ledger().to_string());
     assert_eq!(checkpoint.revision, [0x5E; 32]);
     assert_eq!(
@@ -325,7 +335,7 @@ fn the_origins_come_with_a_checkpoint_of_what_the_consumer_holds_of_each() {
         checkpoint
             .origins
             .iter()
-            .find(|origin| origin.host_id == host)
+            .find(|origin| origin.host_id == HostId::from_bytes(host))
             .expect("named")
             .runs
             .iter()
@@ -333,29 +343,29 @@ fn the_origins_come_with_a_checkpoint_of_what_the_consumer_holds_of_each() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        of(A),
+        of(*A.as_bytes()),
         vec![(4, 0, 1, None), (5, 3, 2, Some(1_700_000_005))],
         "every run, by run id, with what was admitted and retained"
     );
-    assert_eq!(of(B), vec![(7, 4, 1, Some(1_700_000_007))]);
+    assert_eq!(of(*B.as_bytes()), vec![(7, 4, 1, Some(1_700_000_007))]);
     let keys_of = |host: [u8; 16]| {
         checkpoint
             .origins
             .iter()
-            .find(|origin| origin.host_id == host)
+            .find(|origin| origin.host_id == HostId::from_bytes(host))
             .expect("named")
             .keys
             .clone()
     };
     assert_eq!(
-        keys_of(A),
+        keys_of(*A.as_bytes()),
         vec![A_KEY.to_vec()],
         "each origin's registered keys, signed"
     );
-    assert!(keys_of(B).is_empty());
+    assert!(keys_of(*B.as_bytes()).is_empty());
     assert_eq!(of([4; 16]), vec![], "a required origin with nothing yet");
     assert_eq!(
-        of(MEMBER).len(),
+        of(*MEMBER.as_bytes()).len(),
         1,
         "the member sees what the coordinator holds of it"
     );
@@ -486,7 +496,7 @@ fn a_checkpoint_a_member_would_refuse_is_never_signed() {
             revision: [1; 32],
             origins: (0..=MAX_ORIGINS)
                 .map(|at| Origin {
-                    host_id: (at as u128 + 100).to_be_bytes(),
+                    host_id: HostId::from_bytes((at as u128 + 100).to_be_bytes()),
                     membership_id: [1; 16],
                     manifest: vec![1],
                 })

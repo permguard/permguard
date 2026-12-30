@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_decisions::record::{
     ActionRef, Body, Build, Commitments, DecisionBody, Inputs, MarkerBody, Party, Predecessor,
     Pseudonyms, Reason, Sampling, StoreRef, Trace,
@@ -28,14 +29,11 @@ pub struct Decided<'a> {
     pub ledger: &'a str,
     /// The zone's id: with the ledger's and the zone's tenant, the resource of the Host stream the
     /// record lands on (WP-6.1).
-    pub zone_id: &'a str,
+    pub zone_id: ZoneId,
     /// The tenant of the zone, as its coordinator listed it.
     pub tenant: permguard_core::identifier::Tenant,
     /// The ledger's id.
-    pub ledger_id: &'a str,
-    /// The zone and the ledger as their 16 UUID bytes: the scope input tags are keyed by
-    /// (WP-3.3). Absent for a ledger whose ids are not UUIDs: its tags are then `unavailable`.
-    pub scope: Option<permguard_decisions::commitment::Scope>,
+    pub ledger_id: LedgerId,
     /// The exact commit it answered from.
     pub commit: &'a str,
     /// Where that commit stood in the ledger's history.
@@ -95,6 +93,14 @@ pub struct Decided<'a> {
     /// The keys its subjects were pseudonymised under, taken from the log (BUG-0344): the record
     /// and its marker are made under the same. `None` records under the log's keys in force.
     pub keys: Option<std::sync::Arc<super::host::RecordKeys>>,
+}
+
+impl Decided<'_> {
+    /// The scope its input tags and its marker are keyed by (WP-3.3): the tenant, the zone and the
+    /// ledger.
+    pub fn scope(&self) -> permguard_decisions::commitment::Scope {
+        (self.tenant, self.zone_id, self.ledger_id)
+    }
 }
 
 /// What writing one record established.
@@ -209,7 +215,7 @@ pub fn marker(
                 Some(Pseudonyms {
                     alg: commitment::COMMITMENT_ALGORITHM.to_owned(),
                     key_version: handle.version().to_string(),
-                    key_fingerprint: handle.fingerprint(*tenant, zone, zone)?,
+                    key_fingerprint: handle.fingerprint(*tenant, zone, &zone.uuid())?,
                 })
             }),
     }
@@ -247,10 +253,10 @@ pub fn decision_body(epoch: &Epoch, commitment: &Commitment, decided: &Decided<'
             .as_ref()
             .map(|principal| party(principal, None)),
         inputs: Inputs {
-            context: commit_to(commitment, decided.scope.as_ref(), decided.context.as_ref()),
+            context: commit_to(commitment, Some(&decided.scope()), decided.context.as_ref()),
             partition_inputs: commit_to(
                 commitment,
-                decided.scope.as_ref(),
+                Some(&decided.scope()),
                 decided.partition_inputs.as_ref(),
             ),
             absent: decided.absent_inputs.clone(),
@@ -279,7 +285,7 @@ pub fn decision_body(epoch: &Epoch, commitment: &Commitment, decided: &Decided<'
         // cannot fail and the member is never silently dropped.
         question: commit_to(
             commitment,
-            decided.scope.as_ref(),
+            Some(&decided.scope()),
             decided.question.as_ref(),
         ),
         descriptors: (!decided.descriptors.is_empty()).then(|| decided.descriptors.clone()),
@@ -364,6 +370,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::HostId;
     use permguard_host::secrets::{Coordinator, KeyVersion, Root, ZoneHandle, ZonePurpose};
 
     fn epoch() -> Epoch {
@@ -381,7 +388,7 @@ mod tests {
             Coordinator::of_root(
                 Root::from_material(&[material; 32], KeyVersion::new(1).expect("a version"))
                     .expect("a root"),
-                [1; 16],
+                HostId::from_bytes([1; 16]),
             ),
         )
     }
@@ -389,8 +396,8 @@ mod tests {
     fn marker(commitment: &Commitment, handle: Option<&ZoneHandle>) -> MarkerBody {
         let scope = (
             permguard_core::identifier::Tenant::Platform,
-            [2u8; 16],
-            [3u8; 16],
+            ZoneId::from_bytes([2; 16]),
+            LedgerId::from_bytes([3; 16]),
         );
         match marker_body(&epoch(), commitment, handle, Some(&scope), None) {
             Body::Marker(marker) => *marker,

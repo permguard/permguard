@@ -20,6 +20,7 @@
 //! sealed again. A statement of an earlier release carries none.
 
 use permguard_core::domains::{digest, protected};
+use permguard_core::identifier::HostId;
 use permguard_core::keys::Sign as _;
 use permguard_objects::cbor::Value;
 use permguard_objects::cose::Sign1;
@@ -142,7 +143,10 @@ impl RunStatement {
             (2, Value::Text(self.key.stream_type.clone())),
             (3, uint(u64::from(self.key.version))?),
             (4, Value::Text(self.key.resource.clone())),
-            (5, Value::Bytes(self.key.producer_host_id.to_vec())),
+            (
+                5,
+                Value::Bytes(self.key.producer_host_id.as_bytes().to_vec()),
+            ),
             (6, Value::Bytes(self.run_id.to_vec())),
             (7, Value::Bytes(self.producer_boot_id.to_vec())),
             (8, uint(self.opened_at)?),
@@ -174,7 +178,13 @@ impl RunStatement {
         let version = u32::try_from(map.uint(3)?)
             .map_err(|_| StreamError::Invalid("a descriptor version is out of range".to_owned()))?;
         let statement = Self {
-            key: StreamKey::new(&plane, &stream_type, version, &map.text(4)?, map.fixed(5)?)?,
+            key: StreamKey::new(
+                &plane,
+                &stream_type,
+                version,
+                &map.text(4)?,
+                HostId::from_bytes(map.fixed(5)?),
+            )?,
             run_id: map.fixed(6)?,
             producer_boot_id: map.fixed(7)?,
             opened_at: map.uint(8)?,

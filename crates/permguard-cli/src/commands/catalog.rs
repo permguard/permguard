@@ -137,7 +137,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, revision),
                     None => {
                         let read = backend.get_zone(&zone).map_err(failed)?;
-                        (read.id, read.revision)
+                        (read.id.to_string(), read.revision)
                     }
                 };
                 let zone = backend
@@ -163,7 +163,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, revision),
                     None => {
                         let read = backend.get_zone(&zone).map_err(failed)?;
-                        (read.id, read.revision)
+                        (read.id.to_string(), read.revision)
                     }
                 };
                 let zone = backend.delete_zone(&zone, revision).map_err(failed)?;
@@ -263,7 +263,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, ledger, revision),
                     None => {
                         let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
-                        (read.zone_id, read.id, read.revision)
+                        (read.zone_id.to_string(), read.id.to_string(), read.revision)
                     }
                 };
                 let ledger = backend
@@ -290,7 +290,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, ledger, revision),
                     None => {
                         let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
-                        (read.zone_id, read.id, read.revision)
+                        (read.zone_id.to_string(), read.id.to_string(), read.revision)
                     }
                 };
                 let ledger = backend
@@ -317,7 +317,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, ledger, revision),
                     None => {
                         let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
-                        (read.zone_id, read.id, read.revision)
+                        (read.zone_id.to_string(), read.id.to_string(), read.revision)
                     }
                 };
                 let ledger = backend
@@ -344,7 +344,7 @@ pub fn catalog_command(
                     Some(revision) => (zone, ledger, revision),
                     None => {
                         let read = backend.get_ledger(&zone, &ledger).map_err(failed)?.ledger;
-                        (read.zone_id, read.id, read.revision)
+                        (read.zone_id.to_string(), read.id.to_string(), read.revision)
                     }
                 };
                 let ledger = backend
@@ -564,7 +564,7 @@ impl crate::output::Report for ImportReport<'_> {
         let imported = self.0;
         writeln!(out, "Imported ({})", imported.mode)?;
         writeln!(out, "manifest digest  {}", imported.manifest_digest)?;
-        writeln!(out, "source host      {}", imported.source_host_id)?;
+        writeln!(out, "source host      {}", imported.source_host_id.hex())?;
         writeln!(out, "source zone      {}", imported.source_zone_id)?;
         if let Some(archive) = &imported.archive {
             writeln!(out, "archive          {} ({})", archive.name, archive.id)?;

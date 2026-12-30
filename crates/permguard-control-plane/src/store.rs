@@ -20,7 +20,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use std::sync::Arc;
 
 use permguard_host::operations::journal::OperationId;
@@ -72,7 +72,7 @@ pub struct RefDomain {
 
 impl RefDomain {
     /// The intent's target of an update of `name` in the ledger `zone`/`ledger` of `tenant`.
-    pub fn target(tenant: Tenant, zone: &str, ledger: &str, name: &str) -> String {
+    pub fn target(tenant: Tenant, zone: ZoneId, ledger: LedgerId, name: &str) -> String {
         format!("{tenant}/{zone}/{ledger}/{name}")
     }
 }
@@ -98,13 +98,11 @@ impl Domain for RefDomain {
         else {
             return Ok(None);
         };
-        // Ids from the catalog, never a path the target could climb out of.
-        if [zone, ledger]
-            .iter()
-            .any(|id| id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.'))
-        {
+        // Ids of the catalog, never a path the target could climb out of: a target that names
+        // none is no ref of a ledger.
+        let (Some(zone), Some(ledger)) = (ZoneId::parse(zone), LedgerId::parse(ledger)) else {
             return Ok(None);
-        }
+        };
         let store = self.ledgers.ledger(tenant, zone, ledger);
         // A ref that does not read is not a ref that was never written: the first stops the
         // recovery, the second fails the operation.
@@ -383,10 +381,10 @@ pub fn copy_objects(from: &dyn LedgerStore, to: &dyn LedgerStore) -> Result<usiz
 /// same one: a push, a collection, an export and a recovery meet in its holds.
 pub trait Ledgers: Send + Sync {
     /// The store of the ledger `ledger` of `tenant`'s zone `zone`, both catalog ids.
-    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore>;
+    fn ledger(&self, tenant: Tenant, zone: ZoneId, ledger: LedgerId) -> Arc<dyn LedgerStore>;
 
     /// Removes everything the ledgers of `tenant`'s zone `zone` hold, a zone its catalog deleted,
     /// as its tenant's deletion does (`req1-iam-community.md`, Tenants on the volume, step 6);
     /// answers whether anything was held.
-    fn remove_zone(&self, tenant: Tenant, zone: &str) -> Result<bool>;
+    fn remove_zone(&self, tenant: Tenant, zone: ZoneId) -> Result<bool>;
 }

@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::catalog::FileCatalog;
@@ -85,7 +86,7 @@ pub async fn start(volume: &Path) -> Plane {
         )
         .space("control", space)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
-        .host_id([0x11; 16])
+        .host_id(HostId::from_bytes([0x11; 16]))
         // Every ref update runs in a mutation transaction (WP-7.12).
         .mutations(Arc::new(
             permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
@@ -148,7 +149,7 @@ pub fn provision(url: &str, zone: &str, ledgers: &[&str]) {
     let created = catalog.create_zone(zone).expect("the zone is created");
     for ledger in ledgers {
         catalog
-            .create_ledger(&created.id, ledger)
+            .create_ledger(&created.id.to_string(), ledger)
             .expect("the ledger is created");
     }
 }

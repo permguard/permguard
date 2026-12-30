@@ -6,6 +6,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use permguard_core::identifier::HostId;
 use permguard_objects::Digest;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::statement::{HeadStatement, SignedHead};
@@ -42,7 +43,7 @@ fn statement() -> impl Strategy<Value = HeadStatement> {
                     digest: Digest::compute(&digest),
                     counter,
                     signed_at,
-                    authority_host_id: authority,
+                    authority_host_id: HostId::from_bytes(authority),
                     ref_digest: Digest::compute(&state),
                     ring_epoch: epoch,
                     key_set_digest: Digest::compute(&set),

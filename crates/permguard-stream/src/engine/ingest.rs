@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use permguard_core::authz::Resource;
 use permguard_core::codes;
+use permguard_core::identifier::HostId;
 use permguard_host::composition::MemberKeys;
 use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
 use permguard_host::session::Refusal;
@@ -165,7 +166,7 @@ pub struct Shipping<'a> {
     /// The lease's membership epoch.
     pub epoch: u64,
     /// The member's `host_id`: the producer.
-    pub member: [u8; 16],
+    pub member: HostId,
     /// The lease's resource, canonical.
     pub resource: &'a str,
     /// Whether a public key is one the member's space registered at the coordinator for what
@@ -244,7 +245,7 @@ impl<C: RecordCodec> Ingest<C> {
                 component = "stream",
                 task = %context.task_id,
                 code = refusal.code,
-                member = %permguard_core::encoding::hex(&context.member),
+                member = %context.member.hex(),
                 "a shipped batch is refused on receipt: nothing of it is kept"
             );
             return Err(refusal);

@@ -27,10 +27,9 @@ use std::time::Duration;
 
 use permguard_core::authz::Principal;
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 
 use super::registrar::Registrar;
-use crate::identity::record::uuid_text;
 use crate::session::Refusal;
 
 /// What the Authority Plane lists as revoked: the Hosts, by their identifier, and the keys, by
@@ -130,11 +129,11 @@ pub fn learn(
         }
         let Some(host_id) = host
             .name()
-            .and_then(|name| crate::secrets::parse_uuid(name.as_str()))
+            .and_then(|name| HostId::parse_hyphenated(name.as_str()))
         else {
             continue;
         };
-        let enrolled = registry.hosts.get(&uuid_text(&host_id));
+        let enrolled = registry.hosts.get(&host_id);
         if enrolled
             .is_none_or(|enrolled| enrolled.revoked_at.is_some() || enrolled.identifier != *host)
         {

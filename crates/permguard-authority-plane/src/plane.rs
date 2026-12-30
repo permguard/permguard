@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use permguard_core::identifier::PermguardId;
-use permguard_core::planes::discovery::{PlaneId, plane_http_base};
+use permguard_core::planes::discovery::{PlaneName, plane_http_base};
 use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{
@@ -139,14 +139,14 @@ pub fn platform_anchor(config: &permguard_core::Config) -> Result<Option<Vec<Vec
 /// the `url` the Platform Plane publishes for it (`req1-iam-community.md` Every caller has an
 /// identifier: `iss` stays the Authority Plane's issuer URL).
 pub fn issuer_of(config: &permguard_core::Config) -> Option<String> {
-    plane_http_base(config, PlaneId::AUTHORITY)
+    plane_http_base(config, PlaneName::AUTHORITY)
         .map(|url| permguard_host::authz::authority::normalized(&url))
 }
 
 /// Whether the Authority Plane has a listener of its own: without one it is dormant, as every
 /// Plane is that is given no address, and serves and signs nothing.
 fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneId::AUTHORITY).is_some()
+    plane_http_base(config, PlaneName::AUTHORITY).is_some()
         || config
             .setting(SETTING_AUTHORITY_GRPC_ADDR)
             .is_some_and(|address| !address.trim().is_empty())

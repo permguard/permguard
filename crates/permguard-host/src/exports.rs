@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::domains::{digest, protected};
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_objects::Digest;
 use permguard_objects::cbor::{self, Value};
 use sha2::{Digest as _, Sha256};
@@ -48,7 +49,7 @@ pub struct ExportedRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedLedger {
     /// Its id at the source, kept: the authority-qualified identifier.
-    pub id: String,
+    pub id: LedgerId,
     pub name: String,
     pub default_ref: String,
     pub refs: Vec<ExportedRef>,
@@ -62,10 +63,10 @@ pub struct ExportedLedger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     /// The source authority: the Host that held the ledgers.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// When the export was made, seconds.
     pub exported_at: u64,
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub zone_name: String,
     pub ledgers: Vec<ExportedLedger>,
     /// SHA-256 of the bundle under its domain ([`bundle_digest`]).
@@ -176,7 +177,10 @@ impl Manifest {
                 ]));
             }
             ledgers.push(Value::Map(vec![
-                (Value::Int(1), text(&ledger.id, "a ledger's id")?),
+                (
+                    Value::Int(1),
+                    text(&ledger.id.to_string(), "a ledger's id")?,
+                ),
                 (Value::Int(2), text(&ledger.name, "a ledger's name")?),
                 (
                     Value::Int(3),
@@ -195,12 +199,18 @@ impl Manifest {
         }
         let bytes = cbor::encode(&Value::Map(vec![
             (Value::Int(1), Value::Int(VERSION)),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), uint(self.exported_at, "the export's time")?),
             (
                 Value::Int(4),
                 Value::Map(vec![
-                    (Value::Int(1), text(&self.zone_id, "the zone's id")?),
+                    (
+                        Value::Int(1),
+                        text(&self.zone_id.to_string(), "the zone's id")?,
+                    ),
                     (Value::Int(2), text(&self.zone_name, "the zone's name")?),
                 ]),
             ),
@@ -240,18 +250,23 @@ impl Manifest {
             _ => return Err(format!("{WHAT} names no version")),
         }
         let host_id = match fields.take(2, "host")? {
-            Value::Bytes(bytes) => <[u8; 16]>::try_from(bytes.as_slice())
-                .map_err(|_| format!("{WHAT}'s host is 16 bytes"))?,
+            Value::Bytes(bytes) => {
+                HostId::from_slice(&bytes).ok_or_else(|| format!("{WHAT}'s host is 16 bytes"))?
+            }
             _ => return Err(format!("{WHAT}'s host is 16 bytes")),
         };
         let exported_at = fields.uint(3, "time")?;
         let mut zone = Fields::of(fields.take(4, "zone")?, 2, "an export's zone")?;
         let zone_id = zone.text(1, "id")?;
+        let zone_id = ZoneId::parse(&zone_id)
+            .ok_or_else(|| format!("{WHAT} names the zone id `{zone_id}`, which is no UUID"))?;
         let zone_name = zone.text(2, "name")?;
         let mut ledgers: Vec<ExportedLedger> = Vec::new();
         for value in fields.array(5, "ledgers")? {
             let mut ledger = Fields::of(value, 6, "an exported ledger")?;
             let id = ledger.text(1, "id")?;
+            let id = LedgerId::parse(&id)
+                .ok_or_else(|| format!("{WHAT} names the ledger id `{id}`, which is no UUID"))?;
             let name = ledger.text(2, "name")?;
             let default_ref = ledger.text(3, "default ref")?;
             let mut refs: Vec<ExportedRef> = Vec::new();
@@ -299,7 +314,7 @@ impl Manifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     pub manifest: Manifest,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
 }
 
 /// Verifies the export manifest `envelope` (WP-7.10): the keys bundle the operator kept of the

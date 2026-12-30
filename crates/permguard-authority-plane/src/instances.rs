@@ -14,13 +14,13 @@ use std::sync::Arc;
 use base64::Engine as _;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{AuthorizationDetail, Selector};
+use permguard_core::identifier::Uuid;
 use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, Host, IdentitySourcesV1,
     Presenter, StatusListTokenV1,
 };
-use permguard_host::identity::record::uuid_text;
 use permguard_host::time::TimeGuard;
 use permguard_host_postgres::testing::{Cases, server};
 
@@ -358,7 +358,7 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
         .map(|_| registry.issue(draft(), now).expect("issued"))
         .find(|token| token.list_id == first.list_id)
         .expect("a second token in the first list");
-    let list = uuid_text(&first.list_id);
+    let list = Uuid::from_bytes(first.list_id).to_string();
 
     let (signed, _) = read(&one.list_token(&list).expect("signed"));
     // Revoked, then signed again by the same instance: its `iat` strictly after.
@@ -439,7 +439,7 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
         )
         .expect("issued");
     behind
-        .list_token(&uuid_text(&issued.list_id))
+        .list_token(&Uuid::from_bytes(issued.list_id).to_string())
         .expect("signed, the other list's mark taken as the store holds it");
     assert_eq!(
         marks.held().get(&other_list),
@@ -1271,7 +1271,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
 
     // A list: the committed revocation is in the next list signed, one that does not commit in
     // none.
-    let list = uuid_text(&held.list_id);
+    let list = Uuid::from_bytes(held.list_id).to_string();
     let second = (0..200)
         .map(|_| authority.issue_token(&asked, "192.0.2.1").expect("issued"))
         .find(|other| {

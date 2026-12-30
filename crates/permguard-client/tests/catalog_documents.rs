@@ -36,14 +36,13 @@ fn open<T: DeserializeOwned + Serialize>(text: &str) {
     written_as::<T>(&with_an_unknown_member(text), text);
 }
 
-const ZONE: &str =
-    r#"{"id":"z1","name":"shop","tenant":"platform","created_at":10,"updated_at":20,"revision":3}"#;
-const PROVENANCE: &str = r#"{"manifest_digest":"sha256:00","source_host_id":"h1","source_zone_id":"z0","source_ledger_id":"l0","exported_at":5,"heads":[{"ref":"main","head":"sha256:01"}]}"#;
-const LEDGER_LEAST: &str = r#"{"id":"l1","zone_id":"z1","name":"policies","default_ref":"main","created_at":10,"updated_at":20,"revision":3,"state":"active"}"#;
+const ZONE: &str = r#"{"id":"01010101-0101-0101-0101-010101010101","name":"shop","tenant":"platform","created_at":10,"updated_at":20,"revision":3}"#;
+const PROVENANCE: &str = r#"{"manifest_digest":"sha256:00","source_host_id":"07070707070707070707070707070707","source_zone_id":"00000000-0000-0000-0000-00000000000a","source_ledger_id":"00000000-0000-0000-0000-00000000000b","exported_at":5,"heads":[{"ref":"main","head":"sha256:01"}]}"#;
+const LEDGER_LEAST: &str = r#"{"id":"02020202-0202-0202-0202-020202020202","zone_id":"01010101-0101-0101-0101-010101010101","name":"policies","default_ref":"main","created_at":10,"updated_at":20,"revision":3,"state":"active"}"#;
 
 fn ledger() -> String {
     format!(
-        r#"{{"id":"l1","zone_id":"z1","name":"policies","default_ref":"stable","created_at":10,"updated_at":20,"revision":3,"state":"archived","provenance":{PROVENANCE},"import_incomplete":true}}"#
+        r#"{{"id":"02020202-0202-0202-0202-020202020202","zone_id":"01010101-0101-0101-0101-010101010101","name":"policies","default_ref":"stable","created_at":10,"updated_at":20,"revision":3,"state":"archived","provenance":{PROVENANCE},"import_incomplete":true}}"#
     )
 }
 
@@ -59,7 +58,7 @@ fn a_zone_and_a_ledger_read_and_write_as_they_did() {
         kept::<Ledger>(text);
         open::<Ledger>(text);
         let imported = format!(
-            r#"{{"mode":"re-home","manifest_digest":"sha256:00","source_host_id":"h1","source_zone_id":"z0","ledgers":[{text}]}}"#
+            r#"{{"mode":"re-home","manifest_digest":"sha256:00","source_host_id":"07070707070707070707070707070707","source_zone_id":"00000000-0000-0000-0000-00000000000a","ledgers":[{text}]}}"#
         );
         kept::<Imported>(&imported);
         open::<Imported>(&imported);
@@ -68,7 +67,7 @@ fn a_zone_and_a_ledger_read_and_write_as_they_did() {
 
 #[test]
 fn a_ledger_read_alone_carries_the_members_that_serve_it() {
-    let member = r#"{"host_id":"h1","membership_id":"m1","task_id":"t1","declared_assurance":"standard","assurance_binding_status":{"verdict":"accepted","current":true,"policy_revision":"r1","claims":[{"control":"c","class":"k","by":"b"}],"expires_at":"e"},"lease_state":"live","last_session_at":"s","progress":{"report_seq":4,"reported_at":"r","received_at":"v","state":"ready","checkpoint_digest":"sha256:02","stale":false}}"#;
+    let member = r#"{"host_id":"07070707-0707-0707-0707-070707070707","membership_id":"m1","task_id":"t1","declared_assurance":"standard","assurance_binding_status":{"verdict":"accepted","current":true,"policy_revision":"r1","claims":[{"control":"c","class":"k","by":"b"}],"expires_at":"e"},"lease_state":"live","last_session_at":"s","progress":{"report_seq":4,"reported_at":"r","received_at":"v","state":"ready","checkpoint_digest":"sha256:02","stale":false}}"#;
     for text in [ledger().as_str(), LEDGER_LEAST] {
         kept::<ServedLedger>(text);
         open::<ServedLedger>(text);
@@ -86,12 +85,12 @@ fn a_ledger_read_alone_carries_the_members_that_serve_it() {
 #[test]
 fn what_an_older_control_plane_leaves_out_reads_as_the_core_reads_it() {
     written_as::<Zone>(
-        r#"{"id":"z1","name":"shop","tenant":"platform","created_at":10,"updated_at":20}"#,
-        r#"{"id":"z1","name":"shop","tenant":"platform","created_at":10,"updated_at":20,"revision":1}"#,
+        r#"{"id":"01010101-0101-0101-0101-010101010101","name":"shop","tenant":"platform","created_at":10,"updated_at":20}"#,
+        r#"{"id":"01010101-0101-0101-0101-010101010101","name":"shop","tenant":"platform","created_at":10,"updated_at":20,"revision":1}"#,
     );
     written_as::<ServedLedger>(
-        r#"{"id":"l1","zone_id":"z1","name":"p","created_at":10,"updated_at":20}"#,
-        r#"{"id":"l1","zone_id":"z1","name":"p","default_ref":"main","created_at":10,"updated_at":20,"revision":1,"state":"active"}"#,
+        r#"{"id":"02020202-0202-0202-0202-020202020202","zone_id":"01010101-0101-0101-0101-010101010101","name":"p","created_at":10,"updated_at":20}"#,
+        r#"{"id":"02020202-0202-0202-0202-020202020202","zone_id":"01010101-0101-0101-0101-010101010101","name":"p","default_ref":"main","created_at":10,"updated_at":20,"revision":1,"state":"active"}"#,
     );
     let unknown = LEDGER_LEAST.replace("active", "frozen");
     assert!(serde_json::from_str::<ServedLedger>(&unknown).is_err());

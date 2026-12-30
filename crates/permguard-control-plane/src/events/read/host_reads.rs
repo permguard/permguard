@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::authz::Resource;
+use permguard_core::identifier::HostId;
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
 use permguard_stream::engine::batch::{Envelope, Jws, KeyView, SealedBatch, digest_string};
 use serde_json::json;
@@ -19,8 +20,8 @@ use serde_json::json;
 use super::*;
 
 const ROOT: &[u8] = b"a-test-cursor-key-of-32-bytes!!!!";
-const ZONE: &str = "zone-1";
-const LEDGER: &str = "ledger-1";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 const LOGIN: &str = permguard_core::domains::event::DOGWOOD_V1;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
@@ -79,7 +80,7 @@ impl Held {
                 plane: "data".to_owned(),
                 stream_type: "events".to_owned(),
                 resource: run.resource.to_string(),
-                producer_host_id: hex(&run.run.producer),
+                producer_host_id: run.run.producer,
             },
             run: hex(&run.run.run),
             membership_id: None,
@@ -122,7 +123,7 @@ impl StreamConsumerReads for Held {
     fn locate(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<Resource>, String> {
         Ok(self
@@ -141,7 +142,7 @@ impl StreamConsumerReads for Held {
     fn records(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -164,7 +165,7 @@ impl StreamConsumerReads for Held {
     fn batch(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -191,7 +192,7 @@ impl StreamConsumerReads for Held {
                 acked: held.run.acked,
                 spans: vec![(
                     1,
-                    format!("kid-{}", held.run.producer[0]),
+                    format!("kid-{}", held.run.producer.as_bytes()[0]),
                     json!({"kty": "OKP", "crv": "Ed25519", "x": "AAAA"}).to_string(),
                 )],
             })
@@ -226,7 +227,7 @@ fn run(resource: &Resource, producer: u8, run: u8, types: &[&str]) -> Run {
     Run {
         resource: resource.clone(),
         run: ConsumedRun {
-            producer: [producer; 16],
+            producer: HostId::from_bytes([producer; 16]),
             run: [run; 16],
             acked: types.len() as u64,
             oldest_retained: 1,
@@ -270,7 +271,8 @@ impl Fixture {
             data,
             consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
             held,
-            keys: CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key"),
+            keys: CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "events")
+                .expect("a cursor key"),
         }
     }
 
@@ -290,8 +292,8 @@ impl Fixture {
 fn tenant() -> Scope {
     Scope::Tenant {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone: ZONE.to_owned(),
-        ledger: LEDGER.to_owned(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
     }
 }
 
@@ -346,8 +348,8 @@ fn a_stream_read_names_one_host_run() {
     let fixture = Fixture::new("stream");
     let scope = Scope::Stream {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone: ZONE.to_owned(),
-        ledger: LEDGER.to_owned(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
         producer: hex(&[1; 16]),
         instance: hex(&[7; 16]),
@@ -359,8 +361,8 @@ fn a_stream_read_names_one_host_run() {
     // after the review).
     let unknown = Scope::Stream {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone: ZONE.to_owned(),
-        ledger: LEDGER.to_owned(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
         producer: hex(&[1; 16]),
         instance: hex(&[8; 16]),
@@ -494,8 +496,8 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
             permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
+            &ZONE.to_string(),
+            &LEDGER.to_string(),
             0,
             0,
             &crate::events::facade::StreamsAsked::default(),
@@ -523,8 +525,8 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
             permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
+            &ZONE.to_string(),
+            &LEDGER.to_string(),
             0,
             0,
             &crate::events::facade::StreamsAsked {
@@ -538,8 +540,8 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
             permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
+            &ZONE.to_string(),
+            &LEDGER.to_string(),
             0,
             0,
             &crate::events::facade::StreamsAsked {
@@ -577,7 +579,8 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     });
     let index = EventIndex::new(root.join("data"));
     let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
-    let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
+    let keys =
+        CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "events").expect("a cursor key");
     let sources = Sources {
         host: Some(&consumer),
         catalog: None,
@@ -648,8 +651,8 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
             permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
+            &ZONE.to_string(),
+            &LEDGER.to_string(),
             0,
             0,
             &crate::events::facade::StreamsAsked {
@@ -663,8 +666,8 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
             permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
+            &ZONE.to_string(),
+            &LEDGER.to_string(),
             0,
             0,
             &crate::events::facade::StreamsAsked {
@@ -731,8 +734,8 @@ fn a_stream_read_of_another_class_never_names_a_host_run() {
     let fixture = Fixture::new("class");
     let scope = Scope::Stream {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone: ZONE.to_owned(),
-        ledger: LEDGER.to_owned(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
         class: "another-class".to_owned(),
         producer: hex(&[1; 16]),
         instance: hex(&[7; 16]),
@@ -770,7 +773,8 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
     });
     let index = EventIndex::new(root.join("data"));
     let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
-    let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
+    let keys =
+        CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "events").expect("a cursor key");
     let sources = Sources {
         host: Some(&consumer),
         catalog: None,
@@ -833,6 +837,19 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
     let fixture = Fixture::new("signers-oracle");
     let mut facade = facade(&fixture);
     facade.authorization = Arc::new(permguard_host::composition::Authorization::closed());
+    let root = scratch("signers-oracle-catalog");
+    let catalog: Arc<dyn permguard_core::catalog::Catalog> =
+        Arc::new(permguard_std::catalog::FileCatalog::new(root.join("zones")));
+    let platform = permguard_core::identifier::Tenant::Platform;
+    let zone = catalog.create_zone("acme", platform).expect("a zone");
+    catalog
+        .create_ledger(
+            platform,
+            &permguard_core::catalog::Selector::Id(zone.id),
+            "main-ledger",
+        )
+        .expect("a ledger");
+    facade.catalog = Some(catalog);
     let anybody = permguard_core::authz::Actor::Anonymous;
     let asked = crate::events::facade::StreamsAsked::default();
     let refusal = |zone: &str, ledger: &str| match facade.signers_of(
@@ -848,9 +865,9 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
         Err(crate::evidence::Gated::Refused(error)) => panic!("{zone}/{ledger}: refused {error:?}"),
         Ok(_) => panic!("{zone}/{ledger}: answered"),
     };
-    let held = refusal(ZONE, LEDGER);
-    assert_eq!(refusal("nope", LEDGER), held, "a missing zone");
-    assert_eq!(refusal(ZONE, "nope"), held, "a missing ledger");
+    let held = refusal("acme", "main-ledger");
+    assert_eq!(refusal("nope", "main-ledger"), held, "a missing zone");
+    assert_eq!(refusal("acme", "nope"), held, "a missing ledger");
     // By ids, which name no ledger to whoever does not hold them already, the route is open.
     assert!(
         facade
@@ -888,7 +905,7 @@ fn a_carried_event_is_read_once_where_its_original_is_held() {
     fixture.held.runs.lock().unwrap().push(Run {
         resource,
         run: ConsumedRun {
-            producer: [1; 16],
+            producer: HostId::from_bytes([1; 16]),
             run: [8; 16],
             acked: 2,
             oldest_retained: 1,
@@ -955,7 +972,7 @@ fn a_carried_event_that_names_no_original_is_read_beside_it() {
     fixture.held.runs.lock().unwrap().push(Run {
         resource,
         run: ConsumedRun {
-            producer: [1; 16],
+            producer: HostId::from_bytes([1; 16]),
             run: [8; 16],
             acked: 1,
             oldest_retained: 1,
@@ -989,9 +1006,9 @@ fn the_type_index_names_positions_in_the_runs_under_the_zone_of_its_tenant() {
     let directory = fixture
         .data
         .join("tenants/platform/zones")
-        .join(ZONE)
+        .join(ZONE.to_string())
         .join("events")
-        .join(LEDGER);
+        .join(LEDGER.to_string());
     let file = directory.join(format!("{}-{}.idx", hex(&[2; 16]), hex(&[9; 16])));
     let held = std::fs::read_to_string(&file).expect("the run's index");
     assert_eq!(
@@ -1098,7 +1115,8 @@ fn sec_042_a_typed_read_without_an_index_is_bounded_and_reads_only_its_tenants_r
         ]),
     });
     let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
-    let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
+    let keys =
+        CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "events").expect("a cursor key");
     let sources = Sources {
         host: Some(&consumer),
         catalog: None,

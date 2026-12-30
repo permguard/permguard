@@ -117,7 +117,7 @@ pub fn pass_stores(
         }
     };
     for zone in zones {
-        let held = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
+        let held = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id)) {
             Ok(held) => held,
             Err(error) => {
                 incomplete(&mut report, &error);
@@ -125,7 +125,7 @@ pub fn pass_stores(
             }
         };
         for ledger in held {
-            let store = ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
+            let store = ledgers.ledger(zone.tenant, zone.id, ledger.id);
             let objects = match store.list_objects() {
                 Ok(objects) => objects,
                 Err(error) => {

@@ -195,8 +195,7 @@ fn decode_space_removed(record: &[u8]) -> Result<Mutation, String> {
     }
     let read: Facts = serde_json::from_slice(record)
         .map_err(|error| format!("a space removal's facts: {error}"))?;
-    let plane_id = crate::secrets::parse_uuid(&read.removed)
-        .map(PlaneId::from_bytes)
+    let plane_id = PlaneId::parse(&read.removed)
         .filter(|plane_id| *plane_id != PlaneId::HOST)
         .ok_or_else(|| format!("`{}` is not a space's plane id", read.removed))?;
     permguard_core::identifier::PermguardId::parse(&read.identifier)
@@ -251,8 +250,7 @@ pub fn apply(
             plane_id,
             identifier,
         } => {
-            let removed = crate::secrets::parse_uuid(plane_id)
-                .map(PlaneId::from_bytes)
+            let removed = PlaneId::parse(plane_id)
                 .ok_or_else(|| format!("`{plane_id}` is not a space's plane id"))?;
             if (state.remove_space)(removed)? {
                 Ok(None)

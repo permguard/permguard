@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::store::{Landed, LedgerStore, RefState, RefUpdate, StoreError};
 use crate::transfer;
 use permguard_core::codes;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_notp::*;
 use permguard_objects::digest::Digest;
 use permguard_objects::grammar;
@@ -54,8 +55,8 @@ pub struct EngineLimits {
 pub struct LedgerIdentity {
     /// The tenant of its zone.
     pub tenant: permguard_core::identifier::Tenant,
-    pub zone_id: String,
-    pub ledger_id: String,
+    pub zone_id: ZoneId,
+    pub ledger_id: LedgerId,
 }
 
 /// Signs head statements: given the statement, returns the COSE envelope.
@@ -277,7 +278,7 @@ pub struct Engine<'a> {
     pub store: &'a dyn LedgerStore,
     pub identity: LedgerIdentity,
     /// The `host_id` of the Control Plane Host whose ring signs this ledger's head statements.
-    pub authority: [u8; 16],
+    pub authority: HostId,
     /// The signing ring's epoch and key-set digest now: a cached statement bound to another is
     /// signed again. The signer binds the ring it signs under whatever is named here.
     pub ring: (u64, Digest),
@@ -415,8 +416,8 @@ impl Engine<'_> {
                     direction: transfer::Direction::Push,
                     principal: self.caller.clone(),
                     authority_host_id: self.authority,
-                    zone: self.identity.zone_id.clone(),
-                    ledger: self.identity.ledger_id.clone(),
+                    zone: self.identity.zone_id,
+                    ledger: self.identity.ledger_id,
                     r#ref: request.r#ref.clone(),
                     request_id: request.request_id.clone(),
                     parameters,
@@ -749,8 +750,8 @@ impl Engine<'_> {
 
         let target = crate::store::RefDomain::target(
             self.identity.tenant,
-            &self.identity.zone_id,
-            &self.identity.ledger_id,
+            self.identity.zone_id,
+            self.identity.ledger_id,
             &request.r#ref,
         );
         let digest = Digest::compute(&request.encode().map_err(|error| EngineError::Internal {
@@ -894,8 +895,8 @@ impl Engine<'_> {
             direction: transfer::Direction::Pull,
             principal: self.caller.clone(),
             authority_host_id: self.authority,
-            zone: self.identity.zone_id.clone(),
-            ledger: self.identity.ledger_id.clone(),
+            zone: self.identity.zone_id,
+            ledger: self.identity.ledger_id,
             r#ref: request.r#ref.clone(),
             request_id: String::new(),
             parameters: Digest::compute(&request.encode().map_err(|error| {
@@ -971,8 +972,8 @@ impl Engine<'_> {
                 direction: transfer::Direction::Pull,
                 principal: self.caller.clone(),
                 authority_host_id: self.authority,
-                zone: self.identity.zone_id.clone(),
-                ledger: self.identity.ledger_id.clone(),
+                zone: self.identity.zone_id,
+                ledger: self.identity.ledger_id,
                 r#ref: request.r#ref.clone(),
                 request_id: String::new(),
                 parameters: Digest::compute(&request.encode().map_err(|error| {
@@ -2116,8 +2117,8 @@ impl Engine<'_> {
     /// bind: the engine never holds the ring, and names only what it was told is current.
     fn statement(&self, name: &str, state: &RefState) -> Result<HeadStatement> {
         Ok(HeadStatement {
-            zone: self.identity.zone_id.clone(),
-            ledger: self.identity.ledger_id.clone(),
+            zone: self.identity.zone_id.to_string(),
+            ledger: self.identity.ledger_id.to_string(),
             r#ref: name.to_string(),
             digest: state.head.clone(),
             counter: state.counter,

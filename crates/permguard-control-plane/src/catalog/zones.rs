@@ -157,7 +157,7 @@ pub fn list(
                 .authorize(
                     actor,
                     operations::CATALOG_READ,
-                    &zone_resource(zone.tenant, &zone.id),
+                    &zone_resource(zone.tenant, zone.id),
                 )
                 .is_ok()
             {
@@ -165,8 +165,8 @@ pub fn list(
             }
         }
     }
-    zones.sort_by(|a, b| a.id.cmp(&b.id));
-    let (zones, next_page_token) = page.apply(zones, |zone| zone.id.clone())?;
+    zones.sort_by_key(|a| a.id);
+    let (zones, next_page_token) = page.apply(zones, |zone| zone.id.to_string())?;
 
     Ok(ZonePage {
         zones,
@@ -222,13 +222,13 @@ pub async fn rename<'z>(
             value: resolved,
         }));
     }
-    let id = Selector::Id(resolved.id.clone());
+    let id = Selector::Id(resolved.id);
     let mut changed = facade
         .mutate(
             actor,
             super::ZONE_RENAME,
             change,
-            super::target::zone(resolved.tenant, &resolved.id),
+            super::target::zone(resolved.tenant, resolved.id),
             |write| {
                 facade
                     .catalog
@@ -281,13 +281,13 @@ pub async fn delete<'z>(
     }
     // Deleting a zone is a step of a tenant's deletion, which a fence `deleting` serves.
     let resolved = facade.resolve_zone_for_deletion(actor, operations::ZONES_WRITE, zone)?;
-    let id = Selector::Id(resolved.id.clone());
+    let id = Selector::Id(resolved.id);
     let mut changed = facade
         .mutate(
             actor,
             super::ZONE_DELETE,
             change,
-            super::target::zone(resolved.tenant, &resolved.id),
+            super::target::zone(resolved.tenant, resolved.id),
             |write| {
                 facade
                     .catalog

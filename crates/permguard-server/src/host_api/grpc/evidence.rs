@@ -263,7 +263,7 @@ impl EvidenceService for Served {
                 .consumer
                 .into_iter()
                 .map(|run| v1::StreamConsumerRun {
-                    producer: run.producer,
+                    producer: run.producer.hex(),
                     run: run.run,
                     acked: run.acked,
                     oldest_retained: run.oldest_retained,
@@ -344,7 +344,7 @@ impl EvidenceService for Served {
                 .into_iter()
                 .map(|run| v1::StreamRunSigners {
                     role: run.role,
-                    producer: run.producer,
+                    producer: run.producer.hex(),
                     run: run.run,
                     spans: run
                         .spans
@@ -421,7 +421,7 @@ impl EvidenceService for Served {
                 .into_iter()
                 .map(|gap| v1::StreamGapEntry {
                     role: gap.role,
-                    producer: gap.producer,
+                    producer: gap.producer.hex(),
                     run: gap.run,
                     low_watermark: gap.low_watermark,
                 })
@@ -467,7 +467,7 @@ fn query(resource: String) -> StreamQuery {
 fn stream_anchor(anchor: AnchorView) -> Result<v1::StreamAnchor, Status> {
     Ok(v1::StreamAnchor {
         role: anchor.role,
-        producer: anchor.producer,
+        producer: anchor.producer.hex(),
         run: anchor.run,
         through: anchor.through,
         low_watermark: anchor.low_watermark,

@@ -19,6 +19,7 @@
 
 use std::sync::{Arc, Barrier};
 
+use permguard_core::identifier::HostId;
 use permguard_stream::Cursor;
 
 use super::{CursorKeys, CursorRoots};
@@ -59,8 +60,8 @@ fn stores_have_their_own_root(one: &dyn CursorRoots, other: &dyn CursorRoots) {
 }
 
 fn an_offset_verifies_at_any_asker(store: &dyn CursorRoots) {
-    let issuer = CursorKeys::open(store, HOST, "api").expect("opened");
-    let verifier = CursorKeys::open(store, HOST, "api").expect("opened again");
+    let issuer = CursorKeys::open(store, HostId::from_bytes(HOST), "api").expect("opened");
+    let verifier = CursorKeys::open(store, HostId::from_bytes(HOST), "api").expect("opened again");
     let key = issuer.for_resource("acme/main").expect("a key");
     let offset = Cursor::beginning("api", "acme/main", "f", None)
         .seal(&key)

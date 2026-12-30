@@ -26,6 +26,7 @@ use std::path::Path;
 
 use crate::checkpoint::{self, Checkpoint};
 use crate::store::FsStore;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::storage::{Dir, format, sequence, write};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
@@ -60,9 +61,9 @@ const KEPT_ITEMS: usize = 16;
 pub struct MirrorState {
     /// The task's revision: the epoch of the manifest it was read from.
     pub revision: u64,
-    pub authority: [u8; 16],
-    pub zone: String,
-    pub ledger: String,
+    pub authority: HostId,
+    pub zone: ZoneId,
+    pub ledger: LedgerId,
     pub reference: String,
     pub head: Digest,
     pub counter: u64,
@@ -105,9 +106,12 @@ impl MirrorState {
         Ok(vec![
             (Value::Int(1), Value::Int(VERSION)),
             (Value::Int(2), uint(self.revision, "revision")?),
-            (Value::Int(3), Value::Bytes(self.authority.to_vec())),
-            (Value::Int(4), Value::Text(self.zone.clone())),
-            (Value::Int(5), Value::Text(self.ledger.clone())),
+            (
+                Value::Int(3),
+                Value::Bytes(self.authority.as_bytes().to_vec()),
+            ),
+            (Value::Int(4), Value::Text(self.zone.to_string())),
+            (Value::Int(5), Value::Text(self.ledger.to_string())),
             (Value::Int(6), Value::Text(self.reference.clone())),
             (Value::Int(7), Value::Text(self.head.to_string())),
             (Value::Int(8), uint(self.counter, "counter")?),
@@ -178,11 +182,12 @@ impl MirrorState {
         };
         Ok(Self {
             revision: int(2, "revision")?,
-            authority: bytes(3, "authority")?
-                .try_into()
-                .map_err(|_| "the mirror state's authority is not 16 bytes".to_owned())?,
-            zone: text(4, "zone")?,
-            ledger: text(5, "ledger")?,
+            authority: HostId::from_slice(&bytes(3, "authority")?)
+                .ok_or_else(|| "the mirror state's authority is not 16 bytes".to_owned())?,
+            zone: ZoneId::parse(&text(4, "zone")?)
+                .ok_or_else(|| "the mirror state's zone is not a zone's id".to_owned())?,
+            ledger: LedgerId::parse(&text(5, "ledger")?)
+                .ok_or_else(|| "the mirror state's ledger is not a ledger's id".to_owned())?,
             reference: text(6, "ref")?,
             head: digest(7, "head")?,
             counter: int(8, "counter")?,
@@ -204,7 +209,7 @@ impl MirrorState {
             head: self.head.to_string(),
             counter: self.counter,
             ref_digest: Some(self.ref_digest.to_string()),
-            authority_host_id: Some(permguard_host::identity::record::uuid_text(&self.authority)),
+            authority_host_id: Some(self.authority),
             reference: Some(self.reference.clone()),
             ring_epoch: Some(self.ring_epoch),
             key_set_digest: Some(Digest::from_raw(self.key_set_digest).to_string()),
@@ -375,9 +380,9 @@ mod tests {
     fn state(counter: u64) -> MirrorState {
         MirrorState {
             revision: 3,
-            authority: [0x11; 16],
-            zone: "zone-id".into(),
-            ledger: "ledger-id".into(),
+            authority: HostId::from_bytes([0x11; 16]),
+            zone: ZoneId::from_bytes([0x5a; 16]),
+            ledger: LedgerId::from_bytes([0x1e; 16]),
             reference: "main".into(),
             head: Digest::compute(&counter.to_be_bytes()),
             counter,
@@ -415,6 +420,20 @@ mod tests {
         pairs[0].1 = Value::Int(2);
         let other = MirrorState::decode(&Value::Map(pairs)).expect_err("another version");
         assert!(other.contains("version 2"), "{other}");
+        // A zone or a ledger that is no id is a damaged state, never a mirror of nothing.
+        for (label, named) in [(3, "zone"), (4, "ledger")] {
+            let Value::Map(mut pairs) =
+                cbor::decode_canonical(&held.encode().expect("it encodes")).expect("canonical")
+            else {
+                panic!("a map");
+            };
+            pairs[label].1 = Value::Text(format!("{named}-1"));
+            let refused = MirrorState::decode(&Value::Map(pairs)).expect_err("no id");
+            assert!(
+                refused.contains(&format!("is not a {named}'s id")),
+                "{refused}"
+            );
+        }
 
         let checkpoint =
             cbor::decode_canonical(&held.checkpoint().expect("encodes")).expect("canonical");

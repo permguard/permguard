@@ -85,7 +85,7 @@ fn the_ring_verifies_under_the_pinned_identity_through_its_rotation() {
     .expect("the ring verifies");
     assert_eq!(anchor.first_fingerprint, text(&vectors["pin"]));
     assert_eq!(anchor.fingerprint, text(&vectors["fingerprint"]));
-    assert_eq!(anchor.host_id.to_vec(), hex(&vectors["host_id"]));
+    assert_eq!(anchor.host_id.as_bytes().to_vec(), hex(&vectors["host_id"]));
     assert_eq!(anchor.epoch, 1);
     let digest: [u8; 32] = hex(&vectors["key_set_digest"])
         .try_into()

@@ -26,13 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use permguard_core::authz::{Actor, Principal};
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{AccessDenial, ErrorClass, Refusal};
 use permguard_host::audit::checkpoint::{self, Anchor, Keys, envelope_digest};
 use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::membership::registration::keys::CredentialKey;
 
 use crate::plane::AuditPlane;
@@ -92,12 +91,12 @@ impl Call {
     }
 
     /// Whether the subject is the Host `host_id`: `…/host/<host_id>`.
-    pub fn is_host(&self, host_id: &[u8; 16]) -> bool {
+    pub fn is_host(&self, host_id: &HostId) -> bool {
         self.subject.kind() == Kind::Host
             && self
                 .subject
                 .name()
-                .is_some_and(|name| name.as_str() == uuid_text(host_id))
+                .is_some_and(|name| name.as_str() == host_id.hyphenated())
     }
 }
 
@@ -109,7 +108,7 @@ impl Call {
 pub struct Registration {
     /// The Host's identifier, `…/host/<host_id>`, or the space's.
     pub identifier: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The thumbprint of the Host's identity key.
     pub host_key: String,
     /// The RFC 7638 thumbprint of the credential key the registration's call proves.
@@ -798,10 +797,7 @@ fn gap(trail: &str, from_seq: u64, to_seq: u64) -> Judged {
 
 /// The Host's `host.operations` keys its registration at this Audit Plane holds, and their
 /// epoch: what every seal of its trails is verified with.
-pub(crate) fn keys_of(
-    store: &dyn Store,
-    host_id: &[u8; 16],
-) -> Result<Option<HostKeys>, StoreError> {
+pub(crate) fn keys_of(store: &dyn Store, host_id: &HostId) -> Result<Option<HostKeys>, StoreError> {
     let Some(registered) = store.registered(host_id, None)? else {
         return Ok(None);
     };

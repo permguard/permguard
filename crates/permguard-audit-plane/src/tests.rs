@@ -16,7 +16,7 @@ use permguard_core::authz::{
     TokenGrant,
 };
 use permguard_core::codes;
-use permguard_core::identifier::{PermguardId, Tenant, TenantType};
+use permguard_core::identifier::{HostId, LedgerId, PermguardId, Tenant, TenantType, Uuid, ZoneId};
 use permguard_core::platform::{PlatformRecord, Predecessor, SharedPlane};
 use permguard_core::{AuditEvent, BoxFuture, Refusal, Subject};
 use permguard_host::audit::ship::{
@@ -25,7 +25,6 @@ use permguard_host::audit::ship::{
 };
 use permguard_host::audit::{ActionSchema, Class, Engine, Stamp};
 use permguard_host::authz::Authorization;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal as LinkRefusal;
@@ -245,7 +244,7 @@ struct World {
     shipping: Shipping,
     /// The Host as it enrolls and registers: its identity, and its credentials.
     host: TestHost,
-    host_id: [u8; 16],
+    host_id: HostId,
     /// The Host's own space, `…/host/<host_id>`, as it registers and ships.
     own: TestSpace,
     /// The space `control-plane/billing`, as it registers and ships.
@@ -449,7 +448,7 @@ fn world_of(
             Some(if options.on_the_registrants_host {
                 host_id
             } else {
-                [7; 16]
+                HostId::from_bytes([7; 16])
             }),
             wrap(store),
             Arc::clone(&platform),
@@ -514,7 +513,7 @@ impl World {
     fn host_subject(&self) -> String {
         format!(
             "permguard://cluster.local/global/local-region/platform/host/{}",
-            uuid_text(&self.host_id)
+            self.host_id.hyphenated()
         )
     }
 
@@ -796,7 +795,7 @@ fn sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant() {
         .expect("the zone's trail");
     assert_eq!(
         trail.plane_id.as_deref(),
-        Some(uuid_text(&w.space).as_str())
+        Some(Uuid::from_bytes(w.space).to_string().as_str())
     );
     assert!(trail.last_checkpoint.is_some(), "sealed");
     let host = page
@@ -975,7 +974,7 @@ fn a_tenants_principal_reads_its_own_records_only() {
             &lucia,
             "platform",
             &QueryArgs {
-                host_id: Some(uuid_text(&w.host_id)),
+                host_id: Some(w.host_id.hyphenated()),
                 ..QueryArgs::default()
             },
         )
@@ -1178,7 +1177,7 @@ impl Store for Slow {
     }
     fn host_trails(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<Vec<crate::trail::Trail>, crate::store::StoreError> {
         self.inner.host_trails(host_id)
     }
@@ -1228,38 +1227,38 @@ impl Store for Slow {
     ) -> Result<bool, crate::store::StoreError> {
         self.inner.quarantine(entry, quota)
     }
-    fn quarantine_usage(&self, host_id: &[u8; 16]) -> Result<(u64, u64), crate::store::StoreError> {
+    fn quarantine_usage(&self, host_id: &HostId) -> Result<(u64, u64), crate::store::StoreError> {
         self.inner.quarantine_usage(host_id)
     }
     fn quarantined(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<Vec<crate::store::Quarantined>, crate::store::StoreError> {
         self.inner.quarantined(host_id)
     }
     fn expire_quarantine(
         &self,
         before: u64,
-        held: &dyn Fn(&[u8; 16], &str) -> bool,
+        held: &dyn Fn(&HostId, &str) -> bool,
     ) -> Result<u64, crate::store::StoreError> {
         self.inner.expire_quarantine(before, held)
     }
-    fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), crate::store::StoreError> {
+    fn contact(&self, host_id: &HostId, at: u64) -> Result<(), crate::store::StoreError> {
         self.inner.contact(host_id, at)
     }
     fn contacts(
         &self,
-        after: Option<&[u8; 16]>,
+        after: Option<&HostId>,
         limit: usize,
-    ) -> Result<Vec<([u8; 16], u64)>, crate::store::StoreError> {
+    ) -> Result<Vec<(HostId, u64)>, crate::store::StoreError> {
         self.inner.contacts(after, limit)
     }
-    fn contact_of(&self, host_id: &[u8; 16]) -> Result<Option<u64>, crate::store::StoreError> {
+    fn contact_of(&self, host_id: &HostId) -> Result<Option<u64>, crate::store::StoreError> {
         self.inner.contact_of(host_id)
     }
     fn registered(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         plane_id: Option<&[u8; 16]>,
     ) -> Result<Option<crate::store::Registered>, crate::store::StoreError> {
         self.inner.registered(host_id, plane_id)
@@ -1293,7 +1292,7 @@ impl Store for Slow {
     }
     fn close_sessions(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         boot_id: &[u8; 16],
     ) -> Result<usize, crate::store::StoreError> {
         self.inner.close_sessions(host_id, boot_id)
@@ -1307,7 +1306,7 @@ impl Store for Slow {
     }
     fn stated(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<Option<crate::store::Stated>, crate::store::StoreError> {
         self.inner.stated(host_id)
     }
@@ -1427,7 +1426,7 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
     assert_eq!(code_of(refused), codes::stream::STREAM_FORKED);
     let host = fork
         .plane
-        .host(&auditor(), &uuid_text(&fork.host_id))
+        .host(&auditor(), &fork.host_id.hyphenated())
         .unwrap();
     assert_eq!(host.forks.len(), 1);
     assert_eq!(host.forks[0].at_seq, forged.seq);
@@ -1725,7 +1724,7 @@ fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover() {
     assert_eq!(code_of(refused), codes::common::CONFLICT);
     let host = gap
         .plane
-        .host(&auditor(), &uuid_text(&gap.host_id))
+        .host(&auditor(), &gap.host_id.hyphenated())
         .unwrap();
     assert_eq!(host.gaps.len(), 1);
     assert_eq!((host.gaps[0].from_seq, host.gaps[0].to_seq), (0, 4));
@@ -1776,7 +1775,7 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention(
         holds,
         Initiator::System("test".to_owned()),
         NewHold {
-            resource: holds::quarantined_batch(&uuid_text(&w.host_id), &held.digest),
+            resource: holds::quarantined_batch(w.host_id, &held.digest),
             owner: "security@acme".to_owned(),
             reason: "incident 42".to_owned(),
             deadline: Deadline::Review(w.now() + 3_600),
@@ -1853,9 +1852,10 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_postgresql() {
 fn a_hold_names_a_quarantined_batch_by_its_hosts_id_and_its_digest() {
     use permguard_host::holds::{Deadline, Hold, NewHold, quarantined_batch, validate};
 
-    let host_id = uuid_text(&[0xab; 16]);
+    let host = HostId::from_bytes([0xab; 16]);
+    let host_id = host.hyphenated();
     let digest = Digest::compute(b"a batch").to_string();
-    let resource = quarantined_batch(&host_id, &digest);
+    let resource = quarantined_batch(host, &digest);
     assert_eq!(
         resource,
         format!("plane/audit/quarantine/{host_id}/{digest}")
@@ -1887,11 +1887,18 @@ fn a_hold_names_a_quarantined_batch_by_its_hosts_id_and_its_digest() {
         review_at: None,
         operation: None,
     };
-    assert!(hold.keeps_batch(&host_id, &digest, 1_999));
-    assert!(!hold.keeps_batch(&host_id, &digest, 2_000), "expired");
-    assert!(!hold.keeps_batch(&host_id, &Digest::compute(b"another").to_string(), 1_999));
-    assert!(!hold.keeps_batch(&uuid_text(&[3; 16]), &digest, 1_999));
-    assert!(!hold.keeps("z1", "l1", 1_999), "never a ledger");
+    assert!(hold.keeps_batch(host, &digest, 1_999));
+    assert!(!hold.keeps_batch(host, &digest, 2_000), "expired");
+    assert!(!hold.keeps_batch(host, &Digest::compute(b"another").to_string(), 1_999));
+    assert!(!hold.keeps_batch(HostId::from_bytes([3; 16]), &digest, 1_999));
+    assert!(
+        !hold.keeps(
+            ZoneId::from_bytes([1; 16]),
+            LedgerId::from_bytes([2; 16]),
+            1_999
+        ),
+        "never a ledger"
+    );
 }
 
 /// SEC-019, SEC-002 and SEC-007 at the Audit Plane (Key registration; Audit Plane, 2. keys): a
@@ -2167,7 +2174,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let initiator = initiator();
     let elsewhere = PermguardId::parse(&format!(
         "permguard://acme.com/global/eu-west-1/platform/host/{}",
-        host.identity.host_id_text()
+        host.identity.host_id().hyphenated()
     ))
     .unwrap();
     let stranger = PermguardId::parse(
@@ -2243,7 +2250,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     assert_eq!(send().expect("sent"), 1, "acknowledged");
     assert_eq!(send().expect("sent"), 0, "nothing pending");
     let registry = world.plane.registrar().registry().expect("read");
-    let enrolled = &registry.hosts[&host.identity.host_id_text()];
+    let enrolled = &registry.hosts[&host.identity.host_id()];
     assert!(enrolled.revoked_at.is_some() && enrolled.reported);
 }
 
@@ -2441,7 +2448,7 @@ fn a_host_over_its_quarantine_quota_has_its_next_batches_refused_never_another_h
     };
     let w = world_of("quota", AUDIT, record.clone(), options, |store| store);
     w.register();
-    let entry = |host_id: [u8; 16], byte: u8| crate::store::Quarantined {
+    let entry = |host_id: HostId, byte: u8| crate::store::Quarantined {
         host_id,
         digest: Digest::compute(&[byte; 64]).to_string(),
         size: 64,
@@ -2459,7 +2466,7 @@ fn a_host_over_its_quarantine_quota_has_its_next_batches_refused_never_another_h
     assert!(
         w.plane
             .store()
-            .quarantine(&entry([9; 16], 1), roomy)
+            .quarantine(&entry(HostId::from_bytes([9; 16]), 1), roomy)
             .unwrap()
     );
     w.write();
@@ -2789,7 +2796,8 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
     let quarantined = w.plane.store().quarantined(&w.host_id).unwrap();
     assert_eq!(quarantined.len(), 1, "the space's batch, as evidence");
 
-    let held = Digest::parse(&registry.spaces[&uuid_text(&w.space)].digest).unwrap();
+    let held =
+        Digest::parse(&registry.spaces[&Uuid::from_bytes(w.space).to_string()].digest).unwrap();
     let again = w.registration(&w.billing, &[], Some(held.clone()), 1);
     assert_eq!(
         code_of(w.plane.register_keys(
@@ -2871,7 +2879,7 @@ fn the_audit_planes_writes_hold_with_the_backup_barrier() {
         permguard_host::composition::HOST_OPERATIONS.as_str(),
     );
     let held = w.plane.registrar().registry().unwrap().spaces[&space_key(
-        &uuid_text(&w.host_id),
+        &w.host_id,
         &permguard_host::spaces::PlaneId::HOST.to_string(),
     )]
         .digest
@@ -2995,7 +3003,7 @@ fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped() {
     w.register();
     w.write();
     w.pass(&record);
-    let host_id = uuid_text(&w.host_id);
+    let host_id = w.host_id.hyphenated();
     let kept = w.plane.host(&auditor(), &host_id).unwrap();
     let shipped = &kept.trails[0];
     // Every trail as the Audit Plane keeps it: nothing behind.
@@ -3269,7 +3277,7 @@ fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
     let store = store_at(data);
     let plane = Arc::new(AuditPlane::new(
         PermguardId::parse(own).expect("parses"),
-        Some([8; 16]),
+        Some(HostId::from_bytes([8; 16])),
         store,
         Arc::clone(&w.platform),
         Arc::new(Authorization::closed()),
@@ -3690,7 +3698,7 @@ fn a_heartbeats_answer_says_what_is_kept_and_a_reported_rollback_shows_on_the_ho
     w.register();
     w.write();
     w.pass(&record);
-    let host_id = uuid_text(&w.host_id);
+    let host_id = w.host_id.hyphenated();
     let kept = w.plane.host(&auditor(), &host_id).unwrap();
     let mut heads: Vec<TrailHead> = kept
         .trails
@@ -3769,7 +3777,7 @@ fn a_host_stopping_gracefully_ends_the_sessions_of_its_boot() {
     assert!(store.session(&w.space, &boot).unwrap().is_some());
     assert!(store.session(&host_space, &boot).unwrap().is_some());
     let other = Session {
-        host_id: [0x77; 16],
+        host_id: HostId::from_bytes([0x77; 16]),
         space: host_space,
         boot_id: [0x78; 16],
         expires_at: w.now() + 600,
@@ -4171,10 +4179,10 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
 #[test]
 fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() {
     let fingerprint = "ab".repeat(32);
-    let host = |host_id: &[u8; 16]| {
+    let host = |host_id: &HostId| {
         PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/host/{}",
-            uuid_text(host_id)
+            host_id.hyphenated()
         ))
         .unwrap()
     };
@@ -4191,9 +4199,9 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
                 },
                 permguard_core::planes::settings::RecoveryPrincipal {
                     // Another Host, never registered here: a UUID v7 like every `host_id`.
-                    host: host(&[
+                    host: host(&HostId::from_bytes([
                         0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x11,
-                    ]),
+                    ])),
                     fingerprint: fingerprint.clone(),
                 },
             ],
@@ -4201,7 +4209,7 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
         },
         |store| store,
     );
-    let host_id = uuid_text(&w.host_id);
+    let host_id = w.host_id.hyphenated();
     assert_eq!(
         code_of(w.plane.recovering(None, &host_id)),
         codes::common::UNAUTHENTICATED,
@@ -4242,7 +4250,7 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
         .plane
         .recovering(
             Some(&fingerprint.to_uppercase()),
-            &uuid_text(&probe.host_id),
+            &probe.host_id.hyphenated(),
         )
         .expect("the recovery principal of the Host named");
     assert_eq!(

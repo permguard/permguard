@@ -945,7 +945,10 @@ mod tests {
     }
 
     fn ledger(tenant: Tenant, zone: &str) -> Resource {
-        Resource::ledger("data", tenant, zone, "l1")
+        Resource::parse(&format!(
+            "plane/data/tenant/{tenant}/profile/native/zone/{zone}/ledger/l1"
+        ))
+        .expect("a resource")
     }
 
     /// A token of the Authority Plane, for this listener, current and `VALID`, becomes its subject

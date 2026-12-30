@@ -8,6 +8,7 @@
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
     NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest, NegotiatePushResponse,
@@ -60,7 +61,7 @@ impl AnyRemote {
         return Err(crate::transport::no_http(url));
     }
 
-    pub fn bind(&self, zone_id: &str, ledger_id: &str) {
+    pub fn bind(&self, zone_id: ZoneId, ledger_id: LedgerId) {
         match self {
             #[cfg(feature = "http")]
             Self::Http(remote) => remote.bind(zone_id, ledger_id),
@@ -111,7 +112,7 @@ impl AnyRemote {
 }
 
 impl Remote for AnyRemote {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         match self {
             #[cfg(feature = "http")]
             Self::Http(remote) => remote.resolve(zone, ledger),

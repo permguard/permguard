@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use permguard_client::credentials::CertificateCredential;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
@@ -394,7 +394,8 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
 
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = host.name().expect("a Host's name").as_str().to_owned();
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     // Registered at the Control Plane, and the acknowledgement kept by the Host, by plane id.
     wait_until(
         &dir,
@@ -536,9 +537,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     )
     .expect("its journal replays");
     assert!(
-        side.host_recorded_revoked(
-            &permguard_host::secrets::parse_uuid(&host_id).expect("a host_id")
-        ),
+        side.host_recorded_revoked(&host_id),
         "the Control Plane's side keeps the Host revoked"
     );
 }

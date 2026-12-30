@@ -162,7 +162,10 @@ fn the_identity_is_provisioned_and_opened_in_the_token(hsm: &Arc<Hsm>, root: &st
             .expect("a provider"),
     )
     .expect("opened from the token");
-    assert_eq!(opened.host_id_text(), provisioned.host_id_text());
+    assert_eq!(
+        opened.host_id().hyphenated(),
+        provisioned.host_id().hyphenated()
+    );
     assert!(
         !root.join("volume/host/identity/keys/1.key").exists(),
         "no key file: the key is in the token"

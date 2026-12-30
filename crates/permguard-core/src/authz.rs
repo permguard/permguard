@@ -47,7 +47,7 @@ use std::fmt;
 
 use crate::AccessDenial;
 use crate::codes;
-use crate::identifier::{PermguardId, Tenant, TenantType};
+use crate::identifier::{LedgerId, PermguardId, Tenant, TenantType, ZoneId};
 
 pub use assignments::{Assignment, AssignmentError, AssignmentReason, resolve};
 pub use claims::TenantClaim;
@@ -479,6 +479,9 @@ const AUTHORITY: &str = "authority";
 
 /// One concrete resource, always relative to the Host that authorizes it: the Host, a Plane, a
 /// tenant on a Plane, and on a Control or Data Plane a zone of that tenant and a ledger of it.
+///
+/// A resource read from text keeps the words it was written with: the published grammar names a
+/// zone and a ledger by any one component, not by a UUID alone. One built here is built from ids.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Resource {
     Host,
@@ -524,11 +527,11 @@ impl Resource {
     }
 
     /// A zone of a tenant on a Control or Data Plane, by their ids.
-    pub fn zone(plane: impl Into<String>, tenant: Tenant, zone_id: impl Into<String>) -> Self {
+    pub fn zone(plane: impl Into<String>, tenant: Tenant, zone_id: ZoneId) -> Self {
         Self::Zone {
             plane: plane.into(),
             tenant,
-            zone_id: zone_id.into(),
+            zone_id: zone_id.to_string(),
         }
     }
 
@@ -536,14 +539,14 @@ impl Resource {
     pub fn ledger(
         plane: impl Into<String>,
         tenant: Tenant,
-        zone_id: impl Into<String>,
-        ledger_id: impl Into<String>,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
     ) -> Self {
         Self::Ledger {
             plane: plane.into(),
             tenant,
-            zone_id: zone_id.into(),
-            ledger_id: ledger_id.into(),
+            zone_id: zone_id.to_string(),
+            ledger_id: ledger_id.to_string(),
         }
     }
 
@@ -608,7 +611,11 @@ impl Resource {
                 tenant,
                 zone_id,
                 ..
-            } => Some(Self::zone(plane.clone(), *tenant, zone_id.clone())),
+            } => Some(Self::Zone {
+                plane: plane.clone(),
+                tenant: *tenant,
+                zone_id: zone_id.clone(),
+            }),
         }
     }
 
@@ -659,8 +666,17 @@ fn resource_of(parts: &[&str]) -> Result<Resource, Reason> {
             profile_of(profile)?;
             let tenant = tenant_of(tenant)?;
             match below {
-                [] => Ok(Resource::zone(plane, tenant, *zone)),
-                ["ledger", ledger] => Ok(Resource::ledger(plane, tenant, *zone, *ledger)),
+                [] => Ok(Resource::Zone {
+                    plane: plane.to_owned(),
+                    tenant,
+                    zone_id: (*zone).to_owned(),
+                }),
+                ["ledger", ledger] => Ok(Resource::Ledger {
+                    plane: plane.to_owned(),
+                    tenant,
+                    zone_id: (*zone).to_owned(),
+                    ledger_id: (*ledger).to_owned(),
+                }),
                 _ => Err(Reason::Shape),
             }
         }
@@ -2241,6 +2257,36 @@ mod tests {
 
     use super::*;
 
+    /// A zone by a word, as the published grammar and its vectors name one.
+    fn zone_of(plane: &str, tenant: Tenant, zone: &str) -> Resource {
+        let text = format!("plane/{plane}/tenant/{tenant}/profile/native/zone/{zone}");
+        Resource::parse(&text).expect("a zone")
+    }
+
+    /// A ledger by a word, as [`zone_of`].
+    fn ledger_of(plane: &str, tenant: Tenant, zone: &str, ledger: &str) -> Resource {
+        let text =
+            format!("plane/{plane}/tenant/{tenant}/profile/native/zone/{zone}/ledger/{ledger}");
+        Resource::parse(&text).expect("a ledger")
+    }
+
+    /// A zone and a ledger are named by their ids, which is what the text writes.
+    #[test]
+    fn a_resource_writes_the_ids_it_is_built_from() {
+        const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
+        const LEDGER: &str = "01a00000-0000-7000-8000-00000000000b";
+        let zone = ZoneId::parse(ZONE).expect("a zone's id");
+        let ledger = LedgerId::parse(LEDGER).expect("a ledger's id");
+        assert_eq!(
+            Resource::zone("control", Tenant::Platform, zone),
+            zone_of("control", Tenant::Platform, ZONE)
+        );
+        assert_eq!(
+            Resource::ledger("data", Tenant::Platform, zone, ledger),
+            ledger_of("data", Tenant::Platform, ZONE, LEDGER)
+        );
+    }
+
     /// `req1-iam-community.md` Identities and permissions, Its own identity: what reads its own
     /// identity is no operation of the registry, no Plane's own, given by no permission or
     /// assignment and fitting no resource, so it allows nothing on any route; its element lies
@@ -2493,15 +2539,15 @@ mod tests {
             .expect("a selector");
         let under = Selector::parse("plane/control/tenant/platform/profile/native/zone/z1/*")
             .expect("a selector");
-        let zone = Resource::zone("control", Tenant::Platform, "z1");
-        let ledger = Resource::ledger("control", Tenant::Platform, "z1", "l1");
-        let other = Resource::zone("control", Tenant::Platform, "z10");
+        let zone = zone_of("control", Tenant::Platform, "z1");
+        let ledger = ledger_of("control", Tenant::Platform, "z1", "l1");
+        let other = zone_of("control", Tenant::Platform, "z10");
         assert!(exact.contains(&zone));
         assert!(!exact.contains(&ledger));
         assert!(under.contains(&zone));
         assert!(under.contains(&ledger));
         assert!(!under.contains(&other), "component-aligned, not textual");
-        assert!(!under.contains(&Resource::zone("data", Tenant::Platform, "z1")));
+        assert!(!under.contains(&zone_of("data", Tenant::Platform, "z1")));
         assert_eq!(
             under.to_string(),
             "plane/control/tenant/platform/profile/native/zone/z1/*"
@@ -2588,10 +2634,10 @@ mod tests {
     #[test]
     fn a_selector_covers_segment_by_segment() {
         let tenant = Resource::plane_tenant("control", Tenant::Platform);
-        let zone = Resource::zone("control", Tenant::Platform, "z1");
-        let ledger = Resource::ledger("control", Tenant::Platform, "z1", "l1");
+        let zone = zone_of("control", Tenant::Platform, "z1");
+        let ledger = ledger_of("control", Tenant::Platform, "z1", "l1");
         let account = Tenant::parse("1048293746102938").expect("an Account ID");
-        let account_zone = Resource::zone("control", account, "z1");
+        let account_zone = zone_of("control", account, "z1");
 
         let native = selector("plane/control/tenant/platform/profile/native/*");
         assert!(native.contains(&zone) && native.contains(&ledger));
@@ -2600,7 +2646,7 @@ mod tests {
             "the tenant itself is above the profile"
         );
         assert!(!native.contains(&account_zone));
-        assert!(!native.contains(&Resource::zone("data", Tenant::Platform, "z1")));
+        assert!(!native.contains(&zone_of("data", Tenant::Platform, "z1")));
 
         let administrative = selector("plane/control/tenant/platform/*");
         assert!(administrative.contains(&tenant));
@@ -2737,7 +2783,7 @@ mod tests {
                 "{refused}"
             );
         }
-        let zone = Resource::zone("control", Tenant::Platform, "z1");
+        let zone = zone_of("control", Tenant::Platform, "z1");
         assert!(detail.covers("catalog.write", &zone));
         assert!(!detail.covers("policy.push", &zone));
         assert!(!detail.covers(
@@ -2854,8 +2900,8 @@ mod tests {
             7,
         );
         let billing = principal("billing");
-        let people = Resource::zone("control", Tenant::Platform, "people");
-        let own = Resource::ledger("control", Tenant::Platform, "billing", "main");
+        let people = zone_of("control", Tenant::Platform, "people");
+        let own = ledger_of("control", Tenant::Platform, "billing", "main");
         assert!(set.permits(&billing, "catalog.read", &own));
         assert!(!set.permits(&billing, "catalog.read", &people), "F-22");
         assert!(
@@ -2908,7 +2954,7 @@ mod tests {
         assert!(set.permits_anywhere_under(
             &principal("auditor"),
             "catalog.read",
-            &Resource::zone("control", Tenant::Platform, "anything")
+            &zone_of("control", Tenant::Platform, "anything")
         ));
     }
 
@@ -2939,8 +2985,8 @@ mod tests {
             1,
         );
         let plane = Resource::plane("control");
-        let zone = Resource::zone("control", Tenant::Platform, "z");
-        let ledger = Resource::ledger("control", Tenant::Platform, "z", "l");
+        let zone = zone_of("control", Tenant::Platform, "z");
+        let ledger = ledger_of("control", Tenant::Platform, "z", "l");
         let reaches = |who: &str, scope: &Resource| {
             set.permits_anywhere_under(&principal(who), "catalog.read", scope)
         };
@@ -3082,8 +3128,8 @@ mod tests {
             list_digest: [0; 32],
             list_index: 0,
         };
-        let ledger = Resource::ledger("data", Tenant::Platform, "z", "l");
-        let other = Resource::ledger("data", Tenant::Platform, "y", "l");
+        let ledger = ledger_of("data", Tenant::Platform, "z", "l");
+        let other = ledger_of("data", Tenant::Platform, "y", "l");
         let data = Resource::plane("data");
 
         assert!(grant.permits(operations::DECISION_EVALUATE, &ledger));
@@ -3191,7 +3237,7 @@ mod tests {
                 Tenant::Platform,
             ),
             (Resource::plane_tenant("audit", account), account),
-            (Resource::zone("control", account, "z"), account),
+            (zone_of("control", account, "z"), account),
         ] {
             assert_eq!(resource.filed_under(), filed, "{resource}");
         }

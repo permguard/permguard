@@ -15,7 +15,7 @@ use axum::routing::get;
 use tonic::service::RoutesBuilder;
 
 use permguard_core::PlaneContext;
-use permguard_core::planes::discovery::{PlaneId, grpc_planes, plane_http_base};
+use permguard_core::planes::discovery::{PlaneName, grpc_planes, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_host::composition::Declaration;
 use permguard_inventory_plane::plane::{self as domain, Composition};
@@ -59,8 +59,8 @@ fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking 
 fn document_rest(config: &permguard_core::Config, inventory: &Inventory) -> String {
     let grpc = grpc_planes(config)
         .iter()
-        .any(|(id, _)| *id == PlaneId::INVENTORY.public_name());
-    let base = plane_http_base(config, PlaneId::INVENTORY);
+        .any(|(id, _)| *id == PlaneName::INVENTORY.public_name());
+    let base = plane_http_base(config, PlaneName::INVENTORY);
     let mut document = serde_json::json!({
         "identifier": inventory.own().to_string(),
         "transports": { "http": base.is_some(), "grpc": grpc },

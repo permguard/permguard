@@ -31,6 +31,7 @@ pub mod inventory;
 pub mod jitter;
 pub mod jobs;
 pub mod keys;
+pub mod listed;
 pub mod membership;
 pub mod operations;
 pub mod platform;

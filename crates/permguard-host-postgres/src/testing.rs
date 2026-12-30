@@ -14,6 +14,7 @@ pub use permguard_postgres::testing::{
     SERVERS, Scratch, Server, VARIABLE, config, server, skipped,
 };
 
+use permguard_core::identifier::HostId;
 use permguard_database::Schema;
 use permguard_postgres::Database;
 
@@ -139,7 +140,7 @@ pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engin
         Vec::new(),
         *registry,
         Stamp {
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             boot_id: [2; 16],
             build: "0.0.0-test".to_owned(),
             config_revision: permguard_objects::digest::Digest::compute(b"test"),
@@ -173,6 +174,6 @@ pub fn sealer() -> std::sync::Arc<permguard_host::secrets::sealed::Sealer> {
             current: std::sync::Arc::new(SecretKek::from_root("kek", &root).expect("a KEK")),
             previous: None,
         },
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     ))
 }

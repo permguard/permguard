@@ -7,6 +7,7 @@ use std::sync::Condvar;
 
 use permguard_core::KeyManager as _;
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::Uuid;
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::time::ManualClock;
 
@@ -652,7 +653,7 @@ fn every_epoch_is_bound_by_the_identity_and_the_binding_verifies_only_as_itself(
                 &envelope,
                 public.suite,
                 &public.bytes,
-                &[9; 16],
+                &HostId::from_bytes([9; 16]),
                 DATA_ATTEST,
                 now,
             ),
@@ -1382,13 +1383,13 @@ fn the_file_backend_cuts_a_torn_entry_at_open_and_keeps_a_retired_ring_by_its_ho
     store.replace_binding(b"the binding").expect("written");
     store.keep_binding(1, b"bound at 1").expect("kept");
     store
-        .retire(&Applying::for_tests(1), &[0x0a; 16])
+        .retire(&Applying::for_tests(1), &HostId::from_bytes([0x0a; 16]))
         .expect("retired");
     let kept = volume
         .root()
         .join(files::relative(DATA_ATTEST))
         .with_file_name(RETIRED)
-        .join(crate::identity::record::uuid_text(&[0x0a; 16]))
+        .join(Uuid::from_bytes([0x0a; 16]).to_string())
         .join(DATA_ATTEST);
     assert!(kept.join(JOURNAL).is_file(), "the entries are kept");
     assert_eq!(
@@ -1453,7 +1454,7 @@ fn the_file_backend_opened_to_read_writes_nothing() {
     refused(store.replace_binding(b"binding"));
     refused(store.keep_binding(1, b"bound"));
     refused(store.publish_public("thumb", b"jwk"));
-    refused(store.retire(&Applying::for_tests(1), &[0x0a; 16]));
+    refused(store.retire(&Applying::for_tests(1), &HostId::from_bytes([0x0a; 16])));
     refused(store.forget_entries());
     refused(store.clear());
     assert_eq!(
@@ -1679,7 +1680,9 @@ fn sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests() {
         )
         .is_err()
     );
-    assert!(Keys::from_attested_document(&document, &[9; 16], &attesting).is_err());
+    assert!(
+        Keys::from_attested_document(&document, &HostId::from_bytes([9; 16]), &attesting).is_err()
+    );
     // Nothing a refused document named verifies: the stranger's seal meets no key of the Host's.
     let seal = permguard_objects::cose::Sign1::sign_with(
         Suite::Ed25519Sha256V1,

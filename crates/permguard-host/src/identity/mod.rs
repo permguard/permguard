@@ -26,6 +26,7 @@ pub mod witness;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::{HostId, Uuid};
 use permguard_objects::cose::Sign1;
 pub use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -199,7 +200,7 @@ pub struct Identity {
 impl std::fmt::Debug for Identity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Identity")
-            .field("host_id", &record::uuid_text(&self.init.host_id))
+            .field("host_id", &self.init.host_id.hyphenated())
             .field("epoch", &self.epoch())
             .finish_non_exhaustive()
     }
@@ -278,7 +279,7 @@ pub struct Provisioned {
     /// The external witness: the provisioning record, the home's id and the first fingerprint.
     pub witness: String,
     /// The Host the provisioning record names.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The suite of the current document; `None` before one is written.
     pub suite: Option<Suite>,
 }
@@ -332,7 +333,7 @@ pub const MAX_SUCCESSIONS: usize = 1024;
 /// A Host identity as another Host published it, verified (WP-2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub epoch: u64,
     pub suite: Suite,
     /// The current epoch's public key.
@@ -422,7 +423,7 @@ pub fn verify_published(
         .map_err(|error| corrupt(format!("the identity document: {error}")))?;
     let verified = Document::decode(payload)?;
     if verified.epoch != epoch
-        || !record::is_uuid_v7(&verified.host_id)
+        || !verified.host_id.uuid().is_v7()
         || verified.subject != record::subject(&verified.host_id)
         || verified.public_key != key.bytes
         || verified.fingerprint != key.fingerprint()
@@ -451,7 +452,7 @@ impl Identity {
     pub fn provision_in(
         store: Arc<dyn IdentityStore>,
         home: Home,
-        provider: impl FnOnce(&[u8; 16]) -> Result<Arc<dyn KeyProvider>, IdentityError>,
+        provider: impl FnOnce(&HostId) -> Result<Arc<dyn KeyProvider>, IdentityError>,
         suite: Suite,
         now: u64,
         now_millis: u64,
@@ -479,7 +480,7 @@ impl Identity {
     fn provision_records(
         store: &dyn IdentityStore,
         volume_id: [u8; 16],
-        provider: impl FnOnce(&[u8; 16]) -> Result<Arc<dyn KeyProvider>, IdentityError>,
+        provider: impl FnOnce(&HostId) -> Result<Arc<dyn KeyProvider>, IdentityError>,
         suite: Suite,
         now: u64,
         now_millis: u64,
@@ -506,7 +507,7 @@ impl Identity {
             ));
         }
         store.clear()?;
-        let host_id = record::uuid_v7(now_millis, random()?);
+        let host_id = HostId::from_uuid(Uuid::v7(now_millis, random()?));
         let provider = provider(&host_id)?;
         // An interrupted provisioning may have left its key in the slot of epoch 1, which a
         // custody fills once: it is no identity's, and goes before the new key takes the slot.
@@ -546,7 +547,7 @@ impl Identity {
         tracing::info!(
             event.name = "host.identity_provisioned",
             component = "host",
-            host_id = %record::uuid_text(&host_id),
+            host_id = %host_id.hyphenated(),
             fingerprint = %public.fingerprint(),
             "the Host identity is provisioned"
         );
@@ -568,7 +569,7 @@ impl Identity {
                 "INIT names another volume than this one's VOLUME_ID",
             ));
         }
-        if !record::is_uuid_v7(&init.host_id) {
+        if !init.host_id.uuid().is_v7() {
             return Err(corrupt("INIT's host_id is not a UUIDv7"));
         }
         let envelope = store
@@ -755,13 +756,8 @@ impl Identity {
         })
     }
 
-    pub fn host_id(&self) -> [u8; 16] {
+    pub fn host_id(&self) -> HostId {
         self.init.host_id
-    }
-
-    /// The `host_id` as text: the UUID's canonical form.
-    pub fn host_id_text(&self) -> String {
-        record::uuid_text(&self.init.host_id)
     }
 
     pub fn subject(&self) -> String {

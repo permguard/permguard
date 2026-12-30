@@ -16,6 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::published::{
     IdentityState, PublishedIdentity, PublishedIdentitySource, SourceKind, SourceState,
 };
+use permguard_core::identifier::HostId;
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -71,7 +72,7 @@ pub fn authority_plane() -> permguard_core::identifier::PermguardId {
 /// presentation and the binding of a key set, as an Authority Plane's Host presents them.
 pub struct TestIdentity {
     pair: Ed25519KeyPair,
-    host_id: [u8; 16],
+    host_id: HostId,
 }
 
 impl TestIdentity {
@@ -83,7 +84,7 @@ impl TestIdentity {
         host_id[8] = (host_id[8] & 0x3f) | 0x80;
         Self {
             pair: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key"),
-            host_id,
+            host_id: HostId::from_bytes(host_id),
         }
     }
 
@@ -779,8 +780,8 @@ mod tests {
             &Resource::ledger(
                 "data",
                 permguard_core::identifier::Tenant::Platform,
-                "z",
-                "l"
+                permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+                permguard_core::identifier::LedgerId::from_bytes([0x0b; 16])
             )
         ));
         authority.revoke(index);

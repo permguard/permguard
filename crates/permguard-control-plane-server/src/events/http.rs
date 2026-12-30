@@ -581,6 +581,7 @@ mod openapi {
     use serde_json::{Value, json};
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     fn ring() -> TestRing {
         TestRing::new("data.attest")
@@ -738,7 +739,8 @@ mod openapi {
             [(
                 "ab".repeat(16),
                 crate::members::MemberName {
-                    member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+                    member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                        .expect("a host's id"),
                     name: "lab-a".to_owned(),
                 },
             )]
@@ -932,7 +934,7 @@ mod openapi {
             catalog: None,
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
-                [1; 16],
+                HostId::from_bytes([1; 16]),
                 "events",
             )
             .expect("a cursor key"),
@@ -975,6 +977,7 @@ mod gate {
     use tower::ServiceExt as _;
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
@@ -1003,7 +1006,7 @@ mod gate {
             catalog: None,
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
-                [1; 16],
+                HostId::from_bytes([1; 16]),
                 "events",
             )
             .expect("a cursor key"),
@@ -1356,14 +1359,14 @@ mod gate {
         let main = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "main",
             )
             .expect("a ledger");
         catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "audit",
             )
             .expect("another");

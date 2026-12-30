@@ -32,6 +32,7 @@ use permguard_client::v1::control_plane_server::{ControlPlane, ControlPlaneServe
 use permguard_client::v1::decision_log_server::{DecisionLog, DecisionLogServer};
 use permguard_client::v1::event_log_server::{EventLog, EventLogServer};
 use permguard_client::v1::zone_catalog_server::{ZoneCatalog, ZoneCatalogServer};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::{ClientAuth, TlsSettings};
 use serde_json::Value;
 use tonic::{Request, Response, Status};
@@ -339,8 +340,8 @@ fn zone(id: &str, name: &str) -> proto::Zone {
 fn ledger() -> proto::Ledger {
     proto::Ledger {
         serving_members: Vec::new(),
-        id: "l-1".into(),
-        zone_id: "z-1".into(),
+        id: "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1".into(),
+        zone_id: "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1".into(),
         name: "main-ledger".into(),
         created_at: 1,
         updated_at: 1,
@@ -355,13 +356,13 @@ fn ledger() -> proto::Ledger {
 /// A re-homed ledger its re-home has not filled (BUG-0390), as both transports answer it.
 fn incomplete_ledger() -> proto::Ledger {
     proto::Ledger {
-        id: "l-2".into(),
+        id: "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2".into(),
         name: "copy-crash".into(),
         provenance: Some(proto::LedgerProvenance {
             manifest_digest: "sha256:ef".into(),
-            source_host_id: "09c5".into(),
-            source_zone_id: "z-src".into(),
-            source_ledger_id: "l-src".into(),
+            source_host_id: "09c509c509c509c509c509c509c509c5".into(),
+            source_zone_id: "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9".into(),
+            source_ledger_id: "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9".into(),
             exported_at: 1_790_000_000,
             heads: vec![proto::LedgerImportedHead {
                 r#ref: "main".into(),
@@ -374,8 +375,8 @@ fn incomplete_ledger() -> proto::Ledger {
 }
 
 fn rest() -> Router {
-    let zones = r#"{"zones":[{"id":"z-1","name":"acme","tenant":"platform","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","tenant":"platform","created_at":1,"updated_at":1,"revision":1}],"next_page_token":""}"#;
-    let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"l-2","zone_id":"z-1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c5","source_zone_id":"z-src","source_ledger_id":"l-src","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
+    let zones = r#"{"zones":[{"id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"acme","tenant":"platform","created_at":1,"updated_at":1,"revision":1},{"id":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","name":"beta","tenant":"platform","created_at":1,"updated_at":1,"revision":1}],"next_page_token":""}"#;
+    let ledgers = r#"[{"id":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c509c509c509c509c509c509c509c5","source_zone_id":"a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9","source_ledger_id":"b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
     let json = |body: String| {
         move || {
             let body = body.clone();
@@ -394,16 +395,16 @@ fn rest() -> Router {
             // binding carries members a later server may add, which a client reads past.
             get(json(
                 serde_json::json!({
-                    "id": "l-1", "zone_id": "z-1", "name": "main-ledger", "default_ref": "main",
+                    "id": "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1", "zone_id": "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "name": "main-ledger", "default_ref": "main",
                     "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
                     "provenance": {
-                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
-                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c509c509c509c509c509c509c509c5",
+                        "source_zone_id": "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9", "source_ledger_id": "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9",
                         "exported_at": 1_790_000_000_u64,
                         "heads": [{"ref": "main", "head": "sha256:12"}]
                     },
                     "serving_members": [{
-                        "host_id": "01a3", "membership_id": "m-1", "task_id": "mirror",
+                        "host_id": "01a30000-0000-7000-8000-000000000001", "membership_id": "m-1", "task_id": "mirror",
                         "declared_assurance": "production",
                         "assurance_binding_status": {
                             "verdict": "accepted", "current": true, "policy_revision": "p-3",
@@ -419,7 +420,7 @@ fn rest() -> Router {
                             "checkpoint_digest": "sha256:ab", "stale": false
                         }
                     }, {
-                        "host_id": "02b4", "membership_id": "m-2", "task_id": "mirror",
+                        "host_id": "02b40000-0000-7000-8000-000000000002", "membership_id": "m-2", "task_id": "mirror",
                         "declared_assurance": "development", "lease_state": "none"
                     }]
                 })
@@ -431,11 +432,11 @@ fn rest() -> Router {
             // A re-homed ledger its re-home has not filled (BUG-0390).
             get(json(
                 serde_json::json!({
-                    "id": "l-2", "zone_id": "z-1", "name": "copy-crash", "default_ref": "main",
+                    "id": "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2", "zone_id": "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "name": "copy-crash", "default_ref": "main",
                     "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
                     "provenance": {
-                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
-                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c509c509c509c509c509c509c509c5",
+                        "source_zone_id": "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9", "source_ledger_id": "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9",
                         "exported_at": 1_790_000_000_u64,
                         "heads": [{"ref": "main", "head": "sha256:12"}]
                     },
@@ -460,15 +461,15 @@ fn rest() -> Router {
                     "mode": "re-home",
                     "manifest_digest": format!("sha256:{}", "cd".repeat(32)),
                     "source_host_id": "07".repeat(16),
-                    "source_zone_id": "z-src",
+                    "source_zone_id": "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9",
                     "ledgers": [{
-                        "id": "l-1", "zone_id": "z-1", "name": "copy", "default_ref": "main",
+                        "id": "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1", "zone_id": "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "name": "copy", "default_ref": "main",
                         "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
                         "provenance": {
                             "manifest_digest": format!("sha256:{}", "cd".repeat(32)),
                             "source_host_id": "07".repeat(16),
-                            "source_zone_id": "z-src",
-                            "source_ledger_id": "l-src",
+                            "source_zone_id": "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9",
+                            "source_ledger_id": "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9",
                             "exported_at": 1_800_000_000u64,
                         }
                     }],
@@ -487,7 +488,7 @@ fn rest() -> Router {
                     "bundle_digest": answer.bundle_digest,
                     "bundle_bytes": answer.bundle_bytes,
                     "exported_at": answer.exported_at,
-                    "ledgers": [{"id": "l-1", "name": "main-ledger", "refs": 1, "objects": 4, "statements": 1}],
+                    "ledgers": [{"id": "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1", "name": "main-ledger", "refs": 1, "objects": 4, "statements": 1}],
                 });
                 ([("content-type", "application/json")], body.to_string())
             }),
@@ -540,7 +541,7 @@ fn rest() -> Router {
             }),
         )
         .route(
-            "/notp/v1/zones/z/ledgers/l/push/negotiate",
+            "/notp/v1/zones/a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5/ledgers/b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4/push/negotiate",
             post(|| async {
                 (
                     [("content-type", "application/cbor")],
@@ -681,7 +682,10 @@ impl ZoneCatalog for Plane {
         _request: Request<proto::ListZonesRequest>,
     ) -> Result<Response<proto::ListZonesResponse>, Status> {
         Ok(Response::new(proto::ListZonesResponse {
-            zones: vec![zone("z-1", "acme"), zone("z-2", "beta")],
+            zones: vec![
+                zone("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "acme"),
+                zone("a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2", "beta"),
+            ],
             next_page_token: String::new(),
         }))
     }
@@ -736,7 +740,7 @@ impl ZoneCatalog for Plane {
             ledger: Some(proto::Ledger {
                 serving_members: vec![
                     proto::ServingMember {
-                        host_id: "01a3".into(),
+                        host_id: "01a30000-0000-7000-8000-000000000001".into(),
                         membership_id: "m-1".into(),
                         task_id: "mirror".into(),
                         declared_assurance: "production".into(),
@@ -763,7 +767,7 @@ impl ZoneCatalog for Plane {
                         }),
                     },
                     proto::ServingMember {
-                        host_id: "02b4".into(),
+                        host_id: "02b40000-0000-7000-8000-000000000002".into(),
                         membership_id: "m-2".into(),
                         task_id: "mirror".into(),
                         declared_assurance: "development".into(),
@@ -775,9 +779,9 @@ impl ZoneCatalog for Plane {
                 ],
                 provenance: Some(proto::LedgerProvenance {
                     manifest_digest: "sha256:ef".into(),
-                    source_host_id: "09c5".into(),
-                    source_zone_id: "z-src".into(),
-                    source_ledger_id: "l-src".into(),
+                    source_host_id: "09c509c509c509c509c509c509c509c5".into(),
+                    source_zone_id: "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9".into(),
+                    source_ledger_id: "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9".into(),
                     exported_at: 1_790_000_000,
                     heads: vec![proto::LedgerImportedHead {
                         r#ref: "main".into(),
@@ -857,15 +861,15 @@ impl ZoneCatalog for Plane {
             mode: "re-home".to_owned(),
             manifest_digest: format!("sha256:{}", "cd".repeat(32)),
             source_host_id: "07".repeat(16),
-            source_zone_id: "z-src".to_owned(),
+            source_zone_id: "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9".to_owned(),
             archive: None,
             ledgers: vec![proto::Ledger {
                 name: "copy".to_owned(),
                 provenance: Some(proto::LedgerProvenance {
                     manifest_digest: format!("sha256:{}", "cd".repeat(32)),
                     source_host_id: "07".repeat(16),
-                    source_zone_id: "z-src".to_owned(),
-                    source_ledger_id: "l-src".to_owned(),
+                    source_zone_id: "a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9".to_owned(),
+                    source_ledger_id: "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9".to_owned(),
                     exported_at: 1_800_000_000,
                     heads: Vec::new(),
                 }),
@@ -879,12 +883,12 @@ impl ZoneCatalog for Plane {
 fn exported() -> proto::ExportResponse {
     proto::ExportResponse {
         archive: ARCHIVE.to_vec(),
-        zone_id: "z-1".to_owned(),
+        zone_id: "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1".to_owned(),
         bundle_digest: format!("sha256:{}", "ab".repeat(32)),
         bundle_bytes: 3,
         exported_at: 1_800_000_000,
         ledgers: vec![proto::ExportedLedger {
-            id: "l-1".to_owned(),
+            id: "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1".to_owned(),
             name: "main-ledger".to_owned(),
             refs: 1,
             objects: 4,
@@ -1483,7 +1487,8 @@ fn a_ledger_import_hands_the_archive_and_the_bundle_on_both_transports() {
         assert!(output.status.success(), "{scheme}: {output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).expect("JSON");
         assert_eq!(
-            report["ledgers"][0]["provenance"]["source_ledger_id"], "l-src",
+            report["ledgers"][0]["provenance"]["source_ledger_id"],
+            "b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9",
             "{scheme}"
         );
         reports.push(report);
@@ -2314,7 +2319,10 @@ fn a_push_over_https_carries_the_operators_token() {
         Box::new(permguard_client::narrate::Silent),
     )
     .expect("connects");
-    remote.bind("z", "l");
+    remote.bind(
+        ZoneId::from_bytes([0xa5; 16]),
+        LedgerId::from_bytes([0xb4; 16]),
+    );
     let digest = permguard_objects::digest::Digest::compute(b"1");
     remote
         .negotiate_push(&permguard_notp::NegotiatePushRequest {
@@ -2700,7 +2708,7 @@ fn an_event_read_that_does_not_verify_exits_two_over_both_transports() {
         // The names were resolved to the ids the records carry before they were checked
         // (BUG-0132).
         assert!(
-            stderr.contains("acme/main-ledger is zone z-1 ledger l-1"),
+            stderr.contains("acme/main-ledger is zone a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1 ledger b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1"),
             "{scheme}: {stderr}"
         );
         assert!(!output.stdout.is_empty(), "{scheme}");
@@ -2752,7 +2760,10 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
         );
         // BUG-0375: a re-homed ledger's provenance, its heads included, in every format.
         let provenance = &report["provenance"];
-        assert_eq!(provenance["source_host_id"], "09c5", "{scheme}");
+        assert_eq!(
+            provenance["source_host_id"], "09c509c509c509c509c509c509c509c5",
+            "{scheme}"
+        );
         assert_eq!(provenance["manifest_digest"], "sha256:ef", "{scheme}");
         assert_eq!(
             provenance["exported_at"], "2026-09-21T14:13:20Z",
@@ -2761,7 +2772,10 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
         assert_eq!(provenance["heads"][0]["ref"], "main", "{scheme}");
         assert_eq!(provenance["heads"][0]["head"], "sha256:12", "{scheme}");
         let yaml = String::from_utf8_lossy(&get("yaml").stdout).into_owned();
-        assert!(yaml.contains("source_ledger_id: l-src"), "{scheme}: {yaml}");
+        assert!(
+            yaml.contains("source_ledger_id: b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9"),
+            "{scheme}: {yaml}"
+        );
         // A ledger with no provenance reads as before.
         let listed = cli(
             &dir,
@@ -2788,7 +2802,7 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
         let terminal = get("terminal");
         let text = String::from_utf8_lossy(&terminal.stdout).into_owned();
         for line in [
-            "re-homed from: ledger l-src of zone z-src on host 09c5, exported 2026-09-21T14:13:20Z",
+            "re-homed from: ledger b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b9b9 of zone a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9 on host 09c509c509c509c509c509c509c509c5, exported 2026-09-21T14:13:20Z",
             "manifest: sha256:ef",
             "head: main sha256:12",
             "served by (assigned; progress is member-reported):",

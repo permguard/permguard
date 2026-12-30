@@ -19,6 +19,7 @@
 //! reads any more; a run not measured is kept whole.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,8 +73,8 @@ pub trait Local: Send + Sync {
     /// exactly that source.
     fn copy(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<Option<Value>, JournalError>;
@@ -82,8 +83,8 @@ pub trait Local: Send + Sync {
     /// positions, in local order.
     fn after(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         after: u64,
         limit: usize,
     ) -> Result<Vec<(u64, Value)>, JournalError>;
@@ -91,11 +92,11 @@ pub trait Local: Send + Sync {
 
 /// One ledger's imported runs, by `(origin, run)`.
 struct Ledger {
-    zone: String,
-    ledger: String,
+    zone: ZoneId,
+    ledger: LedgerId,
     resource: Resource,
     directory: PathBuf,
-    runs: BTreeMap<([u8; 16], [u8; 16]), Run>,
+    runs: BTreeMap<(HostId, [u8; 16]), Run>,
     /// The durable logical index across origins (WP-6.4b). One that did not read starts empty,
     /// every run behind it and its local mark at zero: rebuilt from the consumer and this plane's
     /// journal, the authorities.
@@ -114,7 +115,7 @@ pub struct Shared {
     pub checkpoint: Option<Checkpoint>,
     /// Each run the checkpoint names past what the consumer holds:
     /// `(origin, run, held, checkpointed)`.
-    pub behind: Vec<([u8; 16], [u8; 16], u64, u64)>,
+    pub behind: Vec<(HostId, [u8; 16], u64, u64)>,
     /// What the plane has indexed of every imported run: a rebuild's invalidation mark.
     pub watermark: String,
     /// Every imported run the consumer holds, other than this Host's own, with the gaps the Host
@@ -128,15 +129,15 @@ pub struct Shared {
 /// The imported history this plane reads.
 pub struct Imported {
     consumer: StreamConsumer,
-    host_id: [u8; 16],
+    host_id: HostId,
     /// `planes/data/temporal`.
     root: PathBuf,
     floors: Arc<ImportFloors>,
-    ledgers: Mutex<BTreeMap<(String, String), OpenLedger>>,
+    ledgers: Mutex<BTreeMap<(ZoneId, LedgerId), OpenLedger>>,
     /// This plane's own journal, for the local half of the logical index.
     local: Option<Arc<dyn Local>>,
     /// The origins already said to be left out of shared decisions, per resource (BUG-0137).
-    left_out: Mutex<std::collections::BTreeSet<(String, [u8; 16])>>,
+    left_out: Mutex<std::collections::BTreeSet<(String, HostId)>>,
 }
 
 impl Imported {
@@ -144,7 +145,7 @@ impl Imported {
     /// the floor is registered on the consumer, so a consumer that keeps none refuses.
     pub fn new(
         consumer: StreamConsumer,
-        host_id: [u8; 16],
+        host_id: HostId,
         root: PathBuf,
     ) -> Result<Self, JournalError> {
         let floors = Arc::new(ImportFloors::default());
@@ -175,34 +176,29 @@ impl Imported {
 
     /// This Host's id, in hex: the origin its own records carry.
     pub fn own(&self) -> String {
-        hex(&self.host_id)
+        self.host_id.hex()
     }
 
-    fn ledger(&self, zone: &str, ledger: &str) -> Arc<Mutex<Ledger>> {
+    fn ledger(&self, zone: ZoneId, ledger: LedgerId) -> Arc<Mutex<Ledger>> {
         let mut held = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(
-            held.entry((zone.to_owned(), ledger.to_owned()))
-                .or_insert_with(|| {
-                    let (logical, _) = super::logical::Logical::open(&super::host::directory(
-                        &self.root, zone, ledger,
-                    ));
-                    Arc::new(Mutex::new(Ledger {
-                        zone: zone.to_owned(),
-                        ledger: ledger.to_owned(),
-                        // As the runs it imports are keyed: `platform`'s until the streams
-                        // are filed by the zone's tenant (WP-40).
-                        resource: crate::authz::gate::ledger_resource(
-                            permguard_core::identifier::Tenant::Platform,
-                            zone,
-                            ledger,
-                        ),
-                        directory: super::host::directory(&self.root, zone, ledger)
-                            .join(IMPORTED_DIR),
-                        runs: BTreeMap::new(),
-                        logical,
-                    }))
-                }),
-        )
+        Arc::clone(held.entry((zone, ledger)).or_insert_with(|| {
+            let (logical, _) =
+                super::logical::Logical::open(&super::host::directory(&self.root, zone, ledger));
+            Arc::new(Mutex::new(Ledger {
+                zone,
+                ledger,
+                // As the runs it imports are keyed: `platform`'s until the streams
+                // are filed by the zone's tenant (WP-40).
+                resource: crate::authz::gate::ledger_resource(
+                    permguard_core::identifier::Tenant::Platform,
+                    zone,
+                    ledger,
+                ),
+                directory: super::host::directory(&self.root, zone, ledger).join(IMPORTED_DIR),
+                runs: BTreeMap::new(),
+                logical,
+            }))
+        }))
     }
 
     /// Indexes what the consumer holds of every imported run of the ledger past what is indexed,
@@ -235,7 +231,7 @@ impl Imported {
             if !ledger.runs.contains_key(&key) {
                 let directory = ledger
                     .directory
-                    .join(hex(&run.producer))
+                    .join(run.producer.hex())
                     .join(hex(&run.run));
                 std::fs::create_dir_all(&directory).map_err(io)?;
                 // A missing or damaged index is rebuilt from the consumer, the authority.
@@ -250,7 +246,7 @@ impl Imported {
                 if covered > run.acked
                     || ledger
                         .logical
-                        .run_through(&hex(&run.producer), &hex(&run.run))
+                        .run_through(&run.producer.hex(), &hex(&run.run))
                         < covered
                 {
                     index.reset()?;
@@ -302,7 +298,7 @@ impl Imported {
                     if new
                         && super::logical::Logical::vouched(&logical_key)
                         && let Some(own) =
-                            self.own_copy(&ledger.zone, &ledger.ledger, &logical_key)?
+                            self.own_copy(ledger.zone, ledger.ledger, &logical_key)?
                     {
                         ledger.logical.observe(&own);
                     }
@@ -323,7 +319,7 @@ impl Imported {
                 indexed.index.sync()?;
                 indexed.covered = next - 1;
                 ledger.logical.read_run_through(
-                    &hex(&run.producer),
+                    &run.producer.hex(),
                     &hex(&run.run),
                     indexed.covered,
                 );
@@ -333,7 +329,7 @@ impl Imported {
         let runs: std::collections::BTreeSet<(String, String)> = ledger
             .runs
             .keys()
-            .map(|(origin, run)| (hex(origin), hex(run)))
+            .map(|(origin, run)| (origin.hex(), hex(run)))
             .collect();
         ledger.logical.keep_runs(&runs);
         self.catch_up_local(ledger)?;
@@ -343,8 +339,8 @@ impl Imported {
     /// This plane's own copy of a vouched-for key, when its journal holds one.
     fn own_copy(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         key: &super::logical::Key,
     ) -> Result<Option<Value>, JournalError> {
         let (Some(local), Some(source)) = (&self.local, key.0.strip_prefix("source:")) else {
@@ -364,8 +360,8 @@ impl Imported {
         // from its start.
         loop {
             let page = local.after(
-                &ledger.zone,
-                &ledger.ledger,
+                ledger.zone,
+                ledger.ledger,
                 ledger.logical.local_through(),
                 READ_PAGE,
             )?;
@@ -388,8 +384,8 @@ impl Imported {
     /// The keys the ledger's logical index holds as conflicted, caught up first.
     pub fn conflicting(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
     ) -> Result<std::collections::BTreeSet<super::logical::Key>, JournalError> {
         let held = self.ledger(zone, ledger);
         let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -401,8 +397,8 @@ impl Imported {
     /// logical index holds it once caught up.
     pub fn quarantined(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         history: &str,
         from: i64,
         until: i64,
@@ -425,8 +421,8 @@ impl Imported {
     /// `covered_through`, so the replay ranges over exactly what the decision cites.
     pub fn window(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         query: &Query,
         bound: Option<&[permguard_core::frontier::FrontierRun]>,
     ) -> Result<Vec<Value>, JournalError> {
@@ -451,7 +447,7 @@ impl Imported {
                 None => u64::MAX,
                 Some(bound) => match bound
                     .iter()
-                    .find(|named| named.origin == hex(origin) && named.run == hex(run))
+                    .find(|named| named.origin == origin.hex() && named.run == hex(run))
                 {
                     Some(named) => named.covered_through,
                     None => continue,
@@ -494,7 +490,7 @@ impl Imported {
                         "the imported run {} of {} does not hold sequence {missing}, which its \
                          index names",
                         hex(run),
-                        hex(origin)
+                        origin.hex()
                     )));
                 }
                 let read_through = last;
@@ -518,7 +514,7 @@ impl Imported {
     fn vouched(
         &self,
         resource: &Resource,
-    ) -> Result<Option<std::collections::BTreeSet<[u8; 16]>>, JournalError> {
+    ) -> Result<Option<std::collections::BTreeSet<HostId>>, JournalError> {
         let Some(state) = self.consumer.import_state(resource).map_err(io)? else {
             return Ok(None);
         };
@@ -541,14 +537,14 @@ impl Imported {
 
     /// Says once per resource and origin that an origin the verified checkpoint no longer names,
     /// suspended, revoked or forked, is left out of shared decisions (BUG-0137).
-    fn leave_out(&self, resource: &Resource, origin: &[u8; 16]) {
+    fn leave_out(&self, resource: &Resource, origin: &HostId) {
         let mut said = self.left_out.lock().unwrap_or_else(PoisonError::into_inner);
         if said.insert((resource.to_string(), *origin)) {
             tracing::info!(
                 event.name = "temporal.origin_left_out",
                 component = "data-plane",
                 resource = %resource,
-                origin = %hex(origin),
+                origin = %origin.hex(),
                 "an origin the coordinator's verified checkpoint no longer names is left out of \
                  shared decisions"
             );
@@ -556,7 +552,7 @@ impl Imported {
     }
 
     /// What a shared decision knows of the ledger's imported history now.
-    pub fn shared(&self, zone: &str, ledger: &str) -> Result<Shared, JournalError> {
+    pub fn shared(&self, zone: ZoneId, ledger: LedgerId) -> Result<Shared, JournalError> {
         let held = self.ledger(zone, ledger);
         let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
         self.catch_up(&mut held)?;
@@ -591,7 +587,7 @@ impl Imported {
         // run, and of every run the checkpoint names or a gap cites that it holds nothing of, at
         // zero (WP-6.4a, after the review). Sorted by origin and run.
         // `catch_up` never indexes this Host's own runs, so the index holds imported runs only.
-        let mut named: BTreeMap<([u8; 16], [u8; 16]), (u64, u64)> = held
+        let mut named: BTreeMap<(HostId, [u8; 16]), (u64, u64)> = held
             .runs
             .iter()
             .map(|(key, indexed)| {
@@ -623,7 +619,7 @@ impl Imported {
         // or found forking is no longer vouched for, and its runs leave the frontier a shared
         // decision reads (BUG-0137).
         if let Some(checkpoint) = &checkpoint {
-            let vouched: std::collections::BTreeSet<[u8; 16]> = checkpoint
+            let vouched: std::collections::BTreeSet<HostId> = checkpoint
                 .origins
                 .iter()
                 .map(|origin| origin.host_id)
@@ -640,7 +636,7 @@ impl Imported {
             .into_iter()
             .map(|((origin, run), (covered_through, low_watermark))| {
                 permguard_core::frontier::FrontierRun {
-                    origin: hex(&origin),
+                    origin: origin.hex(),
                     run: hex(&run),
                     covered_through,
                     low_watermark,
@@ -668,7 +664,7 @@ impl Imported {
                     .origins
                     .iter()
                     .filter(|origin| origin.host_id != self.host_id)
-                    .map(|origin| hex(&origin.host_id))
+                    .map(|origin| origin.host_id.hex())
                     .collect()
             })
             .unwrap_or_default();
@@ -695,7 +691,7 @@ impl Imported {
         // Of the vouched origins only, as the frontier: when the coordinator stops vouching for
         // one, the watermark moves, so every engine that replayed its history is rebuilt without
         // it at once, never at the next restart (BUG-0137).
-        let vouched: Option<std::collections::BTreeSet<[u8; 16]>> =
+        let vouched: Option<std::collections::BTreeSet<HostId>> =
             checkpoint.as_ref().map(|checkpoint| {
                 checkpoint
                     .origins
@@ -708,7 +704,7 @@ impl Imported {
             .iter()
             .filter(|((origin, _), _)| vouched.as_ref().is_none_or(|set| set.contains(origin)))
             .map(|((origin, run), indexed)| {
-                format!("{}:{}:{}", hex(origin), hex(run), indexed.covered)
+                format!("{}:{}:{}", origin.hex(), hex(run), indexed.covered)
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -725,10 +721,21 @@ impl Imported {
     /// Measures, for every imported run of every ledger read so far, the last sequence observed
     /// before `horizon` (epoch seconds), counted contiguously from what the run still holds: what a
     /// loaded window no longer reads, which the consumer may delete.
+    ///
+    /// A ledger that cannot be measured keeps the floor last measured, the safe direction, and the
+    /// others are measured: the first failure is answered once they are.
     pub fn refresh_floors(&self, horizon: i64) -> Result<(), JournalError> {
         // Every ledger the consumer holds, whether a decision read it or not (after the review):
-        // one nobody reads still gets its floor from the horizon.
-        for resource in self.consumer.resources().map_err(io)? {
+        // one nobody reads still gets its floor from the horizon. A run held under a name that is
+        // no id has no floor, and without one the consumer deletes nothing of it.
+        let resources = self
+            .consumer
+            .resources()
+            .map_err(io)?
+            .warn_and_go_on("imported events");
+        // One ledger that cannot be measured keeps no other from its floor; the first is answered.
+        let mut first = None;
+        for resource in resources {
             if let Resource::Ledger {
                 plane,
                 zone_id,
@@ -737,7 +744,16 @@ impl Imported {
             } = &resource
                 && plane == "data"
             {
-                self.ledger(zone_id, ledger_id);
+                match ZoneId::parse(zone_id).zip(LedgerId::parse(ledger_id)) {
+                    Some((zone, ledger)) => {
+                        self.ledger(zone, ledger);
+                    }
+                    None => {
+                        first.get_or_insert_with(|| {
+                            io(format!("`{resource}` names no ledger by its ids"))
+                        });
+                    }
+                }
             }
         }
         let ledgers: Vec<Arc<Mutex<Ledger>>> = self
@@ -749,34 +765,42 @@ impl Imported {
             .collect();
         for held in ledgers {
             let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
-            self.catch_up(&mut held)?;
-            // What no loaded window reads is no longer a logical occurrence to keep (WP-6.4b); the
-            // local mark is saved with it, so a restart reads little of this plane's journal again.
-            held.logical.forget_older(horizon);
-            held.logical.flush()?;
-            let runs = self.consumer.runs(&held.resource).map_err(io)?;
-            let resource = held.resource.to_string();
-            for run in runs.iter().filter(|run| run.producer != self.host_id) {
-                let Some(indexed) = held.runs.get(&(run.producer, run.run)) else {
-                    continue;
-                };
-                let mut occurred: BTreeMap<u64, i64> = BTreeMap::new();
-                for (key, located) in indexed.index.entries() {
-                    occurred.insert(located.seq, key.occurred_at);
-                }
-                let mut through = run.oldest_retained.saturating_sub(1);
-                for seq in run.oldest_retained.max(1)..=run.acked {
-                    match occurred.get(&seq) {
-                        Some(at) if *at < horizon => through = seq,
-                        _ => break,
-                    }
-                }
-                self.floors
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert((resource.clone(), run.run), through);
+            if let Err(error) = self.refresh_floor(&mut held, horizon) {
+                first.get_or_insert(error);
             }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Measures the floor of every imported run of one ledger.
+    fn refresh_floor(&self, held: &mut Ledger, horizon: i64) -> Result<(), JournalError> {
+        self.catch_up(held)?;
+        // What no loaded window reads is no longer a logical occurrence to keep (WP-6.4b); the
+        // local mark is saved with it, so a restart reads little of this plane's journal again.
+        held.logical.forget_older(horizon);
+        held.logical.flush()?;
+        let runs = self.consumer.runs(&held.resource).map_err(io)?;
+        let resource = held.resource.to_string();
+        for run in runs.iter().filter(|run| run.producer != self.host_id) {
+            let Some(indexed) = held.runs.get(&(run.producer, run.run)) else {
+                continue;
+            };
+            let mut occurred: BTreeMap<u64, i64> = BTreeMap::new();
+            for (key, located) in indexed.index.entries() {
+                occurred.insert(located.seq, key.occurred_at);
+            }
+            let mut through = run.oldest_retained.saturating_sub(1);
+            for seq in run.oldest_retained.max(1)..=run.acked {
+                match occurred.get(&seq) {
+                    Some(at) if *at < horizon => through = seq,
+                    _ => break,
+                }
+            }
+            self.floors
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((resource.clone(), run.run), through);
         }
         Ok(())
     }

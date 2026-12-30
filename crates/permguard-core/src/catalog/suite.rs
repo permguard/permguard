@@ -37,7 +37,7 @@ use super::{
     Catalog, CatalogError, FIRST_REVISION, ImportedHead, LedgerState, Provenance, ReplayedZone,
     Selector, Tombstone, Write, Zone,
 };
-use crate::identifier::Tenant;
+use crate::identifier::{HostId, LedgerId, Tenant, ZoneId};
 
 /// How many callers a concurrency case releases at once.
 const TOGETHER: usize = 8;
@@ -74,7 +74,7 @@ fn a_replayed_zone_states_its_result(catalog: &dyn Catalog) {
         ..Write::default()
     };
     let created = Zone {
-        id: "0198f2aa-0000-7000-8000-0000000000c1".to_owned(),
+        id: zone_id("0198f2aa-0000-7000-8000-0000000000c1"),
         name: "payroll".to_owned(),
         tenant: Tenant::Platform,
         created_at: 10,
@@ -97,17 +97,17 @@ fn a_replayed_zone_states_its_result(catalog: &dyn Catalog) {
             .expect("renamed");
     }
     let held = catalog
-        .get_zone(Tenant::Platform, &Selector::Id(created.id.clone()))
+        .get_zone(Tenant::Platform, &Selector::Id(created.id))
         .expect("held under its own id");
     assert_eq!(
         (held.name.as_str(), held.created_at, held.revision),
         ("payroll-eu", 10, 2)
     );
     let ledger = catalog
-        .create_ledger(Tenant::Platform, &Selector::Id(created.id.clone()), "main")
+        .create_ledger(Tenant::Platform, &Selector::Id(created.id), "main")
         .expect("a ledger");
     let clash = Zone {
-        id: "0198f2aa-0000-7000-8000-0000000000c2".to_owned(),
+        id: zone_id("0198f2aa-0000-7000-8000-0000000000c2"),
         ..renamed.clone()
     };
     assert!(
@@ -117,7 +117,7 @@ fn a_replayed_zone_states_its_result(catalog: &dyn Catalog) {
         "a name another zone holds refuses"
     );
     let deleted = Tombstone {
-        id: created.id.clone(),
+        id: created.id.uuid(),
         zone_id: None,
         name: renamed.name.clone(),
         deleted_at: 12,
@@ -142,17 +142,22 @@ fn a_replayed_zone_states_its_result(catalog: &dyn Catalog) {
     );
     assert!(
         catalog
-            .zone_tombstone(Tenant::Platform, &created.id)
+            .zone_tombstone(Tenant::Platform, created.id)
             .expect("read")
             .is_some_and(|tombstone| tombstone.deleted_at == 12)
     );
     assert!(
         catalog
-            .ledger_tombstone(Tenant::Platform, &created.id, &ledger.id)
+            .ledger_tombstone(Tenant::Platform, created.id, ledger.id)
             .expect("read")
             .is_some(),
         "its ledger went with it"
     );
+}
+
+/// The zone `text` is the id of.
+fn zone_id(text: &str) -> ZoneId {
+    ZoneId::parse(text).expect("a zone's id")
 }
 
 /// A write held to `revision`, by the operation `operation`.
@@ -214,24 +219,21 @@ fn a_zone_keeps_its_tenant(catalog: &dyn Catalog) {
         .expect("renamed");
     assert_eq!(renamed.tenant, other, "a rename keeps the tenant");
     let found = catalog
-        .get_zone(other, &Selector::Id(created.id.clone()))
+        .get_zone(other, &Selector::Id(created.id))
         .expect("found");
     assert_eq!(found.tenant, other);
     // Another tenant's zone is, to a call naming this tenant, one that does not exist.
-    for selector in [
-        Selector::Id(created.id.clone()),
-        Selector::parse("payroll-eu"),
-    ] {
+    for selector in [Selector::Id(created.id), Selector::parse("payroll-eu")] {
         assert!(matches!(
             catalog.get_zone(Tenant::Platform, &selector),
             Err(CatalogError::NotFound { .. })
         ));
     }
     assert!(matches!(
-        catalog.create_ledger(Tenant::Platform, &Selector::Id(created.id.clone()), "main"),
+        catalog.create_ledger(Tenant::Platform, &Selector::Id(created.id), "main"),
         Err(CatalogError::NotFound { .. })
     ));
-    let listed = |tenant| -> Vec<String> {
+    let listed = |tenant| -> Vec<ZoneId> {
         catalog
             .list_zones(tenant)
             .expect("listed")
@@ -250,7 +252,7 @@ fn a_zone_keeps_its_tenant(catalog: &dyn Catalog) {
     let mut expected = vec![other, Tenant::Platform];
     expected.sort();
     assert_eq!(tenants, expected);
-    let mut every: Vec<(String, Tenant)> = catalog
+    let mut every: Vec<(ZoneId, Tenant)> = catalog
         .all_zones()
         .expect("listed")
         .into_iter()
@@ -268,12 +270,11 @@ fn a_zone_lives_and_keeps_its_id(catalog: &dyn Catalog) {
         .expect("created");
     assert_eq!(zone.name, "delivery");
     assert_eq!(zone.tenant, Tenant::Platform);
-    assert!(super::is_guid_shaped(&zone.id), "the id is a GUID");
     let by_name = catalog
         .get_zone(Tenant::Platform, &Selector::parse("delivery"))
         .expect("found by name");
     let by_id = catalog
-        .get_zone(Tenant::Platform, &Selector::parse(&zone.id))
+        .get_zone(Tenant::Platform, &Selector::parse(&zone.id.to_string()))
         .expect("found by id");
     assert_eq!(by_name, by_id);
 
@@ -295,7 +296,7 @@ fn a_zone_lives_and_keeps_its_id(catalog: &dyn Catalog) {
         .expect("deleted");
     assert_eq!(deleted.id, zone.id);
     assert!(matches!(
-        catalog.get_zone(Tenant::Platform, &Selector::parse(&zone.id)),
+        catalog.get_zone(Tenant::Platform, &Selector::parse(&zone.id.to_string())),
         Err(CatalogError::NotFound { .. })
     ));
     assert!(
@@ -319,10 +320,10 @@ fn a_zone_name_is_its_tenants(catalog: &dyn Catalog) {
     let held = catalog.create_zone("payroll", theirs).expect("their own");
     assert_ne!(held.id, mine.id);
     let renamed = catalog
-        .rename_zone(theirs, &Selector::Id(held.id.clone()), "payroll-eu")
+        .rename_zone(theirs, &Selector::Id(held.id), "payroll-eu")
         .expect("renamed");
     catalog
-        .rename_zone(theirs, &Selector::Id(renamed.id.clone()), "payroll")
+        .rename_zone(theirs, &Selector::Id(renamed.id), "payroll")
         .expect("renamed back");
     assert!(matches!(
         catalog.create_zone("payroll", theirs),
@@ -335,11 +336,7 @@ fn a_zone_name_is_its_tenants(catalog: &dyn Catalog) {
         .create_zone("billing", Tenant::Platform)
         .expect("another of mine");
     catalog
-        .rename_zone(
-            Tenant::Platform,
-            &Selector::Id(other.id.clone()),
-            "payroll-eu",
-        )
+        .rename_zone(Tenant::Platform, &Selector::Id(other.id), "payroll-eu")
         .expect("a name another tenant held is free in mine");
     // A name only another tenant ever held starts at the first revision.
     let fresh = catalog
@@ -518,7 +515,7 @@ fn a_revision_starts_at_1_and_moves(catalog: &dyn Catalog) {
         (zone.revision, zone.operation.as_deref()),
         (FIRST_REVISION, Some("op-1"))
     );
-    let id = Selector::Id(zone.id.clone());
+    let id = Selector::Id(zone.id);
     let renamed = catalog
         .rename_zone_with(Tenant::Platform, &id, "delivery-eu", &at(1, "op-2"))
         .expect("renamed");
@@ -560,11 +557,11 @@ fn a_stale_revision_changes_nothing(catalog: &dyn Catalog) {
     let zone = catalog
         .create_zone("delivery", Tenant::Platform)
         .expect("a zone");
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
     let ledger = catalog
         .create_ledger(Tenant::Platform, &zone_id, "policies")
         .expect("a ledger");
-    let ledger_id = Selector::Id(ledger.id.clone());
+    let ledger_id = Selector::Id(ledger.id);
     let stale = at(7, "op-x");
     for refused in [
         catalog
@@ -634,7 +631,7 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
     let gone = catalog
         .create_zone("north", Tenant::Platform)
         .expect("a zone");
-    let gone_id = Selector::Id(gone.id.clone());
+    let gone_id = Selector::Id(gone.id);
     let read = catalog
         .create_ledger(Tenant::Platform, &gone_id, "payments")
         .expect("a ledger");
@@ -642,7 +639,7 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
         .delete_ledger_with(
             Tenant::Platform,
             &gone_id,
-            &Selector::Id(read.id.clone()),
+            &Selector::Id(read.id),
             &at(1, "op-1"),
         )
         .expect("the ledger deleted");
@@ -652,7 +649,7 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
     let zone = catalog
         .create_zone("south", Tenant::Platform)
         .expect("another zone");
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
     let held = catalog
         .create_ledger(Tenant::Platform, &zone_id, "payments")
         .expect("its ledger");
@@ -684,17 +681,13 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
         "{refused:?}"
     );
     let moved = catalog
-        .get_ledger(Tenant::Platform, &zone_id, &Selector::Id(held.id.clone()))
+        .get_ledger(Tenant::Platform, &zone_id, &Selector::Id(held.id))
         .expect("kept");
     assert!(moved.revision > read.revision, "{moved:?}");
     assert_eq!(moved.state, LedgerState::Active);
     assert_eq!(
         catalog
-            .get_ledger(
-                Tenant::Platform,
-                &zone_id,
-                &Selector::Id(untouched.id.clone())
-            )
+            .get_ledger(Tenant::Platform, &zone_id, &Selector::Id(untouched.id))
             .expect("kept")
             .revision,
         untouched.revision,
@@ -706,13 +699,13 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
     let zone = catalog
         .create_zone("delivery", Tenant::Platform)
         .expect("a zone");
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
     let ledger = catalog
         .create_ledger(Tenant::Platform, &zone_id, "policies")
         .expect("a ledger");
     assert_eq!(
         catalog
-            .ledger_tombstone(Tenant::Platform, &zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Platform, zone.id, ledger.id)
             .expect("read"),
         None
     );
@@ -727,16 +720,16 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
     assert_eq!(deleted.id, ledger.id);
 
     let tombstone = catalog
-        .ledger_tombstone(Tenant::Platform, &zone.id, &ledger.id)
+        .ledger_tombstone(Tenant::Platform, zone.id, ledger.id)
         .expect("read")
         .expect("a tombstone");
-    assert_eq!(tombstone.id, ledger.id);
-    assert_eq!(tombstone.zone_id.as_deref(), Some(zone.id.as_str()));
+    assert_eq!(tombstone.id, ledger.id.uuid());
+    assert_eq!(tombstone.zone_id, Some(zone.id));
     assert_eq!(tombstone.name, "policies");
     assert_eq!(tombstone.revision, 1);
     assert_eq!(tombstone.operation.as_deref(), Some("op-delete"));
     assert!(matches!(
-        catalog.get_ledger(Tenant::Platform, &zone_id, &Selector::Id(ledger.id.clone())),
+        catalog.get_ledger(Tenant::Platform, &zone_id, &Selector::Id(ledger.id)),
         Err(CatalogError::NotFound { .. })
     ));
     assert!(
@@ -745,16 +738,20 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
             .expect("listed")
             .is_empty()
     );
-    // What is no id names no tombstone.
+    // An id never deleted names no tombstone, a zone's among the ledgers' included.
     assert_eq!(
         catalog
-            .ledger_tombstone(Tenant::Platform, &zone.id, "../x")
+            .ledger_tombstone(
+                Tenant::Platform,
+                zone.id,
+                LedgerId::from_uuid(zone.id.uuid())
+            )
             .expect("read"),
         None
     );
     assert_eq!(
         catalog
-            .zone_tombstone(Tenant::Platform, "delivery")
+            .zone_tombstone(Tenant::Platform, ZoneId::from_uuid(ledger.id.uuid()))
             .expect("read"),
         None
     );
@@ -766,7 +763,7 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
     assert_ne!(again.id, ledger.id);
     assert!(
         catalog
-            .ledger_tombstone(Tenant::Platform, &zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Platform, zone.id, ledger.id)
             .expect("read")
             .is_some(),
         "the tombstone stays"
@@ -777,16 +774,16 @@ fn a_deleted_zone_leaves_a_tombstone(catalog: &dyn Catalog) {
     let zone = catalog
         .create_zone("delivery", Tenant::Platform)
         .expect("a zone");
-    let id = Selector::Id(zone.id.clone());
+    let id = Selector::Id(zone.id);
     let ledger = catalog
         .create_ledger(Tenant::Platform, &id, "policies")
         .expect("a ledger");
     catalog
-        .delete_ledger(Tenant::Platform, &id, &Selector::Id(ledger.id.clone()))
+        .delete_ledger(Tenant::Platform, &id, &Selector::Id(ledger.id))
         .expect("the ledger deleted");
     assert_eq!(
         catalog
-            .zone_tombstone(Tenant::Platform, &zone.id)
+            .zone_tombstone(Tenant::Platform, zone.id)
             .expect("read"),
         None
     );
@@ -794,17 +791,17 @@ fn a_deleted_zone_leaves_a_tombstone(catalog: &dyn Catalog) {
         .delete_zone_with(Tenant::Platform, &id, &at(1, "op-delete"))
         .expect("an emptied zone is deleted");
     let tombstone = catalog
-        .zone_tombstone(Tenant::Platform, &zone.id)
+        .zone_tombstone(Tenant::Platform, zone.id)
         .expect("read")
         .expect("a tombstone");
     assert_eq!(
         (
-            tombstone.id.as_str(),
+            tombstone.id,
             tombstone.name.as_str(),
             tombstone.zone_id,
             tombstone.operation.as_deref()
         ),
-        (zone.id.as_str(), "delivery", None, Some("op-delete"))
+        (zone.id.uuid(), "delivery", None, Some("op-delete"))
     );
     assert!(matches!(
         catalog.get_zone(Tenant::Platform, &id),
@@ -812,7 +809,7 @@ fn a_deleted_zone_leaves_a_tombstone(catalog: &dyn Catalog) {
     ));
     assert!(
         catalog
-            .ledger_tombstone(Tenant::Platform, &zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Platform, zone.id, ledger.id)
             .expect("read")
             .is_some(),
         "its ledgers' tombstones stay"
@@ -895,9 +892,10 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
     let zone = Selector::Id(zone.id);
     let provenance = Provenance {
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01a00000-0000-7000-8000-00000000000a".to_owned(),
-        source_ledger_id: "01a00000-0000-7000-8000-00000000000b".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: zone_id("01a00000-0000-7000-8000-00000000000a"),
+        source_ledger_id: LedgerId::parse("01a00000-0000-7000-8000-00000000000b")
+            .expect("a ledger's id"),
         exported_at: 1_800_000_000,
         heads: vec![ImportedHead {
             r#ref: "main".to_owned(),
@@ -922,7 +920,7 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
         .rename_ledger(
             Tenant::Platform,
             &zone,
-            &Selector::Id(created.id.clone()),
+            &Selector::Id(created.id),
             "release-eu",
         )
         .expect("renamed");

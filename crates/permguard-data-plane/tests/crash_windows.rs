@@ -28,14 +28,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use permguard_core::Metrics;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_data_plane::temporal::streams::{Routed, Streams};
 use permguard_events::journal::Bounds;
 use permguard_events::record::{RECORD_TYPE, Record};
 use permguard_events::{Producer, Stream};
 use serde_json::{Value, json};
 
-const ZONE: &str = "acme-id";
-const LEDGER: &str = "agent-governance-id";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 
 fn scratch(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -98,8 +99,8 @@ fn record(id: &str) -> Record {
                 id: String::new(),
                 instance: String::new(),
             },
-            zone: ZONE.to_owned(),
-            ledger: LEDGER.to_owned(),
+            zone: ZONE.to_owned().to_string(),
+            ledger: LEDGER.to_owned().to_string(),
         },
         seq: 0,
         prev: String::new(),

@@ -18,6 +18,7 @@
 //! query names is read. The Host defines what it reads, [`StreamReads`]; the stream engine,
 //! which the Host does not depend on, answers it.
 
+use permguard_core::identifier::{HostId, host_id};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Resource, operations};
@@ -73,7 +74,8 @@ pub struct ProducerRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerRun {
     /// Hex: the producer Host and its run.
-    pub producer: String,
+    #[serde(with = "host_id::hex")]
+    pub producer: HostId,
     pub run: String,
     pub acked: u64,
     pub oldest_retained: u64,
@@ -127,7 +129,8 @@ pub struct SpanView {
 pub struct RunSigners {
     pub role: String,
     /// Hex; for a consumer run, the producer Host.
-    pub producer: String,
+    #[serde(with = "host_id::hex")]
+    pub producer: HostId,
     pub run: String,
     pub spans: Vec<SpanView>,
 }
@@ -156,7 +159,8 @@ pub struct RunAck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapEntry {
     pub role: String,
-    pub producer: String,
+    #[serde(with = "host_id::hex")]
+    pub producer: HostId,
     pub run: String,
     pub low_watermark: u64,
 }
@@ -165,7 +169,8 @@ pub struct GapEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorView {
     pub role: String,
-    pub producer: String,
+    #[serde(with = "host_id::hex")]
+    pub producer: HostId,
     pub run: String,
     pub through: u64,
     pub low_watermark: u64,
@@ -209,6 +214,10 @@ pub struct AnchorList {
 /// The reads the Host's stream engine answers.
 pub trait StreamReads: Send + Sync {
     fn list(&self) -> Result<Vec<StreamView>, String>;
+    /// What this Host's producers keep under a name that is no producer's id, each by its stream
+    /// and path: [`StreamReads::list`] goes on without it and says it in the log, and a caller that
+    /// is only right about every stream, a drain's receipt, refuses when there is any.
+    fn unnamed_producers(&self) -> Result<Vec<String>, String>;
     /// `None` when the engine serves no such stream.
     fn frontier(
         &self,
@@ -223,7 +232,7 @@ pub trait StreamReads: Send + Sync {
         plane: &str,
         stream_type: &str,
         resource: &str,
-        run: Option<(&[u8; 16], &[u8; 16])>,
+        run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<RecordPage>, String>;
@@ -332,6 +341,12 @@ fn hex16(name: &str, text: &str) -> Result<[u8; 16], Refusal> {
     bytes
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| invalid(format!("`{name}` is 32 hexadecimal characters")))
+}
+
+/// The producer a query names, its Host's id in either case.
+fn producer_of(text: &str) -> Result<HostId, Refusal> {
+    HostId::parse_hex(&text.to_ascii_lowercase())
+        .ok_or_else(|| invalid("`producer` is 32 hexadecimal characters"))
 }
 
 impl HostApi {
@@ -447,7 +462,7 @@ impl HostApi {
         let (resource, _admitted) =
             self.stream_resource(actor, operations::STREAMS_READ, None, query)?;
         let run = match (&query.producer, &query.run) {
-            (Some(producer), Some(run)) => Some((hex16("producer", producer)?, hex16("run", run)?)),
+            (Some(producer), Some(run)) => Some((producer_of(producer)?, hex16("run", run)?)),
             (None, None) => None,
             _ => {
                 return Err(invalid(
@@ -563,7 +578,7 @@ mod tests {
     struct Asked(Mutex<Vec<AskedRead>>);
 
     /// The run, first sequence and limit one records read asked.
-    type AskedRead = (Option<([u8; 16], [u8; 16])>, u64, usize);
+    type AskedRead = (Option<(HostId, [u8; 16])>, u64, usize);
 
     impl StreamReads for Asked {
         fn list(&self) -> Result<Vec<StreamView>, String> {
@@ -581,6 +596,9 @@ mod tests {
                     state: "open".to_owned(),
                 }],
             }])
+        }
+        fn unnamed_producers(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
         }
         fn frontier(
             &self,
@@ -600,7 +618,7 @@ mod tests {
             plane: &str,
             stream_type: &str,
             resource: &str,
-            run: Option<(&[u8; 16], &[u8; 16])>,
+            run: Option<(&HostId, &[u8; 16])>,
             from: u64,
             limit: usize,
         ) -> Result<Option<RecordPage>, String> {
@@ -914,7 +932,11 @@ mod tests {
             *asked.0.lock().expect("held"),
             vec![
                 (None, 1, DEFAULT_RECORDS as usize),
-                (Some(([0; 16], [0xff; 16])), 7, MAX_RECORDS as usize)
+                (
+                    Some((HostId::from_bytes([0; 16]), [0xff; 16])),
+                    7,
+                    MAX_RECORDS as usize
+                )
             ]
         );
     }

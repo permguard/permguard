@@ -15,7 +15,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::identifier::{Kind, Name, PermguardId, PermguardIdPrefix, Scope, Tenant};
+use crate::identifier::{HostId, Kind, Name, PermguardId, PermguardIdPrefix, Scope, Tenant};
 
 /// What a Host is: `federated` unless the configuration says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -82,7 +82,7 @@ pub fn parse_namespace(text: &str) -> Result<PermguardIdPrefix, String> {
 /// tenant always `platform`, since an `infrastructure-host` holds no tenant's data.
 pub fn infrastructure_host(
     namespace: &PermguardIdPrefix,
-    host_id: &str,
+    host_id: HostId,
 ) -> Result<PermguardId, String> {
     let region = namespace
         .region()
@@ -92,7 +92,7 @@ pub fn infrastructure_host(
         namespace.partition(),
         region.clone(),
     );
-    let name = Name::parse(host_id).map_err(|error| error.to_string())?;
+    let name = Name::parse(&host_id.hyphenated()).map_err(|error| error.to_string())?;
     PermguardId::instance(&scope, Tenant::Platform, Kind::InfrastructureHost, &name)
         .map_err(|error| error.to_string())
 }
@@ -140,7 +140,11 @@ mod tests {
     #[test]
     fn an_unfederated_host_is_an_infrastructure_host_never_a_host() {
         let namespace = parse_namespace("permguard://acme.com/global/eu-west-1/").expect("valid");
-        let identifier = infrastructure_host(&namespace, HOST_ID).expect("a host_id");
+        let identifier = infrastructure_host(
+            &namespace,
+            HostId::parse_hyphenated(HOST_ID).expect("a Host's id"),
+        )
+        .expect("named");
         assert_eq!(
             identifier.to_string(),
             format!("permguard://acme.com/global/eu-west-1/platform/infrastructure-host/{HOST_ID}")
@@ -148,6 +152,7 @@ mod tests {
         assert_eq!(identifier.tenant(), Tenant::Platform);
         assert_eq!(identifier.kind(), Kind::InfrastructureHost);
         assert_ne!(identifier.kind(), Kind::Host);
-        assert!(infrastructure_host(&namespace, "infra-01").is_err());
+        // An instance's name is a UUID v7: another version names no Host.
+        assert!(infrastructure_host(&namespace, HostId::from_bytes([0x11; 16])).is_err());
     }
 }

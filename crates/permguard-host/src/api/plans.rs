@@ -18,6 +18,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::HostId;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
@@ -351,7 +352,7 @@ fn unknown() -> Refusal {
 pub fn sign_plan(
     signer: Option<&dyn PlanSigner>,
     issue: Issue<'_>,
-    host_id: [u8; 16],
+    host_id: HostId,
     dual_control: bool,
     now: u64,
 ) -> Result<Issued, Refusal> {
@@ -436,7 +437,7 @@ pub fn held_plan(
     replay: &Replay,
     principal: &Principal,
     bytes: &[u8],
-    host_id: [u8; 16],
+    host_id: HostId,
     now: u64,
     standing: &Standing<'_>,
 ) -> Result<Plan, Refusal> {
@@ -547,7 +548,7 @@ impl HostApi {
     /// Mints a plan inside the plan step's operation: its id, nonce and digest, its receipt
     /// signed under `host.operations`, the plan kept for its run and its approvals.
     /// The Host a receipt or an approval names: one without an identity signs neither.
-    fn receipt_host_id(&self) -> Result<[u8; 16], Refusal> {
+    fn receipt_host_id(&self) -> Result<HostId, Refusal> {
         self.identity
             .as_ref()
             .map(|identity| identity.host_id())

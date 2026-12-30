@@ -32,6 +32,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 
 use permguard_core::audit::Fact;
+use permguard_core::identifier::HostId;
 use permguard_core::keys::{Jwk, KeyId, Maintenance, Signature};
 use permguard_core::{AuditEvent, Subject};
 use permguard_objects::cose::Sign1;
@@ -141,7 +142,7 @@ pub fn set_of(ring: &str) -> &str {
 /// the Host's own rings, named by their kind.
 pub fn space_of(ring: &str) -> Option<crate::spaces::PlaneId> {
     let (space, _) = ring.split_once('.')?;
-    crate::secrets::parse_uuid(space).map(crate::spaces::PlaneId::from_bytes)
+    crate::spaces::PlaneId::parse(space)
 }
 
 /// The kind a ring's name names: what follows its plane id for a Plane's space's set, the name
@@ -310,7 +311,7 @@ fn core_error(error: RingError) -> permguard_core::KeyError {
 /// What signs a ring binding: the Host identity.
 pub trait Binder: Send + Sync {
     /// The Host the bindings name.
-    fn host_id(&self) -> [u8; 16];
+    fn host_id(&self) -> HostId;
     /// The `kid` of the identity key that signs, `host.identity:<thumbprint>`: what a `bound`
     /// entry records.
     fn kid(&self) -> Result<String, String>;
@@ -321,7 +322,7 @@ pub trait Binder: Send + Sync {
 }
 
 impl Binder for crate::identity::Identity {
-    fn host_id(&self) -> [u8; 16] {
+    fn host_id(&self) -> HostId {
         crate::identity::Identity::host_id(self)
     }
 
@@ -435,7 +436,7 @@ pub fn verify_binding(
     envelope: &[u8],
     identity_suite: Suite,
     identity_public_key: &[u8],
-    host_id: &[u8; 16],
+    host_id: &HostId,
     ring: &str,
     now: u64,
 ) -> Result<Binding, String> {
@@ -454,7 +455,7 @@ pub fn attested_binding(
     envelope: &[u8],
     identity_suite: Suite,
     identity_public_key: &[u8],
-    host_id: &[u8; 16],
+    host_id: &HostId,
     ring: &str,
 ) -> Result<Binding, String> {
     if envelope.len() > MAX_BINDING_ENVELOPE_BYTES {
@@ -835,7 +836,7 @@ impl Ring {
     /// the rest is removed, and every private key is destroyed through its provider once the
     /// reset is kept. A crash after the entries went leaves keys no entry names, which the next
     /// maintenance removes.
-    pub fn retire(&self, applying: &Applying<'_>, old_host_id: &[u8; 16]) -> Result<(), RingError> {
+    pub fn retire(&self, applying: &Applying<'_>, old_host_id: &HostId) -> Result<(), RingError> {
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
         self.retired.store(true, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);

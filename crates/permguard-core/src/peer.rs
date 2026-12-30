@@ -13,6 +13,8 @@ use std::str::FromStr;
 
 use anyhow::{Result, bail};
 
+use crate::identifier::HostId;
+
 /// What the certificate at the other end of a connection said about its holder.
 ///
 /// Produced by whatever terminates TLS, read by whatever authorises. It holds only what the
@@ -184,41 +186,10 @@ impl fmt::Debug for ChannelBinding {
 }
 
 /// A Host id as configuration writes it: a lowercase UUIDv7.
-fn host_id_of(text: &str) -> Result<[u8; 16]> {
-    let hex: String = text.chars().filter(|c| *c != '-').collect();
-    let canonical = text.len() == 36
-        && [8, 13, 18, 23]
-            .iter()
-            .all(|at| text.as_bytes().get(*at) == Some(&b'-'))
-        && hex.len() == 32
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    let mut bytes = [0u8; 16];
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        *byte = canonical
-            .then(|| u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok())
-            .flatten()
-            .unwrap_or_default();
-    }
-    // A UUIDv7: version 7, the RFC 9562 variant.
-    if !canonical || bytes[6] >> 4 != 7 || bytes[8] >> 6 != 0b10 {
-        bail!("`{text}` is not a Host id: a lowercase UUIDv7");
-    }
-    Ok(bytes)
-}
-
-/// `host_id` as configuration writes it.
-fn host_id_text(host_id: &[u8; 16]) -> String {
-    let hex: String = host_id.iter().map(|b| format!("{b:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
+fn configured_host_id(text: &str) -> Result<HostId> {
+    HostId::parse_hyphenated(text)
+        .filter(|id| id.uuid().is_v7())
+        .ok_or_else(|| anyhow::anyhow!("`{text}` is not a Host id: a lowercase UUIDv7"))
 }
 
 /// Where a member reaches its coordinator, in its one canonical form, `https://<host>:<port>`,
@@ -300,13 +271,13 @@ pub const MAX_COORDINATOR_ENDPOINTS: usize = 16;
 /// Written `<host_id> <endpoint> [<endpoint> ...]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordinatorEndpoints {
-    host_id: [u8; 16],
+    host_id: HostId,
     endpoints: Vec<String>,
 }
 
 impl CoordinatorEndpoints {
     /// The coordinator's `host_id`.
-    pub fn host_id(&self) -> [u8; 16] {
+    pub fn host_id(&self) -> HostId {
         self.host_id
     }
 
@@ -327,7 +298,7 @@ impl FromStr for CoordinatorEndpoints {
         if named.is_empty() {
             bail!("a coordinator's endpoints are `<host_id> <https://host:port> ...`");
         }
-        let host_id = host_id_of(host_id)?;
+        let host_id = configured_host_id(host_id)?;
         let mut endpoints: Vec<String> = Vec::new();
         for word in named {
             let endpoint = peer_address(word).map_err(anyhow::Error::msg)?;
@@ -348,7 +319,7 @@ impl FromStr for CoordinatorEndpoints {
 
 impl fmt::Display for CoordinatorEndpoints {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", host_id_text(&self.host_id))?;
+        write!(formatter, "{}", self.host_id.hyphenated())?;
         for endpoint in &self.endpoints {
             write!(formatter, " {endpoint}")?;
         }

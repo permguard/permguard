@@ -11,6 +11,7 @@
 
 use std::io::{self, Write};
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use serde::Serialize;
 
 use permguard_client::catalog::ServedLedger;
@@ -814,7 +815,7 @@ pub struct ZoneView {
 impl From<Zone> for ZoneView {
     fn from(zone: Zone) -> Self {
         Self {
-            id: zone.id,
+            id: zone.id.to_string(),
             name: zone.name,
             tenant: zone.tenant.to_string(),
             created_at: when(zone.created_at),
@@ -828,7 +829,7 @@ impl From<Zone> for ZoneView {
 #[derive(Debug, Clone, Serialize)]
 pub struct LedgerView {
     pub id: String,
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub name: String,
     /// The ledger's default ref.
     pub default_ref: String,
@@ -855,9 +856,10 @@ pub struct LedgerView {
 #[derive(Debug, Clone, Serialize)]
 pub struct ProvenanceView {
     pub manifest_digest: String,
-    pub source_host_id: String,
-    pub source_zone_id: String,
-    pub source_ledger_id: String,
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
+    pub source_ledger_id: LedgerId,
     pub exported_at: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heads: Vec<permguard_core::ImportedHead>,
@@ -879,7 +881,7 @@ impl From<permguard_core::Provenance> for ProvenanceView {
 impl From<Ledger> for LedgerView {
     fn from(ledger: Ledger) -> Self {
         Self {
-            id: ledger.id,
+            id: ledger.id.to_string(),
             zone_id: ledger.zone_id,
             name: ledger.name,
             default_ref: ledger.default_ref,
@@ -1050,7 +1052,7 @@ impl Report for FenceReport {
             writeln!(
                 out,
                 "{:<34} {:<38} {:>12}  {:<9} {}",
-                participant.host_id,
+                participant.host_id.hyphenated(),
                 plane_id,
                 participant.acknowledged_generation,
                 participant.cleanup.as_deref().unwrap_or("-"),
@@ -1087,8 +1089,7 @@ impl Report for FenceReport {
                 plan.barrier,
                 plan.data_plane,
                 plan.host_id
-                    .as_deref()
-                    .map(|host| format!(" on {host}"))
+                    .map(|host| format!(" on {}", host.hyphenated()))
                     .unwrap_or_default(),
                 plan.planned_by,
                 plan.expires,
@@ -1126,7 +1127,7 @@ impl Report for LedgerReport {
             out,
             "  {} {}",
             style::dim("zone:   "),
-            style::id(&self.ledger.zone_id)
+            style::id(&self.ledger.zone_id.to_string())
         )?;
         writeln!(
             out,
@@ -1171,9 +1172,9 @@ impl Report for LedgerReport {
                 out,
                 "  {} ledger {} of zone {} on host {}, exported {}",
                 style::dim("re-homed from:"),
-                style::id(&provenance.source_ledger_id),
-                style::id(&provenance.source_zone_id),
-                style::id(&provenance.source_host_id),
+                style::id(&provenance.source_ledger_id.to_string()),
+                style::id(&provenance.source_zone_id.to_string()),
+                style::id(&provenance.source_host_id.hex()),
                 provenance.exported_at
             )?;
             writeln!(
@@ -1205,7 +1206,7 @@ impl Report for LedgerReport {
             writeln!(
                 out,
                 "    {} task {} lease {}{}",
-                style::id(&member.host_id),
+                style::id(&member.host_id.hyphenated()),
                 member.task_id,
                 member.lease_state,
                 member

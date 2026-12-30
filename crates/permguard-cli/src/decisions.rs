@@ -8,6 +8,7 @@
 
 use permguard_client::decisions::{DecisionLog, ReadError, ReadScope, ReadWindow};
 use permguard_core::Jwk;
+use permguard_core::identifier::HostId;
 use permguard_decisions::{chain, merkle, record};
 use serde::Serialize;
 use serde_json::Value;
@@ -511,7 +512,7 @@ pub fn report(
             decision: permit,
             outcome,
             member: named
-                .map(|member| member.member_id.clone())
+                .map(|member| member.member_id.hyphenated())
                 .unwrap_or_default(),
             member_name: named.map(|member| member.name.clone()).unwrap_or_default(),
             keys: keys.governing(&record),
@@ -665,7 +666,7 @@ pub fn verify_under(
         verified += usize::from(keys.is_some());
         roots.push(Root {
             merkle_root: batch.merkle_root.clone(),
-            producer: batch.producer.clone(),
+            producer: batch.producer,
             run: batch.run.clone(),
             first_seq: batch.first_seq,
             last_seq: batch.last_seq,
@@ -771,7 +772,7 @@ fn attested(
     let envelopes: Vec<(u64, u64, String)> = host_batches
         .iter()
         .filter(|batch| {
-            crate::host_proof::same_id(&batch.producer, &verified.stream.id)
+            crate::host_proof::same_id(&batch.producer.hex(), &verified.stream.id)
                 && crate::host_proof::same_id(&batch.run, &verified.stream.instance)
         })
         .map(|batch| (batch.first_seq, batch.last_seq, batch.head.clone()))
@@ -799,7 +800,7 @@ fn attested(
 /// sequences its batch covers, and the resource a Host batch signs.
 struct Root {
     merkle_root: String,
-    producer: String,
+    producer: HostId,
     run: String,
     first_seq: u64,
     last_seq: u64,
@@ -809,7 +810,7 @@ struct Root {
 impl Root {
     /// Whether this root's batch is of `producer`'s run `run` and covers `seq`.
     fn covers(&self, producer: &str, run: &str, seq: u64) -> bool {
-        same_id(&self.producer, producer)
+        same_id(&self.producer.hex(), producer)
             && same_id(&self.run, run)
             && (self.first_seq..=self.last_seq).contains(&seq)
     }

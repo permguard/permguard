@@ -28,8 +28,8 @@ use std::sync::Arc;
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::authz::{AuthorizationDetail, Selector};
+use permguard_core::identifier::Uuid;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
@@ -454,7 +454,7 @@ fn an_operation_is_found<S: TokenStore + ?Sized>(store: &S, operate: Operate<'_>
         .operation(&operation)
         .expect("the operation reads")
         .expect("the operation is held");
-    assert_eq!(named, uuid_text(&billing.jti));
+    assert_eq!(named, Uuid::from_bytes(billing.jti).to_string());
     assert!(at > 0 && at <= revision(store));
     assert_eq!(held(store, &billing).status, status::INVALID);
     assert_eq!(held(store, &payroll).status, status::VALID);

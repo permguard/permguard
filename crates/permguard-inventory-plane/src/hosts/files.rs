@@ -6,9 +6,11 @@
 //! change of one Host one at a time in it.
 
 use permguard_core::Refusal;
+use permguard_core::identifier::HostId;
 use std::sync::{Mutex, PoisonError};
 
 use permguard_host::inventory::Ack;
+use permguard_host::listed::Listed;
 use permguard_host::storage::{Dir, format, write};
 
 use super::{Change, HostStore, Kept, StoreError};
@@ -37,13 +39,13 @@ impl FileHosts {
         })
     }
 
-    fn read(&self, host_id: &str) -> Result<Option<Kept>, StoreError> {
+    fn read(&self, host_id: HostId) -> Result<Option<Kept>, StoreError> {
         if !self
             .hosts
             .subdirs()
             .map_err(failed)?
             .iter()
-            .any(|held| held == host_id)
+            .any(|held| *held == host_id.hyphenated())
         {
             return Ok(None);
         }
@@ -51,8 +53,11 @@ impl FileHosts {
     }
 
     /// What the directory `host_id`, which exists, holds.
-    fn held(&self, host_id: &str) -> Result<Option<Kept>, StoreError> {
-        let host = self.hosts.subdir(host_id, false).map_err(failed)?;
+    fn held(&self, host_id: HostId) -> Result<Option<Kept>, StoreError> {
+        let host = self
+            .hosts
+            .subdir(&host_id.hyphenated(), false)
+            .map_err(failed)?;
         write::read_view(&host, REPORT, format::VIEW)
             .map_err(failed)?
             .map(|body| Kept::read(&body).map_err(StoreError))
@@ -63,7 +68,7 @@ impl FileHosts {
 impl HostStore for FileHosts {
     fn change(
         &self,
-        host_id: &str,
+        host_id: HostId,
         change: Change<'_>,
     ) -> Result<Result<Ack, Refusal>, StoreError> {
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -72,23 +77,26 @@ impl HostStore for FileHosts {
             Err(refusal) => return Ok(Err(refusal)),
         };
         if let Some(kept) = &step.keep {
-            let host = self.hosts.subdir(host_id, true).map_err(failed)?;
+            let host = self
+                .hosts
+                .subdir(&host_id.hyphenated(), true)
+                .map_err(failed)?;
             let body = kept.encode().map_err(StoreError)?;
             write::replace_view(&host, REPORT, format::VIEW, &body).map_err(failed)?;
         }
         Ok(Ok(step.ack))
     }
 
-    fn get(&self, host_id: &str) -> Result<Option<Kept>, StoreError> {
+    fn get(&self, host_id: HostId) -> Result<Option<Kept>, StoreError> {
         self.read(host_id)
     }
 
-    fn all(&self) -> Result<Vec<Kept>, StoreError> {
+    fn all(&self) -> Result<Listed<Kept>, StoreError> {
         let mut hosts = self.hosts.subdirs().map_err(failed)?;
         hosts.sort();
-        let mut kept = Vec::with_capacity(hosts.len());
-        for host_id in hosts {
-            if let Some(held) = self.held(&host_id)? {
+        let mut kept = Listed::default();
+        for host_id in kept.absorb(Listed::read(DIRECTORY, hosts, HostId::parse_hyphenated)) {
+            if let Some(held) = self.held(host_id)? {
                 kept.push(held);
             }
         }
@@ -107,10 +115,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pg-inventory-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         let data = Dir::create_root(&path).expect("a directory");
-        crate::hosts::suite::contract(&FileHosts::new(&data).expect("the Hosts"));
+        crate::hosts::suite::contract(&FileHosts::new(&data).expect("the Hosts"), &|name, kept| {
+            let host = data
+                .subdir(DIRECTORY, false)
+                .and_then(|hosts| hosts.subdir(name, true))
+                .expect("a directory");
+            let body = kept.encode().expect("encoded");
+            write::replace_view(&host, REPORT, format::VIEW, &body).expect("kept");
+        });
         // What is kept is below `hosts/<host_id>/`, read again by a new store.
         let again = FileHosts::new(&data).expect("the Hosts");
-        assert_eq!(again.all().expect("read").len(), 2);
+        assert_eq!(again.all().expect("read").warn_and_go_on("a test").len(), 2);
         let _ = std::fs::remove_dir_all(&path);
     }
 }

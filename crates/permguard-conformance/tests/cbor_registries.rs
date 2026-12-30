@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_host::membership::zone;
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, ExpectedRef, FetchObjectsRequest, FetchObjectsResponse,
@@ -73,12 +74,12 @@ const ENCODING: &str =
 const UNKNOWN_INT: i64 = 99;
 const UNKNOWN_TEXT: &str = "unknown";
 
-const HOST_ID: [u8; 16] = [
+const HOST_ID: HostId = HostId::from_bytes([
     0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01,
-];
-const ZONE_ID: [u8; 16] = [
+]);
+const ZONE_ID: ZoneId = ZoneId::from_bytes([
     0x01, 0x98, 0xf3, 0xbb, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
-];
+]);
 const SCOPE_ID: [u8; 16] = [
     0x01, 0x98, 0xf4, 0xcc, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x03,
 ];
@@ -447,7 +448,7 @@ fn head_statement() -> HeadStatement {
         digest: Digest::compute(b"commit"),
         counter: 42,
         signed_at: 1_787_836_802,
-        authority_host_id: [0x01; 16],
+        authority_host_id: HostId::from_bytes([0x01; 16]),
         ref_digest: Digest::compute(b"ref state"),
         ring_epoch: 3,
         key_set_digest: Digest::compute(b"key set"),
@@ -660,9 +661,9 @@ fn authority_samples() -> Vec<Sample> {
         transition
     };
     let mut opened = at(TokenTransition::new(kinds::LIST_OPEN), 1);
-    opened.list_id = Some(ZONE_ID);
+    opened.list_id = Some(*ZONE_ID.as_bytes());
     let mut issued = at(TokenTransition::new(kinds::TOKEN_ISSUE), 2);
-    issued.list_id = Some(ZONE_ID);
+    issued.list_id = Some(*ZONE_ID.as_bytes());
     issued.index = Some(424_242);
     issued.jti = Some(SCOPE_ID);
     issued.subject = Some(
@@ -674,9 +675,9 @@ fn authority_samples() -> Vec<Sample> {
     issued.audience =
         Some("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01".to_owned());
     let mut listed = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
-    listed.list_id = Some(ZONE_ID);
+    listed.list_id = Some(*ZONE_ID.as_bytes());
     listed.index = Some(7);
-    listed.jti = Some(HOST_ID);
+    listed.jti = Some(*HOST_ID.as_bytes());
     listed.subject = Some(
         "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders"
             .to_owned(),
@@ -697,9 +698,9 @@ fn authority_samples() -> Vec<Sample> {
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
     revoked.jti = Some(SCOPE_ID);
     revoked.status = Some(1);
-    revoked.operation_id = Some(OperationId::from_bytes(HOST_ID));
+    revoked.operation_id = Some(OperationId::from_bytes(*HOST_ID.as_bytes()));
     let mut retired = at(TokenTransition::new(kinds::LIST_RETIRE), 4);
-    retired.list_id = Some(ZONE_ID);
+    retired.list_id = Some(*ZONE_ID.as_bytes());
     let bare = at(TokenTransition::new(kinds::LIST_RETIRE), 5);
     let mut spent = at(TokenTransition::new(kinds::ASSERTION_SPEND), 6);
     spent.issuer = Some("https://idp.acme.com".to_owned());
@@ -788,7 +789,7 @@ fn authority_samples() -> Vec<Sample> {
                 at: 1_800_000_000,
                 by: "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario"
                     .to_owned(),
-                operation_id: Some(OperationId::from_bytes(HOST_ID)),
+                operation_id: Some(OperationId::from_bytes(*HOST_ID.as_bytes())),
                 items: vec![
                     (
                         "administration/acme-ca".to_owned(),
@@ -853,10 +854,10 @@ fn ledger_export_samples() -> Vec<Sample> {
     let manifest = Manifest {
         host_id: HOST_ID,
         exported_at: 1_800_000_000,
-        zone_id: "zone-id".to_owned(),
+        zone_id: ZoneId::from_bytes([0xad; 16]),
         zone_name: "delivery".to_owned(),
         ledgers: vec![ExportedLedger {
-            id: "ledger-id".to_owned(),
+            id: LedgerId::from_bytes([0xbe; 16]),
             name: "release".to_owned(),
             default_ref: "main".to_owned(),
             refs: vec![ExportedRef {
@@ -912,7 +913,7 @@ fn drain_receipt_samples() -> Vec<Sample> {
             "drain_receipt",
             DrainReceipt {
                 host_id: HOST_ID,
-                volume_id: ZONE_ID,
+                volume_id: *ZONE_ID.as_bytes(),
                 generation: 4,
                 drained_at: 1_800_000_000,
                 streams,
@@ -951,7 +952,7 @@ fn registration_samples() -> Vec<Sample> {
         .expect("an identifier"),
         host_id: HOST_ID,
         host_key: Digest::compute(b"identity").to_string(),
-        plane_id: ZONE_ID,
+        plane_id: *ZONE_ID.as_bytes(),
         boot_id: SCOPE_ID,
         generation,
         credential_key: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
@@ -1011,7 +1012,7 @@ fn restore_samples() -> Vec<Sample> {
         if mode == Mode::Dr {
             vec![
                 Awaiting {
-                    plane_id: PlaneId::from_bytes(ZONE_ID),
+                    plane_id: PlaneId::from_bytes(*ZONE_ID.as_bytes()),
                     last: SecuritySeq::new(0, 7),
                 },
                 Awaiting {
@@ -1032,7 +1033,7 @@ fn restore_samples() -> Vec<Sample> {
                     mode,
                     at: 1_800_000_000,
                     generation: 3,
-                    previous_boot_id: ZONE_ID,
+                    previous_boot_id: *ZONE_ID.as_bytes(),
                     plan_id: SCOPE_ID,
                     awaiting: awaiting(mode),
                     settled: Vec::new(),
@@ -1057,14 +1058,14 @@ fn restore_samples() -> Vec<Sample> {
                 mode: Mode::Dr,
                 at: 1_800_000_000,
                 generation: 3,
-                previous_boot_id: ZONE_ID,
+                previous_boot_id: *ZONE_ID.as_bytes(),
                 plan_id: SCOPE_ID,
                 awaiting: awaiting(Mode::Dr),
                 settled: Vec::new(),
                 plans: Vec::new(),
             }
             .settle(settled(
-                PlaneId::from_bytes(ZONE_ID),
+                PlaneId::from_bytes(*ZONE_ID.as_bytes()),
                 Settlement::Reconciled,
             ))
             .and_then(|marker| {
@@ -1089,7 +1090,7 @@ fn restore_samples() -> Vec<Sample> {
                 mode: Mode::Dr,
                 at: 1_800_000_000,
                 generation: 3,
-                previous_boot_id: ZONE_ID,
+                previous_boot_id: *ZONE_ID.as_bytes(),
                 plan_id: SCOPE_ID,
                 awaiting: awaiting(Mode::Dr),
                 settled: Vec::new(),
@@ -1097,7 +1098,7 @@ fn restore_samples() -> Vec<Sample> {
             }
             .plan(permguard_host::restore::RiskPlan {
                 plan_id: SCOPE_ID,
-                plane_id: PlaneId::from_bytes(ZONE_ID),
+                plane_id: PlaneId::from_bytes(*ZONE_ID.as_bytes()),
                 last: SecuritySeq::new(0, 9),
                 reason: "the Audit Plane was lost".to_owned(),
                 operator: "mario".to_owned(),
@@ -1172,7 +1173,7 @@ fn identity_samples() -> Vec<Sample> {
             "init",
             Init {
                 host_id,
-                volume_id: ZONE_ID,
+                volume_id: *ZONE_ID.as_bytes(),
                 fingerprint: format!("sha256:{}", "ab".repeat(32)),
                 created_at: 1_800_000_000,
             }
@@ -1184,7 +1185,7 @@ fn identity_samples() -> Vec<Sample> {
         sample(
             "boot",
             Boot {
-                boot_id: ZONE_ID,
+                boot_id: *ZONE_ID.as_bytes(),
                 generation: 3,
             }
             .encode()
@@ -1311,7 +1312,7 @@ fn keys_bundle_samples() -> Vec<Sample> {
             "peers_item",
             Item::Peers {
                 entries: vec![PeerFrontier {
-                    membership_id: ZONE_ID,
+                    membership_id: *ZONE_ID.as_bytes(),
                     epoch: 2,
                     manifest_digest: [7; 32],
                 }],
@@ -1394,7 +1395,7 @@ fn membership_samples() -> Vec<Sample> {
             "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
         )
         .expect("an identifier"),
-        host_id: id,
+        host_id: HostId::from_bytes(id),
         plane_id: [0x24; 16],
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
@@ -1440,12 +1441,17 @@ fn membership_samples() -> Vec<Sample> {
     let task_ids = vec!["decisions".to_owned()];
     let policy_revision = Digest::compute(b"policy");
     let binding = AssuranceBinding {
-        member: host(ZONE_ID),
+        member: host(*ZONE_ID.as_bytes()),
         task_ids: task_ids.clone(),
         policy_revision: policy_revision.clone(),
         claims: claims.clone(),
-        result_digest: result_digest(&host(ZONE_ID), &task_ids, &policy_revision, &claims)
-            .expect("digested"),
+        result_digest: result_digest(
+            &host(*ZONE_ID.as_bytes()),
+            &task_ids,
+            &policy_revision,
+            &claims,
+        )
+        .expect("digested"),
         appraised_by: "spiffe://acme/operators/root".to_owned(),
         issued_at: 1_800_000_000,
         expires_at: 1_800_086_400,
@@ -1453,8 +1459,8 @@ fn membership_samples() -> Vec<Sample> {
     };
     let manifest = |epoch: u64| Manifest {
         membership_id: SCOPE_ID,
-        coordinator: host(HOST_ID),
-        member: host(ZONE_ID),
+        coordinator: host(*HOST_ID.as_bytes()),
+        member: host(*ZONE_ID.as_bytes()),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         // Past genesis the task requires the two controls the binding claims.
         tasks: vec![if epoch > 1 {
@@ -1495,7 +1501,7 @@ fn membership_samples() -> Vec<Sample> {
         task_id: "decisions".to_owned(),
         epoch: 1,
         coordinator: HOST_ID,
-        member: ZONE_ID,
+        member: HostId::from_bytes(*ZONE_ID.as_bytes()),
         coordinator_plane_id: [0xA0; 16],
         member_plane_id: [0xA1; 16],
         coordinator_boot_id: [0xB0; 16],
@@ -1510,7 +1516,7 @@ fn membership_samples() -> Vec<Sample> {
     };
     let grant = |optional: bool| Grant {
         grant_id: SCOPE_ID,
-        parent: optional.then_some(HOST_ID),
+        parent: optional.then_some(*HOST_ID.as_bytes()),
         admits: Admits::parse("permguard://acme.com/global/eu-west-1/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -1540,8 +1546,8 @@ fn membership_samples() -> Vec<Sample> {
         }],
         membership_id: SCOPE_ID,
         grant_id: SCOPE_ID,
-        coordinator: host(HOST_ID),
-        member: host(ZONE_ID),
+        coordinator: host(*HOST_ID.as_bytes()),
+        member: host(*ZONE_ID.as_bytes()),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task.clone()],
         member_assurance: AssuranceProfile::Production,
@@ -1659,7 +1665,7 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "import_request",
             permguard_host::membership::import::Request::Batch {
-                host_id: SCOPE_ID,
+                host_id: HostId::from_bytes(SCOPE_ID),
                 run: [4; 16],
                 seq: 3,
             }
@@ -1677,7 +1683,7 @@ fn membership_samples() -> Vec<Sample> {
             permguard_host::membership::import::Origins {
                 checkpoint: vec![0xD2; 8],
                 origins: vec![permguard_host::membership::import::Origin {
-                    host_id: SCOPE_ID,
+                    host_id: HostId::from_bytes(SCOPE_ID),
                     membership_id: [6; 16],
                     manifest: vec![0xD2; 8],
                 }],
@@ -1690,11 +1696,11 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "import_checkpoint",
             permguard_host::membership::import::Checkpoint {
-                coordinator: [1; 16],
+                coordinator: HostId::from_bytes([1; 16]),
                 resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
                 revision: [2; 32],
                 origins: vec![permguard_host::membership::import::CheckpointOrigin {
-                    host_id: SCOPE_ID,
+                    host_id: HostId::from_bytes(SCOPE_ID),
                     runs: vec![
                         permguard_host::membership::import::CheckpointRun {
                             run: [4; 16],
@@ -1736,7 +1742,7 @@ fn membership_samples() -> Vec<Sample> {
                 verified_at: 1_800_000_200,
                 gaps: vec![
                     permguard_host::membership::import::Gap {
-                        origin: SCOPE_ID,
+                        origin: HostId::from_bytes(SCOPE_ID),
                         run: [4; 16],
                         from: 1,
                         through: Some(2),
@@ -1747,7 +1753,7 @@ fn membership_samples() -> Vec<Sample> {
                         accepted_by: Some("sa:operator".to_owned()),
                     },
                     permguard_host::membership::import::Gap {
-                        origin: SCOPE_ID,
+                        origin: HostId::from_bytes(SCOPE_ID),
                         run: [5; 16],
                         from: 7,
                         through: None,
@@ -1817,7 +1823,7 @@ fn membership_samples() -> Vec<Sample> {
         ),
         sample(
             "assurance_result",
-            result_bytes(&host(ZONE_ID), &task_ids, &policy_revision, &claims).expect("encodes"),
+            result_bytes(&host(*ZONE_ID.as_bytes()), &task_ids, &policy_revision, &claims).expect("encodes"),
             &["claim.record"],
             None,
         ),
@@ -2097,7 +2103,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                member: host(ZONE_ID),
+                member: host(*ZONE_ID.as_bytes()),
                 authority: Some(permguard_host::membership::record::Authority::new(
                     Some("https://authority.acme")
                 )),
@@ -2125,7 +2131,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                member: host(ZONE_ID),
+                member: host(*ZONE_ID.as_bytes()),
                 authority: None,
                 // Reported by a member bound on every interface: the map, with neither address.
                 endpoints: Some(permguard_host::membership::record::Endpoints {
@@ -2146,7 +2152,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                member: host(ZONE_ID),
+                member: host(*ZONE_ID.as_bytes()),
                 authority: None,
                 endpoints: None,
             }
@@ -2179,12 +2185,12 @@ fn membership_samples() -> Vec<Sample> {
             EnrollAnswer {
                 joined: vec![Joined {
                     membership_id: SCOPE_ID,
-                    grant_id: HOST_ID,
+                    grant_id: *HOST_ID.as_bytes(),
                     status: Status::Pending,
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                     tasks: vec![task.clone()],
                 }],
-                coordinator: host(HOST_ID),
+                coordinator: host(*HOST_ID.as_bytes()),
             }
             .encode()
             .expect("encodes"),
@@ -2637,7 +2643,7 @@ fn stream_samples() -> Vec<Sample> {
                 task_id: "decisions".to_owned(),
                 required: true,
                 runs: vec![([3; 16], 4)],
-                boots: vec![([3; 16], HOST_ID)],
+                boots: vec![([3; 16], *HOST_ID.as_bytes())],
                 points: vec![([3; 16], vec![(2, 1_800_000_000), (4, 1_800_000_600)])],
                 state: SubscriptionState::Active,
             }
@@ -2773,7 +2779,7 @@ fn mutation_samples() -> Vec<Sample> {
         Commit, Entry, Initiator, Intent, OperationId, RequestKey, decode_snapshot, encode_snapshot,
     };
 
-    let id = OperationId::from_bytes(ZONE_ID);
+    let id = OperationId::from_bytes(*ZONE_ID.as_bytes());
     let intent = Entry::Intent(Intent {
         operation_id: id,
         at: 1_800_000_000,
@@ -2829,12 +2835,12 @@ fn mutation_samples() -> Vec<Sample> {
     let numbered = Entry::Numbered {
         operation_id: id,
         at: 1_800_000_001,
-        space: ZONE_ID,
+        space: *ZONE_ID.as_bytes(),
         number,
     };
     let counter = Entry::Counter {
         at: 1_800_000_005,
-        space: ZONE_ID,
+        space: *ZONE_ID.as_bytes(),
         number,
     };
     let entries =
@@ -2910,7 +2916,7 @@ fn sealed_key_samples() -> Vec<Sample> {
     let nonce = [9u8; seal::NONCE_LEN];
     let kid = thumbprint::kid("host.identity", THUMBPRINT_A);
     let binding = Binding {
-        host_id: &HOST_ID,
+        host_id: HOST_ID,
         ring: "host.identity",
         kid: &kid,
         suite: Suite::Ed25519Sha256V1,
@@ -2988,13 +2994,14 @@ fn kdf_samples() -> Vec<Sample> {
         ),
         sample(
             "zone_use_info",
-            kdf::zone_use_info("decisions.mac", &ZONE_ID, &SCOPE_ID, 1).expect("the tuple encodes"),
+            kdf::zone_use_info("decisions.mac", &ZONE_ID, &Uuid::from_bytes(SCOPE_ID), 1)
+                .expect("the tuple encodes"),
             &[],
             decoder(),
         ),
         sample(
             "zone_confirm_info",
-            kdf::zone_confirm_info("audit.pseudonym", &ZONE_ID, &SCOPE_ID, 1)
+            kdf::zone_confirm_info("audit.pseudonym", &ZONE_ID, &Uuid::from_bytes(SCOPE_ID), 1)
                 .expect("the tuple encodes"),
             &[],
             decoder(),
@@ -3096,8 +3103,10 @@ fn notp_samples() -> Vec<Sample> {
                     }],
                 }),
                 held: vec![permguard_notp::LedgerIds {
-                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
-                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                    zone_id: ZoneId::parse("0198f2aa-0000-7000-8000-000000000001")
+                        .expect("a zone's id"),
+                    ledger_id: LedgerId::parse("0198f3bb-0000-7000-8000-000000000002")
+                        .expect("a ledger's id"),
                 }],
                 after: None,
             }
@@ -3113,8 +3122,10 @@ fn notp_samples() -> Vec<Sample> {
             permguard_notp::ListLedgersRequest {
                 round: None,
                 held: vec![permguard_notp::LedgerIds {
-                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
-                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                    zone_id: ZoneId::parse("0198f2aa-0000-7000-8000-000000000001")
+                        .expect("a zone's id"),
+                    ledger_id: LedgerId::parse("0198f3bb-0000-7000-8000-000000000002")
+                        .expect("a ledger's id"),
                 }],
                 after: None,
             }
@@ -3141,8 +3152,10 @@ fn notp_samples() -> Vec<Sample> {
                     }],
                 }),
                 held: vec![permguard_notp::LedgerIds {
-                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
-                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                    zone_id: ZoneId::parse("0198f2aa-0000-7000-8000-000000000001")
+                        .expect("a zone's id"),
+                    ledger_id: LedgerId::parse("0198f3bb-0000-7000-8000-000000000002")
+                        .expect("a ledger's id"),
                 }],
                 after: None,
             }
@@ -3163,15 +3176,19 @@ fn notp_samples() -> Vec<Sample> {
                 }]),
                 ledgers: vec![permguard_notp::ListedLedger {
                     tenant: permguard_core::identifier::Tenant::Platform,
-                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
+                    zone_id: ZoneId::parse("0198f2aa-0000-7000-8000-000000000001")
+                        .expect("a zone's id"),
                     zone_name: "acme".into(),
-                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                    ledger_id: LedgerId::parse("0198f3bb-0000-7000-8000-000000000002")
+                        .expect("a ledger's id"),
                     ledger_name: "main".into(),
                 }],
                 complete: true,
                 deleted: Some(vec![permguard_notp::LedgerIds {
-                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
-                    ledger_id: "0198f3bb-0000-7000-8000-000000000003".into(),
+                    zone_id: ZoneId::parse("0198f2aa-0000-7000-8000-000000000001")
+                        .expect("a zone's id"),
+                    ledger_id: LedgerId::parse("0198f3bb-0000-7000-8000-000000000003")
+                        .expect("a ledger's id"),
                 }]),
             }
             .encode()
@@ -3537,7 +3554,7 @@ fn audit_samples() -> Vec<Sample> {
         operation_id: Some([7; 16]),
         phase: Some("applied".to_owned()),
         host_id: HOST_ID,
-        boot_id: ZONE_ID,
+        boot_id: *ZONE_ID.as_bytes(),
         plane_id: Some([0x0A; 16]),
         component: "host".to_owned(),
         action: "host.grant.issued".to_owned(),
@@ -3887,7 +3904,7 @@ fn operation_plan_samples() -> Vec<Sample> {
                 principal: "spiffe://acme/operators/root".to_owned(),
                 plan_digest: digest.clone(),
                 expires: 1_800_086_400,
-                nonce: ZONE_ID,
+                nonce: *ZONE_ID.as_bytes(),
                 approvals_required: 1,
                 host_id: HOST_ID,
                 created_at: 1_800_000_000,
@@ -3908,7 +3925,7 @@ fn operation_plan_samples() -> Vec<Sample> {
                 principal: "spiffe://acme/operators/root".to_owned(),
                 plan_digest: digest.clone(),
                 expires: 1_800_086_400,
-                nonce: ZONE_ID,
+                nonce: *ZONE_ID.as_bytes(),
                 approvals_required: 1,
                 host_id: HOST_ID,
                 created_at: 1_800_000_000,
@@ -4487,7 +4504,7 @@ fn zone_tuple() -> zone::Tuple {
     zone::Tuple {
         purpose: permguard_host::secrets::ZonePurpose::AuditPseudonym,
         zone: ZONE_ID,
-        scope: ZONE_ID,
+        scope: ZONE_ID.uuid(),
         version: 1,
     }
 }
@@ -4495,10 +4512,10 @@ fn zone_tuple() -> zone::Tuple {
 /// A member record (iteration 02, WP-10.1).
 fn member_record() -> permguard_host::membership::record::MemberRecord {
     permguard_host::membership::record::MemberRecord {
-        member_id: [
+        member_id: HostId::from_bytes([
             0x01, 0x9a, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x6d,
-        ],
+        ]),
         name: "dp-eu-1".to_owned(),
         groups: vec!["eu".to_owned()],
     }
@@ -4528,7 +4545,7 @@ fn inventory_samples() -> Vec<Sample> {
             tenants: vec![TenantServed {
                 tenant: "platform".to_owned(),
                 zones: if full {
-                    vec!["0198f2aa-0000-7000-8000-000000000010".to_owned()]
+                    vec![ZoneId::parse("0198f2aa-0000-7000-8000-000000000010").expect("a zone's id")]
                 } else {
                     Vec::new()
                 },

@@ -34,7 +34,7 @@ use permguard_client::host_v1 as proto;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory::{self, PlatformStanding, Report};
@@ -426,8 +426,8 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
 
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = host.name().expect("a Host's name").as_str().to_owned();
-    let host_bytes = permguard_host::secrets::parse_uuid(&host_id).expect("a uuid");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     wait_until(&dir, "the Host registered at the Audit Plane", || {
         registry(&dir, Kind::AuditPlane)
             .spaces
@@ -441,7 +441,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let held = registry(&dir, Kind::AuditPlane).spaces
         [&space_key(&host_id, &PlaneId::HOST.to_string())]
         .clone();
-    let boot = permguard_host::secrets::parse_uuid(&held.boot_id).expect("a boot id");
+    let boot = *Uuid::parse(&held.boot_id).expect("a boot id").as_bytes();
     let generation = match held.generation_kind.as_str() {
         "lease" => Generation::Lease(held.generation),
         _ => Generation::Claim(held.generation),
@@ -453,7 +453,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let heartbeat = |boot_id: [u8; 16]| Heartbeat {
         audit_plane: permguard_core::identifier::PermguardId::parse(AUDIT_PLANE)
             .expect("the Audit Plane"),
-        host_id: host_bytes,
+        host_id,
         boot_id,
         generation,
         trails: Vec::new(),
@@ -480,7 +480,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let heard = HeartbeatAck::decode(&ack(&answer)).expect("an acknowledgement");
     assert_eq!(
         (heard.audit_plane.as_str(), heard.host_id),
-        (AUDIT_PLANE, host_bytes)
+        (AUDIT_PLANE, host_id)
     );
     let (status, answer) = audit.post(
         "/host/v1/audit-ship/heartbeat",
@@ -506,7 +506,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let heard = HeartbeatAck::decode(&over_grpc.ack).expect("an acknowledgement");
     assert_eq!(
         (heard.audit_plane.as_str(), heard.host_id),
-        (AUDIT_PLANE, host_bytes)
+        (AUDIT_PLANE, host_id)
     );
     let refused = channel
         .run(
@@ -530,7 +530,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     );
     let report = Report {
         host: host.to_string(),
-        host_id: host_bytes,
+        host_id,
         boot_id: boot,
         generation: inventory::Generation::Claim(held.generation),
         sequence: SEQUENCE,
@@ -545,7 +545,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     };
     let bytes = report.encode().expect("encodes");
     let report_heartbeat = |sequence, digest| inventory::Heartbeat {
-        host_id: host_bytes,
+        host_id,
         boot_id: boot,
         generation: inventory::Generation::Claim(held.generation),
         sequence,

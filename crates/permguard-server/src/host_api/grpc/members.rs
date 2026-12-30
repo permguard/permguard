@@ -7,6 +7,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::identifier::HostId;
 use tonic::{Request, Response, Status};
 
 use permguard_host::api::members::{
@@ -96,7 +97,7 @@ fn lease_out(policy: LeasePolicyView) -> v1::LeasePolicy {
 
 pub(super) fn space_out(space: permguard_host::api::members::SpaceView) -> v1::MembershipSpace {
     v1::MembershipSpace {
-        host_id: space.host_id,
+        host_id: space.host_id.hyphenated(),
         epoch: space.epoch,
         fingerprint: space.fingerprint,
         identifier: space.identifier,
@@ -167,7 +168,7 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         last_session_at: view.last_session_at,
         assurance: view.assurance.map(assurance_out),
         held_epoch: view.held_epoch,
-        member_id: view.member_id,
+        member_id: view.member_id.map(HostId::hyphenated),
         name: view.name,
         groups: view.groups,
         kind: view.kind,
@@ -210,8 +211,8 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
                             .into_iter()
                             .map(|key| v1::ZoneKeyTuple {
                                 purpose: key.purpose,
-                                zone_id: key.zone_id,
-                                scope: key.scope,
+                                zone_id: key.zone_id.to_string(),
+                                scope: key.scope.to_string(),
                                 version: key.version,
                             })
                             .collect(),
@@ -289,7 +290,7 @@ struct Changed {
 fn ended_out(ended: ControlEnded) -> v1::ControlEnded {
     v1::ControlEnded {
         membership_id: ended.membership_id,
-        coordinator: ended.coordinator,
+        coordinator: ended.coordinator.hyphenated(),
         status: ended.status,
         answer: Some(management_answer(ended.answer)),
     }
@@ -1024,6 +1025,7 @@ mod tests {
     use permguard_host::api::members::{AppraisalView, ClaimView, RequirementView, SpaceView};
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     /// WP-4.2: evidence travels raw on gRPC and reaches the facade as base64url; the binding and
     /// the appraisal state come back field for field, the nonce as raw bytes.
@@ -1057,7 +1059,8 @@ mod tests {
             identifier: "permguard://cluster.local/global/local-region/platform/data-plane/local"
                 .to_owned(),
             plane_id: "0190a5c3-0000-7000-8000-000000000012".to_owned(),
-            host_id: "0190a5c3-0000-7000-8000-000000000011".to_owned(),
+            host_id: HostId::parse_hyphenated("0190a5c3-0000-7000-8000-000000000011")
+                .expect("a host's id"),
             epoch: 1,
             fingerprint: format!("sha256:{}", "ab".repeat(32)),
         };

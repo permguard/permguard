@@ -19,7 +19,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 use serde::{Deserialize, Serialize};
 
 pub use files::FileArchives;
@@ -74,20 +74,20 @@ impl std::error::Error for ArchiveError {}
 pub trait ArchiveStore: Send + Sync {
     /// The record of every archive `zone` keeps. An archive whose record does not read is an
     /// error, never an archive that is not there.
-    fn archived(&self, tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError>;
+    fn archived(&self, tenant: Tenant, zone: ZoneId) -> Result<Vec<ArchiveRecord>, ArchiveError>;
 
     /// The archive the request `request_id` kept in `zone`, with what that request asked.
     fn kept_by(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError>;
 
     /// `tenant`'s zones that keep an archive under the request `request_id`, in the order of their
     /// ids: what an import asks before it keeps an archive or creates a ledger, so one request id
     /// names one import across the tenant's zones (BUG-0187).
-    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<String>, ArchiveError>;
+    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<ZoneId>, ArchiveError>;
 
     /// Keeps `archive` in `zone` under `record.id`, with the request that asks it, unless the
     /// zone already keeps one under `asked.request_id` or under `record.name`. The whole rule
@@ -97,7 +97,7 @@ pub trait ArchiveStore: Send + Sync {
     fn keep(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         archive: &[u8],
         asked: &Requested,
         record: &ArchiveRecord,
@@ -110,7 +110,7 @@ pub trait ArchiveStore: Send + Sync {
     fn sweep_unnamed(
         &self,
         _tenant: Tenant,
-        _zone: &str,
+        _zone: ZoneId,
         _older_than: std::time::Duration,
     ) -> Result<usize, ArchiveError> {
         Ok(0)

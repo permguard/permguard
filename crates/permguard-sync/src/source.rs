@@ -12,6 +12,7 @@
 //! for.
 
 use anyhow::{Context, Result};
+use permguard_core::identifier::Uuid;
 use permguard_host::composition::MirrorTask;
 use permguard_host::membership::local;
 
@@ -136,8 +137,7 @@ impl TaskSelections {
     pub fn report_unmatched(&self, held: &[MirrorTask]) {
         for selection in &self.selections {
             let matched = held.iter().any(|task| {
-                permguard_host::identity::record::uuid_text(&task.membership_id)
-                    == selection.membership
+                Uuid::from_bytes(task.membership_id).to_string() == selection.membership
                     && task.task_id == selection.task
             });
             if !matched {
@@ -162,7 +162,7 @@ impl TaskSelections {
     }
 
     fn selection(&self, membership: &[u8; 16], task: &str) -> Option<&TaskSelection> {
-        let membership = permguard_host::identity::record::uuid_text(membership);
+        let membership = Uuid::from_bytes(*membership).to_string();
         self.selections
             .iter()
             .find(|selection| selection.membership == membership && selection.task == task)
@@ -255,7 +255,7 @@ mod tests {
     fn the_local_task_and_the_membership_tasks_are_narrowed_apart() {
         let selections = TaskSelections::compile(
             &[MirrorTaskSelection {
-                membership: permguard_host::identity::record::uuid_text(&MEMBERSHIP),
+                membership: Uuid::from_bytes(MEMBERSHIP).to_string(),
                 task: "mirror".to_owned(),
                 zones: vec!["acme".to_owned()],
                 ledgers: Vec::new(),

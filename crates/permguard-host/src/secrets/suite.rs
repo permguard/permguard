@@ -27,7 +27,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Barrier, Mutex};
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_objects::crypto::kdf::KEY_LEN;
 
 use zeroize::Zeroizing;
@@ -96,8 +96,8 @@ fn witnesses_together_keep_one<S: WitnessStore + ?Sized>(store: &S) {
     }
 }
 
-const AUTHORITY: [u8; 16] = [0xa1; 16];
-const ZONE: [u8; 16] = [0xb2; 16];
+const AUTHORITY: HostId = HostId::from_bytes([0xa1; 16]);
+const ZONE: ZoneId = ZoneId::from_bytes([0xb2; 16]);
 
 fn version(n: u64) -> KeyVersion {
     KeyVersion::new(n).expect("a version")
@@ -109,7 +109,7 @@ fn tuple(scope: u8, n: u64) -> ZoneTuple {
         authority: AUTHORITY,
         zone: ZONE,
         purpose: ZonePurpose::DecisionCommitment,
-        scope: [scope; 16],
+        scope: Uuid::from_bytes([scope; 16]),
         version: version(n),
     }
 }
@@ -192,7 +192,7 @@ fn keys_are_listed_by_their_version<S: SpaceSecrets + ?Sized>(store: &S) {
     store.keep(&tuple(2, 2), &[3; KEY_LEN]).expect("kept");
     let pseudonyms = ZoneTuple {
         purpose: ZonePurpose::AuditPseudonym,
-        scope: ZONE,
+        scope: ZONE.uuid(),
         ..tuple(0, 1)
     };
     store.keep(&pseudonyms, &[4; KEY_LEN]).expect("kept");
@@ -215,7 +215,11 @@ fn keys_are_listed_by_their_version<S: SpaceSecrets + ?Sized>(store: &S) {
     assert!(listed(ZonePurpose::AuditPseudonym, 2).is_empty());
     assert!(
         store
-            .delivered(&[0xee; 16], ZonePurpose::DecisionCommitment, version(1))
+            .delivered(
+                &HostId::from_bytes([0xee; 16]),
+                ZonePurpose::DecisionCommitment,
+                version(1)
+            )
             .expect("reads")
             .is_empty(),
         "another authority delivered nothing"
@@ -421,7 +425,7 @@ impl SpaceSecrets for OneRoot {
 
     fn delivered(
         &self,
-        _: &[u8; 16],
+        _: &HostId,
         _: ZonePurpose,
         _: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError> {
@@ -441,7 +445,7 @@ impl Coordinator {
     /// A coordinator whose every tenant's zone root is `root`, at its version, with `authority`
     /// as the authority of its zones: the keys a test knows in advance. Never composed by a Host,
     /// whose roots are minted per tenant.
-    pub fn of_root(root: Root, authority: [u8; 16]) -> Self {
+    pub fn of_root(root: Root, authority: HostId) -> Self {
         let version = root.version();
         Self::new(Arc::new(OneRoot(root)), authority, version)
     }

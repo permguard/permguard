@@ -42,7 +42,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::audit::{AuditEvent, AuditOutcome, Fact, Subject};
 use permguard_core::authz::{Actor, Principal, Selector, TokenGrant};
 use permguard_core::codes;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_core::metrics::{Metric, Metrics, labels};
 use permguard_core::tls::ServerTrust;
 
@@ -50,7 +50,6 @@ use crate::audit::Engine;
 use crate::composition::RegistrationSlot;
 use crate::first_contact::SigningCredential;
 use crate::identity::Verified;
-use crate::identity::record::uuid_text;
 use crate::keys::registry::Registry;
 use crate::membership::registration::keys::CredentialKey;
 use crate::time::TimeGuard;
@@ -148,7 +147,7 @@ pub struct Known {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub identifier: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub plane_id: [u8; 16],
     pub boot_id: [u8; 16],
 }
@@ -341,10 +340,12 @@ impl Context {
                     Fact::Text(session.declared_assurance.as_str()),
                 ),
             ];
-            let ids = session
-                .registration
-                .as_ref()
-                .map(|member| (uuid_text(&member.host_id), uuid_text(&member.plane_id)));
+            let ids = session.registration.as_ref().map(|member| {
+                (
+                    member.host_id.hyphenated(),
+                    Uuid::from_bytes(member.plane_id).to_string(),
+                )
+            });
             if let Some((host_id, plane_id)) = &ids {
                 facts.push(("host_id", Fact::Text(host_id)));
                 facts.push(("plane_id", Fact::Text(plane_id)));

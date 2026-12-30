@@ -7,12 +7,12 @@ use super::*;
 
 fn manifest() -> Manifest {
     Manifest {
-        host_id: [7; 16],
+        host_id: HostId::from_bytes([7; 16]),
         exported_at: 1_800_000_000,
-        zone_id: "0199a8f0-0000-7000-8000-000000000001".to_owned(),
+        zone_id: ZoneId::parse("0199a8f0-0000-7000-8000-000000000001").expect("a zone's id"),
         zone_name: "delivery".to_owned(),
         ledgers: vec![ExportedLedger {
-            id: "0199a8f0-0000-7000-8000-000000000002".to_owned(),
+            id: LedgerId::parse("0199a8f0-0000-7000-8000-000000000002").expect("a ledger's id"),
             name: "release-pipeline".to_owned(),
             default_ref: "main".to_owned(),
             refs: vec![ExportedRef {
@@ -66,7 +66,7 @@ fn a_manifest_round_trips_and_is_closed() {
     assert!(Manifest::decode(&by_id.encode().expect("encodes")).is_err());
     let mut by_name = held.clone();
     let mut again = by_name.ledgers[0].clone();
-    again.id = "another-id".to_owned();
+    again.id = LedgerId::from_bytes([3; 16]);
     by_name.ledgers.push(again);
     assert!(Manifest::decode(&by_name.encode().expect("encodes")).is_err());
     // A text past its bound is neither written nor read.

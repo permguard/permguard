@@ -27,7 +27,7 @@ use permguard_core::authz::Resource;
 use permguard_core::catalog::{Catalog, CatalogError, TenantTombstone};
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_host::gc::{Entry, GcError, GcJob, Report};
 use permguard_host::holds::HoldStore;
 use permguard_host::operations::journal::Initiator;
@@ -92,7 +92,9 @@ impl TenantJob {
             .map(|participant| {
                 format!(
                     "{} {}/{}",
-                    participant.data_plane, participant.host_id, participant.plane_id
+                    participant.data_plane,
+                    participant.host_id.hyphenated(),
+                    participant.plane_id
                 )
             })
             .collect();
@@ -143,13 +145,13 @@ impl TenantJob {
     }
 
     /// The zones of `tenant` its catalog deleted, by id: what its deletion removes the ledgers of.
-    fn deleted_zones(&self, tenant: Tenant) -> Result<Vec<String>, GcError> {
+    fn deleted_zones(&self, tenant: Tenant) -> Result<Vec<ZoneId>, GcError> {
         Ok(self
             .catalog
             .zone_tombstones(tenant)
             .map_err(|error| GcError::Failed(error.to_string()))?
             .into_iter()
-            .map(|tombstone| tombstone.id)
+            .map(|tombstone| ZoneId::from_uuid(tombstone.id))
             .collect())
     }
 
@@ -159,7 +161,7 @@ impl TenantJob {
             .deleted_zones(tenant)?
             .into_iter()
             .map(|zone| Entry {
-                resource: crate::catalog::zone_resource(tenant, &zone).to_string(),
+                resource: crate::catalog::zone_resource(tenant, zone).to_string(),
                 candidates: 1,
                 ..Entry::default()
             })
@@ -276,13 +278,13 @@ impl GcJob for TenantJob {
         for zone in self.deleted_zones(tenant)? {
             if !self
                 .ledgers
-                .remove_zone(tenant, &zone)
+                .remove_zone(tenant, zone)
                 .map_err(|error| GcError::Failed(error.to_string()))?
             {
                 continue;
             }
             entries.push(Entry {
-                resource: crate::catalog::zone_resource(tenant, &zone).to_string(),
+                resource: crate::catalog::zone_resource(tenant, zone).to_string(),
                 candidates: 1,
                 removed: 1,
                 ..Entry::default()
@@ -345,6 +347,7 @@ mod tests {
 
     use super::*;
     use crate::fences::Report as Round;
+    use permguard_core::identifier::{HostId, Uuid};
 
     const TENANT: &str = "2000000000000077";
 
@@ -369,7 +372,8 @@ mod tests {
     fn round(fences: &Fences, tenant: Tenant, generation: u64, cleaned: bool) {
         fences
             .round(
-                "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf")
+                    .expect("a host's id"),
                 &Round {
                     data_plane:
                         "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
@@ -430,7 +434,7 @@ mod tests {
                 permguard_host::secrets::files::FileSpaceSecrets::open(&volume, space.plane_id())
                     .expect("the space's secrets"),
             ),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
         );
         for minted in [tenant, Tenant::Platform] {
@@ -438,8 +442,8 @@ mod tests {
                 .distributed(
                     minted,
                     permguard_host::secrets::ZonePurpose::AuditPseudonym,
-                    &[3; 16],
-                    &[3; 16],
+                    &ZoneId::from_bytes([3; 16]),
+                    &Uuid::from_bytes([3; 16]),
                 )
                 .expect("a zone key under the tenant's root");
         }
@@ -460,7 +464,7 @@ mod tests {
         // A zone of the tenant, its ledger, both deleted: the zone's directory stays.
         let zone = catalog.create_zone("billing", tenant).expect("a zone");
         let ledger = catalog
-            .create_ledger(tenant, &Selector::Id(zone.id.clone()), "orders")
+            .create_ledger(tenant, &Selector::Id(zone.id), "orders")
             .expect("a ledger");
         let held = catalog.create_zone("payments", tenant).expect("a zone");
         round(&fences, tenant, 0, false);
@@ -489,40 +493,36 @@ mod tests {
         round(&fences, tenant, 1, true);
         assert_eq!(refused(&job), codes::iam::DELETION_INCOMPLETE);
         catalog
-            .delete_zone(tenant, &Selector::Id(held.id.clone()))
+            .delete_zone(tenant, &Selector::Id(held.id))
             .expect("deleted");
         catalog
-            .delete_ledger(
-                tenant,
-                &Selector::Id(zone.id.clone()),
-                &Selector::Id(ledger.id.clone()),
-            )
+            .delete_ledger(tenant, &Selector::Id(zone.id), &Selector::Id(ledger.id))
             .expect("deleted");
         catalog
-            .delete_zone(tenant, &Selector::Id(zone.id.clone()))
+            .delete_zone(tenant, &Selector::Id(zone.id))
             .expect("deleted");
         // What the tenant keeps on the volume: its directory under the Plane's data, the deleted
         // zones' directories and tombstones in it.
         let directory = permguard_host::spaces::tenants::tenant_directory(&data, tenant);
         let zone_directory =
-            permguard_host::spaces::tenants::zone_directory(&data, tenant, &zone.id);
+            permguard_host::spaces::tenants::zone_directory(&data, tenant, zone.id);
         std::fs::create_dir_all(
             zone_directory
                 .join("ledgers")
-                .join(&ledger.id)
+                .join(ledger.id.to_string())
                 .join("objects"),
         )
         .expect("what the ledger held");
         // The event index of what its Data Planes shipped, positions in the runs received.
         let index = zone_directory
             .join(crate::events::index::DIRECTORY)
-            .join(&ledger.id);
+            .join(ledger.id.to_string());
         std::fs::create_dir_all(&index).expect("the zone's event index");
         std::fs::write(index.join("01-02.idx"), b"[1,\"login\"]\n").expect("a run's positions");
         assert!(zone_directory.is_dir());
         assert!(
             catalog
-                .zone_tombstone(tenant, &zone.id)
+                .zone_tombstone(tenant, zone.id)
                 .expect("read")
                 .is_some()
         );
@@ -545,7 +545,7 @@ mod tests {
         assert!(!index.exists(), "the event index goes with its tenant");
         assert!(
             catalog
-                .zone_tombstone(tenant, &zone.id)
+                .zone_tombstone(tenant, zone.id)
                 .expect("read")
                 .is_none()
         );

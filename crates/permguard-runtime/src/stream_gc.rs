@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::HostId;
 use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
 use permguard_host::audit::Engine;
 use permguard_host::membership::record::{Manifest, TaskType};
@@ -142,7 +143,7 @@ pub struct ShipRetention {
 }
 
 impl RetentionSource for ShipRetention {
-    fn retention_seconds(&self, resource: &str, producer: &[u8; 16]) -> Option<u64> {
+    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64> {
         let members = self.members.get()?;
         let manifests: Vec<Manifest> = members
             .memberships()
@@ -166,7 +167,7 @@ pub struct EventRetention {
 }
 
 impl RetentionSource for EventRetention {
-    fn retention_seconds(&self, resource: &str, producer: &[u8; 16]) -> Option<u64> {
+    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64> {
         if let Some(seconds) = self.ship.retention_seconds(resource, producer) {
             return Some(seconds);
         }
@@ -208,7 +209,7 @@ pub fn retention_of(
     manifests: &[Manifest],
     task: TaskType,
     resource: &str,
-    producer: &[u8; 16],
+    producer: &HostId,
 ) -> Option<u64> {
     let resource = Resource::parse(resource).ok()?;
     manifests
@@ -231,7 +232,7 @@ mod tests {
     use permguard_core::authz::Selector;
     use permguard_host::membership::record::{LeasePolicy, Limits, SpaceRef, Status, Task};
 
-    const PRODUCER: [u8; 16] = [7; 16];
+    const PRODUCER: HostId = HostId::from_bytes([7; 16]);
 
     fn task(task_type: TaskType, selector: &str, retention_seconds: u64) -> Task {
         Task {
@@ -252,12 +253,12 @@ mod tests {
         }
     }
 
-    fn manifest(member: [u8; 16], selector: &str, tasks: Vec<Task>) -> Manifest {
+    fn manifest(member: HostId, selector: &str, tasks: Vec<Task>) -> Manifest {
         let space = |identifier: &str, host_id| SpaceRef {
             identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
             host_id,
-            plane_id: host_id,
+            plane_id: *host_id.as_bytes(),
             epoch: 1,
             fingerprint: "sha256:00".to_owned(),
         };
@@ -265,7 +266,7 @@ mod tests {
             membership_id: [1; 16],
             coordinator: space(
                 "permguard://cluster.local/global/local-region/platform/control-plane/local",
-                [2; 16],
+                HostId::from_bytes([2; 16]),
             ),
             member: space(
                 "permguard://cluster.local/global/local-region/platform/data-plane/local",
@@ -290,9 +291,9 @@ mod tests {
             status: Status::Active,
             restore: None,
             member_record: permguard_host::membership::record::MemberRecord {
-                member_id: [
+                member_id: HostId::from_bytes([
                     0x01, 0x9a, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x6d,
-                ],
+                ]),
                 name: "dp-test".to_owned(),
                 groups: Vec::new(),
             },
@@ -307,7 +308,7 @@ mod tests {
     fn a_ledger_is_imported_when_a_members_import_task_covers_it() {
         let resource = "plane/data/tenant/platform/profile/native/zone/z/ledger/l";
         let importing = manifest(
-            [3; 16],
+            HostId::from_bytes([3; 16]),
             "plane/data/*",
             vec![task(
                 TaskType::EventsImport,
@@ -321,7 +322,7 @@ mod tests {
             "plane/data/tenant/platform/profile/native/zone/other/ledger/l"
         ));
         let shipping = manifest(
-            [3; 16],
+            HostId::from_bytes([3; 16]),
             "plane/data/*",
             vec![task(TaskType::EventsShip, "plane/data/*", 60)],
         );
@@ -330,7 +331,7 @@ mod tests {
             "shipping is not importing"
         );
         let narrow = manifest(
-            [3; 16],
+            HostId::from_bytes([3; 16]),
             "plane/data/tenant/platform/profile/native/zone/other/*",
             vec![task(TaskType::EventsImport, "plane/data/*", 0)],
         );
@@ -383,7 +384,7 @@ mod tests {
                 ],
             ),
             manifest(
-                [9; 16],
+                HostId::from_bytes([9; 16]),
                 "plane/data/*",
                 vec![task(TaskType::DecisionsShip, "plane/data/*", 1)],
             ),
@@ -402,7 +403,12 @@ mod tests {
             Some(60_000)
         );
         assert_eq!(
-            retention_of(&manifests, TaskType::DecisionsShip, resource, &[8; 16]),
+            retention_of(
+                &manifests,
+                TaskType::DecisionsShip,
+                resource,
+                &HostId::from_bytes([8; 16])
+            ),
             None
         );
         assert_eq!(
@@ -467,7 +473,7 @@ mod tests {
         let engine = Engine::open(
             &volume,
             permguard_host::audit::Stamp {
-                host_id: [1; 16],
+                host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
                 build: "0.0.0".to_owned(),
                 config_revision: permguard_host::audit::config_revision([("a", Some("b"))]),

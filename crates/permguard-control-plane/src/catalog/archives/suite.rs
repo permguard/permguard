@@ -24,13 +24,13 @@
 
 use std::sync::{Arc, Barrier};
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 
 use super::{ArchiveStore, Keeping, Requested};
 use crate::catalog::imports::{ArchiveRecord, ArchivedLedger};
 
-const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
-const OTHER: &str = "01a00000-0000-7000-8000-00000000000b";
+const ZONE: ZoneId = ZoneId::from_bytes([0x0a; 16]);
+const OTHER: ZoneId = ZoneId::from_bytes([0x0b; 16]);
 /// The tenant of both zones.
 const APP: Tenant = Tenant::Platform;
 
@@ -57,11 +57,11 @@ fn record(n: usize, name: &str) -> ArchiveRecord {
         name: name.to_owned(),
         imported_at: 1_800_000_000,
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::from_bytes([0xda; 16]),
         source_zone_name: "delivery".to_owned(),
         ledgers: vec![ArchivedLedger {
-            id: "01d00000-0000-7000-8000-00000000000b".to_owned(),
+            id: LedgerId::from_bytes([0xdb; 16]),
             name: "policies".to_owned(),
             refs: 1,
             objects: 4,
@@ -80,7 +80,7 @@ fn asked(request_id: &str, record: &ArchiveRecord) -> Requested {
 }
 
 /// Keeps the archive `n` named `name` under `request_id` in `zone`.
-fn keep(store: &dyn ArchiveStore, zone: &str, n: usize, name: &str, request_id: &str) -> Keeping {
+fn keep(store: &dyn ArchiveStore, zone: ZoneId, n: usize, name: &str, request_id: &str) -> Keeping {
     let record = record(n, name);
     store
         .keep(

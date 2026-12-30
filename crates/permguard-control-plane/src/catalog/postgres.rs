@@ -28,11 +28,10 @@
 use std::sync::Arc;
 
 use permguard_core::catalog::{
-    Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance, ReplayedZone,
-    Selector, Tombstone, Write, WriteFence, validate_name,
+    Catalog, CatalogError, CatalogId, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance,
+    ReplayedZone, Selector, Tombstone, Write, WriteFence, validate_name,
 };
-use permguard_core::identifier::Tenant;
-use permguard_host::identity::record::{uuid_text, uuid_v7};
+use permguard_core::identifier::{LedgerId, Tenant, Uuid, ZoneId};
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::Row;
 
@@ -101,9 +100,22 @@ fn stored(value: u64) -> Step<i64> {
         .map_err(|_| Failure::Refused(CatalogError::backend("a number past what the store keeps")))
 }
 
+fn zone_id(text: &str) -> Step<ZoneId> {
+    ZoneId::parse(text).ok_or_else(|| unread("a zone's id"))
+}
+
+fn ledger_id(text: &str) -> Step<LedgerId> {
+    LedgerId::parse(text).ok_or_else(|| unread("a ledger's id"))
+}
+
+/// The id a tombstone keeps, of a zone or of a ledger.
+fn buried_id(text: &str) -> Step<Uuid> {
+    Uuid::parse(text).ok_or_else(|| unread("a tombstone's id"))
+}
+
 fn zone_of(row: &Row) -> Step<permguard_core::catalog::Zone> {
     Ok(permguard_core::catalog::Zone {
-        id: row.get(0),
+        id: zone_id(&row.get::<_, String>(0))?,
         name: row.get(1),
         created_at: number(row, 2)?,
         updated_at: number(row, 3)?,
@@ -120,8 +132,8 @@ fn ledger_of(row: &Row) -> Step<Ledger> {
         .transpose()
         .map_err(|_| unread("a provenance"))?;
     Ok(Ledger {
-        id: row.get(0),
-        zone_id: row.get(1),
+        id: ledger_id(&row.get::<_, String>(0))?,
+        zone_id: zone_id(&row.get::<_, String>(1))?,
         name: row.get(2),
         default_ref: row.get(3),
         created_at: number(row, 4)?,
@@ -138,7 +150,7 @@ fn ledger_of(row: &Row) -> Step<Ledger> {
     })
 }
 
-fn column(selector: &Selector) -> &'static str {
+fn column<I>(selector: &Selector<I>) -> &'static str {
     match selector {
         Selector::Id(_) => "id",
         Selector::Name(_) => "name",
@@ -156,7 +168,7 @@ fn find_zone(
     unit: &Unit,
     at: In<'_>,
     tenant: Tenant,
-    zone: &Selector,
+    zone: &Selector<ZoneId>,
 ) -> Step<Option<permguard_core::catalog::Zone>> {
     unit.query_opt(
         &format!(
@@ -164,7 +176,7 @@ fn find_zone(
              WHERE plane_id = $1 AND tenant = $2 AND {} = $3",
             column(zone)
         ),
-        &[&at.space, &tenant.to_string(), &zone.as_str()],
+        &[&at.space, &tenant.to_string(), &zone.to_string()],
     )?
     .as_ref()
     .map(zone_of)
@@ -194,7 +206,7 @@ fn require_zone(
     unit: &Unit,
     at: In<'_>,
     tenant: Tenant,
-    zone: &Selector,
+    zone: &Selector<ZoneId>,
 ) -> Step<permguard_core::catalog::Zone> {
     find_zone(unit, at, tenant, zone)?.map_or_else(|| refused(missing("zone", zone)), Ok)
 }
@@ -204,7 +216,7 @@ fn find_ledger(
     unit: &Unit,
     at: In<'_>,
     owner: &permguard_core::catalog::Zone,
-    ledger: &Selector,
+    ledger: &Selector<LedgerId>,
 ) -> Step<Option<Ledger>> {
     unit.query_opt(
         &format!(
@@ -215,8 +227,8 @@ fn find_ledger(
         &[
             &at.space,
             &owner.tenant.to_string(),
-            &owner.id,
-            &ledger.as_str(),
+            &owner.id.to_string(),
+            &ledger.to_string(),
         ],
     )?
     .as_ref()
@@ -224,14 +236,18 @@ fn find_ledger(
     .transpose()
 }
 
-fn missing(kind: &'static str, selector: &Selector) -> CatalogError {
+fn missing<I: std::fmt::Display>(kind: &'static str, selector: &Selector<I>) -> CatalogError {
     CatalogError::NotFound {
         kind,
         selector: selector.to_string(),
     }
 }
 
-fn stale(kind: &'static str, selector: &Selector, current: u64) -> CatalogError {
+fn stale<I: std::fmt::Display>(
+    kind: &'static str,
+    selector: &Selector<I>,
+    current: u64,
+) -> CatalogError {
     CatalogError::RevisionConflict {
         kind,
         selector: selector.to_string(),
@@ -239,7 +255,7 @@ fn stale(kind: &'static str, selector: &Selector, current: u64) -> CatalogError 
     }
 }
 
-fn ledger_names(zone_id: &str) -> String {
+fn ledger_names(zone_id: ZoneId) -> String {
     format!("ledgers/{zone_id}")
 }
 
@@ -293,7 +309,7 @@ fn mark_name(
 
 /// An id no zone or ledger of the space ever had: a UUIDv7 whose moment and random bits are the
 /// database's.
-fn fresh(unit: &Unit, at: In<'_>) -> Step<String> {
+fn fresh<I: CatalogId>(unit: &Unit, at: In<'_>) -> Step<I> {
     for _ in 0..MINT_ATTEMPTS {
         let row = unit.query_one(
             "SELECT uuid_send(gen_random_uuid()),
@@ -305,15 +321,15 @@ fn fresh(unit: &Unit, at: In<'_>) -> Step<String> {
             .get(6..)
             .and_then(|bits| bits.try_into().ok())
             .ok_or_else(|| unread("a random id"))?;
-        let id = uuid_text(&uuid_v7(number(&row, 1)?, random));
+        let id = Uuid::v7(number(&row, 1)?, random);
         let buried = unit
             .query_opt(
                 "SELECT 1 FROM permguard_catalog_tombstones WHERE plane_id = $1 AND id = $2",
-                &[&at.space, &id],
+                &[&at.space, &id.to_string()],
             )?
             .is_some();
         if !buried {
-            return Ok(id);
+            return Ok(I::from_uuid(id));
         }
     }
     refused(CatalogError::backend(
@@ -325,8 +341,8 @@ fn fresh(unit: &Unit, at: In<'_>) -> Step<String> {
 fn bury(
     unit: &Unit,
     at: In<'_>,
-    id: &str,
-    zone_id: Option<&str>,
+    id: Uuid,
+    zone_id: Option<ZoneId>,
     name: &str,
     revision: u64,
     tenant: Tenant,
@@ -337,8 +353,8 @@ fn bury(
              (id, zone_id, name, deleted_at, revision, operation, tenant, plane_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         &[
-            &id,
-            &zone_id,
+            &id.to_string(),
+            &zone_id.map(|zone_id| zone_id.to_string()),
             &name,
             &stored(permguard_core::time::unix_now())?,
             &stored(revision)?,
@@ -357,8 +373,8 @@ fn entomb(unit: &Unit, at: In<'_>, tombstone: &Tombstone) -> Step<()> {
              (id, zone_id, name, deleted_at, revision, operation, tenant, plane_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         &[
-            &tombstone.id,
-            &tombstone.zone_id,
+            &tombstone.id.to_string(),
+            &tombstone.zone_id.map(|zone_id| zone_id.to_string()),
             &tombstone.name,
             &stored(tombstone.deleted_at)?,
             &stored(tombstone.revision)?,
@@ -379,14 +395,14 @@ fn move_ledger_paths(
     unit: &Unit,
     at: In<'_>,
     tenant: Tenant,
-    zone_id: &str,
+    zone_id: ZoneId,
     from: &str,
     to: &str,
 ) -> Step<()> {
     for row in unit.query(
         "SELECT id, name, revision FROM permguard_ledgers
          WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
-        &[&at.space, &tenant.to_string(), &zone_id],
+        &[&at.space, &tenant.to_string(), &zone_id.to_string()],
     )? {
         let (id, ledger): (String, String) = (row.get(0), row.get(1));
         let revision = number(&row, 2)?;
@@ -415,19 +431,27 @@ fn tombstone(
     unit: &Unit,
     at: In<'_>,
     tenant: Tenant,
-    id: &str,
-    zone_id: Option<&str>,
+    id: Uuid,
+    zone_id: Option<ZoneId>,
 ) -> Step<Option<Tombstone>> {
     unit.query_opt(
         "SELECT id, zone_id, name, deleted_at, revision, operation, tenant
          FROM permguard_catalog_tombstones
          WHERE plane_id = $1 AND tenant = $2 AND id = $3 AND zone_id IS NOT DISTINCT FROM $4",
-        &[&at.space, &tenant.to_string(), &id, &zone_id],
+        &[
+            &at.space,
+            &tenant.to_string(),
+            &id.to_string(),
+            &zone_id.map(|zone_id| zone_id.to_string()),
+        ],
     )?
     .map(|row| {
         Ok(Tombstone {
-            id: row.get(0),
-            zone_id: row.get(1),
+            id: buried_id(&row.get::<_, String>(0))?,
+            zone_id: row
+                .get::<_, Option<String>>(1)
+                .map(|text| self::zone_id(&text))
+                .transpose()?,
             name: row.get(2),
             deleted_at: number(&row, 3)?,
             revision: number(&row, 4)?,
@@ -511,7 +535,7 @@ impl PostgresCatalog {
              SET name = $2, updated_at = $3, revision = $4, operation = $5, state = $6
              WHERE id = $1 AND plane_id = $7 AND tenant = $8",
             &[
-                &ledger.id,
+                &ledger.id.to_string(),
                 &ledger.name,
                 &stored(ledger.updated_at)?,
                 &stored(ledger.revision)?,
@@ -534,17 +558,19 @@ impl PostgresCatalog {
     /// neither holds is one whose id is never minted again, so its marks guard nothing.
     pub fn import(&self, exported: &Exported) -> Result<(), CatalogError> {
         let at = self.at();
-        let mut tenants: std::collections::BTreeMap<&str, Tenant> = exported
+        let mut tenants: std::collections::BTreeMap<ZoneId, Tenant> = exported
             .zones
             .iter()
-            .map(|zone| (zone.id.as_str(), zone.tenant))
+            .map(|zone| (zone.id, zone.tenant))
             .collect();
         for buried in exported
             .tombstones
             .iter()
             .filter(|buried| buried.zone_id.is_none())
         {
-            tenants.entry(buried.id.as_str()).or_insert(buried.tenant);
+            tenants
+                .entry(ZoneId::from_uuid(buried.id))
+                .or_insert(buried.tenant);
         }
         self.database
             .transaction(|unit| {
@@ -556,7 +582,7 @@ impl PostgresCatalog {
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                         &[
                             &at.space,
-                            &zone.id,
+                            &zone.id.to_string(),
                             &zone.name,
                             &stored(zone.created_at)?,
                             &stored(zone.updated_at)?,
@@ -567,7 +593,7 @@ impl PostgresCatalog {
                     )?;
                 }
                 for ledger in &exported.ledgers {
-                    let Some(tenant) = tenants.get(ledger.zone_id.as_str()) else {
+                    let Some(tenant) = tenants.get(&ledger.zone_id) else {
                         return refused(CatalogError::backend(format!(
                             "the ledger {} names a zone the catalog does not hold",
                             ledger.id
@@ -589,8 +615,8 @@ impl PostgresCatalog {
                         &[
                             &at.space,
                             &tenant.to_string(),
-                            &ledger.id,
-                            &ledger.zone_id,
+                            &ledger.id.to_string(),
+                            &ledger.zone_id.to_string(),
                             &ledger.name,
                             &ledger.default_ref,
                             &stored(ledger.created_at)?,
@@ -609,8 +635,8 @@ impl PostgresCatalog {
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                         &[
                             &at.space,
-                            &tombstone.id,
-                            &tombstone.zone_id,
+                            &tombstone.id.to_string(),
+                            &tombstone.zone_id.map(|zone_id| zone_id.to_string()),
                             &tombstone.name,
                             &stored(tombstone.deleted_at)?,
                             &stored(tombstone.revision)?,
@@ -626,11 +652,11 @@ impl PostgresCatalog {
                     }
                 }
                 for (zone_id, names) in &exported.ledger_names {
-                    let Some(tenant) = tenants.get(zone_id.as_str()) else {
+                    let Some(tenant) = tenants.get(zone_id) else {
                         continue;
                     };
                     for (name, reached) in names {
-                        marks.push((*tenant, ledger_names(zone_id), name, *reached));
+                        marks.push((*tenant, ledger_names(*zone_id), name, *reached));
                     }
                 }
                 for (tenant, paths) in &exported.ledger_paths {
@@ -699,7 +725,7 @@ impl Catalog for PostgresCatalog {
                  VALUES ($1, $2, $3, $4, $4, $5, $6, $7)",
                 &[
                     &at.space,
-                    &zone.id,
+                    &zone.id.to_string(),
                     &zone.name,
                     &stored(at_time)?,
                     &stored(zone.revision)?,
@@ -749,7 +775,7 @@ impl Catalog for PostgresCatalog {
     fn get_zone(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         let at = self.at();
         self.unit(|unit| require_zone(unit, at, tenant, zone))
@@ -758,7 +784,7 @@ impl Catalog for PostgresCatalog {
     fn rename_zone_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
@@ -791,7 +817,7 @@ impl Catalog for PostgresCatalog {
                 return Ok(found);
             }
             mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
-            move_ledger_paths(unit, at, tenant, &found.id, &found.name, name)?;
+            move_ledger_paths(unit, at, tenant, found.id, &found.name, name)?;
             found.name = name.to_owned();
             found.updated_at = permguard_core::time::unix_now();
             found.revision = found
@@ -804,7 +830,7 @@ impl Catalog for PostgresCatalog {
                  SET name = $2, updated_at = $3, revision = $4, operation = $5
                  WHERE plane_id = $6 AND tenant = $7 AND id = $1",
                 &[
-                    &found.id,
+                    &found.id.to_string(),
                     &found.name,
                     &stored(found.updated_at)?,
                     &stored(found.revision)?,
@@ -820,7 +846,7 @@ impl Catalog for PostgresCatalog {
     fn delete_zone_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         let at = self.at();
@@ -834,7 +860,7 @@ impl Catalog for PostgresCatalog {
                 .query_one(
                     "SELECT COUNT(*) FROM permguard_ledgers
                      WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
-                    &[&at.space, &tenant.to_string(), &found.id],
+                    &[&at.space, &tenant.to_string(), &found.id.to_string()],
                 )?
                 .get(0);
             if ledgers > 0 {
@@ -847,7 +873,7 @@ impl Catalog for PostgresCatalog {
             bury(
                 unit,
                 at,
-                &found.id,
+                found.id.uuid(),
                 None,
                 &found.name,
                 found.revision,
@@ -856,7 +882,7 @@ impl Catalog for PostgresCatalog {
             )?;
             unit.execute(
                 "DELETE FROM permguard_zones WHERE plane_id = $1 AND tenant = $2 AND id = $3",
-                &[&at.space, &tenant.to_string(), &found.id],
+                &[&at.space, &tenant.to_string(), &found.id.to_string()],
             )?;
             Ok(found)
         })
@@ -865,7 +891,7 @@ impl Catalog for PostgresCatalog {
     fn create_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
+        zone: &Selector<ZoneId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
@@ -883,19 +909,14 @@ impl Catalog for PostgresCatalog {
             let at_time = permguard_core::time::unix_now();
             let ledger = Ledger {
                 id: fresh(unit, at)?,
-                zone_id: owner.id.clone(),
+                zone_id: owner.id,
                 name: name.to_owned(),
                 default_ref: "main".to_owned(),
                 created_at: at_time,
                 updated_at: at_time,
-                revision: first_revision_for(unit, at, tenant, &ledger_names(&owner.id), name)?
-                    .max(first_revision_for(
-                        unit,
-                        at,
-                        tenant,
-                        LEDGER_PATHS,
-                        &path(&owner.name, name),
-                    )?),
+                revision: first_revision_for(unit, at, tenant, &ledger_names(owner.id), name)?.max(
+                    first_revision_for(unit, at, tenant, LEDGER_PATHS, &path(&owner.name, name))?,
+                ),
                 operation: write.operation.map(str::to_owned),
                 state: LedgerState::Active,
                 provenance: write.provenance.cloned(),
@@ -919,8 +940,8 @@ impl Catalog for PostgresCatalog {
                 &[
                     &at.space,
                     &tenant.to_string(),
-                    &ledger.id,
-                    &ledger.zone_id,
+                    &ledger.id.to_string(),
+                    &ledger.zone_id.to_string(),
                     &ledger.name,
                     &ledger.default_ref,
                     &stored(at_time)?,
@@ -934,7 +955,11 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn list_ledgers(&self, tenant: Tenant, zone: &Selector) -> Result<Vec<Ledger>, CatalogError> {
+    fn list_ledgers(
+        &self,
+        tenant: Tenant,
+        zone: &Selector<ZoneId>,
+    ) -> Result<Vec<Ledger>, CatalogError> {
         let at = self.at();
         self.unit(|unit| {
             let owner = require_zone(unit, at, tenant, zone)?;
@@ -943,7 +968,7 @@ impl Catalog for PostgresCatalog {
                     "SELECT {LEDGER} FROM permguard_ledgers
                      WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3 ORDER BY position"
                 ),
-                &[&at.space, &tenant.to_string(), &owner.id],
+                &[&at.space, &tenant.to_string(), &owner.id.to_string()],
             )?
             .iter()
             .map(ledger_of)
@@ -968,8 +993,8 @@ impl Catalog for PostgresCatalog {
     fn get_ledger(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
     ) -> Result<Ledger, CatalogError> {
         let at = self.at();
         self.unit(|unit| {
@@ -982,8 +1007,8 @@ impl Catalog for PostgresCatalog {
     fn rename_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
@@ -1015,7 +1040,7 @@ impl Catalog for PostgresCatalog {
             if found.name == name {
                 return Ok(found);
             }
-            let names = ledger_names(&owner.id);
+            let names = ledger_names(owner.id);
             mark_name(unit, at, tenant, &names, &found.name, found.revision)?;
             mark_name(
                 unit,
@@ -1043,8 +1068,8 @@ impl Catalog for PostgresCatalog {
     fn delete_ledger_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
         let at = self.at();
@@ -1061,7 +1086,7 @@ impl Catalog for PostgresCatalog {
                 unit,
                 at,
                 tenant,
-                &ledger_names(&owner.id),
+                &ledger_names(owner.id),
                 &found.name,
                 found.revision,
             )?;
@@ -1076,8 +1101,8 @@ impl Catalog for PostgresCatalog {
             bury(
                 unit,
                 at,
-                &found.id,
-                Some(&owner.id),
+                found.id.uuid(),
+                Some(owner.id),
                 &found.name,
                 found.revision,
                 owner.tenant,
@@ -1085,7 +1110,7 @@ impl Catalog for PostgresCatalog {
             )?;
             unit.execute(
                 "DELETE FROM permguard_ledgers WHERE plane_id = $1 AND tenant = $2 AND id = $3",
-                &[&at.space, &tenant.to_string(), &found.id],
+                &[&at.space, &tenant.to_string(), &found.id.to_string()],
             )?;
             Ok(found)
         })
@@ -1100,7 +1125,7 @@ impl Catalog for PostgresCatalog {
                 &[&at.space, &tenant.to_string()],
             )?
             .into_iter()
-            .map(|row| tombstone(unit, at, tenant, row.get(0), None))
+            .map(|row| tombstone(unit, at, tenant, buried_id(row.get(0))?, None))
             .filter_map(Result::transpose)
             .collect()
         })
@@ -1160,17 +1185,17 @@ impl Catalog for PostgresCatalog {
     fn replay_zone(&self, change: &ReplayedZone, write: &Write<'_>) -> Result<(), CatalogError> {
         let at = self.at();
         let (tenant, id) = match change {
-            ReplayedZone::Created(zone) | ReplayedZone::Renamed(zone) => (zone.tenant, &zone.id),
-            ReplayedZone::Deleted(tombstone) => (tombstone.tenant, &tombstone.id),
+            ReplayedZone::Created(zone) | ReplayedZone::Renamed(zone) => (zone.tenant, zone.id),
+            ReplayedZone::Deleted(tombstone) => (tombstone.tenant, ZoneId::from_uuid(tombstone.id)),
         };
-        let selector = Selector::Id(id.clone());
+        let selector = Selector::Id(id);
         let operation = write.operation.map(str::to_owned);
         self.unit(|unit| {
             let held = find_zone(unit, at, tenant, &selector)?;
-            let buried = tombstone(unit, at, tenant, id, None)?.is_some();
+            let buried = tombstone(unit, at, tenant, id.uuid(), None)?.is_some();
             let taken = |name: &str| -> Step<()> {
                 match name_holder(unit, at, tenant, name)? {
-                    Some(holder) if holder.id != *id => refused(CatalogError::NameTaken {
+                    Some(holder) if holder.id != id => refused(CatalogError::NameTaken {
                         name: name.to_owned(),
                         scope: format!("the zones of the tenant `{tenant}`"),
                     }),
@@ -1189,7 +1214,7 @@ impl Catalog for PostgresCatalog {
                              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                             &[
                                 &at.space,
-                                &zone.id,
+                                &zone.id.to_string(),
                                 &zone.name,
                                 &stored(zone.created_at)?,
                                 &stored(zone.updated_at)?,
@@ -1212,13 +1237,13 @@ impl Catalog for PostgresCatalog {
                     }
                     taken(&zone.name)?;
                     mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
-                    move_ledger_paths(unit, at, tenant, &found.id, &found.name, &zone.name)?;
+                    move_ledger_paths(unit, at, tenant, found.id, &found.name, &zone.name)?;
                     unit.execute(
                         "UPDATE permguard_zones
                          SET name = $2, updated_at = $3, revision = $4, operation = $5
                          WHERE plane_id = $6 AND tenant = $7 AND id = $1",
                         &[
-                            &found.id,
+                            &found.id.to_string(),
                             &zone.name,
                             &stored(zone.updated_at)?,
                             &stored(found.revision.max(zone.revision))?,
@@ -1234,11 +1259,11 @@ impl Catalog for PostgresCatalog {
                     for row in unit.query(
                         "SELECT id, name, revision FROM permguard_ledgers
                          WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
-                        &[&at.space, &tenant.to_string(), &found.id],
+                        &[&at.space, &tenant.to_string(), &found.id.to_string()],
                     )? {
                         let (ledger, name): (String, String) = (row.get(0), row.get(1));
                         let revision = number(&row, 2)?;
-                        mark_name(unit, at, tenant, &ledger_names(&found.id), &name, revision)?;
+                        mark_name(unit, at, tenant, &ledger_names(found.id), &name, revision)?;
                         mark_name(
                             unit,
                             at,
@@ -1251,8 +1276,8 @@ impl Catalog for PostgresCatalog {
                             unit,
                             at,
                             &Tombstone {
-                                id: ledger,
-                                zone_id: Some(found.id.clone()),
+                                id: buried_id(&ledger)?,
+                                zone_id: Some(found.id),
                                 name,
                                 deleted_at: deleted.deleted_at,
                                 revision,
@@ -1264,7 +1289,7 @@ impl Catalog for PostgresCatalog {
                     unit.execute(
                         "DELETE FROM permguard_ledgers
                          WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
-                        &[&at.space, &tenant.to_string(), &found.id],
+                        &[&at.space, &tenant.to_string(), &found.id.to_string()],
                     )?;
                     mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
                     entomb(
@@ -1278,7 +1303,7 @@ impl Catalog for PostgresCatalog {
                     unit.execute(
                         "DELETE FROM permguard_zones
                          WHERE plane_id = $1 AND tenant = $2 AND id = $3",
-                        &[&at.space, &tenant.to_string(), &found.id],
+                        &[&at.space, &tenant.to_string(), &found.id.to_string()],
                     )?;
                     Ok(())
                 }
@@ -1289,20 +1314,20 @@ impl Catalog for PostgresCatalog {
     fn zone_tombstone(
         &self,
         tenant: Tenant,
-        zone_id: &str,
+        zone_id: ZoneId,
     ) -> Result<Option<Tombstone>, CatalogError> {
         let at = self.at();
-        self.unit(|unit| tombstone(unit, at, tenant, zone_id, None))
+        self.unit(|unit| tombstone(unit, at, tenant, zone_id.uuid(), None))
     }
 
     fn ledger_tombstone(
         &self,
         tenant: Tenant,
-        zone_id: &str,
-        ledger_id: &str,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
     ) -> Result<Option<Tombstone>, CatalogError> {
         let at = self.at();
-        self.unit(|unit| tombstone(unit, at, tenant, ledger_id, Some(zone_id)))
+        self.unit(|unit| tombstone(unit, at, tenant, ledger_id.uuid(), Some(zone_id)))
     }
 
     fn remove_tenant(&self, tenant: Tenant) -> Result<(), CatalogError> {
@@ -1328,8 +1353,8 @@ impl Catalog for PostgresCatalog {
     fn set_ledger_state_with(
         &self,
         tenant: Tenant,
-        zone: &Selector,
-        ledger: &Selector,
+        zone: &Selector<ZoneId>,
+        ledger: &Selector<LedgerId>,
         state: LedgerState,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {

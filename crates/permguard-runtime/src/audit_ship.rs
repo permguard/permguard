@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_core::metrics::labels::OUTCOME;
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
@@ -74,7 +74,7 @@ pub struct Shipped {
     pub shipping: Shipping,
     pub engine: Arc<Engine>,
     /// The Host's id, what its heartbeat names.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub metrics: Metrics,
     /// How far the trails stand behind the Audit Plane: told of every batch and heartbeat it
     /// acknowledged.
@@ -428,7 +428,7 @@ fn held_generation(
         .get(&PlaneId::HOST.to_string())?
         .made
         .as_ref()?;
-    if made.boot_id != permguard_host::identity::record::uuid_text(boot_id) {
+    if made.boot_id != Uuid::from_bytes(*boot_id).to_string() {
         return None;
     }
     match made.generation_kind.as_str() {
@@ -496,7 +496,6 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use permguard_host::identity::record::uuid_text;
     use permguard_host::membership::registration::host::{AtCoordinator, Made, SpaceRegistered};
 
     use super::*;
@@ -553,7 +552,7 @@ mod tests {
             credential_key: "a".to_owned(),
             keys: Vec::new(),
             earlier: Vec::new(),
-            boot_id: uuid_text(&BOOT),
+            boot_id: Uuid::from_bytes(BOOT).to_string(),
             generation_kind: "claim".to_owned(),
             generation: 1,
         };
@@ -593,7 +592,7 @@ mod tests {
         };
         let heartbeat = |boot_id, generation| Heartbeat {
             audit_plane: destination.audit_plane.clone(),
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             boot_id,
             generation,
             trails: Vec::new(),
@@ -609,7 +608,7 @@ mod tests {
         let batch = Batch {
             audit_plane: Some(destination.audit_plane.clone()),
             trail: "operations:host".to_owned(),
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             plane_id: Some(SPACE),
             tenant: "platform".to_owned(),
             zone: None,

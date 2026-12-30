@@ -58,6 +58,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use permguard_core::Pseudonymizer;
+use permguard_core::identifier::HostId;
 use permguard_core::server::Health;
 use permguard_core::{AuditError, AuditEvent, AuditSink, BoxFuture, Fact, Subject};
 use permguard_objects::digest::Digest;
@@ -1191,7 +1192,7 @@ pub fn config_revision<'a>(
 #[derive(Debug, Clone)]
 pub struct Stamp {
     /// The installation: the volume's identity.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The incarnation: drawn at each start.
     pub boot_id: [u8; 16],
     /// The executable's version.
@@ -2116,7 +2117,7 @@ impl Drop for Engine {
 
 impl Stamp {
     /// The stamp of this process: `host_id` from the volume, a `boot_id` drawn now.
-    pub fn draw(host_id: [u8; 16], build: &str, config_revision: Digest) -> Result<Self, Refused> {
+    pub fn draw(host_id: HostId, build: &str, config_revision: Digest) -> Result<Self, Refused> {
         use ring::rand::SecureRandom as _;
         let mut boot_id = [0u8; 16];
         ring::rand::SystemRandom::new()

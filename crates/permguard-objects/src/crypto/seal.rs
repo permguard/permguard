@@ -55,6 +55,7 @@ use super::suite::{SigningKey, Suite};
 use super::thumbprint;
 use crate::cbor::{self, CborError, Value};
 use permguard_core::domains;
+use permguard_core::identifier::HostId;
 
 /// The length of a data-encryption key.
 pub const DEK_LEN: usize = 32;
@@ -89,8 +90,8 @@ impl Dek {
 /// What a sealed blob is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding<'a> {
-    /// The owning Host, as its 16 UUID bytes.
-    pub host_id: &'a [u8; 16],
+    /// The owning Host.
+    pub host_id: HostId,
     /// The ring the key belongs to.
     pub ring: &'a str,
     /// The key identifier, `<ring>:<thumbprint>`.
@@ -107,7 +108,10 @@ impl Binding<'_> {
                 Value::Text(domains::format::SEALED_KEY_V1.to_owned()),
             ),
             (text("v"), Value::Int(FORMAT_VERSION)),
-            (text("host_id"), Value::Bytes(self.host_id.to_vec())),
+            (
+                text("host_id"),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (text("ring"), Value::Text(self.ring.to_owned())),
             (text("kid"), Value::Text(self.kid.to_owned())),
             (text("suite"), Value::Text(self.suite.name().to_owned())),
@@ -728,7 +732,7 @@ mod tests {
     use super::*;
     use crate::crypto::random::{SystemEntropy, testing::Exhausted};
 
-    const HOST: [u8; 16] = [7; 16];
+    const HOST: HostId = HostId::from_bytes([7; 16]);
     const RING: &str = "host.identity";
 
     /// A fresh key of `suite`, its PKCS#8 document and the `kid` it binds to.
@@ -743,7 +747,7 @@ mod tests {
         (pkcs8, public, kid)
     }
 
-    fn binding<'a>(host: &'a [u8; 16], kid: &'a str, suite: Suite) -> Binding<'a> {
+    fn binding<'a>(host: HostId, kid: &'a str, suite: Suite) -> Binding<'a> {
         Binding {
             host_id: host,
             ring: RING,
@@ -790,7 +794,7 @@ mod tests {
         for suite in Suite::ALL {
             let kek = provider("secret://kek", 1);
             let (pkcs8, public, kid) = key(suite);
-            let bound = binding(&HOST, &kid, suite);
+            let bound = binding(HOST, &kid, suite);
             let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
             let opened = sealed.open(&bound, &kek, &public).unwrap();
 
@@ -805,14 +809,14 @@ mod tests {
         let kek = provider("secret://kek", 1);
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
         let (_, _, other_kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
 
-        let other_host = [8u8; 16];
+        let other_host = HostId::from_bytes([8; 16]);
         let elsewhere = [
-            binding(&other_host, &kid, Suite::Ed25519Sha256V1),
-            binding(&HOST, &other_kid, Suite::Ed25519Sha256V1),
-            binding(&HOST, &kid, Suite::P256Sha256V1),
+            binding(other_host, &kid, Suite::Ed25519Sha256V1),
+            binding(HOST, &other_kid, Suite::Ed25519Sha256V1),
+            binding(HOST, &kid, Suite::P256Sha256V1),
             Binding {
                 ring: "host.operations",
                 ..bound
@@ -831,7 +835,7 @@ mod tests {
     fn test_every_on_disk_member_is_bound_or_checked() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
 
         let mut kek_ref = sealed.clone();
@@ -885,7 +889,7 @@ mod tests {
      {
         let kek = provider("secret://kek", 1);
         let (pkcs8, _, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
         let context = sealed.wrap_context(&bound).unwrap();
         let Value::Map(wrap_members) = cbor::decode_canonical(&context).unwrap() else {
@@ -972,7 +976,7 @@ mod tests {
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
         let (other_pkcs8, other_public, _) = key(Suite::Ed25519Sha256V1);
         let (p256_pkcs8, _, _) = key(Suite::P256Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
 
         // Another key of the same suite: its thumbprint does not name the kid.
         assert_eq!(
@@ -1014,7 +1018,7 @@ mod tests {
         let kek = provider("secret://kek", 1);
         let (pkcs8, _, kid) = key(Suite::Ed25519Sha256V1);
         let (other_pkcs8, _, _) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
 
         assert_eq!(
             SealedKey::seal(&other_pkcs8, &bound, &kek, &SystemEntropy).err(),
@@ -1023,7 +1027,7 @@ mod tests {
         assert_eq!(
             SealedKey::seal(
                 &pkcs8,
-                &binding(&HOST, &kid, Suite::P256Sha256V1),
+                &binding(HOST, &kid, Suite::P256Sha256V1),
                 &kek,
                 &SystemEntropy
             )
@@ -1036,7 +1040,7 @@ mod tests {
     fn test_every_seal_uses_a_fresh_dek_and_nonce() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, _, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let one = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
         let two = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
 
@@ -1050,7 +1054,7 @@ mod tests {
         let old = provider("secret://kek", 1);
         let new = provider("secret://kek", 2);
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &old, &SystemEntropy).unwrap();
         let rewrapped = sealed.rewrap(&bound, &old, &new).unwrap();
 
@@ -1080,7 +1084,7 @@ mod tests {
     fn test_the_algorithms_are_never_chosen_by_the_blob() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
 
         let content = SealedKey {
@@ -1113,7 +1117,7 @@ mod tests {
     fn test_the_on_disk_form_round_trips_and_only_the_closed_version_1_decodes() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, _, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         let sealed = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
         let bytes = sealed.encode().unwrap();
         assert_eq!(SealedKey::decode(&bytes).unwrap(), sealed);
@@ -1198,7 +1202,7 @@ mod tests {
     fn test_without_randomness_nothing_is_sealed_and_no_provider_is_minted() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, _, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
 
         assert_eq!(
             SealedKey::seal(&pkcs8, &bound, &kek, &Exhausted).err(),
@@ -1222,7 +1226,7 @@ mod tests {
         let mut kek = provider("secret://kek", 1);
         kek.limit = 2;
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
 
         let first = SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
         SealedKey::seal(&pkcs8, &bound, &kek, &SystemEntropy).unwrap();
@@ -1240,7 +1244,7 @@ mod tests {
     fn test_only_the_kept_pkcs8_form_is_sealed_and_a_version_1_document_is_imported_first() {
         let kek = provider("secret://kek", 1);
         let (pkcs8, public, kid) = key(Suite::Ed25519Sha256V1);
-        let bound = binding(&HOST, &kid, Suite::Ed25519Sha256V1);
+        let bound = binding(HOST, &kid, Suite::Ed25519Sha256V1);
         // The same key as an RFC 8410 version 1 document: the seed sits at bytes 16..48 of v2.
         let v1 = [
             &[

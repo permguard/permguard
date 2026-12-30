@@ -19,6 +19,8 @@
 //! | `<version>`, written before entries named a Host | another, no reset      | refused: the key changed under its label     |
 //! | none                                             |                        | this Host's recorded                         |
 
+use permguard_core::identifier::HostId;
+
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
@@ -60,22 +62,22 @@ pub trait VersionWitnesses: Send + Sync {
 /// on its volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostScope {
-    pub host_id: String,
+    pub host_id: HostId,
     pub reset: bool,
 }
 
 impl HostScope {
     /// The scope of the Host `host_id`; `reset` when an identity was ever retired where it
     /// lives.
-    pub fn new(host_id: &[u8; 16], reset: bool) -> Self {
+    pub fn new(host_id: &HostId, reset: bool) -> Self {
         Self {
-            host_id: super::record::uuid_text(host_id),
+            host_id: *host_id,
             reset,
         }
     }
 
     fn label(&self, version: &str) -> String {
-        format!("{version}@{}", self.host_id)
+        format!("{version}@{}", self.host_id.hyphenated())
     }
 }
 
@@ -138,11 +140,12 @@ pub fn check(
 mod tests {
     use super::*;
 
-    fn scope(host: &str, reset: bool) -> HostScope {
-        HostScope {
-            host_id: host.to_owned(),
-            reset,
-        }
+    /// A Host whose id reads `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`, and another of `b`.
+    const HOST_A: HostId = HostId::from_bytes([0xaa; 16]);
+    const HOST_B: HostId = HostId::from_bytes([0xbb; 16]);
+
+    fn scope(host_id: HostId, reset: bool) -> HostScope {
+        HostScope { host_id, reset }
     }
 
     fn equal(left: &str, right: &str) -> bool {
@@ -152,7 +155,7 @@ mod tests {
     #[test]
     fn a_witness_is_the_hosts_and_a_reset_starts_the_new_hosts_own() {
         let mut entries = Vec::new();
-        let a = scope("host-a", false);
+        let a = scope(HOST_A, false);
         assert_eq!(
             check(&mut entries, "v1", "k1", Some(&a), equal),
             (Witnessed::Recorded, true)
@@ -166,7 +169,7 @@ mod tests {
             Witnessed::KeyChanged
         );
         // After a reset the new Host's `v1` is its own key, recorded beside the old one.
-        let b = scope("host-b", true);
+        let b = scope(HOST_B, true);
         assert_eq!(
             check(&mut entries, "v1", "k2", Some(&b), equal),
             (Witnessed::Recorded, true)
@@ -182,8 +185,14 @@ mod tests {
         assert_eq!(
             entries,
             vec![
-                ("v1@host-a".to_owned(), "k1".to_owned()),
-                ("v1@host-b".to_owned(), "k2".to_owned()),
+                (
+                    "v1@aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_owned(),
+                    "k1".to_owned()
+                ),
+                (
+                    "v1@bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_owned(),
+                    "k2".to_owned()
+                ),
             ]
         );
     }
@@ -194,46 +203,37 @@ mod tests {
         // The same key: this Host's, named so from now on.
         let mut entries = legacy();
         assert_eq!(
-            check(
-                &mut entries,
-                "v1",
-                "k1",
-                Some(&scope("host-a", false)),
-                equal
-            ),
+            check(&mut entries, "v1", "k1", Some(&scope(HOST_A, false)), equal),
             (Witnessed::Holds, true)
         );
-        assert_eq!(entries, vec![("v1@host-a".to_owned(), "k1".to_owned())]);
+        assert_eq!(
+            entries,
+            vec![(
+                "v1@aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_owned(),
+                "k1".to_owned()
+            )]
+        );
         // Another key with no reset: the label was reused for a new key.
         let mut entries = legacy();
         assert_eq!(
-            check(
-                &mut entries,
-                "v1",
-                "k2",
-                Some(&scope("host-a", false)),
-                equal
-            ),
+            check(&mut entries, "v1", "k2", Some(&scope(HOST_A, false)), equal),
             (Witnessed::KeyChanged, false)
         );
         assert_eq!(entries, legacy(), "nothing written on a refusal");
         // Another key after a reset: the retired identity's, and the new Host's recorded.
         let mut entries = legacy();
         assert_eq!(
-            check(
-                &mut entries,
-                "v1",
-                "k2",
-                Some(&scope("host-b", true)),
-                equal
-            ),
+            check(&mut entries, "v1", "k2", Some(&scope(HOST_B, true)), equal),
             (Witnessed::Recorded, true)
         );
         assert_eq!(
             entries,
             vec![
                 ("v1@retired".to_owned(), "k1".to_owned()),
-                ("v1@host-b".to_owned(), "k2".to_owned()),
+                (
+                    "v1@bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_owned(),
+                    "k2".to_owned()
+                ),
             ]
         );
     }
@@ -308,9 +308,9 @@ mod tests {
         let was_reset = super::super::files::was_reset_at;
         assert!(!was_reset(&root), "an empty directory");
         std::fs::create_dir_all(retired.join("0101")).expect("created");
-        let scope = HostScope::new(&[1; 16], was_reset(&root));
+        let scope = HostScope::new(&HostId::from_bytes([1; 16]), was_reset(&root));
         assert!(scope.reset);
-        assert_eq!(scope.host_id, super::super::record::uuid_text(&[1; 16]));
+        assert_eq!(scope.host_id, HostId::from_bytes([1; 16]));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

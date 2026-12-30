@@ -15,6 +15,8 @@
 //! A run is its journal of frames, its views, kept whole and replaced, and its shelves of
 //! immutable files, the batches and the ring statements, each published once.
 
+use permguard_core::identifier::HostId;
+use permguard_host::listed::Listed;
 use permguard_host::storage::journal::{Frame, Journal, Options};
 use permguard_host::storage::write::{Published, publish_immutable, read_view, replace_view};
 use permguard_host::storage::{Dir, StorageError, format};
@@ -75,7 +77,8 @@ pub trait RunStore: RunFiles {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedRun {
     pub component: String,
-    pub producer: String,
+    /// Kept by its `host_id` in hex, as a volume names its directory.
+    pub producer: HostId,
     pub run: String,
     pub first_index: u64,
     pub next_index: u64,
@@ -91,7 +94,7 @@ pub struct ExportedRun {
 pub struct Exported {
     pub runs: Vec<ExportedRun>,
     /// Each view of a producer: its component, the producer, the name and the bytes.
-    pub producer_views: Vec<(String, String, String, Vec<u8>)>,
+    pub producer_views: Vec<(String, HostId, String, Vec<u8>)>,
     /// Each view of a resource: its component, the name and the bytes.
     pub resource_views: Vec<(String, String, Vec<u8>)>,
 }
@@ -111,7 +114,7 @@ pub type MakeRuns = Box<
 pub struct ConsumerRuns(pub MakeRuns);
 
 /// The runs of one consumer: the only way it reaches one. `component` is a resource's
-/// component, `producer` and `run` hex.
+/// component, `run` hex, and `producer` the `host_id` its Host ships under, kept in hex.
 pub trait Runs: Send + Sync {
     /// Whether a run opened stays valid in the process between holds: true where the process
     /// is the only writer, so the consumer keeps it open; false where any instance may write,
@@ -123,7 +126,7 @@ pub trait Runs: Send + Sync {
     fn open(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
         create: bool,
     ) -> Result<Option<Box<dyn RunStore>>, StreamError>;
@@ -133,7 +136,7 @@ pub trait Runs: Send + Sync {
     fn peek(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError>;
 
@@ -141,7 +144,7 @@ pub trait Runs: Send + Sync {
     fn producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
     ) -> Result<Option<Vec<u8>>, StreamError>;
 
@@ -149,7 +152,7 @@ pub trait Runs: Send + Sync {
     fn replace_producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError>;
@@ -173,29 +176,36 @@ pub trait Runs: Send + Sync {
     /// directory).
     fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError>;
 
-    /// The producers runs are held of under `component`.
-    fn producers(&self, component: &str) -> Result<Vec<String>, StreamError>;
+    /// The producers runs are held of under `component`, and beside them each name there that is
+    /// no `host_id`, which no consumer wrote: the caller refuses those or says them.
+    fn producers(&self, component: &str) -> Result<Listed<HostId>, StreamError>;
 
     /// The runs held of `producer` under `component`.
-    fn runs(&self, component: &str, producer: &str) -> Result<Vec<String>, StreamError>;
+    fn runs(&self, component: &str, producer: HostId) -> Result<Vec<String>, StreamError>;
 
     /// Lets go of the room kept for a deletion's writes beside `producer`'s runs, before the
     /// deletion writes; nothing where none is kept.
-    fn release_reserve(&self, component: &str, producer: &str) -> Result<(), StreamError>;
+    fn release_reserve(&self, component: &str, producer: HostId) -> Result<(), StreamError>;
 
     /// Keeps that room again, after the deletion; nothing where none is kept.
-    fn keep_reserve(&self, component: &str, producer: &str);
+    fn keep_reserve(&self, component: &str, producer: HostId);
 
     /// Removes every run, view and reserve filed under `tenant`, `tenants/<tenant>/` whole
     /// (Tenants on the volume, deleting a tenant); answers whether anything was there.
     fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError>;
 }
 
-/// The file a producer's reserve is kept in.
+/// The producers `names` stand for under `component`: every backend keeps each as its `host_id` in
+/// hex, so another name was not written by a consumer.
+pub fn producers_named(component: &str, names: Vec<String>) -> Listed<HostId> {
+    Listed::read(component, names, HostId::parse_hex)
+}
+
 /// The directory a consumer files each tenant's runs under (Tenants on the volume): a component
 /// is `tenants/<tenant>/<sha256(resource)>`.
 pub const TENANTS: &str = "tenants";
 
+/// The file a producer's reserve is kept in.
 pub(crate) const RESERVE_FILE: &str = "RESERVE";
 /// How much room the reserve keeps.
 pub(crate) const RESERVE_BYTES: u64 = 64 * 1024;
@@ -247,13 +257,13 @@ impl FileRuns {
     fn producer(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         create: bool,
     ) -> Result<Option<Dir>, StreamError> {
         let Some(resource) = self.component(component, create)? else {
             return Ok(None);
         };
-        child(&resource, producer, create)
+        child(&resource, &producer.hex(), create)
     }
 }
 
@@ -265,7 +275,7 @@ impl Runs for FileRuns {
     fn open(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
         create: bool,
     ) -> Result<Option<Box<dyn RunStore>>, StreamError> {
@@ -295,7 +305,7 @@ impl Runs for FileRuns {
     fn peek(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError> {
         let Some(producer) = self.producer(component, producer, false)? else {
@@ -307,7 +317,7 @@ impl Runs for FileRuns {
     fn producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
     ) -> Result<Option<Vec<u8>>, StreamError> {
         match self.producer(component, producer, false)? {
@@ -319,7 +329,7 @@ impl Runs for FileRuns {
     fn replace_producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError> {
@@ -373,28 +383,28 @@ impl Runs for FileRuns {
             .collect())
     }
 
-    fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
+    fn producers(&self, component: &str) -> Result<Listed<HostId>, StreamError> {
         match self.component(component, false)? {
-            Some(dir) => Ok(dir.subdirs()?),
-            None => Ok(Vec::new()),
+            Some(dir) => Ok(producers_named(component, dir.subdirs()?)),
+            None => Ok(Listed::default()),
         }
     }
 
-    fn runs(&self, component: &str, producer: &str) -> Result<Vec<String>, StreamError> {
+    fn runs(&self, component: &str, producer: HostId) -> Result<Vec<String>, StreamError> {
         match self.producer(component, producer, false)? {
             Some(dir) => Ok(dir.subdirs()?),
             None => Ok(Vec::new()),
         }
     }
 
-    fn release_reserve(&self, component: &str, producer: &str) -> Result<(), StreamError> {
+    fn release_reserve(&self, component: &str, producer: HostId) -> Result<(), StreamError> {
         if let Some(dir) = self.producer(component, producer, false)? {
             permguard_host::storage::write::release(&dir, RESERVE_FILE)?;
         }
         Ok(())
     }
 
-    fn keep_reserve(&self, component: &str, producer: &str) {
+    fn keep_reserve(&self, component: &str, producer: HostId) {
         if let Ok(Some(dir)) = self.producer(component, producer, false) {
             let _ = permguard_host::storage::write::allocate(&dir, RESERVE_FILE, RESERVE_BYTES);
         }
@@ -539,15 +549,23 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let made = AtomicUsize::new(0);
-        super::super::suite::run(&|| {
-            let case = root.join(format!("case-{}", made.fetch_add(1, Ordering::Relaxed)));
-            std::fs::create_dir_all(&case).expect("a directory");
-            Arc::new(FileRuns::new(
-                Dir::open(&case).expect("opened"),
-                0,
-                permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
-            ))
-        });
+        let case = |number| root.join(format!("case-{number}"));
+        super::super::suite::run(
+            &|| {
+                let case = case(made.fetch_add(1, Ordering::Relaxed));
+                std::fs::create_dir_all(&case).expect("a directory");
+                Arc::new(FileRuns::new(
+                    Dir::open(&case).expect("opened"),
+                    0,
+                    permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+                ))
+            },
+            // Below the case made last, whose runs these are.
+            &|_, component, producer, run| {
+                let component = case(made.load(Ordering::Relaxed) - 1).join(component);
+                std::fs::create_dir_all(component.join(producer).join(run)).expect("a directory");
+            },
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

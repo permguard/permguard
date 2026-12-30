@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use permguard_core::authz::Resource;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId, read_hex};
 use permguard_decisions::merkle;
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
 use permguard_stream::cursor::{
@@ -235,7 +235,7 @@ pub struct HostRun {
 pub(crate) fn carried_copy_held(
     record: &Value,
     path: &[&str],
-    producer: &[u8; 16],
+    producer: &HostId,
     runs: &[HostRun],
 ) -> bool {
     let Some(from) = path
@@ -247,7 +247,7 @@ pub(crate) fn carried_copy_held(
     let (Some(run), Some(seq)) = (
         from.get("instance")
             .and_then(Value::as_str)
-            .and_then(unhex16),
+            .and_then(read_hex),
         from.get("seq").and_then(Value::as_u64),
     ) else {
         return false;
@@ -262,13 +262,19 @@ pub(crate) fn carried_copy_held(
 
 /// The cursor stream a consumer run's position is kept under.
 pub(crate) fn host_key(run: &ConsumedRun) -> String {
-    format!("host:{}:{}", hex(&run.producer), hex(&run.run))
+    format!("host:{}:{}", run.producer.hex(), hex(&run.run))
 }
 
 /// The resource the records of the ledger `zone`/`ledger` of `tenant` are filed under: the Data
-/// Plane's ledger (`req1-iam-community.md`, Tenants on the volume, By resource).
+/// Plane's ledger (`req1-iam-community.md`, Tenants on the volume, By resource). By the text a
+/// scope holds: with no catalog composed, a name stays one.
 pub(crate) fn ledger_resource(tenant: Tenant, zone: &str, ledger: &str) -> Resource {
-    Resource::ledger("data", tenant, zone, ledger)
+    Resource::Ledger {
+        plane: "data".to_owned(),
+        tenant,
+        zone_id: zone.to_owned(),
+        ledger_id: ledger.to_owned(),
+    }
 }
 
 /// The consumer runs `scope` covers, of its tenant alone: a stream scope the one run it names,
@@ -286,7 +292,7 @@ fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadErr
             pdp_id,
             instance,
         } => {
-            let (Some(producer), Some(run)) = (unhex16(pdp_id), unhex16(instance)) else {
+            let (Some(producer), Some(run)) = (producer_of(pdp_id), read_hex(instance)) else {
                 return Ok(Vec::new());
             };
             let Some(resource) = host.locate(*tenant, &producer, &run).map_err(unavailable)? else {
@@ -349,29 +355,26 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
     let found = catalog
         .get_zone(tenant, &Selector::parse(&zone))
         .and_then(|found| {
-            let held = catalog.get_ledger(
-                tenant,
-                &Selector::Id(found.id.clone()),
-                &Selector::parse(&ledger),
-            )?;
+            let held =
+                catalog.get_ledger(tenant, &Selector::Id(found.id), &Selector::parse(&ledger))?;
             Ok((found.id, held.id))
         });
     match found {
         Ok((zone, ledger)) => Ok(Scope::Tenant {
             tenant,
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
         }),
         Err(CatalogError::NotFound { .. }) => {
-            let (Selector::Id(zone_id), Selector::Id(ledger_id)) =
+            let (Selector::<ZoneId>::Id(zone_id), Selector::<LedgerId>::Id(ledger_id)) =
                 (Selector::parse(&zone), Selector::parse(&ledger))
             else {
                 return Err(unknown());
             };
             let scope = Scope::Tenant {
                 tenant,
-                zone: zone_id,
-                ledger: ledger_id,
+                zone: zone_id.to_string(),
+                ledger: ledger_id.to_string(),
             };
             if runs_of(sources, &scope)?.is_empty() {
                 Err(unknown())
@@ -385,15 +388,9 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
     }
 }
 
-pub fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(bytes)
+/// The producer a read names, by its `host_id` in hex, either case taken as it always was.
+pub(crate) fn producer_of(text: &str) -> Option<HostId> {
+    HostId::parse_hex(&text.to_ascii_lowercase())
 }
 
 /// Reads one bounded block of `scope` from `sources`: each consumer run, from the position the
@@ -786,7 +783,7 @@ mod host_reads {
                     plane: "data".to_owned(),
                     stream_type: "decisions".to_owned(),
                     resource: run.resource.to_string(),
-                    producer_host_id: hex(&run.run.producer),
+                    producer_host_id: run.run.producer,
                 },
                 run: hex(&run.run.run),
                 membership_id: None,
@@ -829,7 +826,7 @@ mod host_reads {
         fn locate(
             &self,
             tenant: permguard_core::identifier::Tenant,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
         ) -> Result<Option<Resource>, String> {
             Ok(self
@@ -848,7 +845,7 @@ mod host_reads {
         fn records(
             &self,
             _: &Resource,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
             from: u64,
             limit: usize,
@@ -882,7 +879,7 @@ mod host_reads {
         fn batch(
             &self,
             _: &Resource,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
             seq: u64,
         ) -> Result<Option<Vec<u8>>, String> {
@@ -898,7 +895,7 @@ mod host_reads {
         fn batches(
             &self,
             _: &Resource,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
             seqs: &[u64],
         ) -> Result<Vec<Vec<u8>>, String> {
@@ -940,7 +937,7 @@ mod host_reads {
         Run {
             resource: resource.clone(),
             run: ConsumedRun {
-                producer: [producer; 16],
+                producer: HostId::from_bytes([producer; 16]),
                 run: [run; 16],
                 acked: count,
                 oldest_retained: 1,
@@ -970,7 +967,7 @@ mod host_reads {
             let ledger = catalog
                 .create_ledger(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(zone.id.clone()),
+                    &Selector::Id(zone.id),
                     "governance",
                 )
                 .expect("a ledger");
@@ -989,8 +986,8 @@ mod host_reads {
                         &Resource::ledger(
                             "data",
                             permguard_core::identifier::Tenant::Platform,
-                            "z",
-                            "l",
+                            permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+                            permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
                         ),
                         0xc3,
                         0x03,
@@ -1005,7 +1002,8 @@ mod host_reads {
                 catalog: Arc::new(catalog),
                 consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
                 held,
-                keys: CursorKeys::from_root(ROOT, [1; 16], "decisions").expect("a cursor key"),
+                keys: CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "decisions")
+                    .expect("a cursor key"),
                 resource,
             }
         }
@@ -1124,7 +1122,7 @@ mod host_reads {
         fixture.held.runs.lock().unwrap().push(Run {
             resource: fixture.resource.clone(),
             run: ConsumedRun {
-                producer: [0xa1; 16],
+                producer: HostId::from_bytes([0xa1; 16]),
                 run: [0x04; 16],
                 acked: 2,
                 oldest_retained: 1,
@@ -1214,7 +1212,7 @@ mod host_reads {
         fixture.held.runs.lock().unwrap().push(Run {
             resource: fixture.resource.clone(),
             run: ConsumedRun {
-                producer: [0xa1; 16],
+                producer: HostId::from_bytes([0xa1; 16]),
                 run: [0x04; 16],
                 acked: 1,
                 oldest_retained: 1,
@@ -1276,8 +1274,8 @@ mod host_reads {
             by_id(&Resource::ledger(
                 "data",
                 permguard_core::identifier::Tenant::Platform,
-                "00000000-0000-4000-8000-000000000001",
-                "00000000-0000-4000-8000-000000000002",
+                ZoneId::parse("00000000-0000-4000-8000-000000000001").expect("a zone's id"),
+                LedgerId::parse("00000000-0000-4000-8000-000000000002").expect("a ledger's id"),
             )),
         ] {
             let refused = fixture
@@ -1301,8 +1299,8 @@ mod host_reads {
             .catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.clone()),
-                &Selector::Id(ledger.clone()),
+                &Selector::parse(zone),
+                &Selector::parse(ledger),
             )
             .expect("deleted");
         let page = fixture.read(&held, &Window::default()).expect("a page");
@@ -1324,9 +1322,9 @@ mod host_reads {
             .expect("a zone of an Account ID");
         let ledger = fixture
             .catalog
-            .create_ledger(theirs, &Selector::Id(zone.id.clone()), "governance")
+            .create_ledger(theirs, &Selector::Id(zone.id), "governance")
             .expect("a ledger");
-        let filed = Resource::ledger("data", theirs, &zone.id, &ledger.id);
+        let filed = Resource::ledger("data", theirs, zone.id, ledger.id);
         {
             let mut runs = fixture.held.runs.lock().unwrap();
             runs.push(run(&filed, 0xd4, 0x05, 2));
@@ -1335,8 +1333,8 @@ mod host_reads {
                 &Resource::ledger(
                     "data",
                     permguard_core::identifier::Tenant::Platform,
-                    &zone.id,
-                    &ledger.id,
+                    zone.id,
+                    ledger.id,
                 ),
                 0xe5,
                 0x06,
@@ -1367,8 +1365,8 @@ mod host_reads {
         ));
         let mirrored = Scope::Tenant {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone: zone.id.clone(),
-            ledger: ledger.id.clone(),
+            zone: zone.id.clone().to_string(),
+            ledger: ledger.id.clone().to_string(),
         };
         assert_eq!(
             named(&fixture.read(&mirrored, &Window::default()).expect("a page")),
@@ -1381,15 +1379,11 @@ mod host_reads {
         );
         fixture
             .catalog
-            .delete_ledger(
-                theirs,
-                &Selector::Id(zone.id.clone()),
-                &Selector::Id(ledger.id.clone()),
-            )
+            .delete_ledger(theirs, &Selector::Id(zone.id), &Selector::Id(ledger.id))
             .expect("the ledger is deleted");
         fixture
             .catalog
-            .delete_zone(theirs, &Selector::Id(zone.id.clone()))
+            .delete_zone(theirs, &Selector::Id(zone.id))
             .expect("the zone is deleted");
         let page = fixture
             .read(&by_id(&filed), &Window::default())
@@ -1423,14 +1417,18 @@ mod host_reads {
             .catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.clone()),
-                &Selector::Id(ledger.clone()),
+                &Selector::parse(&zone),
+                &Selector::parse(&ledger),
             )
             .expect("deleted");
         assert!(
             fixture
                 .catalog
-                .ledger_tombstone(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
+                .ledger_tombstone(
+                    permguard_core::identifier::Tenant::Platform,
+                    ZoneId::parse(&zone).expect("a zone's id"),
+                    LedgerId::parse(&ledger).expect("a ledger's id")
+                )
                 .expect("reads")
                 .is_some()
         );
@@ -1438,11 +1436,11 @@ mod host_reads {
             .catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.clone()),
+                &Selector::parse(&zone),
                 "governance",
             )
             .expect("recreated under the old name");
-        assert_ne!(recreated.id, ledger, "an id is never reused");
+        assert_ne!(recreated.id.to_string(), ledger, "an id is never reused");
 
         let by_ids = Scope::Tenant {
             tenant: permguard_core::identifier::Tenant::Platform,
@@ -1479,7 +1477,7 @@ mod host_reads {
             .catalog
             .rename_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.clone()),
+                &Selector::parse(&zone),
                 &Selector::parse("governance"),
                 "audit",
             )
@@ -1504,7 +1502,7 @@ mod host_reads {
             .catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone),
+                &Selector::parse(&zone),
                 "governance",
             )
             .expect("recreated under the old name");

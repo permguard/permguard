@@ -41,7 +41,7 @@ use zeroize::Zeroizing;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::domains::digest;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, Uuid, ZoneId};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN};
 
@@ -49,9 +49,9 @@ use super::member::Member;
 use super::record::{Task, TaskType};
 use super::task::{TaskContext, TaskHandler};
 use super::{MembershipError, Store};
-use crate::identity::record::{Labelled, RecordError, encode, uint, uuid_text};
+use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::operations::journal::Initiator;
-use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple, parse_uuid};
+use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
 use crate::session::Refusal;
 use crate::time::TimeGuard;
 
@@ -74,8 +74,8 @@ const MAX_RESOURCE_BYTES: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tuple {
     pub purpose: ZonePurpose,
-    pub zone: [u8; 16],
-    pub scope: [u8; 16],
+    pub zone: ZoneId,
+    pub scope: Uuid,
     pub version: u64,
 }
 
@@ -83,8 +83,8 @@ impl Tuple {
     fn fields(&self) -> Result<Vec<(Value, Value)>, RecordError> {
         Ok(vec![
             (Value::Int(1), Value::Text(self.purpose.as_str().to_owned())),
-            (Value::Int(2), Value::Bytes(self.zone.to_vec())),
-            (Value::Int(3), Value::Bytes(self.scope.to_vec())),
+            (Value::Int(2), Value::Bytes(self.zone.as_bytes().to_vec())),
+            (Value::Int(3), Value::Bytes(self.scope.as_bytes().to_vec())),
             (Value::Int(4), uint(self.version)?),
         ])
     }
@@ -95,8 +95,8 @@ impl Tuple {
             .ok_or_else(|| RecordError(format!("`{purpose}` is not a zone purpose")))?;
         let tuple = Self {
             purpose,
-            zone: map.id(2)?,
-            scope: map.id(3)?,
+            zone: ZoneId::from_bytes(map.id(2)?),
+            scope: Uuid::from_bytes(map.id(3)?),
             version: map.uint(4)?,
         };
         if tuple.version == 0 || !tuple.purpose.takes(&tuple.zone, &tuple.scope) {
@@ -113,11 +113,7 @@ impl Tuple {
     }
 
     /// The tuple as the member's store keeps it, in `tenant`'s secrets, under `authority`.
-    pub fn stored(
-        &self,
-        tenant: Tenant,
-        authority: [u8; 16],
-    ) -> Result<ZoneTuple, MembershipError> {
+    pub fn stored(&self, tenant: Tenant, authority: HostId) -> Result<ZoneTuple, MembershipError> {
         Ok(ZoneTuple {
             tenant,
             authority,
@@ -131,7 +127,7 @@ impl Tuple {
     }
 
     /// The order a receipt and a transcript take: purpose, zone, scope and version.
-    fn key(&self) -> (&'static str, [u8; 16], [u8; 16], u64) {
+    fn key(&self) -> (&'static str, ZoneId, Uuid, u64) {
         (self.purpose.as_str(), self.zone, self.scope, self.version)
     }
 }
@@ -426,18 +422,21 @@ fn canonical_resource(text: String) -> Result<String, RecordError> {
 /// `resource_types` name that the resource takes, a zone its shared pseudonym key and a ledger its
 /// input-tag key.
 pub fn grant(task: &Task, resource: &Resource, version: u64) -> Result<Vec<Tuple>, String> {
-    let id = |text: &str| parse_uuid(text).ok_or_else(|| format!("`{text}` is not a UUID"));
+    let not_an_id = |text: &str| format!("`{text}` is not a UUID");
+    let zone_of = |text: &str| ZoneId::parse(text).ok_or_else(|| not_an_id(text));
     let (purpose, zone, scope) = match resource {
         Resource::Zone { zone_id, .. } => {
-            let zone = id(zone_id)?;
-            (ZonePurpose::AuditPseudonym, zone, zone)
+            let zone = zone_of(zone_id)?;
+            (ZonePurpose::AuditPseudonym, zone, zone.uuid())
         }
         Resource::Ledger {
             zone_id, ledger_id, ..
         } => (
             ZonePurpose::DecisionCommitment,
-            id(zone_id)?,
-            id(ledger_id)?,
+            zone_of(zone_id)?,
+            LedgerId::parse(ledger_id)
+                .ok_or_else(|| not_an_id(ledger_id))?
+                .uuid(),
         ),
         _ => return Err("a zone key is granted over a zone or a ledger".to_owned()),
     };
@@ -468,7 +467,7 @@ pub fn grant(task: &Task, resource: &Resource, version: u64) -> Result<Vec<Tuple
 /// Who a confirmation is for: the session's membership, task, manifest epoch and nonce.
 #[derive(Debug, Clone, Copy)]
 pub struct Session<'a> {
-    pub authority: [u8; 16],
+    pub authority: HostId,
     pub membership_id: [u8; 16],
     pub task_id: &'a str,
     pub epoch: u64,
@@ -495,7 +494,7 @@ fn confirming_mac(
         Value::Text(session.task_id.to_owned()),
         uint(session.epoch)?,
         Value::Text(tuple.purpose.as_str().to_owned()),
-        Value::Bytes(tuple.scope.to_vec()),
+        Value::Bytes(tuple.scope.as_bytes().to_vec()),
         uint(tuple.version)?,
         Value::Bytes(session.nonce.to_vec()),
     ]))
@@ -548,8 +547,8 @@ pub fn transcript_digest(
                 .map(|c| {
                     Ok(Value::Array(vec![
                         Value::Text(c.tuple.purpose.as_str().to_owned()),
-                        Value::Bytes(c.tuple.zone.to_vec()),
-                        Value::Bytes(c.tuple.scope.to_vec()),
+                        Value::Bytes(c.tuple.zone.as_bytes().to_vec()),
+                        Value::Bytes(c.tuple.scope.as_bytes().to_vec()),
                         uint(c.tuple.version)?,
                         Value::Bytes(c.mac.to_vec()),
                     ]))
@@ -652,7 +651,7 @@ impl Store {
     /// The purposes whose zone keys came from more than one coordinator, each with them, as the
     /// last reading of the receipts found them: an invariant failure of the `control` rule
     /// (iteration 05, decision C11), which leaves those purposes without a handle.
-    pub fn zone_keys_ambiguous(&self) -> std::collections::BTreeMap<ZonePurpose, Vec<[u8; 16]>> {
+    pub fn zone_keys_ambiguous(&self) -> std::collections::BTreeMap<ZonePurpose, Vec<HostId>> {
         self.zone_ambiguity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -662,7 +661,7 @@ impl Store {
     /// Records the purposes found received from more than one coordinator.
     pub(crate) fn note_zone_ambiguity(
         &self,
-        found: std::collections::BTreeMap<ZonePurpose, Vec<[u8; 16]>>,
+        found: std::collections::BTreeMap<ZonePurpose, Vec<HostId>>,
     ) {
         *self
             .zone_ambiguity
@@ -681,7 +680,7 @@ impl Store {
     ) -> Result<Vec<secrets::ZoneHandle>, MembershipError> {
         let mut by_purpose: std::collections::BTreeMap<
             ZonePurpose,
-            std::collections::BTreeMap<[u8; 16], u64>,
+            std::collections::BTreeMap<HostId, u64>,
         > = std::collections::BTreeMap::new();
         for (id, held) in self.memberships_in_force() {
             if held.role != super::record::Role::Member
@@ -713,14 +712,14 @@ impl Store {
         let mut ambiguous = std::collections::BTreeMap::new();
         for (purpose, authorities) in by_purpose {
             if authorities.len() > 1 {
-                let coordinators: Vec<[u8; 16]> = authorities.into_keys().collect();
+                let coordinators: Vec<HostId> = authorities.into_keys().collect();
                 tracing::error!(
                     event.name = "host.membership.zone_keys_ambiguous",
                     component = "host",
                     purpose = purpose.as_str(),
                     coordinators = %coordinators
                         .iter()
-                        .map(uuid_text)
+                        .map(|id| id.hyphenated())
                         .collect::<Vec<_>>()
                         .join(", "),
                     "zone keys of one purpose were received from several coordinators: none is used"
@@ -822,7 +821,7 @@ impl TaskHandler for ZoneSecrets {
             tracing::warn!(
                 event.name = "host.membership.zone_keys_refused",
                 component = "host",
-                membership_id = %uuid_text(&context.membership_id),
+                membership_id = %Uuid::from_bytes(context.membership_id),
                 task_id = %context.task_id,
                 code = refusal.code,
                 reason = %refusal.reason,
@@ -917,7 +916,7 @@ impl Member<'_> {
         keys: &ZoneKeys,
     ) -> Result<Receipt, MembershipError> {
         let held = self.store.membership(id).ok_or_else(|| {
-            MembershipError::Unknown(format!("no membership `{}`", uuid_text(id)))
+            MembershipError::Unknown(format!("no membership `{}`", Uuid::from_bytes(*id)))
         })?;
         let Some((manifest, ..)) = &held.manifest else {
             return Err(MembershipError::Invalid("no manifest held".to_owned()));
@@ -1055,7 +1054,7 @@ impl Member<'_> {
                     tracing::debug!(
                         event.name = "host.membership.zone_keys_unasked",
                         component = "host",
-                        membership_id = %uuid_text(&id),
+                        membership_id = %Uuid::from_bytes(id),
                         task_id = %task.task_id,
                         "a zone.secrets task over neither a zone nor a ledger: no key is asked"
                     );
@@ -1083,7 +1082,7 @@ impl Member<'_> {
                             tracing::warn!(
                                 event.name = "host.membership.zone_version_failed",
                                 component = "host",
-                                membership_id = %uuid_text(&id),
+                                membership_id = %Uuid::from_bytes(id),
                                 task_id = %task.task_id,
                                 error = %error,
                                 "the coordinator's root version could not be asked: the next pass \
@@ -1107,7 +1106,7 @@ impl Member<'_> {
                     Err(error) => tracing::warn!(
                         event.name = "host.membership.zone_keys_failed",
                         component = "host",
-                        membership_id = %uuid_text(&id),
+                        membership_id = %Uuid::from_bytes(id),
                         task_id = %task.task_id,
                         error = %error,
                         "the zone keys could not be received: the next pass tries again"

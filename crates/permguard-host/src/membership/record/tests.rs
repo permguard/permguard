@@ -17,7 +17,7 @@ fn host(byte: u8) -> SpaceRef {
             .identifier()
             .clone(),
         plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
-        host_id,
+        host_id: HostId::from_bytes(host_id),
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
     }
@@ -58,7 +58,7 @@ fn policy() -> LeasePolicy {
 
 fn manifest(epoch: u64) -> Manifest {
     Manifest {
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -97,8 +97,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     };
     let pending = Pending {
         capabilities: crate::membership::tests::member_capabilities(),
-        membership_id: host(0x44).host_id,
-        grant_id: host(0x33).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
+        grant_id: *host(0x33).host_id.as_bytes(),
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -118,8 +118,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         authority: None,
     };
     let grant = Grant {
-        grant_id: host(0x33).host_id,
-        parent: Some(host(0x55).host_id),
+        grant_id: *host(0x33).host_id.as_bytes(),
+        parent: Some(*host(0x55).host_id.as_bytes()),
         admits: Admits::parse("permguard://cluster.local/global/local-region/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -137,7 +137,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let entry = Entry {
         seq: 1,
         kind: Kind::Orphaned,
-        subject: host(0x44).host_id,
+        subject: *host(0x44).host_id.as_bytes(),
         epoch: Some(2),
         at: 3,
         operation_id: Some([5; 16]),
@@ -148,7 +148,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let membership = MembershipRequest {
         endpoints: None,
         action: Action::Revoke,
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         held_epoch: Some(3),
         authority: None,
     };
@@ -160,8 +160,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     };
     let enroll_answer = EnrollAnswer {
         joined: vec![Joined {
-            membership_id: host(0x44).host_id,
-            grant_id: host(0x33).host_id,
+            membership_id: *host(0x44).host_id.as_bytes(),
+            grant_id: *host(0x33).host_id.as_bytes(),
             status: Status::Pending,
             selector: Selector::parse("plane/data/*").expect("a selector"),
             tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
@@ -497,7 +497,7 @@ fn a_binding_round_trips_and_refuses_what_it_does_not_name() {
 #[test]
 fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
     let request = LeaseRequest {
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         task_id: "decisions".to_owned(),
         epoch: 1,
         resource: "plane/data/tenant/platform/profile/native/zone/z1".to_owned(),
@@ -540,7 +540,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
     assert!(LeaseRequest::decode(&cbor::encode(&value).expect("encodes")).is_err());
 
     let lease = Lease {
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         task_id: "decisions".to_owned(),
         epoch: 1,
         coordinator: host(0x11).host_id,
@@ -575,7 +575,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
 
     let message = TaskMessage {
         kind: MessageKind::Handler,
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         task_id: "decisions".to_owned(),
         epoch: 1,
         request_id: "r-1".to_owned(),
@@ -640,7 +640,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
 
 fn report() -> TaskProgress {
     TaskProgress {
-        membership_id: host(0x44).host_id,
+        membership_id: *host(0x44).host_id.as_bytes(),
         task_id: "decisions".to_owned(),
         manifest_epoch: 1,
         member_boot_id: [0xB1; 16],

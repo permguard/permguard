@@ -67,7 +67,7 @@ fn a_first_start_gives_each_plane_a_space_kept_on_the_volume_for_the_next() {
     );
     for space in first.spaces.iter() {
         assert!(
-            crate::identity::record::is_uuid_v7(space.plane_id().as_bytes()),
+            Uuid::from_bytes(*space.plane_id().as_bytes()).is_v7(),
             "a plane id is a UUIDv7"
         );
     }

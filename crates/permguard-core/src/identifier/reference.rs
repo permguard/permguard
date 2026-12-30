@@ -15,8 +15,10 @@
 
 use std::fmt;
 
-use super::{Expected, Kind, ParseError, PermguardId, Reason, TENANTS, Tenant, Uuid};
-use crate::catalog::{self, Selector};
+use super::{
+    Expected, Kind, LedgerId, ParseError, PermguardId, Reason, TENANTS, Tenant, Uuid, ZoneId,
+};
+use crate::catalog::{self, CatalogId, Selector};
 use crate::names;
 
 /// The one resource profile of Community: required, fixed in the code, never configured.
@@ -31,8 +33,8 @@ const NATIVE: &str = "native";
 pub struct Reference {
     plane: PermguardId,
     tenant: Tenant,
-    zone: Option<Selector>,
-    ledger: Option<Selector>,
+    zone: Option<Selector<ZoneId>>,
+    ledger: Option<Selector<LedgerId>>,
     ref_name: Option<String>,
 }
 
@@ -113,12 +115,12 @@ impl Reference {
     }
 
     /// The zone, by name or id; only below a Control or Data Plane.
-    pub fn zone(&self) -> Option<&Selector> {
+    pub fn zone(&self) -> Option<&Selector<ZoneId>> {
         self.zone.as_ref()
     }
 
     /// The ledger, by name or id; only below a Control Plane.
-    pub fn ledger(&self) -> Option<&Selector> {
+    pub fn ledger(&self) -> Option<&Selector<LedgerId>> {
         self.ledger.as_ref()
     }
 
@@ -158,9 +160,9 @@ impl fmt::Display for Reference {
 }
 
 /// A zone or a ledger: its id, a UUID in lower case, or a name the catalog accepts.
-fn catalog_part(text: &str) -> Result<Selector, Reason> {
-    if Uuid::parse(text).is_some() {
-        return Ok(Selector::Id(text.to_owned()));
+fn catalog_part<I: CatalogId>(text: &str) -> Result<Selector<I>, Reason> {
+    if let Some(uuid) = Uuid::parse(text) {
+        return Ok(Selector::Id(I::from_uuid(uuid)));
     }
     catalog::validate_name(text)
         .map(|()| Selector::Name(text.to_owned()))

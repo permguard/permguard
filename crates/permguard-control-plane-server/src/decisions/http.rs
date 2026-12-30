@@ -358,6 +358,7 @@ mod openapi {
 
     use super::*;
     use crate::decisions::read::Inclusion;
+    use permguard_core::identifier::HostId;
 
     fn ring() -> TestRing {
         TestRing::new("data.attest")
@@ -722,7 +723,8 @@ mod openapi {
             [(
                 "ab".repeat(16),
                 crate::members::MemberName {
-                    member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+                    member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                        .expect("a host's id"),
                     name: "lab-a".to_owned(),
                 },
             )]
@@ -791,7 +793,8 @@ mod openapi {
         doc.check(
             "MemberName",
             &crate::members::MemberName {
-                member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+                member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                    .expect("a host's id"),
                 name: "lab-a".to_owned(),
             },
         );
@@ -928,6 +931,7 @@ mod strict {
     use tower::ServiceExt as _;
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     const ROOT: &[u8] = b"a-test-cursor-key-of-32-bytes!!!!";
 
@@ -940,15 +944,13 @@ mod strict {
             &self,
             resource: &permguard_core::authz::Resource,
         ) -> Result<Vec<permguard_host::composition::ConsumedRun>, String> {
-            let held = permguard_core::authz::Resource::ledger(
-                "data",
-                permguard_core::identifier::Tenant::Platform,
-                "acme",
-                "main",
-            );
+            let held = permguard_core::authz::Resource::parse(
+                "plane/data/tenant/platform/profile/native/zone/acme/ledger/main",
+            )
+            .expect("a resource");
             Ok((*resource == held)
                 .then_some(permguard_host::composition::ConsumedRun {
-                    producer: [0xa1; 16],
+                    producer: HostId::from_bytes([0xa1; 16]),
                     run: [0x01; 16],
                     acked: 0,
                     oldest_retained: 1,
@@ -960,26 +962,24 @@ mod strict {
         fn locate(
             &self,
             tenant: permguard_core::identifier::Tenant,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
         ) -> Result<Option<permguard_core::authz::Resource>, String> {
             Ok((tenant == permguard_core::identifier::Tenant::Platform
-                && *producer == [0xa1; 16]
+                && *producer == HostId::from_bytes([0xa1; 16])
                 && *run == [0x01; 16])
                 .then(|| {
-                    permguard_core::authz::Resource::ledger(
-                        "data",
-                        permguard_core::identifier::Tenant::Platform,
-                        "acme",
-                        "main",
+                    permguard_core::authz::Resource::parse(
+                        "plane/data/tenant/platform/profile/native/zone/acme/ledger/main",
                     )
+                    .expect("a resource")
                 }))
         }
 
         fn records(
             &self,
             _: &permguard_core::authz::Resource,
-            _: &[u8; 16],
+            _: &HostId,
             _: &[u8; 16],
             _: u64,
             _: usize,
@@ -990,7 +990,7 @@ mod strict {
         fn batch(
             &self,
             _: &permguard_core::authz::Resource,
-            _: &[u8; 16],
+            _: &HostId,
             _: &[u8; 16],
             _: u64,
         ) -> Result<Option<Vec<u8>>, String> {
@@ -1007,13 +1007,13 @@ mod strict {
             };
             Ok(vec![
                 permguard_host::composition::ConsumedSigners {
-                    producer: [0xb2; 16],
+                    producer: HostId::from_bytes([0xb2; 16]),
                     run: [0x01; 16],
                     acked: 3,
                     spans: vec![(1, "other".to_owned(), jwk("other"))],
                 },
                 permguard_host::composition::ConsumedSigners {
-                    producer: [0xa1; 16],
+                    producer: HostId::from_bytes([0xa1; 16]),
                     run: [0x01; 16],
                     acked: 7,
                     spans: vec![
@@ -1307,7 +1307,7 @@ mod strict {
             ceiling: None,
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 ROOT,
-                [1; 16],
+                HostId::from_bytes([1; 16]),
                 "decisions",
             )
             .expect("a cursor key"),
@@ -1402,14 +1402,14 @@ mod strict {
         let main = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "main",
             )
             .expect("a ledger");
         catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "audit",
             )
             .expect("another");

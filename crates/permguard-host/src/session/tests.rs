@@ -168,7 +168,7 @@ fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
     open(
         &mut reading,
         Operation::Membership,
-        Some(uuid_text(&[0x44; 16])),
+        Some(Uuid::from_bytes([0x44; 16]).to_string()),
         None,
     )
     .expect("admitted");
@@ -201,7 +201,7 @@ fn sec_002_a_space_without_a_registration_here_opens_no_session_but_prove() {
     let refused = open(
         &mut unregistered,
         Operation::Membership,
-        Some(uuid_text(&[0x44; 16])),
+        Some(Uuid::from_bytes([0x44; 16]).to_string()),
         None,
     )
     .expect_err("no registration");
@@ -369,7 +369,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     open(
         &mut open_before,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("admitted while the token stands");
@@ -379,7 +379,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     let refused = open(
         &mut responder(&c, token_of(&c, &m, start + 600), key.clone()),
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect_err("revoked");
@@ -391,7 +391,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     open(
         &mut open_before,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("admitted while the token stands");
@@ -401,7 +401,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     let refused = open(
         &mut responder(&c, token_of(&c, &m, start + 100), key.clone()),
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect_err("expired");
@@ -413,7 +413,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     let refused = open(
         &mut responder(&c, token_of(&c, &m, start + 3600), key.clone()),
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect_err("stale revocations");
@@ -434,7 +434,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     open(
         &mut fresh,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("admitted once the revocations were read");
@@ -455,7 +455,12 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
     let id = active(&c, &m, None).await;
     let (_, key) = m.host.credential("data");
     let space = m.host.data_space().identifier().clone();
-    let task = || (Some(uuid_text(&id)), Some("decisions".to_owned()));
+    let task = || {
+        (
+            Some(Uuid::from_bytes(id).to_string()),
+            Some("decisions".to_owned()),
+        )
+    };
     let lease = || {
         crate::membership::record::LeaseRequest {
             membership_id: id,
@@ -591,7 +596,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     open(
         &mut first,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("the first");
@@ -599,7 +604,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     open(
         &mut other,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("the second");
@@ -621,7 +626,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     let refused = open(
         &mut responder(&c, second_token(), first_key),
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect_err("another space's key");
@@ -632,7 +637,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     open(
         &mut reaching,
         Operation::Membership,
-        Some(uuid_text(&id)),
+        Some(Uuid::from_bytes(id).to_string()),
         None,
     )
     .expect("admitted");

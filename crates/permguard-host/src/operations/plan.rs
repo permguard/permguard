@@ -31,6 +31,7 @@
 //! operators authenticate by mTLS and hold no signing key.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::time::Duration;
 
 use permguard_core::domains::digest::OPERATION_PLAN_BODY;
@@ -171,7 +172,7 @@ pub struct PlanReceipt {
     pub expires: u64,
     pub nonce: [u8; 16],
     pub approvals_required: u64,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub created_at: u64,
     /// The Authority Plane that vouched for the planner: a principal is the pair (`iss`, `sub`);
     /// `None` for a planner no token names, the recovery principal or an offline command.
@@ -191,7 +192,10 @@ impl PlanReceipt {
             (Value::Int(7), uint(self.expires)?),
             (Value::Int(8), Value::Bytes(self.nonce.to_vec())),
             (Value::Int(9), uint(self.approvals_required)?),
-            (Value::Int(10), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(10),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(11), uint(self.created_at)?),
         ];
         if let Some(issuer) = &self.issuer {
@@ -219,7 +223,7 @@ impl PlanReceipt {
             expires: map.uint(7)?,
             nonce: id16(map.bytes(8)?)?,
             approvals_required: map.uint(9)?,
-            host_id: id16(map.bytes(10)?)?,
+            host_id: HostId::from_bytes(id16(map.bytes(10)?)?),
             created_at: map.uint(11)?,
             issuer: map.optional_text(12)?,
         };
@@ -240,7 +244,7 @@ pub struct Approval {
     pub plan_digest: Digest,
     pub principal: String,
     pub approved_at: u64,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The Authority Plane that vouched for the approver; `None` for a principal no token names.
     pub issuer: Option<String>,
 }
@@ -252,7 +256,10 @@ impl Approval {
             (Value::Int(1), Value::Text(self.plan_digest.to_string())),
             (Value::Int(2), Value::Text(self.principal.clone())),
             (Value::Int(3), uint(self.approved_at)?),
-            (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(4),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
         ];
         if let Some(issuer) = &self.issuer {
             pairs.push((Value::Int(5), Value::Text(issuer.clone())));
@@ -272,7 +279,7 @@ impl Approval {
             plan_digest: map.digest(1)?,
             principal: map.text(2)?,
             approved_at: map.uint(3)?,
-            host_id: id16(map.bytes(4)?)?,
+            host_id: HostId::from_bytes(id16(map.bytes(4)?)?),
             issuer: map.optional_text(5)?,
         };
         map.finish()?;

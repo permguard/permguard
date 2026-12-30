@@ -22,6 +22,7 @@ use permguard_core::Config;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::catalog::{Catalog as _, Selector as Named};
+use permguard_core::identifier::HostId;
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::ship::{
     Acked, Shipped, ShippedState, ShippedStore as _, Shipper, VolumeShipped,
@@ -103,7 +104,7 @@ fn record(at: u64) -> AuditRecord {
         seq: 0,
         operation_id: None,
         phase: None,
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         plane_id: None,
         component: "host".to_owned(),
@@ -219,14 +220,14 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Named::Id(zone.id.clone()),
+            &Named::Id(zone.id),
             "orders",
         )
         .expect("created");
     let files = FileLedgers::new(&zones).file(
         permguard_core::identifier::Tenant::Platform,
-        &zone.id,
-        &ledger.id,
+        zone.id,
+        ledger.id,
     );
     let digest = files
         .put_object(
@@ -313,7 +314,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     let mut held = runs
         .open(
             &format!("tenants/platform/{}", "a1".repeat(32)),
-            &"b2".repeat(16),
+            HostId::from_bytes([0xb2; 16]),
             &"c3".repeat(16),
             true,
         )
@@ -487,8 +488,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         .0)(control_space);
     let served = zones.ledgers.ledger(
         permguard_core::identifier::Tenant::Platform,
-        &zone.id,
-        &ledger.id,
+        zone.id,
+        ledger.id,
     );
     assert_eq!(
         served.read_ref("main").expect("read"),

@@ -21,6 +21,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::LedgerId;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -116,7 +117,7 @@ impl Plane {
     /// The script, each change under an idempotency key of its own: the zone as it ends, the id of
     /// the ledger it deleted, and whether the deletion was answered with the ledger. A `retry`
     /// accepts `not_found` for it: the first attempt's deletion landed and its answer was lost.
-    async fn script(&self, retry: bool) -> Result<(Zone, String, bool), String> {
+    async fn script(&self, retry: bool) -> Result<(Zone, LedgerId, bool), String> {
         let (facade, actor) = (&self.facade, actor());
         let said = |step: &str, refused: Refusal| format!("{step}: {refused:?}");
         let zone = zones::create(
@@ -132,7 +133,7 @@ impl Plane {
         let ledger = ledgers::create(
             facade,
             &actor,
-            &zone.id,
+            &zone.id.to_string(),
             "policies",
             &Idempotency::keyed("request-2"),
         )
@@ -141,8 +142,8 @@ impl Plane {
         let renamed = ledgers::rename(
             facade,
             &actor,
-            &zone.id,
-            &ledger.id,
+            &zone.id.to_string(),
+            &ledger.id.to_string(),
             "rules",
             ledger.revision,
             &Idempotency::keyed("request-3"),
@@ -152,15 +153,15 @@ impl Plane {
         let answered = match ledgers::delete(
             facade,
             &actor,
-            &zone.id,
-            &ledger.id,
+            &zone.id.to_string(),
+            &ledger.id.to_string(),
             renamed.revision,
             &Idempotency::keyed("request-4"),
         )
         .await
         {
             Ok(deleted) => {
-                if (deleted.id.as_str(), deleted.name.as_str()) != (ledger.id.as_str(), "rules") {
+                if (deleted.id, deleted.name.as_str()) != (ledger.id, "rules") {
                     return Err(format!("the deletion answered {deleted:?}"));
                 }
                 true
@@ -171,7 +172,7 @@ impl Plane {
         let zone = zones::rename(
             facade,
             &actor,
-            &zone.id,
+            &zone.id.to_string(),
             "delivery-eu",
             zone.revision,
             &Idempotency::keyed("request-5"),
@@ -282,15 +283,12 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
                 .list_zones(permguard_core::identifier::Tenant::Platform)
                 .expect("the zones read");
             assert_eq!(zones.len(), 1, "{point} pass {hit}: one zone");
-            assert_eq!(
-                (zones[0].id.as_str(), zones[0].revision),
-                (zone.id.as_str(), 2)
-            );
+            assert_eq!((zones[0].id, zones[0].revision), (zone.id, 2));
             assert!(
                 catalog
                     .list_ledgers(
                         permguard_core::identifier::Tenant::Platform,
-                        &Selector::Id(zone.id.clone())
+                        &Selector::Id(zone.id)
                     )
                     .expect("the ledgers read")
                     .is_empty(),
@@ -299,8 +297,8 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             let tombstone = catalog
                 .ledger_tombstone(
                     permguard_core::identifier::Tenant::Platform,
-                    &zone.id,
-                    &deleted,
+                    zone.id,
+                    deleted,
                 )
                 .expect("the tombstone reads")
                 .unwrap_or_else(|| panic!("{point} pass {hit}: the deleted ledger left none"));

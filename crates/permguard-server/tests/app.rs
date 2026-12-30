@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
+use permguard_core::identifier::HostId;
 
 use permguard_core::{
     BoxFuture, BuildSettings, Config, ConfigSection, ProductIdentity, Pseudonymizer, Secret,
@@ -978,7 +979,7 @@ fn pseudonym_volume(tag: &str) -> permguard_host::storage::volume::Volume {
     .expect("claimed")
 }
 
-const HOST_ID: [u8; 16] = [1; 16];
+const HOST_ID: HostId = HostId::from_bytes([1; 16]);
 
 #[test]
 fn test_a_configuration_that_leaves_pseudonymisation_off_builds_no_policy() {
@@ -1657,7 +1658,7 @@ async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_u
     let old = host_of(&volume);
     let witness = volume.join("operations/state/audit-pseudonym-versions");
     let written = fs::read_to_string(&witness).expect("the pseudonym key is witnessed");
-    let old_text = permguard_host::identity::record::uuid_text(&old);
+    let old_text = old.hyphenated();
     assert!(written.contains(&format!("@{old_text}\t")), "{written}");
     // As a release before witnesses named their Host left it.
     fs::write(&witness, written.replace(&format!("@{old_text}"), "")).expect("legacy");
@@ -1681,10 +1682,7 @@ async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_u
     let witnessed = fs::read_to_string(&witness).expect("the witness");
     assert!(witnessed.contains("@retired\t"), "{witnessed}");
     assert!(
-        witnessed.contains(&format!(
-            "@{}\t",
-            permguard_host::identity::record::uuid_text(&new)
-        )),
+        witnessed.contains(&format!("@{}\t", new.hyphenated())),
         "{witnessed}"
     );
     serve().await.expect("and starts again");

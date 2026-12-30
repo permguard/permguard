@@ -30,6 +30,7 @@
 //! partition before it is journalled, and applied only after it is durable. A single call would
 //! have to either journal what might be refused or decide on what might be lost.
 
+use permguard_core::identifier::ZoneId;
 use std::collections::BTreeMap;
 
 use crate::occurrence::Occurrence;
@@ -174,7 +175,7 @@ pub trait Temporal: Send + Sync {
     /// Called by the plane each time it hands the partition work; the first call binds it, and
     /// later ones are no-ops. A partition never bound charges a budget of its own under the
     /// default bounds, so its warm state is bounded either way.
-    fn bind_warm(&self, budget: &std::sync::Arc<crate::warm::Budget>, zone: &str) {
+    fn bind_warm(&self, budget: &std::sync::Arc<crate::warm::Budget>, zone: ZoneId) {
         let _ = (budget, zone);
     }
 

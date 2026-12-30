@@ -45,7 +45,7 @@
 //! refuses a body, and the member asks again without one.
 
 use permguard_core::fence::FenceState;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_objects::cbor::{self, Value};
 
 use crate::codec::*;
@@ -141,8 +141,20 @@ pub const MAX_LISTED_LEDGERS: usize = 4096;
 /// One ledger by its ids alone: what a member mirrors, and what a coordinator deleted.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LedgerIds {
-    pub zone_id: String,
-    pub ledger_id: String,
+    pub zone_id: ZoneId,
+    pub ledger_id: LedgerId,
+}
+
+fn zone_id(value: &Value) -> Result<ZoneId> {
+    ZoneId::parse(&text(value)?).ok_or(WireError::Schema(
+        "a zone's id is a UUID in lower case, with hyphens",
+    ))
+}
+
+fn ledger_id(value: &Value) -> Result<LedgerId> {
+    LedgerId::parse(&text(value)?).ok_or(WireError::Schema(
+        "a ledger's id is a UUID in lower case, with hyphens",
+    ))
 }
 
 fn ids_value(ids: &[LedgerIds]) -> Value {
@@ -150,8 +162,8 @@ fn ids_value(ids: &[LedgerIds]) -> Value {
         ids.iter()
             .map(|ids| {
                 map(vec![
-                    (1, Value::Text(ids.zone_id.clone())),
-                    (2, Value::Text(ids.ledger_id.clone())),
+                    (1, Value::Text(ids.zone_id.to_string())),
+                    (2, Value::Text(ids.ledger_id.to_string())),
                 ])
             })
             .collect(),
@@ -170,8 +182,8 @@ fn ids_of(value: &Value) -> Result<Vec<LedgerIds>> {
         .map(|item| {
             let pairs = closed(item, &[1, 2])?;
             Ok(LedgerIds {
-                zone_id: text(need(pairs, 1)?)?,
-                ledger_id: text(need(pairs, 2)?)?,
+                zone_id: zone_id(need(pairs, 1)?)?,
+                ledger_id: ledger_id(need(pairs, 2)?)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -310,8 +322,8 @@ impl ListLedgersRequest {
             pairs.push((
                 2,
                 map(vec![
-                    (1, Value::Text(after.zone_id.clone())),
-                    (2, Value::Text(after.ledger_id.clone())),
+                    (1, Value::Text(after.zone_id.to_string())),
+                    (2, Value::Text(after.ledger_id.to_string())),
                 ]),
             ));
         }
@@ -328,8 +340,8 @@ impl ListLedgersRequest {
             .map(|after| {
                 let pairs = closed(after, &[1, 2])?;
                 Ok::<_, WireError>(LedgerIds {
-                    zone_id: text(need(pairs, 1)?)?,
-                    ledger_id: text(need(pairs, 2)?)?,
+                    zone_id: zone_id(need(pairs, 1)?)?,
+                    ledger_id: ledger_id(need(pairs, 2)?)?,
                 })
             })
             .transpose()?;
@@ -344,9 +356,9 @@ impl ListLedgersRequest {
 /// One ledger a listing names, by its ids and its current names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedLedger {
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub zone_name: String,
-    pub ledger_id: String,
+    pub ledger_id: LedgerId,
     pub ledger_name: String,
     /// The tenant of the ledger's zone.
     pub tenant: Tenant,
@@ -374,9 +386,9 @@ impl ListLedgersAnswer {
             .iter()
             .map(|ledger| {
                 map(vec![
-                    (1, Value::Text(ledger.zone_id.clone())),
+                    (1, Value::Text(ledger.zone_id.to_string())),
                     (2, Value::Text(ledger.zone_name.clone())),
-                    (3, Value::Text(ledger.ledger_id.clone())),
+                    (3, Value::Text(ledger.ledger_id.to_string())),
                     (4, Value::Text(ledger.ledger_name.clone())),
                     (5, Value::Text(ledger.tenant.to_string())),
                 ])
@@ -416,16 +428,16 @@ impl ListLedgersAnswer {
             .map(|item| {
                 let pairs = closed(item, &[1, 2, 3, 4, 5])?;
                 Ok(ListedLedger {
-                    zone_id: text(need(pairs, 1)?)?,
+                    zone_id: zone_id(need(pairs, 1)?)?,
                     zone_name: text(need(pairs, 2)?)?,
-                    ledger_id: text(need(pairs, 3)?)?,
+                    ledger_id: ledger_id(need(pairs, 3)?)?,
                     ledger_name: text(need(pairs, 4)?)?,
                     tenant: tenant(need(pairs, 5)?)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         if ledgers.windows(2).any(|pair| {
-            (&pair[0].zone_id, &pair[0].ledger_id) >= (&pair[1].zone_id, &pair[1].ledger_id)
+            (pair[0].zone_id, pair[0].ledger_id) >= (pair[1].zone_id, pair[1].ledger_id)
         }) {
             return Err(WireError::Schema(
                 "the ledgers are sorted by zone and ledger id, each once",

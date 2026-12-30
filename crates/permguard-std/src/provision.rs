@@ -66,7 +66,7 @@ use anyhow::{Context, Result, bail};
 use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId};
 use permguard_core::{Config, SecretProvider};
 use permguard_host::credential;
 
@@ -286,7 +286,7 @@ fn credentials_wanted(config: &Config) -> Result<Vec<credential::Space>> {
 /// development. Called once the Host's identity is open, since its name is its `host_id`. Nothing
 /// is made beside certificates the volume holds and provisioning did not make: it never signs
 /// with an authority whose key it does not hold.
-pub fn prepare_host_credential(config: &Config, host_id: &str) -> Result<()> {
+pub fn prepare_host_credential(config: &Config, host_id: HostId) -> Result<()> {
     if !config.autogenerate() || config.credential().is_some() {
         return Ok(());
     }

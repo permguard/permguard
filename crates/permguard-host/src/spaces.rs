@@ -30,10 +30,10 @@ use std::fmt;
 pub mod tenants;
 
 use permguard_core::codes::iam::SPACES_MISMATCH;
-use permguard_core::identifier::{Kind, PermguardId, Tenant};
+use permguard_core::identifier::{Kind, PermguardId, Tenant, Uuid};
 use permguard_objects::cbor::Value;
 
-use crate::identity::record::{Labelled, encode, uint, uuid_text, uuid_v7};
+use crate::identity::record::{Labelled, encode, uint};
 use crate::storage::volume::Volume;
 use crate::storage::{format, write};
 
@@ -53,21 +53,26 @@ const VERSION: u64 = 1;
 
 /// A space's plane id: a UUIDv7 the Host assigns at the Plane's first start.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PlaneId([u8; 16]);
+pub struct PlaneId(Uuid);
 
 impl PlaneId {
     /// The Host's own space, `host`, which runs no Plane: the nil UUID, which no plane id is, so
     /// its `security_seq` is apart from every Plane's.
-    pub const HOST: Self = Self([0; 16]);
+    pub const HOST: Self = Self(Uuid::from_bytes([0; 16]));
 
     /// From its bytes.
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
+        Self(Uuid::from_bytes(bytes))
+    }
+
+    /// Reads a plane id in its one spelling, a UUID in lower case with hyphens.
+    pub fn parse(text: &str) -> Option<Self> {
+        Uuid::parse(text).map(Self)
     }
 
     /// Its bytes.
     pub fn as_bytes(&self) -> &[u8; 16] {
-        &self.0
+        self.0.as_bytes()
     }
 
     /// A new plane id, minted at `unix_millis`; `None` when the OS random source refuses.
@@ -75,13 +80,13 @@ impl PlaneId {
         use ring::rand::SecureRandom as _;
         let mut random = [0u8; 10];
         ring::rand::SystemRandom::new().fill(&mut random).ok()?;
-        Some(Self(uuid_v7(unix_millis, random)))
+        Some(Self(Uuid::v7(unix_millis, random)))
     }
 }
 
 impl fmt::Display for PlaneId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&uuid_text(&self.0))
+        self.0.fmt(f)
     }
 }
 
@@ -240,7 +245,10 @@ impl Spaces {
             .iter()
             .map(|space| {
                 Value::Map(vec![
-                    (Value::Int(1), Value::Bytes(space.plane_id.0.to_vec())),
+                    (
+                        Value::Int(1),
+                        Value::Bytes(space.plane_id.0.as_bytes().to_vec()),
+                    ),
                     (Value::Int(2), Value::Text(space.kind().as_str().to_owned())),
                     (Value::Int(3), Value::Text(space.identifier.to_string())),
                 ])
@@ -268,7 +276,7 @@ impl Spaces {
         let mut spaces: Vec<Space> = Vec::new();
         for item in map.array(2).map_err(corrupt)? {
             let mut entry = Labelled::from_value(item, "a space").map_err(corrupt)?;
-            let plane_id = PlaneId(entry.id(1).map_err(corrupt)?);
+            let plane_id = PlaneId(Uuid::from_bytes(entry.id(1).map_err(corrupt)?));
             let kind = entry.text(2).map_err(corrupt)?;
             let text = entry.text(3).map_err(corrupt)?;
             entry.finish().map_err(corrupt)?;
@@ -565,7 +573,7 @@ pub fn qualified(name: &str, plane_id: PlaneId) -> &'static str {
 /// The plane id a [`qualified`] name ends with; `None` for a name of no space.
 pub fn qualified_space(name: &str) -> Option<PlaneId> {
     let (_, plane_id) = name.rsplit_once('/')?;
-    crate::secrets::parse_uuid(plane_id).map(PlaneId::from_bytes)
+    PlaneId::parse(plane_id)
 }
 
 /// Where the state of the Plane of `kind` is on the volume at `root`, `spaces/<plane_id>/data/`:

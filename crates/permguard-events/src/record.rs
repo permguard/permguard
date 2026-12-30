@@ -317,12 +317,12 @@ pub fn validate(value: &Value) -> Result<Record, RecordError> {
             )));
         }
     }
-    if permguard_canonical::time::epoch_seconds(&record.occurred_at).is_none() {
+    if permguard_core::time::from_canonical(&record.occurred_at).is_none() {
         return Err(RecordError::new(
             "`occurred_at` is not a canonical whole-second UTC instant",
         ));
     }
-    if permguard_canonical::time::epoch_seconds(&record.observed_at).is_none() {
+    if permguard_core::time::from_canonical(&record.observed_at).is_none() {
         return Err(RecordError::new(
             "`observed_at` is not a canonical whole-second UTC instant",
         ));

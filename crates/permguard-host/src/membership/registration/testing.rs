@@ -151,7 +151,7 @@ impl TestHost {
         identifier(&format!(
             "{}/platform/host/{}",
             self.org,
-            self.identity.host_id_text()
+            self.identity.host_id().hyphenated()
         ))
     }
 

@@ -8,6 +8,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use permguard_core::identifier::{HostId, Uuid};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -310,8 +311,8 @@ impl Snapshot {
         let ledger = permguard_core::authz::Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
-            "zone-a",
-            "ledger-a",
+            permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+            permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
         );
         let decided = if decisions == 0 {
             Vec::new()
@@ -347,11 +348,10 @@ impl Snapshot {
     }
 
     fn host_id(&self) -> String {
-        permguard_host::identity::record::uuid_text(
-            &permguard_host::identity::host_id_of(&self.held())
-                .expect("read")
-                .expect("provisioned"),
-        )
+        permguard_host::identity::host_id_of(&self.held())
+            .expect("read")
+            .expect("provisioned")
+            .hyphenated()
     }
 }
 
@@ -1047,10 +1047,10 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
     use permguard_inventory_plane::hosts::HostStore as _;
 
     // A UUID v7, as every `host_id` is, so the Host's identifier reads.
-    const HOST: [u8; 16] = [
+    const HOST: HostId = HostId::from_bytes([
         0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
         0x01,
-    ];
+    ]);
     const SPACE: [u8; 16] = [2; 16];
     let space = |identifier: &str| {
         spaces
@@ -1069,7 +1069,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
             &Registered {
                 identifier: permguard_core::identifier::PermguardId::parse(&format!(
                     "permguard://cluster.local/global/local-region/platform/host/{}",
-                    permguard_host::identity::record::uuid_text(&HOST)
+                    HOST.hyphenated()
                 ))
                 .expect("a Host's identifier"),
                 host_id: HOST,
@@ -1178,7 +1178,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         &permguard_host::spaces::state_dir(volume, space(INVENTORY)).expect("its data"),
     )
     .expect("the Inventory Plane's Hosts");
-    let host_id = permguard_host::identity::record::uuid_text(&HOST);
+    let host_id = HOST.hyphenated();
     let report = permguard_host::inventory::Report {
         host: format!("permguard://cluster.local/global/local-region/platform/host/{host_id}"),
         host_id: HOST,
@@ -1201,7 +1201,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
                 .expect("a report of identifiers"),
             digest: "00".repeat(32),
             generation: 1,
-            boot_id: permguard_host::identity::record::uuid_text(&[9; 16]),
+            boot_id: Uuid::from_bytes([9; 16]).to_string(),
             sequence: 1,
             last_contact: 1_800_000_000,
             usage: Vec::new(),
@@ -1216,7 +1216,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         },
     };
     inventory
-        .change(&host_id, &|_| Ok(step.clone()))
+        .change(HOST, &|_| Ok(step.clone()))
         .expect("the store answers")
         .expect("kept");
 }
@@ -1659,7 +1659,7 @@ fn prepared_backup(snapshot: &Snapshot, recovery_key_id: Option<&str>) {
     let manifest = SnapshotManifest {
         operation_id: [1; 16],
         volume_id: held.id(),
-        host_id: [3; 16],
+        host_id: HostId::from_bytes([3; 16]),
         revisions: std::collections::BTreeMap::from([("mutations".to_owned(), 1)]),
         roots: Vec::new(),
         at: 1_800_000_000,

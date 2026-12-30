@@ -22,6 +22,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, host_id};
 use permguard_core::keys::Jwk;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,7 +47,8 @@ pub struct KeyView {
     pub stream_type: String,
     pub resource: String,
     /// The producer's `host_id`, as UUID text.
-    pub producer_host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub producer_host_id: HostId,
 }
 
 impl KeyView {
@@ -55,7 +57,7 @@ impl KeyView {
             plane: key.plane.clone(),
             stream_type: key.stream_type.clone(),
             resource: key.resource.clone(),
-            producer_host_id: permguard_host::identity::record::uuid_text(&key.producer_host_id),
+            producer_host_id: key.producer_host_id,
         }
     }
 }

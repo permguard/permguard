@@ -38,7 +38,6 @@ use super::record::{Enrollment, Registration};
 use super::registrar::{Caller, Registered, Registrar, Sessions, answer_of};
 use super::revocations::{Freshness, Learnt, Revoked};
 use crate::authz::Authorization;
-use crate::identity::record::uuid_text;
 use crate::session::record::{Operation, Presentation};
 use crate::session::{self, Admitted, Member};
 use crate::time::TimeGuard;
@@ -278,7 +277,7 @@ impl ControlRegistrations {
         }
         let host = registry
             .hosts
-            .get(&uuid_text(&body.host_id))
+            .get(&body.host_id)
             .ok_or_else(|| session::Refusal::forbidden("the space's Host is not enrolled here"))?;
         let enrollment = URL_SAFE_NO_PAD
             .decode(&host.enrollment)
@@ -573,7 +572,7 @@ mod tests {
         assert_eq!(registered.digest, second.digest().to_string());
         let registry = coordinating.control.registrar().registry().expect("read");
         let held = &registry.spaces[&space.plane_id.to_string()];
-        assert_eq!(held.host_id, host.identity.host_id_text());
+        assert_eq!(held.host_id, host.identity.host_id());
         assert_eq!(held.identifier.as_str(), DATA_PLANE);
         assert_eq!(held.digest, registered.digest);
     }

@@ -1082,7 +1082,7 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
         crate::audit::Engine::open(
             &volume,
             crate::audit::Stamp {
-                host_id: [1; 16],
+                host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
                 build: "9.9.9".to_owned(),
                 config_revision: permguard_objects::digest::Digest::compute(b"settings"),

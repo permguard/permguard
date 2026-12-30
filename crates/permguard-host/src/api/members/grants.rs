@@ -15,6 +15,7 @@
 //! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant, what the change reached |
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::Uuid;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -22,7 +23,6 @@ use permguard_core::{ErrorClass, codes};
 
 use super::{HostApi, MembershipService, Mutation, Refusal, TaskView, failure, invalid, profile};
 use super::{id_of, rfc3339, selector, tasks, time};
-use crate::identity::record::uuid_text;
 use crate::membership::grants::{GrantChange, HeldGrant, NewGrant};
 use crate::membership::record::{Admits, Approval, Role, TaskType};
 use crate::membership::{
@@ -113,8 +113,11 @@ impl GrantView {
     fn of(held: &HeldGrant, now: u64) -> Self {
         let grant = &held.grant;
         Self {
-            grant_id: uuid_text(&grant.grant_id),
-            parent: grant.parent.as_ref().map(uuid_text),
+            grant_id: Uuid::from_bytes(grant.grant_id).to_string(),
+            parent: grant
+                .parent
+                .as_ref()
+                .map(|id| Uuid::from_bytes(*id).to_string()),
             prefix: grant.admits.to_string(),
             selector: grant.selector.to_string(),
             tasks: grant.tasks.iter().map(TaskView::from).collect(),
@@ -213,7 +216,7 @@ impl HostApi {
             Refusal::new(
                 ErrorClass::NotFound,
                 codes::host::GRANT_UNKNOWN,
-                format!("no grant `{}`", uuid_text(id)),
+                format!("no grant `{}`", Uuid::from_bytes(*id)),
             )
         })
     }
@@ -302,7 +305,7 @@ impl HostApi {
                 };
                 Ok(Applied {
                     revision: 1,
-                    target: Some(uuid_text(&held.grant.grant_id)),
+                    target: Some(Uuid::from_bytes(held.grant.grant_id).to_string()),
                     value: GrantChanged {
                         answer: ManagementAnswer::committed(applying.operation_id().to_string(), 1),
                         grant: GrantView::of(&held, now),
@@ -508,7 +511,7 @@ impl HostApi {
                             action: AUDIT_REVOKED,
                             initiator: crate::operations::journal::Initiator::of(principal),
                             request: None,
-                            target: Some(uuid_text(&membership)),
+                            target: Some(Uuid::from_bytes(membership).to_string()),
                         },
                         |applying| {
                             let next = side
@@ -523,7 +526,7 @@ impl HostApi {
                             .map_err(failure)?;
                             Ok(Applied {
                                 revision: 0,
-                                target: Some(uuid_text(&membership)),
+                                target: Some(Uuid::from_bytes(membership).to_string()),
                                 value: (),
                             })
                         },
@@ -534,7 +537,7 @@ impl HostApi {
                 tracing::warn!(
                     event.name = "host.membership.grant_revocation_unended",
                     component = "host",
-                    membership = %uuid_text(&membership),
+                    membership = %Uuid::from_bytes(membership),
                     reason = ?refusal,
                     "a membership under a revoked grant was not revoked now; its grant's lineage \
                      refuses it at every check"

@@ -33,6 +33,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::HostId;
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -79,7 +80,7 @@ fn record(class: Class, resource: &str, at: u64, target: &str) -> AuditRecord {
         seq: 0,
         operation_id: None,
         phase: None,
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         plane_id: None,
         component: "host".to_owned(),
@@ -314,7 +315,12 @@ fn a_seal_closes_a_day<T: Trails + ?Sized>(trails: &T) {
     trails
         .hold(Class::Security, RESOURCE, None, &mut |trail| {
             written = trail
-                .seal_before(&day(DAY_1 + DAY), &SuiteSigner, [1; 16], DAY_1 + DAY)
+                .seal_before(
+                    &day(DAY_1 + DAY),
+                    &SuiteSigner,
+                    HostId::from_bytes([1; 16]),
+                    DAY_1 + DAY,
+                )
                 .expect("sealed");
             true
         })
@@ -326,7 +332,12 @@ fn a_seal_closes_a_day<T: Trails + ?Sized>(trails: &T) {
         .hold(Class::Security, RESOURCE, None, &mut |trail| {
             assert!(
                 trail
-                    .seal_before(&day(DAY_1 + DAY), &SuiteSigner, [1; 16], DAY_1 + DAY)
+                    .seal_before(
+                        &day(DAY_1 + DAY),
+                        &SuiteSigner,
+                        HostId::from_bytes([1; 16]),
+                        DAY_1 + DAY
+                    )
                     .expect("sealed")
                     .is_empty()
             );
@@ -365,11 +376,21 @@ fn a_seal_closes_a_day<T: Trails + ?Sized>(trails: &T) {
     trails
         .hold(Class::Security, RESOURCE, None, &mut |trail| {
             on_demand = trail
-                .checkpoint_now(&day(DAY_1 + DAY), &SuiteSigner, [1; 16], DAY_1 + DAY + 9)
+                .checkpoint_now(
+                    &day(DAY_1 + DAY),
+                    &SuiteSigner,
+                    HostId::from_bytes([1; 16]),
+                    DAY_1 + DAY + 9,
+                )
                 .expect("checkpointed");
             assert!(
                 trail
-                    .checkpoint_now(&day(DAY_1 + DAY), &SuiteSigner, [1; 16], DAY_1 + DAY + 9)
+                    .checkpoint_now(
+                        &day(DAY_1 + DAY),
+                        &SuiteSigner,
+                        HostId::from_bytes([1; 16]),
+                        DAY_1 + DAY + 9
+                    )
                     .expect("checkpointed")
                     .is_empty()
             );
@@ -438,7 +459,12 @@ fn retention_leaves_an_anchor<T: Trails + ?Sized>(trails: &T) {
     trails
         .hold(Class::Operations, RESOURCE, retention, &mut |trail| {
             trail
-                .seal_before(&today, &SuiteSigner, [1; 16], DAY_1 + 4 * DAY)
+                .seal_before(
+                    &today,
+                    &SuiteSigner,
+                    HostId::from_bytes([1; 16]),
+                    DAY_1 + 4 * DAY,
+                )
                 .expect("sealed");
             anchor = trail.prune(&today, None).expect("pruned");
             true

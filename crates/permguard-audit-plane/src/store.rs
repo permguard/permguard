@@ -27,7 +27,7 @@
 //! conformance both pass.
 
 use permguard_core::Refusal;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, host_id};
 use serde::{Deserialize, Serialize};
 
 use crate::trail::{KeptRecord, KeptSeal, Trail};
@@ -100,7 +100,8 @@ pub enum Reason {
 /// A batch the quarantine keeps: evidence, never a trail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quarantined {
-    pub host_id: [u8; 16],
+    #[serde(with = "host_id::bytes")]
+    pub host_id: HostId,
     /// The SHA-256 of the batch's bytes, `sha256:…`.
     pub digest: String,
     pub size: u64,
@@ -127,7 +128,8 @@ pub struct Quota {
 pub struct Registered {
     /// The Host's identifier, `…/host/<host_id>`, or the space's, kept in its canonical form.
     pub identifier: permguard_core::identifier::PermguardId,
-    pub host_id: [u8; 16],
+    #[serde(with = "host_id::bytes")]
+    pub host_id: HostId,
     /// The thumbprint of the Host's identity key the registration is bound to.
     pub host_key: String,
     /// The RFC 7638 thumbprint of the credential key the registration's call proved: the key
@@ -168,7 +170,8 @@ pub struct Earlier {
 /// boot beside it is refused as a clone by (`req1-iam-community.md` Key registration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    pub host_id: [u8; 16],
+    #[serde(with = "host_id::bytes")]
+    pub host_id: HostId,
     pub space: [u8; 16],
     pub boot_id: [u8; 16],
     /// The call's token `exp`, seconds.
@@ -189,7 +192,8 @@ pub struct StatedHead {
 /// What a Host's last heartbeat stated: when, under which boot, and each of its trails.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stated {
-    pub host_id: [u8; 16],
+    #[serde(with = "host_id::bytes")]
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     /// When the Audit Plane heard it, seconds.
     pub at: u64,
@@ -238,7 +242,7 @@ impl Reach {
 /// Which records the query across a tenant's trails answers: each filter narrows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
-    pub host_id: Option<[u8; 16]>,
+    pub host_id: Option<HostId>,
     /// The space that wrote them.
     pub plane_id: Option<[u8; 16]>,
     pub zone: Option<String>,
@@ -297,7 +301,7 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Trail>, StoreError>;
 
     /// Every trail the Host `host_id` shipped, by digest.
-    fn host_trails(&self, host_id: &[u8; 16]) -> Result<Vec<Trail>, StoreError>;
+    fn host_trails(&self, host_id: &HostId) -> Result<Vec<Trail>, StoreError>;
 
     /// The record `seq` of the trail `digest`.
     fn record(&self, digest: &str, seq: u64) -> Result<Option<KeptRecord>, StoreError>;
@@ -337,10 +341,10 @@ pub trait Store: Send + Sync {
     fn quarantine(&self, entry: &Quarantined, quota: Quota) -> Result<bool, StoreError>;
 
     /// What the quarantine holds of `host_id`'s batches and of every Host's, in bytes.
-    fn quarantine_usage(&self, host_id: &[u8; 16]) -> Result<(u64, u64), StoreError>;
+    fn quarantine_usage(&self, host_id: &HostId) -> Result<(u64, u64), StoreError>;
 
     /// The batches the quarantine keeps of `host_id`, oldest first, without their bytes.
-    fn quarantined(&self, host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError>;
+    fn quarantined(&self, host_id: &HostId) -> Result<Vec<Quarantined>, StoreError>;
 
     /// Drops the bytes of every batch that arrived before `before`, keeping its digest, size and
     /// arrival, but of a batch `held` keeps, by its Host's id and its digest: a hold keeps a
@@ -348,26 +352,26 @@ pub trait Store: Send + Sync {
     fn expire_quarantine(
         &self,
         before: u64,
-        held: &dyn Fn(&[u8; 16], &str) -> bool,
+        held: &dyn Fn(&HostId, &str) -> bool,
     ) -> Result<u64, StoreError>;
 
     /// Records a contact of `host_id` at `at`: a batch or a heartbeat.
-    fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), StoreError>;
+    fn contact(&self, host_id: &HostId, at: u64) -> Result<(), StoreError>;
 
     /// The Hosts that ship here and their last contact, by id, after `after`, at most `limit`.
     fn contacts(
         &self,
-        after: Option<&[u8; 16]>,
+        after: Option<&HostId>,
         limit: usize,
-    ) -> Result<Vec<([u8; 16], u64)>, StoreError>;
+    ) -> Result<Vec<(HostId, u64)>, StoreError>;
 
     /// The last contact of `host_id`, when it ever shipped here.
-    fn contact_of(&self, host_id: &[u8; 16]) -> Result<Option<u64>, StoreError>;
+    fn contact_of(&self, host_id: &HostId) -> Result<Option<u64>, StoreError>;
 
     /// The registration of the space `plane_id` of `host_id`, or the Host's own.
     fn registered(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         plane_id: Option<&[u8; 16]>,
     ) -> Result<Option<Registered>, StoreError>;
 
@@ -393,7 +397,7 @@ pub trait Store: Send + Sync {
     /// that boot stopped, so a registration of the next is no clone (`req1-iam-community.md` Key
     /// registration, "once the last holder's session has ended, closed or past its lease").
     /// Answers how many it ended.
-    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError>;
+    fn close_sessions(&self, host_id: &HostId, boot_id: &[u8; 16]) -> Result<usize, StoreError>;
 
     /// Keeps `stated` in place of the Host's heartbeat before it, once `commit` agrees inside the
     /// write.
@@ -404,5 +408,5 @@ pub trait Store: Send + Sync {
     ) -> Result<Result<(), Refusal>, StoreError>;
 
     /// What the last heartbeat of `host_id` stated, when one was heard.
-    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError>;
+    fn stated(&self, host_id: &HostId) -> Result<Option<Stated>, StoreError>;
 }

@@ -13,13 +13,14 @@ use permguard_control_plane::catalog::archives::{ArchiveStore, FileArchives, Kee
 use permguard_control_plane::catalog::imports::{ArchiveRecord, ArchivedLedger};
 use permguard_control_plane::store::{FileObjectStore, LedgerStore, Ledgers as _, copy_objects};
 use permguard_control_plane_postgres_s3::{PostgresArchives, PostgresLedgers};
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::operations::mutation::Applying;
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_objects::object::Blob;
 use permguard_s3::testing::scratch;
 
-const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
-const LEDGER: &str = "01a00000-0000-7000-8000-00000000000b";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 
 fn temporary(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -187,11 +188,11 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         name: name.to_owned(),
         imported_at: 1_800_000_000,
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::parse("01d00000-0000-7000-8000-00000000000a").expect("a zone's id"),
         source_zone_name: "delivery".to_owned(),
         ledgers: vec![ArchivedLedger {
-            id: "01d00000-0000-7000-8000-00000000000b".to_owned(),
+            id: LedgerId::parse("01d00000-0000-7000-8000-00000000000b").expect("a ledger's id"),
             name: "policies".to_owned(),
             refs: 1,
             objects: 2,

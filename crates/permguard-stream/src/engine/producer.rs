@@ -16,12 +16,14 @@
 //! again: whatever step a crash stops at, opening completes it with the same signed bytes.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use permguard_host::membership::local::LOCAL_MEMBERSHIP;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use permguard_core::authz::Resource;
 use permguard_host::keys::ring::Ring;
+use permguard_host::listed::Listed;
 use permguard_host::storage::journal::{Journal, Options};
 use permguard_host::storage::write::{allocate, read_view, release, replace_view};
 use permguard_host::storage::{Dir, format};
@@ -62,7 +64,7 @@ pub const MAX_GROUP_FRAME_BYTES: usize = 2 * GROUP_BYTES;
 /// What a producer handle runs with.
 pub(crate) struct Context {
     pub(crate) dir: Dir,
-    pub(crate) host_id: [u8; 16],
+    pub(crate) host_id: HostId,
     pub(crate) boot_id: [u8; 16],
     pub(crate) claim: u64,
     pub(crate) operations: Arc<Ring>,
@@ -306,7 +308,7 @@ impl<C: RecordCodec> Producer<C> {
     /// twice; once open it stays in the map, and a later call only lists the directory.
     fn every(&self) -> Result<Vec<Arc<Physical>>, StreamError> {
         let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-        let host = hex(&self.context.host_id);
+        let host = self.context.host_id.hex();
         let mut found = Vec::new();
         for component in self.context.dir.subdirs()? {
             if let Some(open) = streams
@@ -437,19 +439,21 @@ impl<C: RecordCodec> Producer<C> {
     /// The streams of this descriptor another identity produced on this volume, one a reset
     /// retired, holding records no subscription acknowledged (BUG-0163). Read only: a retired
     /// journal is never opened for writing, and its run statement is read for the resource it
-    /// names, not trusted, since the keys that signed it went with the identity.
+    /// names, not trusted, since the keys that signed it went with the identity. A directory named by
+    /// no producer's id is answered beside them: it may be such a stream, and says nothing of whose.
     pub(crate) fn retired_streams(
         &self,
-    ) -> Result<Vec<permguard_host::composition::Retired>, StreamError> {
-        let current = hex(&self.context.host_id);
-        let mut found = Vec::new();
+    ) -> Result<Listed<permguard_host::composition::Retired>, StreamError> {
+        let current = self.context.host_id.hex();
+        let mut found = Listed::default();
         for component in self.context.dir.subdirs()? {
             let resource_dir = self.context.dir.subdir(&component, false)?;
             for producer in resource_dir.subdirs()? {
                 if producer == current {
                     continue;
                 }
-                let Some(host) = unhex16(&producer) else {
+                let Some(host) = HostId::parse_hex(&producer) else {
+                    found.misname(format!("{component}/{producer}"));
                     continue;
                 };
                 let dir = resource_dir.subdir(&producer, false)?;
@@ -1080,7 +1084,7 @@ impl Physical {
         let dir = context
             .dir
             .subdir(&key.resource_component(), true)?
-            .subdir(&hex(&key.producer_host_id), true)?;
+            .subdir(&key.producer_host_id.hex(), true)?;
         let reserved = allocate(&dir, RESERVE_FILE, RESERVE_BYTES)?;
         let (mut journal, _) = Journal::open(
             dir.subdir(RECORDS_DIR, true)?,
@@ -1976,16 +1980,4 @@ impl<C: RecordCodec> super::retention::Prunable for Producer<C> {
         }
         Ok(Some(pruned))
     }
-}
-
-/// The 16 bytes 32 hexadecimal characters name, when they do.
-fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..32)
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect();
-    bytes?.try_into().ok()
 }

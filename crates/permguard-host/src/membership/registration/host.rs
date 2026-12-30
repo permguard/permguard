@@ -30,7 +30,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{Kind, PermguardId, Uuid};
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::platform::PlatformRecord;
 use permguard_objects::cose::Sign;
@@ -48,7 +48,6 @@ use super::record::{
 };
 use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
-use crate::identity::record::uuid_text;
 use crate::keys::ring::Ring;
 use crate::session::Refusal;
 use crate::spaces::PlaneId;
@@ -412,7 +411,7 @@ impl<'a> Registering<'a> {
                 .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
                 .collect(),
             earlier: space.earlier.iter().map(|earlier| earlier.epoch).collect(),
-            boot_id: uuid_text(&self.identity.boot_id()),
+            boot_id: Uuid::from_bytes(self.identity.boot_id()).to_string(),
             generation_kind: match self.generation {
                 Generation::Claim(_) => "claim",
                 Generation::Lease(_) => "lease",
@@ -798,7 +797,7 @@ impl Registered {
             .filter(|held| held.acknowledged.is_some())
             .and_then(|held| held.made.as_ref())
             .is_some_and(|made| {
-                made.boot_id == uuid_text(boot_id)
+                made.boot_id == Uuid::from_bytes(*boot_id).to_string()
                     && made.generation == generation.value()
                     && made.generation_kind
                         == match generation {

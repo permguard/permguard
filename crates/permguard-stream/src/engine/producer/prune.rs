@@ -54,7 +54,7 @@ impl<C: RecordCodec> Producer<C> {
             physical.key.plane,
             physical.key.stream_type,
             physical.key.resource_component(),
-            hex(&physical.key.producer_host_id)
+            physical.key.producer_host_id.hex()
         )
     }
 

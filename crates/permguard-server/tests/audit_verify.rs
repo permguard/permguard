@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::HostId;
 use permguard_core::{AuditEvent, BuildSettings, KeyManager as _, ProductIdentity, Subject};
 use permguard_host::audit::{Engine, Stamp, config_revision};
 use permguard_host::identity::Suite;
@@ -79,7 +80,7 @@ fn sealed_volume_with(
         Duration::from_secs(30),
     ));
     let stamp = Stamp {
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         build: "9.9.9".to_owned(),
         config_revision: config_revision([("PERMGUARD_TEST", Some("on"))]),

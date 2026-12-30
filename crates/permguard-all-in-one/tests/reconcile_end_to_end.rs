@@ -39,7 +39,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use permguard_audit_plane::store::Store as _;
-use permguard_core::identifier::Kind;
+use permguard_core::identifier::{HostId, Kind};
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
 use permguard_host::spaces::PlaneId;
@@ -566,7 +566,7 @@ fn volume_entries(dir: &Path) -> Vec<String> {
 /// The store is read from a copy of its directory: opening it removes a batch its trail does not
 /// name yet, which the running Audit Plane may be about to name. A copy torn by a write under way
 /// reads as nothing yet, and the next look copies again.
-fn sealed_number(shared: &Path, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Option<u64> {
+fn sealed_number(shared: &Path, host_id: &HostId, plane_id: &[u8; 16]) -> Option<u64> {
     let space = permguard_host::spaces::space_at(shared, Kind::AuditPlane).ok()??;
     let data = permguard_host::spaces::state_dir(shared, &space).ok()?;
     let copy = shared
@@ -823,8 +823,8 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     let control = start(&control_dir, true);
     let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     let space = permguard_host::spaces::space_at(&control_dir, Kind::ControlPlane)
         .expect("the registry reads")
         .expect("the Control Plane's space");
@@ -1198,8 +1198,8 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
     // first record.
     let host = permguard_host::credential::identifier_of(&world.control_dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     let space = Some(*world.plane_id.as_bytes());
     let before: Vec<String> = kept_trails(&world.shared_dir, &host_id)
         .into_iter()
@@ -1368,7 +1368,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
 
 /// What the Audit Plane on `dir` keeps of the Host `host_id`: each trail by the space that shipped
 /// it, the Host's own under `None`, and its last sequence; read from a copy of its store.
-fn kept_trails(dir: &Path, host_id: &[u8; 16]) -> Vec<(Option<[u8; 16]>, String, u64)> {
+fn kept_trails(dir: &Path, host_id: &HostId) -> Vec<(Option<[u8; 16]>, String, u64)> {
     let Ok(Some(space)) = permguard_host::spaces::space_at(dir, Kind::AuditPlane) else {
         return Vec::new();
     };
@@ -1411,7 +1411,7 @@ type TrailStart = (Option<[u8; 16]>, String, Option<String>);
 /// it and its name, and the Audit Plane its handover names when it starts with one; read from a
 /// copy, `None`
 /// when a write under way tore it.
-fn kept_starts(dir: &Path, host_id: &[u8; 16]) -> Option<Vec<TrailStart>> {
+fn kept_starts(dir: &Path, host_id: &HostId) -> Option<Vec<TrailStart>> {
     let space = permguard_host::spaces::space_at(dir, Kind::AuditPlane).ok()??;
     let data = permguard_host::spaces::state_dir(dir, &space).ok()?;
     let copy = dir
@@ -1482,8 +1482,8 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     start(&whole_dir, true).stop();
     let host = permguard_host::credential::identifier_of(&whole_dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     // The administrator, also this Host's recovery principal on its Operations API, and the
     // developer, a recovery principal at the Audit Plane alone.
     let administrator = fingerprint(&whole_dir.join("tls/administrator.pem"));
@@ -1768,7 +1768,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         Box::new(permguard_client::narrate::Silent),
     )
     .expect("a client");
-    let host_text = permguard_host::identity::record::uuid_text(&host_id);
+    let host_text = host_id.hyphenated();
     let export = audit
         .recovery_export(&host_text)
         .expect("the recovery principal reads the export");

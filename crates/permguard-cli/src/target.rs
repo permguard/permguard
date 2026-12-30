@@ -29,6 +29,7 @@
 //! and the flags that answer them are separate.
 
 use permguard_client::TlsOptions;
+use permguard_core::identifier::{LedgerId, ZoneId};
 
 use crate::args::Globals;
 use crate::engine::{FsStore, Workspace};
@@ -66,7 +67,7 @@ pub struct Target {
     /// The ids of the zone and ledger a workspace tracks, when the store came from it: the
     /// ledger's identity, which a rename does not change and a new ledger under the old name does
     /// not take (BUG-0007, DEC-0005).
-    pub ids: Option<(String, String)>,
+    pub ids: Option<(ZoneId, LedgerId)>,
     /// Where the store came from, for `-v` and for a report that has to
     /// explain itself: `flag`, `workspace`, or `payload`.
     pub origin: &'static str,
@@ -325,8 +326,7 @@ pub fn resolve(
             tracked_tenant, tracked.zone, tracked.ledger
         ));
 
-        let ids = (!tracked.zone_id.is_empty() && !tracked.ledger_id.is_empty())
-            .then(|| (tracked.zone_id.clone(), tracked.ledger_id.clone()));
+        let ids = tracked.ids();
         return Ok(target(
             tracked_tenant,
             Some(tracked.zone),
@@ -777,8 +777,8 @@ mod tests {
             tenant: THEIRS.to_owned(),
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
-            zone_id: String::new(),
-            ledger_id: String::new(),
+            zone_id: None,
+            ledger_id: None,
         });
         workspace.save_config(&config).expect("saved");
         dir

@@ -6,24 +6,43 @@
 
 use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use permguard_host::api::streams::{
     AnchorView, ConsumerRun, Frontier, RecordPage, ResourceState, RunSigners, StreamView,
     SubscriptionView,
 };
+use permguard_host::listed::Listed;
 
 use super::super::anchor::anchor_in;
 use super::super::reads::{Inspect, anchor_view, page_view, span_view};
 use super::super::{RecordCodec, StreamError, StreamKey};
 use super::Consumer;
+use super::prune::HeldRuns;
 
 impl<C: RecordCodec> Consumer<C> {
-    /// The runs held of `resource`, `(key, run)`.
-    fn held_runs(&self, resource: &str) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        Ok(self
-            .runs()?
-            .into_iter()
-            .filter(|(key, _)| key.resource == resource)
-            .collect())
+    /// The runs held of `resource`, read below its component alone, so another resource's damage
+    /// is not this one's. A text that names no resource of this stream holds none.
+    fn held_runs(&self, resource: &str) -> Result<HeldRuns, StreamError> {
+        let component = Resource::parse(resource)
+            .ok()
+            .and_then(|resource| self.component_of(&resource).ok());
+        match component {
+            Some(component) => self.runs_in(vec![component], None),
+            None => Ok(HeldRuns::default()),
+        }
+    }
+
+    /// Every run held of `resource`, or a refusal: a frontier, its signers and its anchors are what
+    /// an operator compares with another Host's, so one left out would read as never received.
+    fn all_held_runs(&self, resource: &str) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+        self.held_runs(resource)?
+            .whole()
+            .map_err(StreamError::Corruption)
+    }
+
+    /// Who keeps what a listing could not name, for the log.
+    fn keeper(&self) -> String {
+        super::super::retention::Prunable::name(self)
     }
 }
 
@@ -38,7 +57,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
 
     fn view(&self) -> Result<StreamView, StreamError> {
         let mut resources: Vec<ResourceState> = Vec::new();
-        for (key, _) in self.runs()? {
+        for (key, _) in self.runs()?.warn_and_go_on(&self.keeper()) {
             if resources.iter().any(|held| held.resource == key.resource) {
                 continue;
             }
@@ -60,10 +79,14 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         })
     }
 
+    fn unnamed_producers(&self) -> Result<Vec<String>, StreamError> {
+        Ok(Vec::new())
+    }
+
     fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), StreamError> {
         // From each run's STATE, written after its records: no journal is opened (after the
         // review).
-        for (key, run) in self.held_runs(resource)? {
+        for (key, run) in self.all_held_runs(resource)? {
             let Some(dir) = self.peek(&key, &run)? else {
                 continue;
             };
@@ -72,7 +95,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
                 .map(|bytes| super::ConsumerState::decode(&bytes))
                 .transpose()?;
             into.consumer.push(ConsumerRun {
-                producer: hex(&key.producer_host_id),
+                producer: key.producer_host_id,
                 run: hex(&run),
                 acked: state.map_or(0, |state| state.acked),
                 oldest_retained: state.map_or(1, |state| state.oldest_retained),
@@ -84,7 +107,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
     fn records(
         &self,
         resource: &str,
-        run: Option<(&[u8; 16], &[u8; 16])>,
+        run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<RecordPage>, StreamError> {
@@ -93,6 +116,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         };
         let Some((key, _)) = self
             .held_runs(resource)?
+            .warn_and_go_on(&self.keeper())
             .into_iter()
             .find(|(key, held)| key.producer_host_id == *producer && held == run)
         else {
@@ -118,7 +142,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
 
     fn signers(&self, resource: &str) -> Result<Vec<RunSigners>, StreamError> {
         let mut found = Vec::new();
-        for (key, run) in self.held_runs(resource)? {
+        for (key, run) in self.all_held_runs(resource)? {
             let Some(dir) = self.peek(&key, &run)? else {
                 continue;
             };
@@ -130,7 +154,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
                 if *held == run {
                     found.push(RunSigners {
                         role: "consumer".to_owned(),
-                        producer: hex(&key.producer_host_id),
+                        producer: key.producer_host_id,
                         run: hex(&run),
                         spans: spans.iter().map(span_view).collect(),
                     });
@@ -147,7 +171,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
 
     fn anchors(&self, resource: &str) -> Result<Vec<AnchorView>, StreamError> {
         let mut found = Vec::new();
-        for (key, run) in self.held_runs(resource)? {
+        for (key, run) in self.all_held_runs(resource)? {
             let Some(dir) = self.peek(&key, &run)? else {
                 continue;
             };
@@ -218,7 +242,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
                 .transpose()
                 .map_err(wrap)?;
             found.push((
-                hex(&key.producer_host_id),
+                key.producer_host_id.hex(),
                 state.and_then(|state| state.opened).unwrap_or_default(),
                 hex(&run),
                 permguard_host::composition::ConsumedRun {
@@ -238,12 +262,13 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn locate(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<Resource>, String> {
         let Some((key, _)) = self
             .runs_of_tenant(tenant)
             .map_err(wrap)?
+            .warn_and_go_on(&self.keeper())
             .into_iter()
             .find(|(key, held)| key.producer_host_id == *producer && held == run)
         else {
@@ -257,7 +282,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn records(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -274,7 +299,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn records_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<(u64, Vec<u8>)>, String> {
@@ -307,7 +332,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn batch(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -328,7 +353,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn batches(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seqs: &[u64],
     ) -> Result<Vec<Vec<u8>>, String> {
@@ -350,7 +375,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn statement(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         kid: &str,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -381,11 +406,13 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         Ok(found.map(|(_, bytes)| bytes))
     }
 
-    fn resources(&self) -> Result<Vec<Resource>, String> {
-        let mut found: Vec<Resource> = Vec::new();
-        for (key, _) in self.runs().map_err(wrap)? {
+    fn resources(&self) -> Result<Listed<Resource>, String> {
+        let mut found = Listed::default();
+        let mut seen: Vec<Resource> = Vec::new();
+        for (key, _) in found.absorb(self.runs().map_err(wrap)?) {
             let resource = Resource::parse(&key.resource).map_err(|error| error.to_string())?;
-            if !found.contains(&resource) {
+            if !seen.contains(&resource) {
+                seen.push(resource.clone());
                 found.push(resource);
             }
         }
@@ -417,7 +444,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn prefix_head(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<String>, String> {
         let key = self.descriptor.key(resource, *producer).map_err(wrap)?;
@@ -448,7 +475,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn admitted_at(
         &self,
         resource: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<u64>, String> {
         let key = self.descriptor.key(resource, *producer).map_err(wrap)?;
@@ -464,7 +491,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         &self,
         resource: &Resource,
     ) -> Result<Vec<permguard_host::composition::ConsumedSigners>, String> {
-        let acked: Vec<([u8; 16], [u8; 16], u64)> =
+        let acked: Vec<(HostId, [u8; 16], u64)> =
             permguard_host::composition::StreamConsumerReads::runs(self, resource)?
                 .into_iter()
                 .map(|run| (run.producer, run.run, run.acked))

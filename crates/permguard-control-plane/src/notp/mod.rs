@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::fence::FencedCall;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, Subject};
@@ -81,7 +81,7 @@ pub struct NotpFacade {
     /// Where a commit's `WatchRefs` hint goes, when the Host keeps watches.
     pub hints: Option<permguard_host::composition::Hints>,
     /// The `host_id` of this Control Plane Host, the authority every head statement names (WP-7.1).
-    pub authority: [u8; 16],
+    pub authority: HostId,
     /// What this deployment has opted into among the provisional contracts, for the ingest gate.
     pub enabled: permguard_languages::registry::Enabled,
     /// Whether batches ride deflate-compressed — advertised at negotiation,
@@ -125,7 +125,7 @@ impl NotpFacade {
         fences: Arc<crate::fences::Fences>,
         ledgers: Arc<dyn Ledgers>,
         keys: permguard_host::composition::Signer<permguard_host::composition::HeadStatementV1>,
-        authority: [u8; 16],
+        authority: HostId,
         limits: EngineLimits,
         transfer: crate::engine::TransferPolicy,
         mutations: permguard_host::composition::MutationHandle,
@@ -276,18 +276,14 @@ impl NotpFacade {
         tenant: Tenant,
         zone: &str,
         ledger: &str,
-    ) -> Result<(String, String), ApiError> {
+    ) -> Result<(ZoneId, LedgerId), ApiError> {
         let zone = self
             .catalog
             .get_zone(tenant, &Selector::parse(zone))
             .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
-            .get_ledger(
-                tenant,
-                &Selector::Id(zone.id.clone()),
-                &Selector::parse(ledger),
-            )
+            .get_ledger(tenant, &Selector::Id(zone.id), &Selector::parse(ledger))
             .map_err(crate::catalog::api_error)?;
         Ok((zone.id, ledger.id))
     }
@@ -313,7 +309,7 @@ impl NotpFacade {
             .catalog
             .get_ledger(
                 zone.tenant,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 &Selector::parse(ledger),
             )
             .map_err(crate::catalog::api_error)?;
@@ -325,7 +321,7 @@ impl NotpFacade {
             ));
         }
 
-        let store = self.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
+        let store = self.ledgers.ledger(zone.tenant, zone.id, ledger.id);
         // A re-homed ledger its re-home has not filled serves nothing and takes nothing: no part
         // of the imported history is answered as if it were whole, and no push starts a history
         // that leaves it behind (BUG-0390).
@@ -528,11 +524,8 @@ impl NotpFacade {
             Ok((identity, store)) => {
                 // The ref update is recorded by the mutation transaction it runs in (WP-3.6).
                 let signer = self.signer();
-                let (tenant, zone_id, ledger_id) = (
-                    identity.tenant,
-                    identity.zone_id.clone(),
-                    identity.ledger_id.clone(),
-                );
+                let (tenant, zone_id, ledger_id) =
+                    (identity.tenant, identity.zone_id, identity.ledger_id);
                 // The tenant's fence, held from its read to the ref update's commit: no change of
                 // it commits in between (Tenants). On `postgresql-s3` the ref update reads it in
                 // its own transaction.
@@ -553,7 +546,7 @@ impl NotpFacade {
                 };
                 match pushed {
                     Ok(response) => {
-                        self.hint(tenant, &zone_id, &ledger_id, &request.r#ref, &response);
+                        self.hint(tenant, zone_id, ledger_id, &request.r#ref, &response);
                         Ok(response)
                     }
                     // The fence read where the ref update commits no longer serves the push.
@@ -656,8 +649,8 @@ impl NotpFacade {
     fn hint(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        zone_id: &str,
-        ledger_id: &str,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
         name: &str,
         committed: &CommitPushResponse,
     ) {
@@ -1077,7 +1070,7 @@ mod tests {
             crate::fences::Fences::open_for_tests(),
             Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
             signer,
-            [0x11; 16],
+            HostId::from_bytes([0x11; 16]),
             EngineLimits {
                 max_batch_bytes: 1024,
                 max_batch_objects: 10,
@@ -1109,7 +1102,7 @@ mod tests {
             digest: Digest::compute(b"commit"),
             counter: 1,
             signed_at: facade.now(),
-            authority_host_id: [0x11; 16],
+            authority_host_id: HostId::from_bytes([0x11; 16]),
             ref_digest: Digest::compute(b"ref state"),
             ring_epoch: 0,
             key_set_digest: Digest::compute(b"key set"),

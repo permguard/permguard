@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use permguard_client::{AnyRemote, TlsOptions};
 use permguard_core::BoxFuture;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::{MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks};
 pub use permguard_host::membership::record::ProgressResource;
 use permguard_mirror::remote::Remote as _;
@@ -27,7 +28,7 @@ pub struct Held {
     pub tasks: Vec<MirrorTask>,
     pub url: String,
     /// The coordinators that refuse every session.
-    pub silent: Vec<[u8; 16]>,
+    pub silent: Vec<HostId>,
     /// Every operation a session carried, by task id.
     pub asked: Arc<Mutex<Vec<(String, MirrorOperation)>>>,
     /// The ledger names a task's listing is cut to, by task id; a task absent lists every one.
@@ -205,16 +206,16 @@ fn answer(
         }
         for zone in zones {
             for ledger in catalog
-                .list_ledgers(&zone.id, None, None)
+                .list_ledgers(&zone.id.to_string(), None, None)
                 .map_err(|f| failed(f.detail))?
             {
-                existing.insert((zone.id.clone(), ledger.id.clone()));
+                existing.insert((zone.id, ledger.id));
                 if only.is_some_and(|names| !names.contains(&ledger.name)) {
                     continue;
                 }
                 ledgers.push(ListedLedger {
                     tenant: permguard_core::identifier::Tenant::Platform,
-                    zone_id: zone.id.clone(),
+                    zone_id: zone.id,
                     zone_name: zone.name.clone(),
                     ledger_id: ledger.id,
                     ledger_name: ledger.name,
@@ -232,7 +233,7 @@ fn answer(
                 asked
                     .held
                     .into_iter()
-                    .filter(|ids| !existing.contains(&(ids.zone_id.clone(), ids.ledger_id.clone())))
+                    .filter(|ids| !existing.contains(&(ids.zone_id, ids.ledger_id)))
                     .collect()
             });
         return ListLedgersAnswer {
@@ -250,7 +251,14 @@ fn answer(
         Box::new(permguard_client::narrate::Silent),
     )
     .map_err(failed)?;
-    remote.bind(&request.zone, &request.ledger);
+    // A round reads a ledger by the ids its listing gave.
+    let (Some(zone), Some(ledger)) = (
+        ZoneId::parse(&request.zone),
+        LedgerId::parse(&request.ledger),
+    ) else {
+        return Err(failed("a read names no zone's and ledger's ids".to_owned()));
+    };
+    remote.bind(zone, ledger);
     // Told by the class the remote met, not by the wording of its sentence: the coordinator's
     // provider answers a ledger with no history `not_found`.
     let not_found = |error: String| match remote.take_failure() {
@@ -304,7 +312,7 @@ fn answer(
 }
 
 /// One `policy.mirror` task of `coordinator`.
-pub fn task(coordinator: [u8; 16], membership: u8, id: &str, required: bool) -> MirrorTask {
+pub fn task(coordinator: HostId, membership: u8, id: &str, required: bool) -> MirrorTask {
     MirrorTask {
         membership_id: [membership; 16],
         task_id: id.to_owned(),

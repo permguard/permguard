@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, Mutex};
 
+use permguard_core::identifier::HostId;
 use permguard_host::identity::store::IdentityStore;
 use permguard_host::keys::ring::RingError;
 use permguard_host::keys::ring::store::RingStore;
@@ -269,7 +270,7 @@ fn instances_sign_with_one_sealed_key_on_postgresql() {
     let providers = instances(&server, &scratch.schema, |database| {
         SealedFileKeyProvider::new(
             Arc::new(PostgresSlots::new(database, "host.operations")),
-            [7; 16],
+            HostId::from_bytes([7; 16]),
             "host.operations",
             kek(),
             stored(),

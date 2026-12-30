@@ -23,6 +23,7 @@ use permguard_core::authz::Actor;
 use permguard_core::config::{
     SETTING_EVALUATION_CONCURRENCY, SETTING_EVALUATION_QUEUE, SETTING_MAX_BLOCKING,
 };
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_data_plane::embedded::DataPlane;
 use permguard_languages::fanout::Fanout;
 
@@ -47,8 +48,8 @@ async fn an_embedded_data_plane_decides_with_one_worker_and_no_fan_out() {
     examples::provision_as(
         &support::embedded::mirrors(config.working_dir()),
         "basics",
-        "01a1a166-5743-7014-b7bf-197ed0437363",
-        "01a1a166-5747-7d8c-a96a-6e17f5281a37",
+        ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+        LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
     );
     let streams = Arc::new(Recording::default());
 

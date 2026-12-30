@@ -662,7 +662,7 @@ fn build_event_facade(
         metrics: context.metrics().clone(),
         base_url: permguard_core::planes::discovery::plane_http_base(
             config,
-            permguard_core::planes::discovery::PlaneId::CONTROL,
+            permguard_core::planes::discovery::PlaneName::CONTROL,
         )
         .unwrap_or_default(),
         describer: permguard_core::stages::Describer::of_plane(context, "control-plane"),
@@ -724,7 +724,7 @@ fn build_decision_facade(
         fences: Some(fences),
         base_url: permguard_core::planes::discovery::plane_http_base(
             config,
-            permguard_core::planes::discovery::PlaneId::CONTROL,
+            permguard_core::planes::discovery::PlaneName::CONTROL,
         )
         .unwrap_or_default(),
         describer: permguard_core::stages::Describer::of_plane(context, "control-plane"),

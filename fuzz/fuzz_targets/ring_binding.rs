@@ -5,6 +5,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
+use permguard_core::identifier::HostId;
 use permguard_host::keys::record::Binding;
 use permguard_host::keys::ring::verify_binding;
 use permguard_objects::crypto::suite::Suite;
@@ -20,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
             data,
             Suite::Ed25519Sha256V1,
             &[0; 32],
-            &[0; 16],
+            &HostId::from_bytes([0; 16]),
             "data.attest",
             0
         )

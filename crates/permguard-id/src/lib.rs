@@ -25,6 +25,11 @@
 //! | [`Kind`]              | the fifth segment, with its [`Naming`]                                      |
 //! | [`ObjectKind`]        | the seventh segment, what an identity pool holds                           |
 //! | [`Name`]              | a `{name}`, `{pool}` or `{id}`: a UUID v7 or a chosen name                  |
+//! | [`Uuid`]              | a UUID in its one spelling: what every id below is, and what mints it      |
+//! | [`HostId`]            | a Host's id, written in two named spellings                                |
+//! | [`ZoneId`]            | a zone's id                                                                |
+//! | [`LedgerId`]          | a ledger's id                                                              |
+//! | [`read_hex`]          | an id with no type of its own, 32 hexadecimal digits in either case        |
 //! | [`ParseError`]        | a refusal, always `invalid_argument`, with its [`Reason`]                  |
 //!
 //! Every type is valid by construction: its fields are private and every constructor checks what the
@@ -40,7 +45,9 @@
 
 mod error;
 mod grammar;
+pub mod host_id;
 mod id;
+mod ids;
 mod name;
 mod parts;
 mod prefix;
@@ -49,8 +56,11 @@ mod text;
 
 pub use error::{Expected, INVALID_ARGUMENT, ParseError, Reason};
 pub use id::PermguardId;
+pub use ids::{HostId, LedgerId, ZoneId};
 pub use name::Name;
-pub use parts::{AccountId, Kind, Naming, ObjectKind, Org, Partition, Segment, Tenant, Uuid};
+pub use parts::{
+    AccountId, Kind, Naming, ObjectKind, Org, Partition, Segment, Tenant, Uuid, read_hex,
+};
 pub use prefix::PermguardIdPrefix;
 pub use scope::Scope;
 

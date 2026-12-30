@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_host::secrets::files::FileSpaceSecrets;
 use permguard_host::secrets::{
     Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle,
@@ -65,10 +65,14 @@ fn the_witness_and_the_host_local_keys_are_the_generators() {
 
     let owner = id(&v["host"]);
     assert_eq!(
-        kdf::host_local_info("audit.pseudonym", &owner, "host", 1).expect("encoded"),
+        kdf::host_local_info("audit.pseudonym", &HostId::from_bytes(owner), "host", 1)
+            .expect("encoded"),
         hex(&v["host_local"]["info"])
     );
-    let local = HostLocal::new(Root::from_material(&root, v1()).expect("a root"), owner);
+    let local = HostLocal::new(
+        Root::from_material(&root, v1()).expect("a root"),
+        HostId::from_bytes(owner),
+    );
     let key = local
         .key(HostPurpose::AuditPseudonym, "host")
         .expect("derived");
@@ -79,7 +83,7 @@ fn the_witness_and_the_host_local_keys_are_the_generators() {
     );
     let other = HostLocal::new(
         Root::from_material(&root, v1()).expect("a root"),
-        id(&v["other_host"]),
+        HostId::from_bytes(id(&v["other_host"])),
     );
     assert_eq!(
         host_pseudonym(
@@ -108,9 +112,14 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let (authority, zone, ledger) = (id(&v["host"]), id(&v["zone"]), id(&v["ledger"]));
     let coordinator_root = hex(&v["coordinator_root"]);
     assert_eq!(
-        kdf::derive_zone_root(&coordinator_root, &authority, &zone, 1)
-            .expect("derived")
-            .to_vec(),
+        kdf::derive_zone_root(
+            &coordinator_root,
+            &HostId::from_bytes(authority),
+            &ZoneId::from_bytes(zone),
+            1
+        )
+        .expect("derived")
+        .to_vec(),
         hex(&v["zone_root"]["key"])
     );
     // The tenant's zone root, kept in a Control Plane's space as one minted is.
@@ -129,10 +138,21 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
             &coordinator_root.clone().try_into().expect("256 bits"),
         )
         .expect("kept");
-    let coordinator = || Coordinator::new(Arc::clone(&secrets) as _, authority, v1());
+    let coordinator = || {
+        Coordinator::new(
+            Arc::clone(&secrets) as _,
+            HostId::from_bytes(authority),
+            v1(),
+        )
+    };
     assert_eq!(
         coordinator()
-            .distributed(Tenant::Platform, ZonePurpose::AuditPseudonym, &zone, &zone)
+            .distributed(
+                Tenant::Platform,
+                ZonePurpose::AuditPseudonym,
+                &ZoneId::from_bytes(zone),
+                &Uuid::from_bytes(zone)
+            )
             .expect("derived")
             .to_vec(),
         hex(&v["zone_pseudonym"]["key"])
@@ -140,7 +160,12 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let pseudonyms = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator());
     assert_eq!(
         pseudonyms
-            .pseudonym(Tenant::Platform, &zone, "subject", "alice")
+            .pseudonym(
+                Tenant::Platform,
+                &ZoneId::from_bytes(zone),
+                "subject",
+                "alice"
+            )
             .expect("a pseudonym"),
         text(&v["zone_pseudonym"]["pseudonym"])
     );
@@ -149,8 +174,8 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
             .distributed(
                 Tenant::Platform,
                 ZonePurpose::DecisionCommitment,
-                &zone,
-                &ledger
+                &ZoneId::from_bytes(zone),
+                &Uuid::from_bytes(ledger)
             )
             .expect("derived")
             .to_vec(),
@@ -160,8 +185,8 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     assert_eq!(
         tags.mac(
             Tenant::Platform,
-            &zone,
-            &ledger,
+            &ZoneId::from_bytes(zone),
+            &Uuid::from_bytes(ledger),
             &[
                 permguard_core::domains::digest::INPUT_TAG.as_bytes(),
                 text(&v["input_tag"]["value"]).as_bytes()
@@ -185,7 +210,7 @@ fn the_zone_confirmation_and_its_transcript_are_the_generators() {
     let c = &v["zone_confirmation"];
     let (authority, zone) = (id(&v["host"]), id(&v["zone"]));
     let session = Session {
-        authority,
+        authority: HostId::from_bytes(authority),
         membership_id: id(&c["membership_id"]),
         task_id: text(&c["task_id"]),
         epoch: c["epoch"].as_u64().expect("an epoch"),
@@ -208,19 +233,32 @@ fn the_zone_confirmation_and_its_transcript_are_the_generators() {
         let scope = id(&vector["scope"]);
         let key: [u8; 32] = hex(delivered).try_into().expect("32 bytes");
         assert_eq!(
-            kdf::zone_confirm_info(purpose.as_str(), &zone, &scope, 1).expect("encodes"),
+            kdf::zone_confirm_info(
+                purpose.as_str(),
+                &ZoneId::from_bytes(zone),
+                &Uuid::from_bytes(scope),
+                1
+            )
+            .expect("encodes"),
             hex(&vector["info"])
         );
         assert_eq!(
-            kdf::derive_zone_confirm(&key, &authority, purpose.as_str(), &zone, &scope, 1)
-                .expect("derived")
-                .to_vec(),
+            kdf::derive_zone_confirm(
+                &key,
+                &HostId::from_bytes(authority),
+                purpose.as_str(),
+                &ZoneId::from_bytes(zone),
+                &Uuid::from_bytes(scope),
+                1
+            )
+            .expect("derived")
+            .to_vec(),
             hex(&vector["key"])
         );
         let tuple = Tuple {
             purpose,
-            zone,
-            scope,
+            zone: ZoneId::from_bytes(zone),
+            scope: Uuid::from_bytes(scope),
             version: 1,
         };
         let mac = confirmation(&key, &session, &tuple).expect("a MAC");

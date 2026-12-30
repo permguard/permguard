@@ -30,15 +30,13 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::cbor::{self, Value};
 use permguard_core::domains::kdf as labels;
+use permguard_core::identifier::{HostId, Uuid, ZoneId};
 
 /// The shortest root this profile accepts: 256 random bits.
 pub const MIN_ROOT_LEN: usize = 32;
 
 /// The length of every derived key.
 pub const KEY_LEN: usize = 32;
-
-/// A Host, zone or ledger identifier as its 16 UUID bytes.
-pub type Id = [u8; 16];
 
 /// Why a derivation was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,31 +129,32 @@ pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Resu
 ///
 /// Labels and purposes are text, Host, zone and scope identifiers their 16 UUID bytes, `resource`
 /// the canonical resource text, versions unsigned integers. [`Info::decode`] refuses another
-/// length, another label or another member type rather than coercing it.
+/// length, another label or another member type rather than coercing it. A scope is the id of the
+/// ledger the key is for, or of the zone itself where the key is the whole zone's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Info {
     /// `["permguard.kdf.v1", "host-local", purpose, authority_host_id, resource, key_version]`.
     HostLocal {
         purpose: String,
-        authority_host_id: Id,
+        authority_host_id: HostId,
         resource: String,
         key_version: u64,
     },
     /// `["permguard.kdf.v1", "zone-root", zone_id, version]`.
-    ZoneRoot { zone_id: Id, version: u64 },
+    ZoneRoot { zone_id: ZoneId, version: u64 },
     /// `["permguard.kdf.v1", "zone-use", purpose, zone_id, scope, version]`.
     ZoneUse {
         purpose: String,
-        zone_id: Id,
-        scope: Id,
+        zone_id: ZoneId,
+        scope: Uuid,
         version: u64,
     },
     /// `["permguard.kdf.v1", "zone-confirm", purpose, zone_id, scope, version]`: the key a member
     /// confirms a delivered zone key with, derived from that key (WP-4.7).
     ZoneConfirm {
         purpose: String,
-        zone_id: Id,
-        scope: Id,
+        zone_id: ZoneId,
+        scope: Uuid,
         version: u64,
     },
 }
@@ -173,7 +172,7 @@ impl Info {
                 Value::Text(labels::LABEL.to_owned()),
                 Value::Text(labels::HOST_LOCAL.to_owned()),
                 Value::Text(purpose.clone()),
-                Value::Bytes(authority_host_id.to_vec()),
+                Value::Bytes(authority_host_id.as_bytes().to_vec()),
                 Value::Text(resource.clone()),
                 version(*key_version)?,
             ],
@@ -183,7 +182,7 @@ impl Info {
             } => vec![
                 Value::Text(labels::LABEL.to_owned()),
                 Value::Text(labels::ZONE_ROOT.to_owned()),
-                Value::Bytes(zone_id.to_vec()),
+                Value::Bytes(zone_id.as_bytes().to_vec()),
                 version(*v)?,
             ],
             Self::ZoneUse {
@@ -195,8 +194,8 @@ impl Info {
                 Value::Text(labels::LABEL.to_owned()),
                 Value::Text(labels::ZONE_USE.to_owned()),
                 Value::Text(purpose.clone()),
-                Value::Bytes(zone_id.to_vec()),
-                Value::Bytes(scope.to_vec()),
+                Value::Bytes(zone_id.as_bytes().to_vec()),
+                Value::Bytes(scope.as_bytes().to_vec()),
                 version(*v)?,
             ],
             Self::ZoneConfirm {
@@ -208,8 +207,8 @@ impl Info {
                 Value::Text(labels::LABEL.to_owned()),
                 Value::Text(labels::ZONE_CONFIRM.to_owned()),
                 Value::Text(purpose.clone()),
-                Value::Bytes(zone_id.to_vec()),
-                Value::Bytes(scope.to_vec()),
+                Value::Bytes(zone_id.as_bytes().to_vec()),
+                Value::Bytes(scope.as_bytes().to_vec()),
                 version(*v)?,
             ],
         };
@@ -246,12 +245,12 @@ impl Info {
                 ],
             ) => Ok(Self::HostLocal {
                 purpose: purpose.clone(),
-                authority_host_id: uuid(authority)?,
+                authority_host_id: HostId::from_uuid(identifier(authority)?),
                 resource: resource.clone(),
                 key_version: unsigned(*key_version)?,
             }),
             (labels::ZONE_ROOT, [Value::Bytes(zone), Value::Int(v)]) => Ok(Self::ZoneRoot {
-                zone_id: uuid(zone)?,
+                zone_id: ZoneId::from_uuid(identifier(zone)?),
                 version: unsigned(*v)?,
             }),
             (
@@ -264,8 +263,8 @@ impl Info {
                 ],
             ) => Ok(Self::ZoneUse {
                 purpose: purpose.clone(),
-                zone_id: uuid(zone)?,
-                scope: uuid(scope)?,
+                zone_id: ZoneId::from_uuid(identifier(zone)?),
+                scope: identifier(scope)?,
                 version: unsigned(*v)?,
             }),
             (
@@ -278,8 +277,8 @@ impl Info {
                 ],
             ) => Ok(Self::ZoneConfirm {
                 purpose: purpose.clone(),
-                zone_id: uuid(zone)?,
-                scope: uuid(scope)?,
+                zone_id: ZoneId::from_uuid(identifier(zone)?),
+                scope: identifier(scope)?,
                 version: unsigned(*v)?,
             }),
             (
@@ -295,10 +294,9 @@ impl Info {
     }
 }
 
-fn uuid(bytes: &[u8]) -> Result<Id, KdfError> {
-    bytes
-        .try_into()
-        .map_err(|_| KdfError::Encoding("an identifier is exactly 16 UUID bytes"))
+/// An identifier's member of a tuple.
+fn identifier(bytes: &[u8]) -> Result<Uuid, KdfError> {
+    Uuid::from_slice(bytes).ok_or(KdfError::Encoding("an identifier is exactly 16 UUID bytes"))
 }
 
 fn unsigned(value: i64) -> Result<u64, KdfError> {
@@ -308,7 +306,7 @@ fn unsigned(value: i64) -> Result<u64, KdfError> {
 /// The `info` of a Host-local key.
 pub fn host_local_info(
     purpose: &str,
-    authority_host_id: &Id,
+    authority_host_id: &HostId,
     resource: &str,
     key_version: u64,
 ) -> Result<Vec<u8>, KdfError> {
@@ -322,7 +320,7 @@ pub fn host_local_info(
 }
 
 /// The `info` of a zone root.
-pub fn zone_root_info(zone_id: &Id, zone_version: u64) -> Result<Vec<u8>, KdfError> {
+pub fn zone_root_info(zone_id: &ZoneId, zone_version: u64) -> Result<Vec<u8>, KdfError> {
     Info::ZoneRoot {
         zone_id: *zone_id,
         version: zone_version,
@@ -333,8 +331,8 @@ pub fn zone_root_info(zone_id: &Id, zone_version: u64) -> Result<Vec<u8>, KdfErr
 /// The `info` of a distributed per-purpose, per-scope key.
 pub fn zone_use_info(
     purpose: &str,
-    zone_id: &Id,
-    scope: &Id,
+    zone_id: &ZoneId,
+    scope: &Uuid,
     zone_version: u64,
 ) -> Result<Vec<u8>, KdfError> {
     Info::ZoneUse {
@@ -355,8 +353,8 @@ fn version(value: u64) -> Result<Value, KdfError> {
 /// The `info` of the key confirming a delivered zone key (WP-4.7).
 pub fn zone_confirm_info(
     purpose: &str,
-    zone_id: &Id,
-    scope: &Id,
+    zone_id: &ZoneId,
+    scope: &Uuid,
     zone_version: u64,
 ) -> Result<Vec<u8>, KdfError> {
     Info::ZoneConfirm {
@@ -371,9 +369,9 @@ pub fn zone_confirm_info(
 /// A key derived from a Host-local root, bound to a purpose, an authority, a resource and a version.
 pub fn derive_host_local(
     host_root: &[u8],
-    owner_host_id: &Id,
+    owner_host_id: &HostId,
     purpose: &str,
-    authority_host_id: &Id,
+    authority_host_id: &HostId,
     resource: &str,
     key_version: u64,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
@@ -384,8 +382,8 @@ pub fn derive_host_local(
 /// The root of one zone at one version, held by the coordinator and never delivered.
 pub fn derive_zone_root(
     coordinator_root: &[u8],
-    authority_host_id: &Id,
-    zone_id: &Id,
+    authority_host_id: &HostId,
+    zone_id: &ZoneId,
     zone_version: u64,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
     let info = zone_root_info(zone_id, zone_version)?;
@@ -395,10 +393,10 @@ pub fn derive_zone_root(
 /// The key every authorised replica of a zone receives for one purpose and scope.
 pub fn derive_distributed_key(
     zone_root: &[u8],
-    authority_host_id: &Id,
+    authority_host_id: &HostId,
     purpose: &str,
-    zone_id: &Id,
-    scope: &Id,
+    zone_id: &ZoneId,
+    scope: &Uuid,
     zone_version: u64,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
     let info = zone_use_info(purpose, zone_id, scope, zone_version)?;
@@ -409,22 +407,22 @@ pub fn derive_distributed_key(
 /// from that key, so only a holder of it computes the confirmation (WP-4.7).
 pub fn derive_zone_confirm(
     delivered_key: &[u8],
-    authority_host_id: &Id,
+    authority_host_id: &HostId,
     purpose: &str,
-    zone_id: &Id,
-    scope: &Id,
+    zone_id: &ZoneId,
+    scope: &Uuid,
     zone_version: u64,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
     let info = zone_confirm_info(purpose, zone_id, scope, zone_version)?;
     derive(delivered_key, authority_host_id, &info)
 }
 
-fn derive(root: &[u8], salt: &Id, info: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
+fn derive(root: &[u8], salt: &HostId, info: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>, KdfError> {
     if root.len() < MIN_ROOT_LEN {
         return Err(KdfError::RootTooShort { length: root.len() });
     }
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
-    hkdf_sha256(salt, root, info, &mut out[..])?;
+    hkdf_sha256(salt.as_bytes(), root, info, &mut out[..])?;
 
     Ok(out)
 }
@@ -434,10 +432,12 @@ mod tests {
     use super::*;
 
     const ROOT: [u8; 32] = [0x42; 32];
-    const HOST_A: Id = [1; 16];
-    const HOST_B: Id = [2; 16];
-    const ZONE: Id = [3; 16];
-    const LEDGER: Id = [4; 16];
+    const HOST_A: HostId = HostId::from_bytes([1; 16]);
+    const HOST_B: HostId = HostId::from_bytes([2; 16]);
+    const ZONE: ZoneId = ZoneId::from_bytes([3; 16]);
+    /// The scope of a whole zone's key.
+    const WHOLE_ZONE: Uuid = ZONE.uuid();
+    const LEDGER: Uuid = Uuid::from_bytes([4; 16]);
 
     #[test]
     fn test_a_short_root_is_refused_before_anything_is_derived() {
@@ -471,9 +471,15 @@ mod tests {
         let on_member_two =
             derive_distributed_key(&root[..], &HOST_A, "decision.commitment", &ZONE, &LEDGER, 1)
                 .unwrap();
-        let other_scope =
-            derive_distributed_key(&root[..], &HOST_A, "decision.commitment", &ZONE, &ZONE, 1)
-                .unwrap();
+        let other_scope = derive_distributed_key(
+            &root[..],
+            &HOST_A,
+            "decision.commitment",
+            &ZONE,
+            &WHOLE_ZONE,
+            1,
+        )
+        .unwrap();
 
         assert_eq!(*on_member_one, *on_member_two);
         assert_ne!(*on_member_one, *other_scope);
@@ -505,7 +511,7 @@ mod tests {
             Info::ZoneConfirm {
                 purpose: "audit.pseudonym".into(),
                 zone_id: ZONE,
-                scope: ZONE,
+                scope: WHOLE_ZONE,
                 version: 3,
             },
         ] {
@@ -513,7 +519,7 @@ mod tests {
         }
 
         let text = |value: &str| Value::Text(value.to_owned());
-        let id = |value: Id| Value::Bytes(value.to_vec());
+        let id = |value: Uuid| Value::Bytes(value.as_bytes().to_vec());
         let refused = [
             ("not an array", Value::Text("x".into())),
             (
@@ -521,7 +527,7 @@ mod tests {
                 Value::Array(vec![
                     text("permguard.kdf.v2"),
                     text("zone-root"),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     Value::Int(1),
                 ]),
             ),
@@ -530,20 +536,24 @@ mod tests {
                 Value::Array(vec![
                     text(labels::LABEL),
                     text("zone-other"),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     Value::Int(1),
                 ]),
             ),
             (
                 "one member short",
-                Value::Array(vec![text(labels::LABEL), text(labels::ZONE_ROOT), id(ZONE)]),
+                Value::Array(vec![
+                    text(labels::LABEL),
+                    text(labels::ZONE_ROOT),
+                    id(ZONE.uuid()),
+                ]),
             ),
             (
                 "one member too many",
                 Value::Array(vec![
                     text(labels::LABEL),
                     text(labels::ZONE_ROOT),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     Value::Int(1),
                     Value::Int(1),
                 ]),
@@ -571,7 +581,7 @@ mod tests {
                 Value::Array(vec![
                     text(labels::LABEL),
                     text(labels::ZONE_ROOT),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     Value::Int(-1),
                 ]),
             ),
@@ -580,7 +590,7 @@ mod tests {
                 Value::Array(vec![
                     text(labels::LABEL),
                     text(labels::ZONE_ROOT),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     text("1"),
                 ]),
             ),
@@ -590,7 +600,7 @@ mod tests {
                     text(labels::LABEL),
                     text(labels::ZONE_USE),
                     Value::Bytes(b"decision.commitment".to_vec()),
-                    id(ZONE),
+                    id(ZONE.uuid()),
                     id(LEDGER),
                     Value::Int(1),
                 ]),
@@ -601,7 +611,7 @@ mod tests {
                     text(labels::LABEL),
                     text(labels::ZONE_USE),
                     text("audit.pseudonym"),
-                    id(HOST_A),
+                    id(HOST_A.uuid()),
                     text("plane/data/zone/x"),
                     Value::Int(1),
                 ]),

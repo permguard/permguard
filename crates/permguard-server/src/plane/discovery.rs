@@ -9,6 +9,7 @@
 //! disagree about what is exposed.
 
 use permguard_core::Config;
+use permguard_core::identifier::{HostId, host_id};
 
 pub use permguard_core::planes::discovery::*;
 
@@ -138,9 +139,9 @@ pub struct PlaneConfiguration {
 ///
 /// Interfaces are added by whoever serves them — the plane knows its own name and keys, and only
 /// the module that mounts an interface knows that it did.
-pub fn plane_configuration(config: &Config, plane: PlaneId) -> PlaneConfiguration {
+pub fn plane_configuration(config: &Config, plane: PlaneName) -> PlaneConfiguration {
     // The Authority Plane publishes the key set every token verifies under at its API's own path.
-    let keys_path = if plane == PlaneId::AUTHORITY {
+    let keys_path = if plane == PlaneName::AUTHORITY {
         "authority"
     } else {
         plane.public_name()
@@ -288,8 +289,11 @@ pub struct PlaneLink {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ServerConfiguration {
     /// The Host's id, UUID text; absent while the Host has no identity (WP-7.4a).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_id: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "host_id::hyphenated::optional"
+    )]
+    pub host_id: Option<HostId>,
     /// The Host's lifecycle phase, read when the document is answered (WP-7.4a).
     pub state: String,
     pub planes: std::collections::BTreeMap<String, PlaneLink>,
@@ -333,17 +337,17 @@ pub struct LocalMembership {
 /// runs a Control Plane and a Data Plane, the condition the runtime composes its local member
 /// on.
 pub fn local_memberships(config: &Config) -> Vec<LocalMembership> {
-    let selected: Vec<PlaneId> = config
+    let selected: Vec<PlaneName> = config
         .planes()
         .iter()
         .map(permguard_core::planes::discovery::PlaneDescriptor::id)
         .filter(|plane| plane_enabled(config, plane.as_str()))
         .collect();
-    if selected.contains(&PlaneId::CONTROL) && selected.contains(&PlaneId::DATA) {
+    if selected.contains(&PlaneName::CONTROL) && selected.contains(&PlaneName::DATA) {
         vec![LocalMembership {
             kind: permguard_host::membership::record::MembershipKind::Control.as_str(),
-            coordinator: PlaneId::CONTROL.public_name(),
-            member: PlaneId::DATA.public_name(),
+            coordinator: PlaneName::CONTROL.public_name(),
+            member: PlaneName::DATA.public_name(),
         }]
     } else {
         Vec::new()
@@ -369,7 +373,7 @@ pub type PlaneKeys = std::sync::Arc<dyn permguard_core::keys::PublicSet>;
 /// pool the set is read where the request runs: only for a ring that answers from memory, one on
 /// files.
 pub fn plane_keys_route(
-    plane: PlaneId,
+    plane: PlaneName,
     keys: Option<PlaneKeys>,
     pool: Option<permguard_host::blocking::Blocking>,
 ) -> axum::Router {
@@ -436,7 +440,7 @@ pub fn plane_keys_route(
 /// `document` is [`plane_configuration`]'s, extended with whatever interfaces the Plane serves;
 /// `pool` is the one its key set is read in ([`plane_keys_route`]).
 pub fn plane_discovery_routes(
-    plane: PlaneId,
+    plane: PlaneName,
     document: PlaneConfiguration,
     health: permguard_core::PlaneHealth,
     keys: Option<PlaneKeys>,
@@ -490,7 +494,7 @@ mod keys_route_tests {
             permguard_core::metrics::Metrics::none(),
         );
         let router = plane_keys_route(
-            PlaneId::CONTROL,
+            PlaneName::CONTROL,
             Some(std::sync::Arc::new(SlowRing(SLOW))),
             Some(pool.clone()),
         );
@@ -606,7 +610,7 @@ mod document_tests {
         let planes = discovered_planes(&config);
         assert_eq!(planes.len(), 1);
         assert_eq!(planes[0].id, "control-plane");
-        assert!(plane_http_base(&config, PlaneId::DATA).is_none());
+        assert!(plane_http_base(&config, PlaneName::DATA).is_none());
     }
 
     #[test]
@@ -630,7 +634,7 @@ mod document_tests {
     fn the_plane_document_names_itself_and_its_keys() {
         let config = config_with(&[(SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443")]);
 
-        let document = serde_json::to_string(&plane_configuration(&config, PlaneId::CONTROL))
+        let document = serde_json::to_string(&plane_configuration(&config, PlaneName::CONTROL))
             .expect("the plane configuration serializes");
         assert!(
             document.contains("\"plane\":\"control-plane\""),
@@ -812,7 +816,9 @@ mod document_tests {
         assert!(before.get("host_id").is_none(), "no identity, no id");
         assert_eq!(before["state"], "bootstrap");
 
-        lifecycle.set_host_id("01a00000-0000-7000-8000-000000000001");
+        lifecycle.set_host_id(
+            HostId::parse_hyphenated("01a00000-0000-7000-8000-000000000001").expect("a host's id"),
+        );
         lifecycle.advance(permguard_core::lifecycle::HOST, Phase::Serving);
         lifecycle.enter("control", Kind::Plane, true, Phase::Ready);
         lifecycle.enter("data", Kind::Plane, true, Phase::Load);
@@ -1049,7 +1055,7 @@ mod document_tests {
         ]);
 
         assert_eq!(
-            plane_http_base(&config, PlaneId::CONTROL).expect("the plane is discovered"),
+            plane_http_base(&config, PlaneName::CONTROL).expect("the plane is discovered"),
             "https://127.0.0.1:6443"
         );
     }
@@ -1131,13 +1137,13 @@ mod advertisement_tests {
         ]);
 
         assert_eq!(
-            plane_http_base(&config, PlaneId::DATA).expect("the data plane is discovered"),
+            plane_http_base(&config, PlaneName::DATA).expect("the data plane is discovered"),
             "https://pdp.example.com",
             "the trailing slash is trimmed, because every caller appends a path"
         );
         // And the plane that was told nothing still falls back to its bind address.
         assert_eq!(
-            plane_http_base(&config, PlaneId::CONTROL).expect("the control plane is discovered"),
+            plane_http_base(&config, PlaneName::CONTROL).expect("the control plane is discovered"),
             "http://0.0.0.0:6443"
         );
     }
@@ -1225,7 +1231,7 @@ mod registered_planes_tests {
     /// A Plane no first-party crate knows, listening where two variables nobody sets default to.
     fn edge() -> PlaneDescriptor {
         PlaneDescriptor::new(
-            PlaneId::new("edge", "edge-plane"),
+            PlaneName::new("edge", "edge-plane"),
             PlaneAddresses::env(
                 "PERMGUARD_TEST_UNSET_EDGE_HTTP_ADDR",
                 "127.0.0.1:9443",
@@ -1236,7 +1242,7 @@ mod registered_planes_tests {
     }
 
     fn data() -> PlaneDescriptor {
-        PlaneDescriptor::new(PlaneId::DATA, PlaneSettingKeys::DATA.addresses())
+        PlaneDescriptor::new(PlaneName::DATA, PlaneSettingKeys::DATA.addresses())
     }
 
     #[test]
@@ -1292,7 +1298,7 @@ mod registered_planes_tests {
             grpc_planes(&config)
         );
         assert_eq!(
-            plane_http_base(&config, PlaneId::new("edge", "edge-plane")).as_deref(),
+            plane_http_base(&config, PlaneName::new("edge", "edge-plane")).as_deref(),
             Some("http://127.0.0.1:9443")
         );
     }
@@ -1312,7 +1318,7 @@ mod registered_planes_tests {
             .map(|plane| plane.id)
             .collect();
         assert_eq!(ids, vec!["data-plane"]);
-        assert!(plane_http_base(&config, PlaneId::CONTROL).is_none());
+        assert!(plane_http_base(&config, PlaneName::CONTROL).is_none());
     }
 
     #[test]

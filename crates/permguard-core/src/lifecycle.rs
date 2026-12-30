@@ -26,6 +26,8 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::identifier::HostId;
+
 /// A phase of the Host or a Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Phase {
@@ -212,9 +214,8 @@ struct Registry {
     /// The Planes whose start the Host finished: only these move on by themselves once nothing is
     /// awaited.
     settled: std::collections::BTreeSet<String>,
-    /// The Host's id, UUID text, once its identity is open (WP-7.4a): what the process document
-    /// names.
-    host_id: Option<String>,
+    /// The Host's id once its identity is open (WP-7.4a): what the process document names.
+    host_id: Option<HostId>,
     /// What holds readiness while the phases stay where they are (TS-5): a measured lag or
     /// headroom past its objective's margin, by objective, with the reason.
     holds: BTreeMap<String, String>,
@@ -234,13 +235,13 @@ impl Lifecycle {
     }
 
     /// Records the Host's id once its identity is open (WP-7.4a).
-    pub fn set_host_id(&self, host_id: impl Into<String>) {
-        self.lock().host_id = Some(host_id.into());
+    pub fn set_host_id(&self, host_id: HostId) {
+        self.lock().host_id = Some(host_id);
     }
 
     /// The Host's id, when its identity is open.
-    pub fn host_id(&self) -> Option<String> {
-        self.lock().host_id.clone()
+    pub fn host_id(&self) -> Option<HostId> {
+        self.lock().host_id
     }
 
     /// Records where the volume stands once Bootstrap qualified it (TS-5).

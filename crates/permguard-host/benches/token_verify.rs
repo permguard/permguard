@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Resource, operations};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_host::authz::access_tokens::{Anchor, Listener, verify};
 use permguard_host::authz::status_lists::{HeldList, HeldLists, PinnedKey};
 use permguard_objects::status_list::{ENTRIES, StatusList};
@@ -105,8 +106,8 @@ fn main() {
     let ledger = Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "0198f2aa-0000-7000-8000-000000000010",
-        "0198f2aa-0000-7000-8000-000000000011",
+        ZoneId::parse("0198f2aa-0000-7000-8000-000000000010").expect("a zone's id"),
+        LedgerId::parse("0198f2aa-0000-7000-8000-000000000011").expect("a ledger's id"),
     );
 
     let audiences = [permguard_core::identifier::PermguardId::parse(

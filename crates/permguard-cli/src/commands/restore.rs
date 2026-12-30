@@ -46,6 +46,7 @@
 //! of the restored Host prepared it, as a volume's barrier goes with its process.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::read_hex;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -326,17 +327,6 @@ fn mode_of(text: &str) -> Result<Mode, Failure> {
             "`{text}` is not a restore mode: dr, forensic or clone"
         ))
     })
-}
-
-pub(super) fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0_u8; 16];
-    for (index, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }
 
 /// What the plan stores for the run to read back:
@@ -658,7 +648,7 @@ fn plan(
     render(
         &RestorePlan {
             mode: mode.as_str().to_owned(),
-            host_id: opened.host_id_text(),
+            host_id: opened.host_id().hyphenated(),
             volume_id: Some(held.id_hex()),
             deployment: None,
             generation: held.generation(),
@@ -766,7 +756,7 @@ fn run(
     ) else {
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     };
-    let (Some(previous_boot_id), Some(plan_boot_id)) = (unhex16(previous), unhex16(plan_boot))
+    let (Some(previous_boot_id), Some(plan_boot_id)) = (read_hex(previous), read_hex(plan_boot))
     else {
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     };
@@ -812,8 +802,8 @@ fn run(
         .recover(&permguard_host::keys::ring::Rings(&rings))
         .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 
-    let plan_id =
-        unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
+    let plan_id = read_hex(&plan.plan_id)
+        .ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
     // A `clone` spends its plan before anything changes, the receipt and each step it reaches
     // recorded, so a run a crash stops is completed by the same receipt (D-1166).
     if mode == Mode::Clone {
@@ -915,7 +905,7 @@ fn run(
         &RestoreReport {
             mode: mode.as_str().to_owned(),
             deployment: None,
-            host_id: opened.host_id_text(),
+            host_id: opened.host_id().hyphenated(),
             generation: held.generation(),
             previous_boot_id: hex(&previous_boot_id),
             plan_id: plan.plan_id.clone(),
@@ -1171,7 +1161,7 @@ fn finish_clone(
         spent.resumed += 1;
         progressed(&host.mutations, held, &spent, restore::AUDIT_RESUMED)?;
     }
-    let mut host_id = host.identity.host_id_text();
+    let mut host_id = host.identity.host_id().hyphenated();
     if spent.step < Step::IdentityReset {
         if host.identity.host_id() == spent.host_id {
             let done = emergency(
@@ -1183,7 +1173,7 @@ fn finish_clone(
                 now,
                 trace,
             )?;
-            host_id = identity::record::uuid_text(&done.reset.host_id);
+            host_id = done.reset.host_id.hyphenated();
             reset = Some(reset_report(&done, &rings));
         } else if !host
             .identity
@@ -1360,13 +1350,11 @@ fn roll_over_streams(
                          changed"
                     )));
                 }
-                let plane_id = permguard_host::secrets::parse_uuid(&space)
-                    .map(permguard_host::spaces::PlaneId::from_bytes)
-                    .ok_or_else(|| {
-                        Failure::unavailable(format!(
-                            "`spaces/{space}` is no space: nothing was changed"
-                        ))
-                    })?;
+                let plane_id = permguard_host::spaces::PlaneId::parse(&space).ok_or_else(|| {
+                    Failure::unavailable(format!(
+                        "`spaces/{space}` is no space: nothing was changed"
+                    ))
+                })?;
                 found.push((plane_id, stream_type.clone()));
             }
         }
@@ -1669,7 +1657,7 @@ fn planned_shared(
     render(
         &RestorePlan {
             mode: mode.as_str().to_owned(),
-            host_id: host.identity.host_id_text(),
+            host_id: host.identity.host_id().hyphenated(),
             volume_id: None,
             deployment: Some(deployment),
             generation: fence.generation(),
@@ -1792,7 +1780,7 @@ fn run_shared(
     ) else {
         return Err(not_a_receipt());
     };
-    let (Some(previous_boot_id), Some(plan_boot_id)) = (unhex16(previous), unhex16(plan_boot))
+    let (Some(previous_boot_id), Some(plan_boot_id)) = (read_hex(previous), read_hex(plan_boot))
     else {
         return Err(not_a_receipt());
     };
@@ -1876,8 +1864,8 @@ fn ran_shared(
     host.put_back_start()?;
     // Every ring through the configured custody before anything changes.
     let rings = host.rings(true)?;
-    let plan_id =
-        unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
+    let plan_id = read_hex(&plan.plan_id)
+        .ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
     // A `clone` spends its plan before anything changes, as on a volume (D-1166).
     if mode == Mode::Clone {
         let spent = Spent {
@@ -1978,7 +1966,7 @@ fn ran_shared(
         &RestoreReport {
             mode: mode.as_str().to_owned(),
             deployment: Some(deployment),
-            host_id: host.identity.host_id_text(),
+            host_id: host.identity.host_id().hyphenated(),
             generation: fence.generation(),
             previous_boot_id: hex(&previous_boot_id),
             plan_id: plan.plan_id.clone(),
@@ -2109,7 +2097,7 @@ fn finish_shared_clone(
         spent.resumed += 1;
         shared_progressed(&host, fence, &spent, restore::AUDIT_RESUMED)?;
     }
-    let mut host_id = host.identity.host_id_text();
+    let mut host_id = host.identity.host_id().hyphenated();
     if spent.step < Step::IdentityReset {
         if host.identity.host_id() == spent.host_id {
             // The copied spaces are retired, and their memberships with them: none is left to
@@ -2123,7 +2111,7 @@ fn finish_shared_clone(
                 now,
                 trace,
             )?;
-            host_id = permguard_host::identity::record::uuid_text(&done.reset.host_id);
+            host_id = done.reset.host_id.hyphenated();
             reset = Some(reset_report(&done, &rings));
         } else if !host
             .identity
@@ -2218,10 +2206,10 @@ mod tests {
     #[test]
     fn a_boot_id_reads_back_from_its_hex_only() {
         let id = [0xab_u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0xff];
-        assert_eq!(unhex16(&hex(&id)), Some(id));
-        assert_eq!(unhex16(&hex(&id)[..30]), None);
-        assert_eq!(unhex16(&format!("{}0", hex(&id))), None);
-        assert_eq!(unhex16(&"g".repeat(32)), None);
-        assert_eq!(unhex16(&"+1".repeat(16)), None);
+        assert_eq!(read_hex(&hex(&id)), Some(id));
+        assert_eq!(read_hex(&hex(&id)[..30]), None);
+        assert_eq!(read_hex(&format!("{}0", hex(&id))), None);
+        assert_eq!(read_hex(&"g".repeat(32)), None);
+        assert_eq!(read_hex(&"+1".repeat(16)), None);
     }
 }

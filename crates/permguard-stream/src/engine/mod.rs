@@ -52,6 +52,7 @@ pub mod state;
 pub mod verify;
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -151,7 +152,7 @@ pub struct StreamKey {
     pub version: u32,
     /// The canonical text of the resource.
     pub resource: String,
-    pub producer_host_id: [u8; 16],
+    pub producer_host_id: HostId,
 }
 
 impl StreamKey {
@@ -162,7 +163,7 @@ impl StreamKey {
         stream_type: &str,
         version: u32,
         resource: &str,
-        producer_host_id: [u8; 16],
+        producer_host_id: HostId,
     ) -> Result<Self, StreamError> {
         name(plane, "plane")?;
         name(stream_type, "stream type")?;
@@ -374,7 +375,7 @@ impl Descriptor {
 
     /// The stream key of `resource` produced by `producer`: refused unless the resource has the
     /// descriptor's shape on its plane.
-    pub fn key(&self, resource: &Resource, producer: [u8; 16]) -> Result<StreamKey, StreamError> {
+    pub fn key(&self, resource: &Resource, producer: HostId) -> Result<StreamKey, StreamError> {
         if !self.resource_shape.takes(resource) {
             return Err(StreamError::Invalid(format!(
                 "`{resource}` is not a {} resource",
@@ -404,7 +405,7 @@ pub trait RecordCodec: Send + Sync + 'static {
 pub struct Streams {
     /// The volume's root: each stream lives below the space it is registered in.
     root: Dir,
-    host_id: [u8; 16],
+    host_id: HostId,
     boot_id: [u8; 16],
     claim: u64,
     operations: Arc<Ring>,

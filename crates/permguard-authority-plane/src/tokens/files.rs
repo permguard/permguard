@@ -61,9 +61,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
-use permguard_core::identifier::{PermguardId, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant, Uuid};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::StorageError;
@@ -517,7 +516,7 @@ impl TokenStore for FileTokens {
             .map(|(id, _)| *id)
             .collect();
         let (list_id, index) = if open.len() < OPEN_LISTS {
-            let list_id = uuid_v7(now.saturating_mul(1000), random()?);
+            let list_id = *Uuid::v7(now.saturating_mul(1000), random()?).as_bytes();
             let mut opened = TokenTransition::new(kinds::LIST_OPEN);
             opened.at = now;
             opened.by.clone_from(&by);
@@ -529,7 +528,7 @@ impl TokenStore for FileTokens {
             let count = state.lists.get(&list_id).map_or(0, |list| list.count);
             (list_id, count)
         };
-        let jti = uuid_v7(now.saturating_mul(1000), random()?);
+        let jti = *Uuid::v7(now.saturating_mul(1000), random()?).as_bytes();
         let mut drawn = TokenTransition::new(kinds::LIST_DRAW);
         drawn.at = now;
         drawn.by.clone_from(&by);
@@ -813,89 +812,97 @@ fn on_lists(
     let list_id = transition
         .list_id
         .ok_or_else(|| corrupt(format!("a `{}` names no list", transition.kind)))?;
-    let named =
-        match transition.kind.as_str() {
-            kinds::LIST_OPEN => {
-                if state.lists.contains_key(&list_id) || retired.contains(&list_id) {
-                    return Err(corrupt(format!("the list {} exists", uuid_text(&list_id))));
-                }
-                let mut list = ListState::new()?;
-                list.changed_at = at;
-                state.lists.insert(list_id, list);
-                uuid_text(&list_id)
+    let named = match transition.kind.as_str() {
+        kinds::LIST_OPEN => {
+            if state.lists.contains_key(&list_id) || retired.contains(&list_id) {
+                return Err(corrupt(format!(
+                    "the list {} exists",
+                    Uuid::from_bytes(list_id)
+                )));
             }
-            kinds::LIST_RETIRE => {
-                if state.lists.remove(&list_id).is_none() {
-                    return Err(corrupt(format!(
-                        "the list {} does not exist",
-                        uuid_text(&list_id)
-                    )));
-                }
-                retired.insert(list_id);
-                state.tokens.retain(|_, token| token.list_id != list_id);
-                uuid_text(&list_id)
+            let mut list = ListState::new()?;
+            list.changed_at = at;
+            state.lists.insert(list_id, list);
+            Uuid::from_bytes(list_id).to_string()
+        }
+        kinds::LIST_RETIRE => {
+            if state.lists.remove(&list_id).is_none() {
+                return Err(corrupt(format!(
+                    "the list {} does not exist",
+                    Uuid::from_bytes(list_id)
+                )));
             }
-            kinds::LIST_DRAW => {
-                let index = transition
-                    .index
-                    .ok_or_else(|| corrupt("a draw names no index".to_owned()))?;
-                let expires_at = transition
-                    .expires_at
-                    .ok_or_else(|| corrupt("a draw names no expiry".to_owned()))?;
-                let list = state.lists.get_mut(&list_id).ok_or_else(|| {
-                    corrupt(format!("the list {} is not held", uuid_text(&list_id)))
-                })?;
-                if usize::try_from(index).ok() != Some(list.count) || list.count >= ENTRIES {
-                    return Err(corrupt(format!(
-                        "index {index} is not the next of the list's counter, {}",
-                        list.count
-                    )));
-                }
-                list.count += 1;
-                list.latest_expiry = list.latest_expiry.max(expires_at);
-                uuid_text(&list_id)
+            retired.insert(list_id);
+            state.tokens.retain(|_, token| token.list_id != list_id);
+            Uuid::from_bytes(list_id).to_string()
+        }
+        kinds::LIST_DRAW => {
+            let index = transition
+                .index
+                .ok_or_else(|| corrupt("a draw names no index".to_owned()))?;
+            let expires_at = transition
+                .expires_at
+                .ok_or_else(|| corrupt("a draw names no expiry".to_owned()))?;
+            let list = state.lists.get_mut(&list_id).ok_or_else(|| {
+                corrupt(format!(
+                    "the list {} is not held",
+                    Uuid::from_bytes(list_id)
+                ))
+            })?;
+            if usize::try_from(index).ok() != Some(list.count) || list.count >= ENTRIES {
+                return Err(corrupt(format!(
+                    "index {index} is not the next of the list's counter, {}",
+                    list.count
+                )));
             }
-            kinds::TOKEN_STATUS => {
-                let jti = transition
-                    .jti
-                    .ok_or_else(|| corrupt("a status names no token".to_owned()))?;
-                let index = transition
-                    .index
-                    .and_then(|index| usize::try_from(index).ok())
-                    .ok_or_else(|| corrupt("a status names no entry".to_owned()))?;
-                let value = transition
-                    .status
-                    .and_then(|value| u8::try_from(value).ok())
-                    .filter(|value| matches!(*value, status::VALID | status::INVALID))
-                    .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
-                let list = state.lists.get_mut(&list_id).ok_or_else(|| {
-                    corrupt(format!("the list {} is not held", uuid_text(&list_id)))
-                })?;
-                if index >= list.count {
-                    return Err(corrupt(format!("the entry {index} was never drawn")));
-                }
-                if list
-                    .list
-                    .get(index)
-                    .map_err(|error| corrupt(error.to_string()))?
-                    == status::INVALID
-                {
-                    return Err(corrupt(format!(
-                        "the token {} is invalid, which is terminal",
-                        uuid_text(&jti)
-                    )));
-                }
-                list.list
-                    .set(index, value)
-                    .map_err(|error| corrupt(error.to_string()))?;
-                list.changed_at = at;
-                if let Some(token) = state.tokens.get_mut(&jti) {
-                    token.status = value;
-                }
-                uuid_text(&jti)
+            list.count += 1;
+            list.latest_expiry = list.latest_expiry.max(expires_at);
+            Uuid::from_bytes(list_id).to_string()
+        }
+        kinds::TOKEN_STATUS => {
+            let jti = transition
+                .jti
+                .ok_or_else(|| corrupt("a status names no token".to_owned()))?;
+            let index = transition
+                .index
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or_else(|| corrupt("a status names no entry".to_owned()))?;
+            let value = transition
+                .status
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| matches!(*value, status::VALID | status::INVALID))
+                .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
+            let list = state.lists.get_mut(&list_id).ok_or_else(|| {
+                corrupt(format!(
+                    "the list {} is not held",
+                    Uuid::from_bytes(list_id)
+                ))
+            })?;
+            if index >= list.count {
+                return Err(corrupt(format!("the entry {index} was never drawn")));
             }
-            other => return Err(corrupt(format!("`{other}` is not a list transition"))),
-        };
+            if list
+                .list
+                .get(index)
+                .map_err(|error| corrupt(error.to_string()))?
+                == status::INVALID
+            {
+                return Err(corrupt(format!(
+                    "the token {} is invalid, which is terminal",
+                    Uuid::from_bytes(jti)
+                )));
+            }
+            list.list
+                .set(index, value)
+                .map_err(|error| corrupt(error.to_string()))?;
+            list.changed_at = at;
+            if let Some(token) = state.tokens.get_mut(&jti) {
+                token.status = value;
+            }
+            Uuid::from_bytes(jti).to_string()
+        }
+        other => return Err(corrupt(format!("`{other}` is not a list transition"))),
+    };
     if let Some(operation_id) = transition.operation_id {
         state.operations.insert(operation_id, (at, named));
     }
@@ -960,7 +967,7 @@ fn issue_of(
         }
         return Err(corrupt(format!(
             "the list {} is not held",
-            uuid_text(&list_id)
+            Uuid::from_bytes(list_id)
         )));
     };
     let position = usize::try_from(index)
@@ -968,7 +975,10 @@ fn issue_of(
         .filter(|index| *index < list.count)
         .ok_or_else(|| corrupt(format!("index {index} was never drawn")))?;
     if state.tokens.contains_key(&jti) {
-        return Err(corrupt(format!("the token {} exists", uuid_text(&jti))));
+        return Err(corrupt(format!(
+            "the token {} exists",
+            Uuid::from_bytes(jti)
+        )));
     }
     let entry = list
         .list

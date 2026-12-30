@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Resource;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_data_plane::temporal::streams::{HostSide, Streams, Written};
 use permguard_events::journal::Bounds;
 use permguard_events::record::{PRODUCER_CLASS_DATA_PLANE, Producer, RECORD_TYPE, Record, Stream};
@@ -31,8 +32,8 @@ use permguard_host::time::TimeGuard;
 use permguard_stream::engine::{Producer as EngineProducer, Served, Streams as Engine};
 use serde_json::json;
 
-const ZONE_ID: &str = "zone-1";
-const LEDGER_ID: &str = "ledger-1";
+const ZONE_ID: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+const LEDGER_ID: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -151,7 +152,7 @@ impl HostVolume {
     }
 
     fn host_hex(&self) -> String {
-        hex(&self.identity.host_id())
+        self.identity.host_id().hex()
     }
 }
 
@@ -160,8 +161,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn occurrence(id: u64, source: &str) -> Record {
-    let at = permguard_events::index::render_epoch_seconds(1_700_000_000 + id as i64)
-        .expect("an instant");
+    let at = permguard_core::time::to_canonical(1_700_000_000 + id as i64).expect("an instant");
     let event = json!({"event_id": format!("e-{id}"), "kind": "response", "action": "Read"});
     Record {
         v: 1,
@@ -172,8 +172,8 @@ fn occurrence(id: u64, source: &str) -> Record {
                 id: "proposed".to_owned(),
                 instance: "proposed".to_owned(),
             },
-            zone: ZONE_ID.to_owned(),
-            ledger: LEDGER_ID.to_owned(),
+            zone: ZONE_ID.to_string(),
+            ledger: LEDGER_ID.to_string(),
         },
         seq: 0,
         prev: String::new(),
@@ -491,7 +491,7 @@ fn a_record_is_never_observed_before_the_one_sequenced_ahead_of_it() {
     let producer = host.producer();
     let streams = host.streams(&producer);
     let observed = |record: &Record| {
-        permguard_events::index::epoch_seconds(&record.observed_at).expect("an instant")
+        permguard_core::time::from_canonical(&record.observed_at).expect("an instant")
     };
 
     let (_, first) = streams
@@ -508,7 +508,7 @@ fn a_record_is_never_observed_before_the_one_sequenced_ahead_of_it() {
         "moved forward to the one ahead"
     );
     assert_eq!(
-        permguard_events::index::epoch_seconds(&second.occurred_at),
+        permguard_core::time::from_canonical(&second.occurred_at),
         Some(1_700_000_004),
         "the event time is the caller's and never moves"
     );
@@ -545,7 +545,7 @@ fn a_record_is_never_observed_before_the_one_sequenced_ahead_of_it() {
     // forward from it, and the submission keeps its own stamp.
     let mut behind = occurrence(10, "alice");
     behind.observed_at =
-        permguard_events::index::render_epoch_seconds(1_700_000_009 - 31).expect("an instant");
+        permguard_core::time::to_canonical(1_700_000_009 - 31).expect("an instant");
     let (_, fifth) = streams.append(ZONE_ID, LEDGER_ID, behind).expect("durable");
     assert_eq!(
         observed(&fifth),

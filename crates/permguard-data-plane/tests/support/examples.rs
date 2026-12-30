@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -20,7 +21,7 @@ use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
 use permguard_objects::policy_id::{ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND};
 
 /// The coordinator every mirror of these tests comes from (WP-7.2a), as its identity names it.
-pub const MIRROR_AUTHORITY: &str = "11111111111111111111111111111111";
+pub const MIRROR_AUTHORITY: HostId = HostId::from_bytes([0x11; 16]);
 /// The task the mirrors of these tests were listed by: the local task.
 pub const MIRROR_TASK: &str = "00000000-0000-0000-0000-000000000000/local";
 
@@ -223,12 +224,17 @@ pub fn policies(
 /// Writes the mirror a synchronization round would leave: the objects of the
 /// example's own commit, a verified checkpoint, and the identity file.
 pub fn provision(root: &Path, name: &str) -> Manifest {
-    provision_as(root, name, &format!("{ZONE}-id"), &format!("{LEDGER}-id"))
+    provision_as(
+        root,
+        name,
+        ZoneId::from_bytes([0xa1; 16]),
+        LedgerId::from_bytes([0xb1; 16]),
+    )
 }
 
-/// [`provision`], the zone and the ledger under `zone_id` and `ledger_id`: UUIDs where the
-/// decision log keys its tags and pseudonyms by them.
-pub fn provision_as(root: &Path, name: &str, zone_id: &str, ledger_id: &str) -> Manifest {
+/// [`provision`], the zone and the ledger under `zone_id` and `ledger_id`: ids a test
+/// names in its requests or its grants.
+pub fn provision_as(root: &Path, name: &str, zone_id: ZoneId, ledger_id: LedgerId) -> Manifest {
     provision_manifest(root, name, manifest(name), zone_id, ledger_id)
 }
 
@@ -298,8 +304,8 @@ pub fn provision_manifest(
     root: &Path,
     name: &str,
     manifest: Manifest,
-    zone_id: &str,
-    ledger_id: &str,
+    zone_id: ZoneId,
+    ledger_id: LedgerId,
 ) -> Manifest {
     provision_named(root, name, manifest, (zone_id, ZONE), (ledger_id, LEDGER))
 }
@@ -310,8 +316,8 @@ pub fn provision_named(
     root: &Path,
     name: &str,
     manifest: Manifest,
-    zone: (&str, &str),
-    ledger: (&str, &str),
+    zone: (ZoneId, &str),
+    ledger: (LedgerId, &str),
 ) -> Manifest {
     provision_with_artifacts(root, name, manifest, zone, ledger, &[])
 }
@@ -323,8 +329,8 @@ pub fn provision_with_artifacts(
     root: &Path,
     name: &str,
     manifest: Manifest,
-    (zone_id, zone_name): (&str, &str),
-    (ledger_id, ledger_name): (&str, &str),
+    (zone_id, zone_name): (ZoneId, &str),
+    (ledger_id, ledger_name): (LedgerId, &str),
     supplied: &[(&str, &[u8])],
 ) -> Manifest {
     let path = mirror_path(root, zone_id, ledger_id);
@@ -515,10 +521,10 @@ pub fn provision_with_artifacts(
         &Identity {
             tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
-            authority: Some(MIRROR_AUTHORITY.to_owned()),
-            zone_id: zone_id.to_owned(),
+            authority: Some(MIRROR_AUTHORITY),
+            zone_id,
             zone_name: zone_name.to_owned(),
-            ledger_id: ledger_id.to_owned(),
+            ledger_id,
             ledger_name: ledger_name.to_owned(),
             server: "http://127.0.0.1:6443".to_owned(),
         },
@@ -557,49 +563,6 @@ pub fn request(example_name: &str, case: &Case) -> wire::CheckRequest {
 
     serde_json::from_value(payload)
         .unwrap_or_else(|error| panic!("{}: not a decision request: {error}", case.name))
-}
-
-/// Seconds since the epoch of a `YYYY-MM-DDTHH:MM:SSZ` instant, as the examples write them.
-fn epoch_of(instant: &str) -> i64 {
-    let number = |range: std::ops::Range<usize>| -> i64 {
-        instant
-            .get(range)
-            .and_then(|digits| digits.parse().ok())
-            .unwrap_or_else(|| panic!("`{instant}` is an instant of the examples"))
-    };
-    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
-    // Days from the civil date, the proleptic Gregorian calendar.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year.rem_euclid(400);
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
-    days * 86_400 + number(11..13) * 3_600 + number(14..16) * 60 + number(17..19)
-}
-
-/// The `YYYY-MM-DDTHH:MM:SSZ` instant of seconds since the epoch.
-fn instant_of(epoch: i64) -> String {
-    let days = epoch.div_euclid(86_400);
-    let of_day = epoch.rem_euclid(86_400);
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        of_day / 3_600,
-        of_day % 3_600 / 60,
-        of_day % 60
-    )
 }
 
 /// One occurrence of a temporal example's timeline.
@@ -646,7 +609,7 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
             let submission: Value = serde_json::from_str(&text).expect("an occurrence is JSON");
             let at = submission["event"]["data"]["occurred_at"]
                 .as_str()
-                .map(epoch_of)
+                .and_then(permguard_core::time::from_canonical)
                 .unwrap_or_else(|| panic!("{file} states when it occurred"));
             (
                 at,
@@ -670,7 +633,7 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
         .into_iter()
         .map(|(at, mut occurrence)| {
             occurrence.submission["event"]["data"]["occurred_at"] =
-                Value::String(instant_of(at + moved));
+                Value::String(permguard_core::time::to_rfc3339(at + moved));
             occurrence
         })
         .collect()
@@ -678,18 +641,18 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
 
 /// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
 /// Data Plane's data in its space: `tenants/platform/zones/<zone>/ledgers/<ledger>`.
-pub fn mirror_path(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
+pub fn mirror_path(root: &Path, zone_id: ZoneId, ledger_id: LedgerId) -> PathBuf {
     permguard_mirror::layout::Mirror {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone_id: zone_id.to_owned(),
-        ledger_id: ledger_id.to_owned(),
+        zone_id,
+        ledger_id,
     }
     .path(root)
 }
 
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
-fn confirm_fences(path: &std::path::Path, authority: &str) {
+fn confirm_fences(path: &std::path::Path, authority: HostId) {
     let root = path
         .ancestors()
         .nth(6)

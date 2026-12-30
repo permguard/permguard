@@ -808,6 +808,7 @@ mod tests {
     use permguard_core::{BoxFuture, BuildSettings, Layers};
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     /// A service that records what was asked of it, and may never stop.
     struct Probe {
@@ -873,7 +874,7 @@ mod tests {
         )
         .expect("the configuration builds");
         let host = Host::builder()
-            .host_id([3; 16])
+            .host_id(HostId::from_bytes([3; 16]))
             .authorization(Arc::new(Authorization::permissive()))
             .build();
         let registration = host

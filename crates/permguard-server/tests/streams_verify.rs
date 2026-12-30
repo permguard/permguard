@@ -120,8 +120,8 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     let ledger = Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     for at in 0..6 {
         producer
@@ -148,7 +148,10 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
         .expect("one producer")
         .expect("entry")
         .path();
-    let copy = root.join("copy");
+    // Under its own name, the producer's id: the check compares it with what the runs name.
+    let copy = root
+        .join("copy")
+        .join(stream.file_name().expect("the producer's name"));
     copy_tree(&stream, &copy);
     let keys = root.join("data-attest.json");
     std::fs::write(&keys, attest.export_document().expect("the ring exports")).expect("written");

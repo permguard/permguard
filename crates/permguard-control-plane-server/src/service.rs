@@ -340,7 +340,7 @@ fn discovery_routes(
         .route("/.well-known/server-configuration", get(configuration))
         .with_state(state)
         .merge(permguard_server::plane::plane_keys_route(
-            permguard_server::plane::PlaneId::CONTROL,
+            permguard_server::plane::PlaneName::CONTROL,
             crate::handles::own_public_keys(context),
             // On PostgreSQL the ring's journal is read again from the database: in the pool.
             Some(permguard_control_plane::handles::store_pool(context)),
@@ -370,7 +370,7 @@ fn control_configuration_document(
 ) -> String {
     let base = permguard_server::plane::plane_http_base(
         context.config(),
-        permguard_server::plane::PlaneId::CONTROL,
+        permguard_server::plane::PlaneName::CONTROL,
     )
     .unwrap_or_default();
     let ledger = format!("{base}/notp/v1/zones/{{zone}}/ledgers/{{ledger}}");
@@ -594,6 +594,7 @@ mod tests {
     use permguard_core::config::{
         SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
     };
+    use permguard_core::identifier::HostId;
     use permguard_std::audit::RecordingAuditSink;
     use permguard_std::storage::MemoryStorage;
 
@@ -666,7 +667,7 @@ mod tests {
         )
         .expect("a Plane's space");
         let registration = permguard_host::composition::Host::builder()
-            .host_id([1; 16])
+            .host_id(HostId::from_bytes([1; 16]))
             .volume(&volume)
             .space(PLANE, space)
             .build()
@@ -987,7 +988,9 @@ mod tests {
         doc.check(
             "ServerConfiguration",
             &ServerConfiguration {
-                host_id: Some("01a00000-0000-7000-8000-000000000001".to_owned()),
+                host_id: permguard_core::identifier::HostId::parse_hyphenated(
+                    "01a00000-0000-7000-8000-000000000001",
+                ),
                 state: "serving".to_owned(),
                 planes,
                 // A process running both Planes (iteration 05, C9).

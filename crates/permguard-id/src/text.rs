@@ -10,8 +10,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::PermguardId;
+use crate::ids::{LedgerId, ZoneId};
 use crate::name::Name;
-use crate::parts::{Kind, ObjectKind, TENANT_FORM, Tenant};
+use crate::parts::{Kind, ObjectKind, TENANT_FORM, Tenant, Uuid};
 use crate::prefix::PermguardIdPrefix;
 
 /// Reads a string and makes it `T` with `parse`, refusing it with the message `parse` gives.
@@ -98,6 +99,53 @@ impl<'de> Deserialize<'de> for ObjectKind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         read(deserializer, |text| {
             ObjectKind::parse(text).ok_or_else(|| format!("`{text}` is not an object kind"))
+        })
+    }
+}
+
+impl Serialize for Uuid {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Uuid {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read(deserializer, |text| {
+            Uuid::parse(text)
+                .ok_or_else(|| format!("`{text}` is not a UUID in lower case, with hyphens"))
+        })
+    }
+}
+
+impl Serialize for ZoneId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ZoneId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read(deserializer, |text| {
+            ZoneId::parse(text).ok_or_else(|| {
+                format!("`{text}` is not a zone's id: a UUID in lower case, with hyphens")
+            })
+        })
+    }
+}
+
+impl Serialize for LedgerId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for LedgerId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read(deserializer, |text| {
+            LedgerId::parse(text).ok_or_else(|| {
+                format!("`{text}` is not a ledger's id: a UUID in lower case, with hyphens")
+            })
         })
     }
 }

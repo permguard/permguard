@@ -340,24 +340,28 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             .create_ledger(&zone.name, "main")
             .unwrap_or_else(|failure| panic!("{scheme}: a ledger by name: {failure}"));
         tenant
-            .create_ledger(&zone.id, "second")
+            .create_ledger(&zone.id.to_string(), "second")
             .unwrap_or_else(|failure| panic!("{scheme}: a ledger by id: {failure}"));
         tenant
-            .create_ledger(&other.id, "main")
+            .create_ledger(&other.id.to_string(), "main")
             .unwrap_or_else(|failure| panic!("{scheme}: a ledger of the other zone: {failure}"));
 
         // Renaming a zone is the platform's too: refused to the developer, done by the
         // administrator, both by the zone's id.
         let revision = platform
-            .get_zone(&other.id)
+            .get_zone(&other.id.to_string())
             .unwrap_or_else(|failure| panic!("{scheme}: the second zone: {failure}"))
             .revision;
         let refused = tenant
-            .rename_zone(&other.id, &format!("taken-{scheme}"), revision)
+            .rename_zone(&other.id.to_string(), &format!("taken-{scheme}"), revision)
             .expect_err("a zone is the platform's");
         assert_eq!(code(&refused), "forbidden", "{scheme}: {refused}");
         let other = platform
-            .rename_zone(&other.id, &format!("renamed-{scheme}"), revision)
+            .rename_zone(
+                &other.id.to_string(),
+                &format!("renamed-{scheme}"),
+                revision,
+            )
             .unwrap_or_else(|failure| panic!("{scheme}: the rename: {failure}"));
 
         // Narrowed to one zone, the developer reaches that zone and its ledgers by name and by id,
@@ -378,7 +382,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             )),
         );
         let narrow = catalog(&control, dir, "developer", &narrowed);
-        for named in [zone.name.as_str(), zone.id.as_str()] {
+        for named in [zone.name.as_str(), &zone.id.to_string()] {
             let found = narrow
                 .get_zone(named)
                 .unwrap_or_else(|failure| panic!("{scheme}: its own zone, as {named}: {failure}"));
@@ -388,21 +392,21 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             });
             assert_eq!(found.ledger.id, main.id, "{scheme}");
         }
-        for named in [other.name.as_str(), other.id.as_str()] {
+        for named in [other.name.as_str(), &other.id.to_string()] {
             let refused = narrow.get_zone(named).expect_err("another zone");
             assert_eq!(code(&refused), "forbidden", "{scheme}: {named}: {refused}");
             let refused = narrow.get_ledger(named, "main").expect_err("its ledger");
             assert_eq!(code(&refused), "forbidden", "{scheme}: {named}: {refused}");
         }
         // The listing holds what the token reaches, nothing else.
-        let listed: Vec<String> = narrow
+        let listed: Vec<_> = narrow
             .list_zones(None, None)
             .unwrap_or_else(|failure| panic!("{scheme}: the listing: {failure}"))
             .zones
             .into_iter()
             .map(|found| found.id)
             .collect();
-        assert_eq!(listed, vec![zone.id.clone()], "{scheme}");
+        assert_eq!(listed, vec![zone.id], "{scheme}");
 
         // An element of another tenant covers nothing of `platform`'s, though the
         // administrator reaches every tenant.
@@ -418,7 +422,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             )),
         );
         let refused = catalog(&control, dir, "administrator", &elsewhere)
-            .get_zone(&zone.id)
+            .get_zone(&zone.id.to_string())
             .expect_err("another tenant's element");
         assert_eq!(code(&refused), "forbidden", "{scheme}: {refused}");
 
@@ -427,8 +431,15 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
         // covers the tenant's native resources, as to the anonymous caller of a public grant; the
         // token narrowed to another zone is refused as for any ledger out of its scope.
         let deciding = token(&authority, dir, "developer", &developer, DATA_PLANE, None);
-        let unmirrored = decide(&data, dir, "developer", &deciding, &zone.id, &main.id)
-            .expect_err("no mirror of a ledger just created");
+        let unmirrored = decide(
+            &data,
+            dir,
+            "developer",
+            &deciding,
+            &zone.id.to_string(),
+            &main.id.to_string(),
+        )
+        .expect_err("no mirror of a ledger just created");
         assert!(
             unmirrored.starts_with("ledger_not_served"),
             "{scheme}: answered as a ledger not served yet: {unmirrored}"
@@ -447,8 +458,15 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
                 &["decision.evaluate"],
             )),
         );
-        let refused = decide(&data, dir, "developer", &narrowed, &zone.id, &main.id)
-            .expect_err("a token for another zone");
+        let refused = decide(
+            &data,
+            dir,
+            "developer",
+            &narrowed,
+            &zone.id.to_string(),
+            &main.id.to_string(),
+        )
+        .expect_err("a token for another zone");
         assert!(refused.starts_with("forbidden"), "{scheme}: {refused}");
     }
 }

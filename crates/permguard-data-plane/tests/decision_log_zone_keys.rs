@@ -16,6 +16,7 @@ use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
     SETTING_WORKING_DIR,
 };
+use permguard_core::identifier::{HostId, ZoneId};
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::lifecycle::{HOST, Kind, Phase};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
@@ -158,7 +159,7 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         .space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
         .space("data", space)
         .streams(Arc::new(Engine))
-        .host_id([1; 16])
+        .host_id(HostId::from_bytes([1; 16]))
         .zone_keyring(Arc::clone(&keyring))
         .build()
         .register(permguard_data_plane::plane::declaration(&logging))
@@ -202,7 +203,7 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     // The coordinator's keys, as the zone pass holds them once they are received.
     let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
-        [5; 16],
+        HostId::from_bytes([5; 16]),
     );
     keyring.replace(vec![
         ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone()),
@@ -218,16 +219,20 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     }
     assert!(ready, "readiness released once the keys are held");
     let keys = log.keys().expect("in force");
-    let zone = [2u8; 16];
+    let zone = ZoneId::from_bytes([2u8; 16]);
     assert_eq!(
         keys.pseudonyms
             .as_ref()
             .expect("the zone's pseudonym key")
-            .fingerprint(permguard_core::identifier::Tenant::Platform, &zone, &zone),
+            .fingerprint(
+                permguard_core::identifier::Tenant::Platform,
+                &zone,
+                &zone.uuid()
+            ),
         ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(
             permguard_core::identifier::Tenant::Platform,
             &zone,
-            &zone
+            &zone.uuid()
         ),
         "the coordinator's key, named by the coordinator's fingerprint"
     );

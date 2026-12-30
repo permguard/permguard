@@ -22,6 +22,7 @@ use permguard_core::authz::Resource;
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_host::session::Refusal;
 
 use crate::fences::FenceStore;
@@ -89,16 +90,25 @@ impl permguard_host::composition::RunReceipt for Receipt {
             other => unavailable(format!("the catalog did not answer: {other}")),
         };
         // Read in the tenant the resource names: a zone of another tenant is one it does not hold.
-        self.catalog
-            .get_zone(tenant, &Selector::Id(zone_id.clone()))
+        // A resource names both by text: one that is no id is one it does not hold either.
+        let unheld = |kind, selector: &str| CatalogError::NotFound {
+            kind,
+            selector: selector.to_owned(),
+        };
+        let zone = ZoneId::parse(zone_id)
+            .ok_or_else(|| unheld("zone", zone_id))
+            .and_then(|zone| {
+                let zone = Selector::Id(zone);
+                self.catalog.get_zone(tenant, &zone).map(|_| zone)
+            })
             .map_err(|error| refused(error, "zone"))?;
         if let Some(ledger_id) = ledger_id {
-            self.catalog
-                .get_ledger(
-                    tenant,
-                    &Selector::Id(zone_id.clone()),
-                    &Selector::Id(ledger_id.clone()),
-                )
+            LedgerId::parse(ledger_id)
+                .ok_or_else(|| unheld("ledger", ledger_id))
+                .and_then(|ledger| {
+                    self.catalog
+                        .get_ledger(tenant, &zone, &Selector::Id(ledger))
+                })
                 .map_err(|error| refused(error, "ledger"))?;
         }
         Ok(())
@@ -165,44 +175,67 @@ mod tests {
         let held = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "orders",
             )
             .expect("ledger");
         let code = |resource: &Resource| receipt.receives(resource).err().map(|r| r.code);
 
-        assert_eq!(code(&ledger(Tenant::Platform, &zone.id, &held.id)), None);
+        assert_eq!(
+            code(&ledger(
+                Tenant::Platform,
+                &zone.id.to_string(),
+                &held.id.to_string()
+            )),
+            None
+        );
         // A ledger never created, a zone never created, a zone of another tenant.
         let not_held = Some(codes::stream::LEDGER_NOT_HELD);
-        assert_eq!(code(&ledger(Tenant::Platform, &zone.id, "none")), not_held);
-        assert_eq!(code(&ledger(Tenant::Platform, "none", &held.id)), not_held);
+        assert_eq!(
+            code(&ledger(Tenant::Platform, &zone.id.to_string(), "none")),
+            not_held
+        );
+        assert_eq!(
+            code(&ledger(Tenant::Platform, "none", &held.id.to_string())),
+            not_held
+        );
         let other = Tenant::parse("2000000000000099").expect("tenant");
-        assert_eq!(code(&ledger(other, &zone.id, &held.id)), not_held);
+        assert_eq!(
+            code(&ledger(other, &zone.id.to_string(), &held.id.to_string())),
+            not_held
+        );
         // Suspended, then deleting.
         fenced(&fences, Tenant::Platform, FenceState::Suspended);
         assert_eq!(
-            code(&ledger(Tenant::Platform, &zone.id, &held.id)),
+            code(&ledger(
+                Tenant::Platform,
+                &zone.id.to_string(),
+                &held.id.to_string()
+            )),
             Some(codes::iam::TENANT_FENCED)
         );
         fenced(&fences, Tenant::Platform, FenceState::Deleting);
         assert_eq!(
-            code(&ledger(Tenant::Platform, &zone.id, &held.id)),
+            code(&ledger(
+                Tenant::Platform,
+                &zone.id.to_string(),
+                &held.id.to_string()
+            )),
             not_held
         );
         // A deleted ledger is not held either, whatever the fence.
         let open = Tenant::parse("2000000000000098").expect("tenant");
         let zone = catalog.create_zone("payments", open).expect("zone");
         let gone = catalog
-            .create_ledger(open, &Selector::Id(zone.id.clone()), "refunds")
+            .create_ledger(open, &Selector::Id(zone.id), "refunds")
             .expect("ledger");
         catalog
-            .delete_ledger(
-                open,
-                &Selector::Id(zone.id.clone()),
-                &Selector::Id(gone.id.clone()),
-            )
+            .delete_ledger(open, &Selector::Id(zone.id), &Selector::Id(gone.id))
             .expect("deleted");
-        assert_eq!(code(&ledger(open, &zone.id, &gone.id)), not_held);
+        assert_eq!(
+            code(&ledger(open, &zone.id.to_string(), &gone.id.to_string())),
+            not_held
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

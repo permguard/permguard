@@ -28,6 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use permguard_core::identifier::{HostId, Uuid};
 
 use permguard_core::{
     AuditRecorder, AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigFile, ConfigSection,
@@ -241,7 +242,7 @@ type Provisioner = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
 
 /// Writes the Host's own credential once its identity is open, its name being the `host_id`: the
 /// development provisioning a build that serves registers, so the runtime links none itself.
-type HostCredentialProvisioner = Box<dyn Fn(&Config, &str) -> Result<()> + Send + Sync>;
+type HostCredentialProvisioner = Box<dyn Fn(&Config, HostId) -> Result<()> + Send + Sync>;
 
 /// A composed Host: one identity, one set of collaborators, and the adapters that reach outside it.
 pub struct Composition {
@@ -403,7 +404,7 @@ impl Composition {
     /// A build that registers none never writes one: its Host is given its credential.
     pub fn with_host_credential_provisioner<F>(mut self, provisioner: F) -> Self
     where
-        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+        F: Fn(&Config, HostId) -> Result<()> + Send + Sync + 'static,
     {
         self.host_credential = Some(Box::new(provisioner));
 
@@ -1282,7 +1283,7 @@ impl Composition {
         config: &Config,
         secrets: Option<&dyn SecretStore>,
         witnesses: &permguard_host::secrets::Witnesses,
-        host_id: [u8; 16],
+        host_id: HostId,
     ) -> Result<Option<permguard_host::secrets::HostLocal>> {
         if !config.audit_pseudonym_enabled() {
             return Ok(None);
@@ -1313,7 +1314,7 @@ impl Composition {
         config: &Config,
         secrets: Option<&dyn SecretStore>,
         witnesses: &permguard_host::secrets::Witnesses,
-        host_id: [u8; 16],
+        host_id: HostId,
     ) -> Result<Option<Box<dyn Pseudonymizer>>> {
         let Some(local) = self.pseudonym_root_for(config, secrets, witnesses, host_id)? else {
             return Ok(None);
@@ -1706,7 +1707,7 @@ impl Composition {
     fn served_spaces(
         &self,
         config: &Config,
-        host_id: &str,
+        host_id: HostId,
         mapped: &MappedIdentifiers<'_>,
     ) -> Result<Vec<ServedSpace>> {
         use permguard_host::credential::{
@@ -1774,12 +1775,13 @@ impl Composition {
                 );
             };
             if space.kind == permguard_core::identifier::Kind::Host
-                && identifier.name().map(|name| name.as_str()) != Some(host_id)
+                && identifier.name().map(|name| name.as_str())
+                    != Some(host_id.hyphenated().as_str())
             {
                 bail!(
                     "the Host's credential names `{identifier}`, not this Host, whose \
-                     `host_id` is {host_id}: give it a credential of its own \
-                     (credential.cert and .key)"
+                     `host_id` is {}: give it a credential of its own (credential.cert and .key)",
+                    host_id.hyphenated()
                 );
             }
             // The Platform Plane of the Host's own org and partition, and the authority that
@@ -2271,7 +2273,7 @@ impl Composition {
             wait: PUBLISHED_WAIT,
             read: std::sync::OnceLock::new(),
         };
-        let served = self.served_spaces(config, &host_identity.host_id_text(), &mapped)?;
+        let served = self.served_spaces(config, host_identity.host_id(), &mapped)?;
         let host_served = served
             .iter()
             .find(|served| served.plane == permguard_core::server::HOST_IDENTIFIER)
@@ -2311,10 +2313,10 @@ impl Composition {
 
         tracing::info!(
             event.name = "host.identity_opened",
-            host_id = %host_identity.host_id_text(),
+            host_id = %host_identity.host_id().hyphenated(),
             epoch = host_identity.epoch(),
             fingerprint = %host_identity.fingerprint(),
-            boot_id = %permguard_host::identity::record::uuid_text(&host_identity.boot_id()),
+            boot_id = %Uuid::from_bytes(host_identity.boot_id()),
             provisioned,
             "the Host identity is open"
         );
@@ -2492,7 +2494,7 @@ impl Composition {
         // refused before it could record it, by the next one: a Host identity never goes without
         // its record (BUG-0084). An identity a reset provisioned is recorded by the reset, under
         // `host:<host_id>`; a trail whose older part retention deleted is not second-guessed.
-        let host_id = host_identity.host_id_text();
+        let host_id = host_identity.host_id().hyphenated();
         let reset_target = format!("host:{host_id}");
         let unrecorded = !provisioned
             && audit_engine
@@ -2528,7 +2530,7 @@ impl Composition {
                         permguard_host::identity::AUDIT_PROVISIONED,
                         permguard_core::Subject::System("host"),
                     )
-                    .on(&host_identity.host_id_text()),
+                    .on(&host_identity.host_id().hyphenated()),
                     None,
                 )
                 .map_err(|error| anyhow::anyhow!("{error}"))
@@ -3193,7 +3195,7 @@ impl Composition {
         context
             .health()
             .lifecycle()
-            .set_host_id(host_identity.host_id_text());
+            .set_host_id(host_identity.host_id());
         // `host status` publishes where the volume stands, the compatibility mode included (TS-5).
         if let Some(report) = config.storage_report() {
             context.health().lifecycle().set_storage(report.clone());
@@ -5432,7 +5434,7 @@ fn host_identity_shared(
         id: shared.home,
         generation: 0,
     };
-    let provider_for = |host_id: &[u8; 16], suite| {
+    let provider_for = |host_id: &HostId, suite| {
         custodian.provider(
             HOST_IDENTITY,
             *host_id,

@@ -15,13 +15,14 @@
 use base64::Engine as _;
 use permguard_client::checkpoint::Checkpoint;
 use permguard_client::verify::verify_statement;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_objects::digest::Digest;
 use permguard_objects::statement::{HeadStatement, SignedHead};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
-const ZONE: &str = "zone-guid";
-const LEDGER: &str = "ledger-guid";
+const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0x1e; 16]);
 const REF: &str = "main";
 
 fn keypair() -> Ed25519KeyPair {
@@ -66,13 +67,13 @@ fn ref_digest(counter: u64, content: &[u8]) -> Digest {
 
 fn statement(counter: u64, content: &[u8]) -> HeadStatement {
     HeadStatement {
-        zone: ZONE.into(),
-        ledger: LEDGER.into(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
         r#ref: REF.into(),
         digest: Digest::compute(content),
         counter,
         signed_at: 1_700_000_000,
-        authority_host_id: [7; 16],
+        authority_host_id: HostId::from_bytes([7; 16]),
         ref_digest: ref_digest(counter, content),
         ring_epoch: 1,
         key_set_digest: Digest::compute(b"key set"),

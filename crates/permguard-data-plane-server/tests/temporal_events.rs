@@ -29,6 +29,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -61,7 +62,7 @@ use permguard_objects::semver::Constraint;
 
 /// The authority every mirror of these tests lives under (WP-7.2a): a mirror in a configured URL's
 /// shape is never served since WP-7.7.
-const MIRROR_AUTHORITY: &str = "11111111111111111111111111111111";
+const MIRROR_AUTHORITY: HostId = HostId::from_bytes([0x11; 16]);
 /// The task the mirrors of these tests were listed by: the local task.
 const MIRROR_TASK: &str = "00000000-0000-0000-0000-000000000000/local";
 
@@ -83,7 +84,7 @@ fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
         )
         .expect("a root"),
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     );
     Some(Arc::new(permguard_host::secrets::ZoneHandle::coordinated(
         permguard_host::secrets::ZonePurpose::AuditPseudonym,
@@ -91,8 +92,12 @@ fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
     )))
 }
 
-const ZONE_ID: &str = "01a3185c-5000-7000-8000-000000000a01";
-const LEDGER_ID: &str = "01a3185c-5000-7000-8000-000000000b01";
+const ZONE_ID: ZoneId = ZoneId::from_bytes([
+    0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x01,
+]);
+const LEDGER_ID: LedgerId = LedgerId::from_bytes([
+    0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x01,
+]);
 const PROFILE: &str = "temporal";
 /// The second profile of [`manifest_two_profiles`], over its own identical partition.
 const AUDIT_PROFILE: &str = "audit";
@@ -321,10 +326,10 @@ fn provision_with(
     let identity = Identity {
         tenant: permguard_core::identifier::Tenant::Platform,
         task: Some(MIRROR_TASK.to_owned()),
-        authority: Some(MIRROR_AUTHORITY.to_owned()),
-        zone_id: ZONE_ID.to_owned(),
+        authority: Some(MIRROR_AUTHORITY),
+        zone_id: ZONE_ID,
         zone_name: ZONE.to_owned(),
-        ledger_id: LEDGER_ID.to_owned(),
+        ledger_id: LEDGER_ID,
         ledger_name: LEDGER.to_owned(),
         server: "http://127.0.0.1:6443".to_owned(),
     };
@@ -488,8 +493,7 @@ fn submission_to(
     user: &str,
     input: Value,
 ) -> Value {
-    let occurred_at =
-        permguard_events::index::render_epoch_seconds(at).expect("the timepoint is an instant");
+    let occurred_at = permguard_core::time::to_canonical(at).expect("the timepoint is an instant");
 
     json!({
         "store": {"zone": ZONE, "ledger": LEDGER, "profile": profile},
@@ -648,7 +652,11 @@ async fn the_event_is_durable_before_the_answer_leaves_and_the_watermark_says_wh
         "{body}"
     );
     assert!(
-        !plane.events.join(ZONE_ID).join(LEDGER_ID).exists(),
+        !plane
+            .events
+            .join(ZONE_ID.to_string())
+            .join(LEDGER_ID.to_string())
+            .exists(),
         "and no journal of the plane's own was created"
     );
 }
@@ -1638,10 +1646,10 @@ mod shipped_example {
         let identity = Identity {
             tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
-            authority: Some(MIRROR_AUTHORITY.to_owned()),
-            zone_id: ZONE_ID.to_owned(),
+            authority: Some(MIRROR_AUTHORITY),
+            zone_id: ZONE_ID,
             zone_name: ZONE.to_owned(),
-            ledger_id: LEDGER_ID.to_owned(),
+            ledger_id: LEDGER_ID,
             ledger_name: LEDGER.to_owned(),
             server: "http://127.0.0.1:6443".to_owned(),
         };
@@ -2760,10 +2768,10 @@ mod adversarial_ids {
             &Identity {
                 tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
-                authority: Some(MIRROR_AUTHORITY.to_owned()),
-                zone_id: ZONE_ID.to_owned(),
+                authority: Some(MIRROR_AUTHORITY),
+                zone_id: ZONE_ID,
                 zone_name: ZONE_SPY.to_owned(),
-                ledger_id: LEDGER_ID.to_owned(),
+                ledger_id: LEDGER_ID,
                 ledger_name: LEDGER_SPY.to_owned(),
                 server: "http://127.0.0.1:6443".to_owned(),
             },
@@ -3620,7 +3628,7 @@ async fn an_occurrence_names_its_submitters_token_status() {
             &request,
             "sa:billing",
             Some(&status),
-            Some(&(ZONE_ID.to_owned(), LEDGER_ID.to_owned())),
+            Some(&(ZONE_ID, LEDGER_ID)),
         )
         .await
         .expect("recorded");
@@ -3663,7 +3671,7 @@ async fn an_occurrence_names_its_submitters_token_status() {
             &request,
             "sa:billing",
             Some(&fresher),
-            Some(&(ZONE_ID.to_owned(), LEDGER_ID.to_owned())),
+            Some(&(ZONE_ID, LEDGER_ID)),
         )
         .await
         .expect("a retry is answered, never a conflict");
@@ -3694,7 +3702,10 @@ async fn a_store_changed_since_it_was_authorized_is_refused() {
             &request,
             "anonymous",
             None,
-            Some(&("another-zone".to_owned(), "another-ledger".to_owned())),
+            Some(&(
+                ZoneId::from_bytes([0xaf; 16]),
+                LedgerId::from_bytes([0xc2; 16]),
+            )),
         )
         .await
         .expect_err("not the store authorized");
@@ -3714,12 +3725,7 @@ async fn a_store_changed_since_it_was_authorized_is_refused() {
     // The ids authorized, it is recorded.
     plane
         .submitter
-        .submit(
-            &request,
-            "anonymous",
-            None,
-            Some(&(ZONE_ID.to_owned(), LEDGER_ID.to_owned())),
-        )
+        .submit(&request, "anonymous", None, Some(&(ZONE_ID, LEDGER_ID)))
         .await
         .expect("the store authorized");
 }
@@ -3734,10 +3740,10 @@ struct Imported {
     own: std::sync::Mutex<bool>,
     /// Runs holding real records, by origin and run: what a conflict or a duplicate needs.
     #[allow(clippy::type_complexity)]
-    extra: std::sync::Mutex<Vec<([u8; 16], [u8; 16], Vec<Value>)>>,
+    extra: std::sync::Mutex<Vec<(HostId, [u8; 16], Vec<Value>)>>,
 }
 
-const ORIGIN: [u8; 16] = [1; 16];
+const ORIGIN: HostId = HostId::from_bytes([1; 16]);
 const ORIGIN_RUN: [u8; 16] = [7; 16];
 
 impl permguard_host::composition::StreamConsumerReads for Imported {
@@ -3765,7 +3771,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
         }
         if *self.own.lock().expect("lock") {
             runs.push(permguard_host::composition::ConsumedRun {
-                producer: [9; 16],
+                producer: HostId::from_bytes([9; 16]),
                 run: [8; 16],
                 acked: 5,
                 oldest_retained: 6,
@@ -3777,7 +3783,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
     fn locate(
         &self,
         _: permguard_core::identifier::Tenant,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
         Ok(None)
@@ -3788,7 +3794,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
     fn records(
         &self,
         _: &permguard_core::authz::Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -3817,7 +3823,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
     fn batch(
         &self,
         _: &permguard_core::authz::Resource,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
         _: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -3849,7 +3855,7 @@ fn verified_import(
     use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap};
 
     let checkpoint = Checkpoint {
-        coordinator: [2; 16],
+        coordinator: HostId::from_bytes([2; 16]),
         resource: permguard_core::authz::Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
@@ -3934,7 +3940,7 @@ async fn an_eventual_decision_names_each_degraded_origin_for_its_own_cause() {
             permguard_data_plane::temporal::imported::Imported::new(
                 permguard_host::composition::StreamConsumer::over(Arc::clone(&consumer)
                     as Arc<dyn permguard_host::composition::StreamConsumerReads>),
-                [9; 16],
+                HostId::from_bytes([9; 16]),
                 root.join("planes"),
             )
             .expect("the floor is registered"),
@@ -3999,14 +4005,14 @@ async fn an_eventual_decision_names_each_degraded_origin_for_its_own_cause() {
 /// `variant` (WP-6.4b).
 fn imported_record(
     template: &Value,
-    origin: [u8; 16],
+    origin: HostId,
     run: [u8; 16],
     event_id: &str,
     variant: Option<&str>,
 ) -> Value {
     let mut record: permguard_events::record::Record =
         serde_json::from_value(template.clone()).expect("a durable record deserializes");
-    record.stream.producer.id = permguard_core::encoding::hex(&origin);
+    record.stream.producer.id = origin.hex();
     record.stream.producer.instance = permguard_core::encoding::hex(&run);
     record.seq = 1;
     record.prev = permguard_events::record::GENESIS.to_owned();
@@ -4062,7 +4068,7 @@ fn imported_over(
             permguard_host::composition::StreamConsumer::over(
                 Arc::clone(consumer) as Arc<dyn permguard_host::composition::StreamConsumerReads>
             ),
-            own_id(plane),
+            HostId::from_bytes(own_id(plane)),
             plane
                 .events
                 .parent()
@@ -4085,8 +4091,8 @@ fn logical_index(plane: &Plane) -> Value {
                 .parent()
                 .expect("the scratch root")
                 .join("planes")
-                .join(ZONE_ID)
-                .join(LEDGER_ID)
+                .join(ZONE_ID.to_string())
+                .join(LEDGER_ID.to_string())
                 .join("indexes")
                 .join("logical.json"),
         )
@@ -4163,16 +4169,16 @@ async fn a_conflicting_occurrence_refuses_a_bounded_decision_and_degrades_an_eve
             .remove(0);
         *consumer.extra.lock().expect("lock") = vec![
             (
-                ORIGIN,
+                HostId::from_bytes(*ORIGIN.as_bytes()),
                 [8; 16],
                 vec![imported_record(&template, ORIGIN, [8; 16], "dup", None)],
             ),
             (
-                [2; 16],
+                HostId::from_bytes([2; 16]),
                 [5; 16],
                 vec![imported_record(
                     &template,
-                    [2; 16],
+                    HostId::from_bytes([2; 16]),
                     [5; 16],
                     "dup",
                     conflict.then_some("other"),
@@ -4291,11 +4297,11 @@ async fn an_occurrence_another_origin_recorded_otherwise_is_not_decided_and_surv
         assert_eq!(template["source"], SOURCE, "{template}");
         let next = "Drupe::Action::Login-request-2";
         *consumer.extra.lock().expect("lock") = vec![(
-            [2; 16],
+            HostId::from_bytes([2; 16]),
             [5; 16],
             vec![imported_record(
                 &template,
-                [2; 16],
+                HostId::from_bytes([2; 16]),
                 [5; 16],
                 next,
                 Some("other"),
@@ -4321,8 +4327,8 @@ async fn an_occurrence_another_origin_recorded_otherwise_is_not_decided_and_surv
                 .parent()
                 .expect("the scratch root")
                 .join("planes")
-                .join(ZONE_ID)
-                .join(LEDGER_ID)
+                .join(ZONE_ID.to_string())
+                .join(LEDGER_ID.to_string())
                 .join("indexes")
                 .join("logical.json"),
         )
@@ -4399,7 +4405,7 @@ async fn a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vo
             permguard_host::composition::StreamConsumer::over(
                 Arc::clone(&consumer) as Arc<dyn permguard_host::composition::StreamConsumerReads>
             ),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
             root.join("planes"),
         )
         .expect("the floor is registered"),
@@ -4548,7 +4554,7 @@ async fn an_eventual_plane_decides_through_staleness_and_gaps_and_reports_them()
             permguard_host::composition::StreamConsumer::over(
                 Arc::clone(&consumer) as Arc<dyn permguard_host::composition::StreamConsumerReads>
             ),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
             root.join("planes"),
         )
         .expect("the floor is registered"),
@@ -4654,7 +4660,7 @@ async fn a_shared_plane_without_the_hosts_import_is_bounded_by_staleness() {
             permguard_host::composition::StreamConsumer::over(
                 Arc::clone(&consumer) as Arc<dyn permguard_host::composition::StreamConsumerReads>
             ),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
             root.join("planes"),
         )
         .expect("the floor is registered"),
@@ -4861,17 +4867,81 @@ mod replay_plan {
     async fn prewarm_replays_recent_histories_before_a_submission_needs_them() {
         let plane = cold("replay-prewarm", ReplayPlan::default()).await;
         assert_eq!(plane.submitter.prewarm(0).await, 0, "off");
-        assert_eq!(plane.submitter.warm().held("", 0).0, 0, "nothing warm yet");
+        assert_eq!(
+            plane
+                .submitter
+                .warm()
+                .held(ZoneId::from_bytes([0xb0; 16]), 0)
+                .0,
+            0,
+            "nothing warm yet"
+        );
 
         assert_eq!(plane.submitter.prewarm(8).await, 1, "alice's history");
         assert!(
-            plane.submitter.warm().held("", 0).0 > 0,
+            plane
+                .submitter
+                .warm()
+                .held(ZoneId::from_bytes([0xb0; 16]), 0)
+                .0
+                > 0,
             "the replayed engine is charged to the budget"
         );
         assert_eq!(
             plane.submitter.prewarm(8).await,
             0,
             "a warm history is not replayed again"
+        );
+
+        let (status, answered) = post(&surface(&plane), read()).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(answered["decision"], true, "{answered}");
+    }
+
+    /// A volume whose event ledgers cannot be listed warms nothing and says why, and the
+    /// submission that follows still replays its own history.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prewarm_says_when_the_ledgers_cannot_be_listed() {
+        #[derive(Clone, Default)]
+        struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("lock").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let plane = cold("replay-prewarm-unlisted", ReplayPlan::default()).await;
+        let stray = plane
+            .events
+            .parent()
+            .expect("the volume is above the journals")
+            .join("planes/a-zone/a-ledger");
+        std::fs::create_dir_all(&stray).expect("made");
+        std::fs::write(stray.join("LEDGER"), b"").expect("marked");
+
+        let logs = Logs::default();
+        let writer = logs.clone();
+        // The ledgers are listed on this thread, before anything is awaited.
+        let subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        assert_eq!(plane.submitter.prewarm(8).await, 0, "nothing is warmed");
+        drop(subscriber);
+        let said = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
+        assert!(
+            said.lines().any(|line| line.contains("WARN")
+                && line.contains("events.prewarm_unlisted")
+                && line.contains("`a-zone/a-ledger`")),
+            "{said}"
         );
 
         let (status, answered) = post(&surface(&plane), read()).await;
@@ -4935,7 +5005,7 @@ mod event_v2 {
     /// One occurrence of the trace as version 2.
     fn v2(at: i64, action: &str, kind: &str, user: &str, fields: Value) -> Value {
         let occurred_at =
-            permguard_events::index::render_epoch_seconds(at).expect("the timepoint is an instant");
+            permguard_core::time::to_canonical(at).expect("the timepoint is an instant");
         json!({
             "store": {"zone": ZONE, "ledger": LEDGER, "profile": PROFILE},
             "event": {
@@ -5123,7 +5193,10 @@ mod event_v2 {
 mod tenant_isolation {
     use super::*;
 
-    const OTHER_LEDGER_ID: &str = "01a3185c-5000-7000-8000-000000000b02";
+    const OTHER_LEDGER_ID: LedgerId = LedgerId::from_bytes([
+        0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+        0x02,
+    ]);
     const OTHER_LEDGER: &str = "other-governance";
 
     fn copy(from: &Path, to: &Path) {
@@ -5149,10 +5222,10 @@ mod tenant_isolation {
             &Identity {
                 tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
-                authority: Some(MIRROR_AUTHORITY.to_owned()),
-                zone_id: ZONE_ID.to_owned(),
+                authority: Some(MIRROR_AUTHORITY),
+                zone_id: ZONE_ID,
                 zone_name: ZONE.to_owned(),
-                ledger_id: OTHER_LEDGER_ID.to_owned(),
+                ledger_id: OTHER_LEDGER_ID,
                 ledger_name: OTHER_LEDGER.to_owned(),
                 server: "http://127.0.0.1:6443".to_owned(),
             },
@@ -5215,7 +5288,7 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
     fn locate(
         &self,
         tenant: permguard_core::identifier::Tenant,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
         self.held.locate(tenant, producer, run)
@@ -5224,7 +5297,7 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
     fn records(
         &self,
         ledger: &permguard_core::authz::Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -5242,7 +5315,7 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
     fn batch(
         &self,
         ledger: &permguard_core::authz::Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -5310,7 +5383,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
         .expect("the configuration builds")
         .with_pull_ledgers(ledgers)
     };
-    let config = configured(ZONE_ID, LEDGER_ID);
+    let config = configured(&ZONE_ID.to_string(), &LEDGER_ID.to_string());
     permguard_data_plane::temporal::startup_check(&config).expect("ids start");
     let subscription = &config.events_pull_ledgers()[0];
     let imported_ledger = format!(
@@ -5318,7 +5391,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
         subscription.zone, subscription.ledger
     );
     // Capitals name no ledger the import keys: refused at start, naming the entry.
-    let shouting = configured(&ZONE_ID.to_uppercase(), LEDGER_ID);
+    let shouting = configured(&ZONE_ID.to_string().to_uppercase(), &LEDGER_ID.to_string());
     let refused = permguard_data_plane::temporal::startup_check(&shouting)
         .expect_err("an id in capitals imports nothing");
     assert!(refused.to_string().contains("ledgers[0].zone"), "{refused}");
@@ -5345,7 +5418,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
         .read_from(ZONE_ID, LEDGER_ID, 0, 10)
         .expect("the origin's stream reads back");
     assert_eq!(recorded.len(), 2, "{recorded:?}");
-    let origin_id = [0x29; 16];
+    let origin_id = HostId::from_bytes([0x29; 16]);
 
     // This plane reads alice's read, in a shared mode, over what its Host imported for `ledger`.
     let read_after_login = |tag: &'static str, ledger: String| {
@@ -5372,7 +5445,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
                     permguard_host::composition::StreamConsumer::over(
                         reads as Arc<dyn permguard_host::composition::StreamConsumerReads>,
                     ),
-                    own_id(&plane),
+                    HostId::from_bytes(own_id(&plane)),
                     plane
                         .events
                         .parent()
@@ -5433,7 +5506,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
     use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun};
 
     let checkpoint = Checkpoint {
-        coordinator: [2; 16],
+        coordinator: HostId::from_bytes([2; 16]),
         resource: permguard_core::authz::Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
@@ -5445,7 +5518,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
         origins: origins
             .iter()
             .map(|(host_id, runs)| CheckpointOrigin {
-                host_id: *host_id,
+                host_id: HostId::from_bytes(*host_id),
                 runs: runs
                     .iter()
                     .map(|(run, acked)| CheckpointRun {
@@ -5513,7 +5586,7 @@ async fn an_origin_the_checkpoint_leaves_out_leaves_the_running_planes_decisions
         .streams
         .read_from(ZONE_ID, LEDGER_ID, 0, 10)
         .expect("the origin's stream reads back");
-    let origin_id = [0x37; 16];
+    let origin_id = HostId::from_bytes([0x37; 16]);
     let runs: Vec<([u8; 16], u64)> = (0..recorded.len())
         .map(|at| ([0x40 + at as u8; 16], 1))
         .collect();
@@ -5532,7 +5605,7 @@ async fn an_origin_the_checkpoint_leaves_out_leaves_the_running_planes_decisions
             )
         })
         .collect();
-    *held.state.lock().expect("lock") = Some(vouching(1, &[(origin_id, runs.clone())]));
+    *held.state.lock().expect("lock") = Some(vouching(1, &[(*origin_id.as_bytes(), runs.clone())]));
     let imported = imported_over(&plane, &held);
     let submitter = Arc::try_unwrap(plane.submitter)
         .unwrap_or_else(|_| panic!("the only holder"))
@@ -5571,29 +5644,25 @@ async fn an_origin_the_checkpoint_leaves_out_leaves_the_running_planes_decisions
         "the running plane no longer decides on its history: {left_out}"
     );
     assert!(
-        !left_out.to_string().contains(&hex_of(&origin_id)),
+        !left_out.to_string().contains(&origin_id.hex()),
         "and cites none of it: {left_out}"
     );
 }
 
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
-/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
 /// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
 /// Data Plane's data in its space.
-fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+fn mirror_at(root: &Path, zone_id: ZoneId, ledger_id: LedgerId) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone_id: zone_id.to_owned(),
-        ledger_id: ledger_id.to_owned(),
+        zone_id,
+        ledger_id,
     }
     .path(root)
 }
 
-fn confirm_fences(path: &std::path::Path, authority: &str) {
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: HostId) {
     let root = path
         .ancestors()
         .nth(6)

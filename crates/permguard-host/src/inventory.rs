@@ -24,6 +24,7 @@
 //! Every member is read as it was written: what it means, an identifier of its kind, a tenant in
 //! its canonical form, is the Inventory Plane's to check when it accepts the report.
 
+use permguard_core::identifier::{HostId, ZoneId};
 use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -111,7 +112,7 @@ pub struct TenantServed {
     pub tenant: String,
     /// The zones of the tenant the space holds, by id; empty when it holds none, and then not
     /// written.
-    pub zones: Vec<String>,
+    pub zones: Vec<ZoneId>,
     pub usage: Usage,
 }
 
@@ -121,7 +122,12 @@ impl TenantServed {
         if !self.zones.is_empty() {
             pairs.push((
                 Value::Int(2),
-                Value::Array(self.zones.iter().cloned().map(Value::Text).collect()),
+                Value::Array(
+                    self.zones
+                        .iter()
+                        .map(|zone| Value::Text(zone.to_string()))
+                        .collect(),
+                ),
             ));
         }
         pairs.push((Value::Int(3), self.usage.value()?));
@@ -141,7 +147,9 @@ impl TenantServed {
             Some(items) => items
                 .into_iter()
                 .map(|item| match item {
-                    Value::Text(zone) => Ok(zone),
+                    Value::Text(zone) => ZoneId::parse(&zone).ok_or_else(|| {
+                        RecordError("an inventory.report tenant's zones are ids".to_owned())
+                    }),
                     _ => Err(RecordError(
                         "an inventory.report tenant's zones are text".to_owned(),
                     )),
@@ -291,7 +299,7 @@ impl PlatformStanding {
 pub struct Report {
     /// `…/host/<host_id>`, the token's `sub`.
     pub host: String,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     pub generation: Generation,
     /// Rises with every report and heartbeat of one boot.
@@ -316,7 +324,10 @@ impl Report {
         let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
             (Value::Int(2), Value::Text(self.host.clone())),
-            (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(3),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(4), Value::Bytes(self.boot_id.to_vec())),
             self.generation.pairs(5, 6)?,
             (Value::Int(7), uint(self.sequence)?),
@@ -345,7 +356,7 @@ impl Report {
         let mut map = Labelled::read(bytes, "an inventory.report")?;
         version(&mut map, "an inventory.report")?;
         let host = map.text(2)?;
-        let host_id = map.id(3)?;
+        let host_id = HostId::from_bytes(map.id(3)?);
         let boot_id = map.id(4)?;
         let generation = Generation::read(&mut map, 5, 6)?;
         let sequence = map.uint(7)?;
@@ -461,7 +472,7 @@ impl Counted {
 /// the zones it holds of it, by id, and the bytes that tenant's data takes in the space.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TenantHeld {
-    pub zones: std::collections::BTreeSet<String>,
+    pub zones: std::collections::BTreeSet<ZoneId>,
     pub bytes: u64,
 }
 
@@ -551,7 +562,7 @@ pub fn digest(report: &[u8]) -> [u8; 32] {
 /// At an interval with no change: the report it stands for, by its digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heartbeat {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     pub generation: Generation,
     pub sequence: u64,
@@ -563,7 +574,10 @@ impl Heartbeat {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let bytes = encode(vec![
             (Value::Int(1), uint(VERSION)?),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), Value::Bytes(self.boot_id.to_vec())),
             self.generation.pairs(4, 5)?,
             (Value::Int(6), uint(self.sequence)?),
@@ -578,7 +592,7 @@ impl Heartbeat {
         let mut map = Labelled::read(bytes, "an inventory.report heartbeat")?;
         version(&mut map, "an inventory.report heartbeat")?;
         let heartbeat = Self {
-            host_id: map.id(2)?,
+            host_id: HostId::from_bytes(map.id(2)?),
             boot_id: map.id(3)?,
             generation: Generation::read(&mut map, 4, 5)?,
             sequence: map.uint(6)?,
@@ -593,7 +607,7 @@ impl Heartbeat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ack {
     pub inventory_plane: String,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The last report or heartbeat it took of the Host's boot.
     pub sequence: u64,
     /// The digest of the report it holds.
@@ -606,7 +620,10 @@ impl Ack {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let bytes = encode(vec![
             (Value::Int(1), Value::Text(self.inventory_plane.clone())),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), uint(self.sequence)?),
             (Value::Int(4), Value::Bytes(self.digest.to_vec())),
             (Value::Int(5), uint(self.received_at)?),
@@ -628,7 +645,7 @@ impl Ack {
         let mut map = Labelled::read(bytes, "an inventory.report acknowledgement")?;
         let ack = Self {
             inventory_plane: map.text(1)?,
-            host_id: map.id(2)?,
+            host_id: HostId::from_bytes(map.id(2)?),
             sequence: map.uint(3)?,
             digest: map.fixed(4)?,
             received_at: map.uint(5)?,
@@ -663,7 +680,7 @@ mod tests {
         Report {
             host: "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                 .to_owned(),
-            host_id: [0x01; 16],
+            host_id: HostId::from_bytes([0x01; 16]),
             boot_id: [0xb1; 16],
             generation: Generation::Claim(4),
             sequence: 118,
@@ -677,7 +694,7 @@ mod tests {
                 state: "ready".to_owned(),
                 tenants: vec![TenantServed {
                     tenant: "platform".to_owned(),
-                    zones: vec!["0198f2aa-0000-7000-8000-000000000010".to_owned()],
+                    zones: vec![ZoneId::parse("0198f2aa-0000-7000-8000-000000000010").expect("a zone's id")],
                     usage: Usage {
                         bytes: 18_874_368,
                         decisions: 41_250,
@@ -738,7 +755,7 @@ mod tests {
     fn a_heartbeat_and_an_acknowledgement_read_back() {
         let bytes = report().encode().expect("encoded");
         let heartbeat = Heartbeat {
-            host_id: [0x01; 16],
+            host_id: HostId::from_bytes([0x01; 16]),
             boot_id: [0xb1; 16],
             generation: Generation::Claim(4),
             sequence: 119,
@@ -751,7 +768,7 @@ mod tests {
         let ack = Ack {
             inventory_plane:
                 "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default".to_owned(),
-            host_id: [0x01; 16],
+            host_id: HostId::from_bytes([0x01; 16]),
             sequence: 119,
             digest: digest(&bytes),
             received_at: 1_797_096_426,

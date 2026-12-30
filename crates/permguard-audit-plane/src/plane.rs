@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext, Refusal};
 use permguard_host::audit::ship::{Ack, Batch, Heartbeat, HeartbeatAck};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::Registration as HostRegistration;
 use permguard_host::holds::HoldStore;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
@@ -113,7 +112,7 @@ const MEASURE_PAGE: usize = 1000;
 pub struct AuditPlane {
     own: PermguardId,
     /// The Host this Audit Plane runs on.
-    own_host: Option<[u8; 16]>,
+    own_host: Option<HostId>,
     store: Arc<dyn Store>,
     platform: Arc<HeldPlatform>,
     authorization: Arc<Authorization>,
@@ -149,7 +148,7 @@ impl AuditPlane {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         own: PermguardId,
-        own_host: Option<[u8; 16]>,
+        own_host: Option<HostId>,
         store: Arc<dyn Store>,
         platform: Arc<HeldPlatform>,
         authorization: Arc<Authorization>,
@@ -355,7 +354,7 @@ impl AuditPlane {
         batch: &Batch,
     ) -> Result<Shipping, Refusal> {
         let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
-        let host_id = permguard_host::identity::record::uuid_text(&batch.host_id);
+        let host_id = batch.host_id.hyphenated();
         if self
             .store
             .registered(&batch.host_id, None)
@@ -370,7 +369,7 @@ impl AuditPlane {
         let registry = self.registrar().registry().map_err(answer_of)?;
         if registry
             .hosts
-            .get(&host_id)
+            .get(&batch.host_id)
             .is_some_and(|host| host.revoked_at.is_some())
         {
             return Err(denied(format!(
@@ -471,7 +470,7 @@ impl AuditPlane {
         }
         self.commits(actor, &call)?;
         let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
-        let host_id = uuid_text(&heartbeat.host_id);
+        let host_id = heartbeat.host_id.hyphenated();
         if !call.is_host(&heartbeat.host_id) {
             return Err(denied(format!(
                 "a heartbeat is sent with the Host's own token, not `{}`'s",
@@ -491,7 +490,7 @@ impl AuditPlane {
         let registry = self.registrar().registry().map_err(answer_of)?;
         if registry
             .hosts
-            .get(&host_id)
+            .get(&heartbeat.host_id)
             .is_some_and(|held| held.revoked_at.is_some())
         {
             return Err(denied(format!(
@@ -752,7 +751,7 @@ impl AuditPlane {
         tracing::warn!(
             event.name = "audit.batch_quarantined",
             component = crate::COMPONENT,
-            host_id = %permguard_host::identity::record::uuid_text(&batch.host_id),
+            host_id = %batch.host_id.hyphenated(),
             trail = %batch.trail,
             batch = %entry.digest,
             kept,
@@ -838,7 +837,7 @@ impl AuditPlane {
         {
             return Err(conflict(format!(
                 "the Host {} registered here with another identity key",
-                permguard_host::identity::record::uuid_text(&registration.host_id)
+                registration.host_id.hyphenated()
             )));
         }
         if let Some(plane_id) = &registration.plane_id {
@@ -931,7 +930,7 @@ impl AuditPlane {
             metrics.set(&HOSTS, &[(labels::LIVENESS, state)], count as f64);
         }
         // Every Host's bytes together, asked beside no Host's own.
-        let (_, all) = self.store.quarantine_usage(&[0; 16])?;
+        let (_, all) = self.store.quarantine_usage(&HostId::from_bytes([0; 16]))?;
         metrics.set(&QUARANTINE_BYTES, &[], all as f64);
         Ok(())
     }
@@ -943,11 +942,10 @@ impl AuditPlane {
                 "the holds could not be read: no batch loses its bytes this pass: {error}"
             ))
         })?;
-        let held = |host_id: &[u8; 16], digest: &str| {
-            let host_id = uuid_text(host_id);
+        let held = |host_id: &HostId, digest: &str| {
             holds
                 .iter()
-                .any(|hold| hold.keeps_batch(&host_id, digest, now))
+                .any(|hold| hold.keeps_batch(*host_id, digest, now))
         };
         let before = now.saturating_sub(self.settings.quarantine_retention);
         self.registrar

@@ -11,12 +11,12 @@ use crate::keys::ring::{HOST_OPERATIONS, Ring};
 
 fn checkpoint() -> Checkpoint {
     Checkpoint {
-        coordinator: [1; 16],
+        coordinator: HostId::from_bytes([1; 16]),
         resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
         revision: [2; 32],
         origins: vec![
             CheckpointOrigin {
-                host_id: [3; 16],
+                host_id: HostId::from_bytes([3; 16]),
                 runs: vec![
                     CheckpointRun {
                         run: [4; 16],
@@ -37,7 +37,7 @@ fn checkpoint() -> Checkpoint {
             },
             // A required origin with nothing shipped yet.
             CheckpointOrigin {
-                host_id: [6; 16],
+                host_id: HostId::from_bytes([6; 16]),
                 runs: Vec::new(),
                 keys: Vec::new(),
             },
@@ -78,7 +78,7 @@ fn a_request_reads_back_and_refuses_what_is_not_one() {
     for request in [
         Request::Origins,
         Request::Batch {
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             run: [2; 16],
             seq: 3,
         },
@@ -111,7 +111,7 @@ fn a_request_reads_back_and_refuses_what_is_not_one() {
 #[test]
 fn origins_read_back_by_host_each_once() {
     let origin = |host: u8| Origin {
-        host_id: [host; 16],
+        host_id: HostId::from_bytes([host; 16]),
         membership_id: [host + 1; 16],
         manifest: vec![host; 8],
     };
@@ -222,14 +222,14 @@ fn a_signed_checkpoint_verifies_under_the_coordinators_control_attest_and_nothin
 
 #[test]
 fn the_revision_moves_with_the_origin_set_and_not_with_its_order() {
-    let a = ([1; 16], [2; 16]);
-    let b = ([4; 16], [5; 16]);
+    let a = (HostId::from_bytes([1; 16]), [2; 16]);
+    let b = (HostId::from_bytes([4; 16]), [5; 16]);
     let both = revision(&[a, b]).expect("a revision");
     assert_eq!(both, revision(&[b, a]).expect("a revision"));
     assert_ne!(both, revision(&[a]).expect("a revision"), "a member left");
     assert_ne!(
         both,
-        revision(&[a, ([4; 16], [6; 16])]).expect("a revision"),
+        revision(&[a, (HostId::from_bytes([4; 16]), [6; 16])]).expect("a revision"),
         "the same Host under another membership"
     );
 }
@@ -245,7 +245,7 @@ fn a_checkpoint_out_of_its_bounds_does_not_read() {
     at_bound.resource = "r".repeat(512);
     assert!(Checkpoint::decode(&at_bound.encode().expect("encodes")).is_ok());
     let origin = |host: usize| CheckpointOrigin {
-        host_id: (host as u128).to_be_bytes(),
+        host_id: HostId::from_bytes((host as u128).to_be_bytes()),
         runs: Vec::new(),
         keys: Vec::new(),
     };
@@ -264,12 +264,12 @@ fn a_checkpoint_out_of_its_bounds_does_not_read() {
     let mut runs = checkpoint();
     runs.origins = vec![
         CheckpointOrigin {
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             runs: (0..MAX_CHECKPOINT_RUNS / 2).map(run).collect(),
             keys: Vec::new(),
         },
         CheckpointOrigin {
-            host_id: [2; 16],
+            host_id: HostId::from_bytes([2; 16]),
             runs: (0..=MAX_CHECKPOINT_RUNS / 2).map(run).collect(),
             keys: Vec::new(),
         },
@@ -294,7 +294,7 @@ fn state() -> State {
 
 fn gap(origin: u8, run: u8, from: u64) -> Gap {
     Gap {
-        origin: [origin; 16],
+        origin: HostId::from_bytes([origin; 16]),
         run: [run; 16],
         from,
         through: None,
@@ -317,10 +317,19 @@ fn a_state_keeps_each_gap_once_in_order_and_reads_back() {
         held.keep_gap(gap(2, 1, 3)),
         "an earlier hole of the same run"
     );
-    assert_eq!(held.gapped_from(&[2; 16], &[1; 16]), Some(3));
-    assert_eq!(held.gapped_from(&[2; 16], &[9; 16]), None);
-    let order: Vec<([u8; 16], u64)> = held.gaps.iter().map(|gap| (gap.origin, gap.from)).collect();
-    assert_eq!(order, vec![([1; 16], 9), ([2; 16], 3), ([2; 16], 5)]);
+    assert_eq!(
+        held.gapped_from(&HostId::from_bytes([2; 16]), &[1; 16]),
+        Some(3)
+    );
+    assert_eq!(
+        held.gapped_from(&HostId::from_bytes([2; 16]), &[9; 16]),
+        None
+    );
+    let order: Vec<(HostId, u64)> = held.gaps.iter().map(|gap| (gap.origin, gap.from)).collect();
+    assert_eq!(
+        order,
+        [(1, 9), (2, 3), (2, 5)].map(|(host, from)| (HostId::from_bytes([host; 16]), from))
+    );
     assert_eq!(
         State::decode(&held.encode().expect("encodes")).expect("decodes"),
         held
@@ -359,7 +368,7 @@ fn a_state_refuses_a_gap_out_of_its_rules() {
         .iter()
         .map(|gap| {
             Value::Map(vec![
-                (Value::Int(1), Value::Bytes(gap.origin.to_vec())),
+                (Value::Int(1), Value::Bytes(gap.origin.as_bytes().to_vec())),
                 (Value::Int(2), Value::Bytes(gap.run.to_vec())),
                 (Value::Int(3), Value::Int(gap.from as i64)),
                 (Value::Int(5), Value::Text(gap.reason.clone())),

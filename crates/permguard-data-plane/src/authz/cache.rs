@@ -47,6 +47,7 @@
 //! feature or another limit compiles anew rather than serving a program compiled
 //! by a different one.
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -77,7 +78,7 @@ impl Held {
 struct Entry {
     held: Held,
     used: u64,
-    zone: Option<String>,
+    zone: Option<ZoneId>,
 }
 
 /// What a partition is compiled for, beyond its ledger, commit and name (IFACE-03).
@@ -91,9 +92,16 @@ pub struct Compiled<'a> {
     pub profile: &'a str,
     /// The experimental contracts enabled, in name order, comma-separated.
     pub options: &'a str,
-    /// The Host whose head statement authorized the commit, `-` for a mirror that kept none: a
+    /// The Host whose head statement authorized the commit, none for a mirror that kept none: a
     /// program compiled under one authority is never served under another (BUG-0256).
-    pub authority: &'a str,
+    pub authority: Option<HostId>,
+}
+
+/// The authority of a head statement as the keys kept by it name it: its UUID text, hyphenated, as
+/// the statement itself names it, `-` for none. A quarantine's key is the target of its audit
+/// record, so this text leaves the process.
+pub(super) fn authority_name(authority: Option<HostId>) -> String {
+    authority.map_or_else(|| "-".to_owned(), HostId::hyphenated)
 }
 
 /// The bounded, shared store of compiled programs.
@@ -114,7 +122,7 @@ struct Inner {
     entries: HashMap<String, Entry>,
     bytes: u64,
     /// What each zone holds: entries and bytes.
-    zones: HashMap<String, (usize, u64)>,
+    zones: HashMap<ZoneId, (usize, u64)>,
 }
 
 impl Inner {
@@ -171,7 +179,7 @@ impl Cache {
     }
 
     /// The key of a ledger's head at a commit.
-    pub fn head_key(zone_id: &str, ledger_id: &str, commit: &str) -> String {
+    pub fn head_key(zone_id: ZoneId, ledger_id: LedgerId, commit: &str) -> String {
         format!("{zone_id}/{ledger_id}@{commit}")
     }
 
@@ -181,8 +189,8 @@ impl Cache {
     /// authority `authority` — every input that changes what a compile accepts or yields, and whose
     /// statement it serves.
     pub fn partition_key(
-        zone_id: &str,
-        ledger_id: &str,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
         commit: &str,
         partition: &str,
         compiled: &Compiled<'_>,
@@ -193,7 +201,7 @@ impl Cache {
             compiled.descriptor,
             compiled.profile,
             compiled.options,
-            compiled.authority
+            authority_name(compiled.authority)
         )
     }
 
@@ -223,14 +231,14 @@ impl Cache {
 
     /// Keeps a compiled partition, charged to its zone, answering how many entries were evicted
     /// to make room for it.
-    pub fn keep_partition(&self, key: String, zone: &str, partition: Arc<Partition>) -> u64 {
+    pub fn keep_partition(&self, key: String, zone: ZoneId, partition: Arc<Partition>) -> u64 {
         self.keep(key, Some(zone), Held::Partition(partition))
     }
 
     /// How many entries and how many bytes one zone holds.
-    pub fn zone_holdings(&self, zone: &str) -> (usize, u64) {
+    pub fn zone_holdings(&self, zone: ZoneId) -> (usize, u64) {
         match self.inner.lock() {
-            Ok(inner) => inner.zones.get(zone).copied().unwrap_or_default(),
+            Ok(inner) => inner.zones.get(&zone).copied().unwrap_or_default(),
             Err(_) => (0, 0),
         }
     }
@@ -262,7 +270,7 @@ impl Cache {
         }
     }
 
-    fn keep(&self, key: String, zone: Option<&str>, held: Held) -> u64 {
+    fn keep(&self, key: String, zone: Option<ZoneId>, held: Held) -> u64 {
         let Ok(mut inner) = self.inner.lock() else {
             // Nothing is cached, everything still works — slower. That is the
             // right failure for a cache.
@@ -277,12 +285,12 @@ impl Cache {
             Entry {
                 held,
                 used: now,
-                zone: zone.map(ToOwned::to_owned),
+                zone,
             },
         );
         inner.bytes = inner.bytes.saturating_add(footprint);
         if let Some(zone) = zone {
-            let usage = inner.zones.entry(zone.to_owned()).or_default();
+            let usage = inner.zones.entry(zone).or_default();
             usage.0 += 1;
             usage.1 = usage.1.saturating_add(footprint);
         }
@@ -293,11 +301,11 @@ impl Cache {
         // every request, and a cache that empties itself would thrash instead of
         // degrading.
         while let Some(zone) = zone {
-            let (entries, bytes) = inner.zones.get(zone).copied().unwrap_or_default();
+            let (entries, bytes) = inner.zones.get(&zone).copied().unwrap_or_default();
             if entries <= self.zone_entries && (bytes <= self.zone_bytes || entries <= 1) {
                 break;
             }
-            let Some(oldest) = inner.oldest(|entry| entry.zone.as_deref() == Some(zone)) else {
+            let Some(oldest) = inner.oldest(|entry| entry.zone == Some(zone)) else {
                 break;
             };
             if inner.drop_entry(&oldest) {
@@ -324,7 +332,12 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::{HostId, ZoneId};
     use permguard_languages::{Evaluator, Query, Verdict};
+
+    const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+    const OTHER_ZONE: ZoneId = ZoneId::from_bytes([0xa2; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
 
     fn compiled() -> Compiled<'static> {
         Compiled {
@@ -332,7 +345,7 @@ mod tests {
             descriptor: "sha256:d",
             profile: "production",
             options: "",
-            authority: "host-a",
+            authority: Some(HostId::from_bytes([0x13; 16])),
         }
     }
 
@@ -340,7 +353,7 @@ mod tests {
     /// another interface, runtime build, assurance profile or enabled contract is another entry.
     #[test]
     fn every_input_of_a_compile_is_in_its_key() {
-        let base = Cache::partition_key("z", "l", "sha256:c", "app", &compiled());
+        let base = Cache::partition_key(ZONE, LEDGER, "sha256:c", "app", &compiled());
         for (altered, why) in [
             (
                 Compiled {
@@ -373,29 +386,29 @@ mod tests {
             // BUG-0256: a program compiled under one Host's authority is not another's.
             (
                 Compiled {
-                    authority: "host-b",
+                    authority: Some(HostId::from_bytes([0x14; 16])),
                     ..compiled()
                 },
                 "authority",
             ),
         ] {
             assert_ne!(
-                Cache::partition_key("z", "l", "sha256:c", "app", &altered),
+                Cache::partition_key(ZONE, LEDGER, "sha256:c", "app", &altered),
                 base,
                 "{why}"
             );
         }
         for (key, why) in [
             (
-                Cache::partition_key("z", "l", "sha256:d", "app", &compiled()),
+                Cache::partition_key(ZONE, LEDGER, "sha256:d", "app", &compiled()),
                 "commit",
             ),
             (
-                Cache::partition_key("z", "l", "sha256:c", "other", &compiled()),
+                Cache::partition_key(ZONE, LEDGER, "sha256:c", "other", &compiled()),
                 "partition",
             ),
             (
-                Cache::partition_key("y", "l", "sha256:c", "app", &compiled()),
+                Cache::partition_key(OTHER_ZONE, LEDGER, "sha256:c", "app", &compiled()),
                 "zone",
             ),
         ] {
@@ -428,13 +441,13 @@ mod tests {
     #[test]
     fn what_was_kept_comes_back() {
         let cache = Cache::new(8, 1024 * 1024);
-        let key = Cache::partition_key("z", "l", "sha256:abc", "app", &compiled());
+        let key = Cache::partition_key(ZONE, LEDGER, "sha256:abc", "app", &compiled());
         assert!(
             cache.partition(&key).is_none(),
             "a cold cache holds nothing"
         );
 
-        cache.keep_partition(key.clone(), "z", partition("app", 128));
+        cache.keep_partition(key.clone(), ZONE, partition("app", 128));
         assert_eq!(
             cache.partition(&key).expect("it is held").name,
             "app".to_owned()
@@ -446,15 +459,15 @@ mod tests {
     #[test]
     fn the_commit_is_part_of_the_key_so_a_sync_replaces_nothing() {
         let cache = Cache::new(8, 1024 * 1024);
-        let old = Cache::partition_key("z", "l", "sha256:old", "app", &compiled());
-        let new = Cache::partition_key("z", "l", "sha256:new", "app", &compiled());
+        let old = Cache::partition_key(ZONE, LEDGER, "sha256:old", "app", &compiled());
+        let new = Cache::partition_key(ZONE, LEDGER, "sha256:new", "app", &compiled());
 
-        cache.keep_partition(old.clone(), "z", partition("app", 64));
+        cache.keep_partition(old.clone(), ZONE, partition("app", 64));
         assert!(
             cache.partition(&new).is_none(),
             "the new commit is simply not there yet"
         );
-        cache.keep_partition(new.clone(), "z", partition("app", 64));
+        cache.keep_partition(new.clone(), ZONE, partition("app", 64));
         assert!(cache.partition(&new).is_some());
     }
 
@@ -463,8 +476,8 @@ mod tests {
         let cache = Cache::new(2, 1024 * 1024);
         for name in ["a", "b"] {
             cache.keep_partition(
-                Cache::partition_key("z", "l", "sha256:c", name, &compiled()),
-                "z",
+                Cache::partition_key(ZONE, LEDGER, "sha256:c", name, &compiled()),
+                ZoneId::from_bytes([0xa5; 16]),
                 partition(name, 16),
             );
         }
@@ -472,8 +485,8 @@ mod tests {
         assert!(
             cache
                 .partition(&Cache::partition_key(
-                    "z",
-                    "l",
+                    ZONE,
+                    LEDGER,
                     "sha256:c",
                     "a",
                     &compiled()
@@ -481,16 +494,16 @@ mod tests {
                 .is_some()
         );
         let evicted = cache.keep_partition(
-            Cache::partition_key("z", "l", "sha256:c", "c", &compiled()),
-            "z",
+            Cache::partition_key(ZONE, LEDGER, "sha256:c", "c", &compiled()),
+            ZoneId::from_bytes([0xa5; 16]),
             partition("c", 16),
         );
 
         assert!(
             cache
                 .partition(&Cache::partition_key(
-                    "z",
-                    "l",
+                    ZONE,
+                    LEDGER,
                     "sha256:c",
                     "a",
                     &compiled()
@@ -501,8 +514,8 @@ mod tests {
         assert!(
             cache
                 .partition(&Cache::partition_key(
-                    "z",
-                    "l",
+                    ZONE,
+                    LEDGER,
                     "sha256:c",
                     "b",
                     &compiled()
@@ -517,13 +530,13 @@ mod tests {
     fn the_byte_bound_evicts_too() {
         let cache = Cache::new(100, 1_000);
         cache.keep_partition(
-            Cache::partition_key("z", "l", "sha256:c", "big", &compiled()),
-            "z",
+            Cache::partition_key(ZONE, LEDGER, "sha256:c", "big", &compiled()),
+            ZoneId::from_bytes([0xa5; 16]),
             partition("big", 900),
         );
         cache.keep_partition(
-            Cache::partition_key("z", "l", "sha256:c", "other", &compiled()),
-            "z",
+            Cache::partition_key(ZONE, LEDGER, "sha256:c", "other", &compiled()),
+            ZoneId::from_bytes([0xa5; 16]),
             partition("other", 900),
         );
 
@@ -536,24 +549,25 @@ mod tests {
     #[test]
     fn a_zone_over_its_bound_evicts_only_its_own() {
         let cache = Cache::new(8, 1024 * 1024).with_zone_bounds(2, 1024 * 1024);
-        let key =
-            |zone: &str, name: &str| Cache::partition_key(zone, "l", "sha256:c", name, &compiled());
-        cache.keep_partition(key("quiet", "q"), "quiet", partition("q", 16));
+        let key = |zone: ZoneId, name: &str| {
+            Cache::partition_key(zone, LEDGER, "sha256:c", name, &compiled())
+        };
+        cache.keep_partition(key(OTHER_ZONE, "q"), OTHER_ZONE, partition("q", 16));
         for name in ["a", "b", "c"] {
-            cache.keep_partition(key("busy", name), "busy", partition(name, 16));
+            cache.keep_partition(key(ZONE, name), ZONE, partition(name, 16));
         }
 
         assert!(
-            cache.partition(&key("quiet", "q")).is_some(),
+            cache.partition(&key(OTHER_ZONE, "q")).is_some(),
             "the quiet zone keeps its entry"
         );
         assert!(
-            cache.partition(&key("busy", "a")).is_none(),
+            cache.partition(&key(ZONE, "a")).is_none(),
             "the busy zone's oldest went"
         );
-        assert!(cache.partition(&key("busy", "c")).is_some());
-        assert_eq!(cache.zone_holdings("busy"), (2, 32));
-        assert_eq!(cache.zone_holdings("quiet"), (1, 16));
+        assert!(cache.partition(&key(ZONE, "c")).is_some());
+        assert_eq!(cache.zone_holdings(ZONE), (2, 32));
+        assert_eq!(cache.zone_holdings(OTHER_ZONE), (1, 16));
     }
 
     /// The zone's byte bound works the same way, and one entry larger than it is still kept and
@@ -561,37 +575,38 @@ mod tests {
     #[test]
     fn a_zone_byte_bound_evicts_its_own_and_keeps_one_oversized_entry() {
         let cache = Cache::new(8, 10_000).with_zone_bounds(8, 1_000);
-        let key =
-            |zone: &str, name: &str| Cache::partition_key(zone, "l", "sha256:c", name, &compiled());
-        cache.keep_partition(key("other", "o"), "other", partition("o", 500));
-        cache.keep_partition(key("heavy", "a"), "heavy", partition("a", 600));
-        cache.keep_partition(key("heavy", "b"), "heavy", partition("b", 600));
+        let key = |zone: ZoneId, name: &str| {
+            Cache::partition_key(zone, LEDGER, "sha256:c", name, &compiled())
+        };
+        cache.keep_partition(key(OTHER_ZONE, "o"), OTHER_ZONE, partition("o", 500));
+        cache.keep_partition(key(ZONE, "a"), ZONE, partition("a", 600));
+        cache.keep_partition(key(ZONE, "b"), ZONE, partition("b", 600));
 
         assert!(
-            cache.partition(&key("heavy", "a")).is_none(),
+            cache.partition(&key(ZONE, "a")).is_none(),
             "two do not fit in the zone"
         );
         assert!(
-            cache.partition(&key("other", "o")).is_some(),
+            cache.partition(&key(OTHER_ZONE, "o")).is_some(),
             "and the other zone pays nothing"
         );
 
-        cache.keep_partition(key("heavy", "huge"), "heavy", partition("huge", 5_000));
+        cache.keep_partition(key(ZONE, "huge"), ZONE, partition("huge", 5_000));
         assert!(
-            cache.partition(&key("heavy", "huge")).is_some(),
+            cache.partition(&key(ZONE, "huge")).is_some(),
             "better held than thrashed"
         );
-        assert_eq!(cache.zone_holdings("heavy"), (1, 5_000));
+        assert_eq!(cache.zone_holdings(ZONE), (1, 5_000));
     }
 
     /// A ledger head is not a partition: it is never charged to, nor evicted by, its zone's bound.
     #[test]
     fn a_ledger_head_is_not_counted_against_its_zone() {
         let cache = Cache::new(8, 1024 * 1024).with_zone_bounds(1, 1024 * 1024);
-        let partition_key = Cache::partition_key("z", "l", "sha256:c", "app", &compiled());
-        cache.keep_partition(partition_key.clone(), "z", partition("app", 16));
+        let partition_key = Cache::partition_key(ZONE, LEDGER, "sha256:c", "app", &compiled());
+        cache.keep_partition(partition_key.clone(), ZONE, partition("app", 16));
         cache.keep_head(
-            Cache::head_key("z", "l", "sha256:c"),
+            Cache::head_key(ZONE, LEDGER, "sha256:c"),
             Arc::new(Head::for_test()),
         );
 
@@ -600,7 +615,7 @@ mod tests {
             "the head did not evict it"
         );
         assert_eq!(
-            cache.zone_holdings("z"),
+            cache.zone_holdings(ZONE),
             (1, 16),
             "only the partition is the zone's"
         );
@@ -612,8 +627,8 @@ mod tests {
     fn another_runtime_descriptor_is_another_key() {
         let cache = Cache::new(8, 1024 * 1024);
         let ours = Cache::partition_key(
-            "z",
-            "l",
+            ZONE,
+            LEDGER,
             "sha256:c",
             "app",
             &Compiled {
@@ -622,8 +637,8 @@ mod tests {
             },
         );
         let theirs = Cache::partition_key(
-            "z",
-            "l",
+            ZONE,
+            LEDGER,
             "sha256:c",
             "app",
             &Compiled {
@@ -631,7 +646,7 @@ mod tests {
                 ..compiled()
             },
         );
-        cache.keep_partition(ours.clone(), "z", partition("app", 16));
+        cache.keep_partition(ours.clone(), ZONE, partition("app", 16));
 
         assert_ne!(ours, theirs);
         assert!(
@@ -644,8 +659,8 @@ mod tests {
     fn one_entry_larger_than_the_whole_bound_is_still_served() {
         // Better one thing held than a cache that thrashes on every request.
         let cache = Cache::new(4, 100);
-        let key = Cache::partition_key("z", "l", "sha256:c", "huge", &compiled());
-        cache.keep_partition(key.clone(), "z", partition("huge", 10_000));
+        let key = Cache::partition_key(ZONE, LEDGER, "sha256:c", "huge", &compiled());
+        cache.keep_partition(key.clone(), ZONE, partition("huge", 10_000));
 
         assert!(cache.partition(&key).is_some());
     }

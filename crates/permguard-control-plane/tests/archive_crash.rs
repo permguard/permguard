@@ -18,9 +18,10 @@ use std::process::{Command, Stdio};
 
 use permguard_control_plane::catalog::archives::{ArchiveStore, FileArchives, Keeping, Requested};
 use permguard_control_plane::catalog::imports::ArchiveRecord;
+use permguard_core::identifier::{HostId, ZoneId};
 
 const CHILD_DIRECTORY: &str = "PERMGUARD_ARCHIVE_CRASH_DIRECTORY";
-const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
+const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
 const REQUEST: &str = "import-1";
 
 /// The steps of one write of the storage library that replaces nothing.
@@ -42,8 +43,8 @@ fn record(id: &str) -> ArchiveRecord {
         name: "backup".to_owned(),
         imported_at: 1_800_000_000,
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::parse("01d00000-0000-7000-8000-00000000000a").expect("a zone's id"),
         source_zone_name: "delivery".to_owned(),
         ledgers: Vec::new(),
     }

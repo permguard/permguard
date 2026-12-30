@@ -44,7 +44,7 @@ use permguard_control_plane::store::{
 use permguard_control_plane::transfer::Transfers;
 use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::FencedCall;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_host::operations::mutation::Applying;
 use permguard_host::spaces::PlaneId;
 use permguard_notp::ExpectedRef;
@@ -129,11 +129,12 @@ impl PostgresLedgers {
     pub fn import(
         &self,
         tenant: Tenant,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         exported: &Exported,
     ) -> Result<()> {
         let (space, tenant) = (self.space.as_bytes().as_slice(), tenant.to_string());
+        let (zone, ledger) = (zone.to_string(), ledger.to_string());
         self.database
             .transaction(|unit| {
                 for (name, state, operation) in &exported.refs {
@@ -186,22 +187,22 @@ impl PostgresLedgers {
 /// Every row and object names the space and the tenant beside the zone: the tenant a caller names
 /// is the one it resolved the zone in, whose fence each ref update holds.
 impl Ledgers for PostgresLedgers {
-    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
+    fn ledger(&self, tenant: Tenant, zone: ZoneId, ledger: LedgerId) -> Arc<dyn LedgerStore> {
         Arc::new(PostgresLedger {
             database: self.database.clone(),
             bucket: self.bucket.clone(),
             fences: self.fences.clone(),
             space: self.space,
             tenant,
-            zone: zone.to_owned(),
-            ledger: ledger.to_owned(),
+            zone,
+            ledger,
         })
     }
 
     /// The zone's prefix whole, as a volume removes its directory: the rows first, its archives'
     /// with its ledgers', in one transaction, then the objects under
     /// `<plane_id>/tenants/<tenant>/zones/<zone>/`, so no row names bytes the bucket lacks.
-    fn remove_zone(&self, tenant: Tenant, zone: &str) -> std::result::Result<bool, StoreError> {
+    fn remove_zone(&self, tenant: Tenant, zone: ZoneId) -> std::result::Result<bool, StoreError> {
         let (space, tenant_text) = (self.space.as_bytes().as_slice(), tenant.to_string());
         let removed = self
             .database
@@ -218,7 +219,7 @@ impl Ledgers for PostgresLedgers {
                         &format!(
                             "DELETE FROM {table} WHERE plane_id = $1 AND tenant = $2 AND zone = $3"
                         ),
-                        &[&space, &tenant_text, &zone],
+                        &[&space, &tenant_text, &zone.to_string()],
                     )?;
                 }
                 Ok(removed)
@@ -246,8 +247,8 @@ struct PostgresLedger {
     fences: Option<Arc<dyn FenceGuard>>,
     space: PlaneId,
     tenant: Tenant,
-    zone: String,
-    ledger: String,
+    zone: ZoneId,
+    ledger: LedgerId,
 }
 
 fn hex(digest: &Digest) -> String {
@@ -285,11 +286,21 @@ impl PostgresLedger {
         self.tenant.to_string()
     }
 
+    /// The zone every row of this ledger names.
+    fn zone(&self) -> String {
+        self.zone.to_string()
+    }
+
+    /// The ledger every row of this ledger names.
+    fn ledger(&self) -> String {
+        self.ledger.to_string()
+    }
+
     /// Where the objects of this ledger are, in the bucket.
     fn objects(&self) -> String {
         format!(
             "{}ledgers/{}/objects/",
-            super::zone_objects(self.space, self.tenant, &self.zone),
+            super::zone_objects(self.space, self.tenant, self.zone),
             self.ledger
         )
     }
@@ -341,8 +352,8 @@ impl PostgresLedger {
             &[
                 &self.space(),
                 &self.tenant(),
-                &self.zone,
-                &self.ledger,
+                &self.zone(),
+                &self.ledger(),
                 &name,
             ],
         )?
@@ -437,7 +448,7 @@ impl LedgerStore for PostgresLedger {
                 unit.execute(
                     "INSERT INTO permguard_ledger_roots (plane_id, tenant, zone, ledger, head) VALUES ($1, $2, $3, $4, $5)
                      ON CONFLICT (plane_id, tenant, zone, ledger, head) DO NOTHING",
-                    &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &head.to_string()],
+                    &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &head.to_string()],
                 )?;
             }
             Ok(())
@@ -448,7 +459,7 @@ impl LedgerStore for PostgresLedger {
         let mut roots = self.unit(|unit| {
             unit.query(
                 "SELECT head FROM permguard_ledger_roots WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger()],
             )?
             .iter()
             .map(|row| digest_of(row.get(0), "a root").map_err(Failure::Refused))
@@ -470,7 +481,7 @@ impl LedgerStore for PostgresLedger {
                 .query_opt(
                     "SELECT operation FROM permguard_ledger_refs
                      WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 AND name = $5",
-                    &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &name],
+                    &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &name],
                 )?
                 .and_then(|row| row.get(0)))
         })
@@ -481,7 +492,7 @@ impl LedgerStore for PostgresLedger {
             unit.query(
                 "SELECT head, counter, previous, name FROM permguard_ledger_refs
                  WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 ORDER BY name COLLATE \"C\"",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger()],
             )?
             .iter()
             .map(|row| Ok((row.get(3), state_of(row).map_err(Failure::Refused)?)))
@@ -523,8 +534,8 @@ impl LedgerStore for PostgresLedger {
                         &[
                             &self.space(),
                             &self.tenant(),
-                            &self.zone,
-                            &self.ledger,
+                            &self.zone(),
+                            &self.ledger(),
                             &name,
                             &new.to_string(),
                             &operation,
@@ -551,8 +562,8 @@ impl LedgerStore for PostgresLedger {
                         &[
                             &self.space(),
                             &self.tenant(),
-                            &self.zone,
-                            &self.ledger,
+                            &self.zone(),
+                            &self.ledger(),
                             &name,
                             &state.head.to_string(),
                             &counter(state.counter)?,
@@ -612,7 +623,7 @@ impl LedgerStore for PostgresLedger {
                 "INSERT INTO permguard_ledger_statements (plane_id, tenant, zone, ledger, name, envelope)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (plane_id, tenant, zone, ledger, name) DO UPDATE SET envelope = EXCLUDED.envelope",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &name, &envelope],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &name, &envelope],
             )?;
             Ok(())
         })
@@ -625,7 +636,7 @@ impl LedgerStore for PostgresLedger {
                 .query_opt(
                     "SELECT envelope FROM permguard_ledger_statements
                      WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 AND name = $5",
-                    &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &name],
+                    &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &name],
                 )?
                 .map(|row| row.get(0)))
         })
@@ -645,8 +656,8 @@ impl LedgerStore for PostgresLedger {
                 hold,
                 space: self.space.as_bytes(),
                 tenant: self.tenant.to_string(),
-                zone: &self.zone,
-                ledger: &self.ledger,
+                zone: self.zone,
+                ledger: self.ledger,
             }),
         ))
     }
@@ -668,8 +679,8 @@ struct Sessions<'a> {
     hold: Hold,
     space: &'a [u8],
     tenant: String,
-    zone: &'a str,
-    ledger: &'a str,
+    zone: ZoneId,
+    ledger: LedgerId,
 }
 
 impl Sessions<'_> {
@@ -679,6 +690,14 @@ impl Sessions<'_> {
 
     fn tenant(&self) -> &str {
         &self.tenant
+    }
+
+    fn zone(&self) -> String {
+        self.zone.to_string()
+    }
+
+    fn ledger(&self) -> String {
+        self.ledger.to_string()
     }
 }
 
@@ -693,7 +712,7 @@ impl TransferSessions for Sessions<'_> {
             .query_opt(
                 "SELECT record FROM permguard_ledger_transfers
                  WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 AND transfer_id = $5",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &transfer_id.as_slice()],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &transfer_id.as_slice()],
             )
             .map_err(statement)?
             .map(|row| row.get(0)))
@@ -705,7 +724,7 @@ impl TransferSessions for Sessions<'_> {
             .query(
                 "SELECT record FROM permguard_ledger_transfers
                  WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 ORDER BY transfer_id",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger()],
             )
             .map_err(statement)?
             .iter()
@@ -719,7 +738,7 @@ impl TransferSessions for Sessions<'_> {
                 "INSERT INTO permguard_ledger_transfers (plane_id, tenant, zone, ledger, transfer_id, record)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (plane_id, tenant, zone, ledger, transfer_id) DO UPDATE SET record = EXCLUDED.record",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &transfer_id.as_slice(), &record],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &transfer_id.as_slice(), &record],
             )
             .map_err(statement)?;
         Ok(())
@@ -730,7 +749,7 @@ impl TransferSessions for Sessions<'_> {
             .execute(
                 "DELETE FROM permguard_ledger_transfers
                  WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND ledger = $4 AND transfer_id = $5",
-                &[&self.space(), &self.tenant(), &self.zone, &self.ledger, &transfer_id.as_slice()],
+                &[&self.space(), &self.tenant(), &self.zone(), &self.ledger(), &transfer_id.as_slice()],
             )
             .map_err(statement)?;
         Ok(())

@@ -34,6 +34,7 @@
 //! document that cannot be read.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, read_hex};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -321,17 +322,6 @@ struct Checked {
     sealed: u64,
 }
 
-fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..32)
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect();
-    bytes?.try_into().ok()
-}
-
 /// The batch files of `dir`, `(first, last, name)`, in order.
 fn batch_files(dir: &Dir) -> Result<Vec<(u64, u64, String)>, StreamError> {
     let mut found = Vec::new();
@@ -559,6 +549,13 @@ fn verify_producer(
             _ => {}
         }
     }
+    // The producer the directory is named by, `<host_id>` in hex, in either case since a copy may
+    // come from a volume that keeps none. A copy may have a name of its own, which claims nothing.
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(read_hex)
+        .map(HostId::from_bytes);
     // One stream: every run's, and the directory's producer.
     if let Some(JournalRun { key, .. }) = runs.first() {
         report.stream = format!("{}/{}/{}", key.plane, key.stream_type, key.resource);
@@ -567,13 +564,13 @@ fn verify_producer(
                 .findings
                 .push("the journal's runs name more than one stream".to_owned());
         }
-        if let Some(name) = path.file_name().and_then(|name| name.to_str())
-            && let Some(producer) = unhex16(name)
-            && permguard_host::identity::record::uuid_text(&producer) != key.producer_host_id
+        if let Some(producer) = named
+            && producer != key.producer_host_id
         {
             report.findings.push(format!(
-                "the directory is producer {name}'s, and its runs name {}",
-                key.producer_host_id
+                "the directory is producer {}'s, and its runs name {}",
+                producer.hex(),
+                key.producer_host_id.hyphenated()
             ));
         }
     }
@@ -698,7 +695,7 @@ fn verify_producer(
     // A batch directory of a run the journal no longer holds: only a run every batch of which its
     // anchor covers, its frames all gone with the prefix.
     for name in run_dirs {
-        let Some(id) = unhex16(&name) else {
+        let Some(id) = read_hex(&name) else {
             report
                 .findings
                 .push(format!("`batches/{name}` names no run"));
@@ -776,7 +773,7 @@ fn verify_consumer(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let id = unhex16(name).ok_or_else(|| {
+    let id = read_hex(name).ok_or_else(|| {
         StreamError::Invalid(format!(
             "a consumer run's directory is named by its run, and `{name}` is not one"
         ))

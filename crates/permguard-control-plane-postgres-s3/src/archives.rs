@@ -18,7 +18,7 @@
 
 use permguard_control_plane::catalog::archives::{ArchiveError, ArchiveStore, Keeping, Requested};
 use permguard_control_plane::catalog::imports::ArchiveRecord;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Unit};
 
@@ -53,7 +53,7 @@ fn written<T: serde::Serialize>(value: &T, what: &str) -> Result<String, Archive
 fn kept(
     unit: &Unit,
     (space, tenant): (&[u8], Tenant),
-    zone: &str,
+    zone: ZoneId,
     request_id: Option<&str>,
 ) -> Step<Vec<(ArchiveRecord, Requested)>> {
     unit.query(
@@ -61,7 +61,7 @@ fn kept(
          WHERE plane_id = $1 AND tenant = $2 AND zone = $3
            AND ($4::text IS NULL OR request_id = $4)
          ORDER BY id",
-        &[&space, &tenant.to_string(), &zone, &request_id],
+        &[&space, &tenant.to_string(), &zone.to_string(), &request_id],
     )?
     .iter()
     .map(|row| {
@@ -90,7 +90,7 @@ impl PostgresArchives {
     }
 
     /// Where the bytes of `tenant`'s zone `zone`'s archives are, in the bucket.
-    fn objects(&self, tenant: Tenant, zone: &str) -> String {
+    fn objects(&self, tenant: Tenant, zone: ZoneId) -> String {
         format!("{}archives/", super::zone_objects(self.space, tenant, zone))
     }
 
@@ -105,7 +105,7 @@ impl ArchiveStore for PostgresArchives {
     fn sweep_unnamed(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         older_than: std::time::Duration,
     ) -> Result<usize, ArchiveError> {
         let prefix = self.objects(tenant, zone);
@@ -115,7 +115,7 @@ impl ArchiveStore for PostgresArchives {
                 .query(
                     "SELECT id FROM permguard_archives
                      WHERE plane_id = $1 AND tenant = $2 AND zone = $3",
-                    &[&space, &tenant.to_string(), &zone],
+                    &[&space, &tenant.to_string(), &zone.to_string()],
                 )?
                 .into_iter()
                 .map(|row| row.get::<_, String>(0))
@@ -138,7 +138,7 @@ impl ArchiveStore for PostgresArchives {
         Ok(removed)
     }
 
-    fn archived(&self, tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
+    fn archived(&self, tenant: Tenant, zone: ZoneId) -> Result<Vec<ArchiveRecord>, ArchiveError> {
         self.unit(|unit| {
             Ok(kept(unit, self.of(tenant), zone, None)?
                 .into_iter()
@@ -150,32 +150,38 @@ impl ArchiveStore for PostgresArchives {
     fn kept_by(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError> {
         self.unit(|unit| Ok(kept(unit, self.of(tenant), zone, Some(request_id))?.pop()))
     }
 
-    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<ZoneId>, ArchiveError> {
         let (space, tenant) = self.of(tenant);
         self.unit(|unit| {
-            Ok(unit
-                .query(
-                    "SELECT DISTINCT zone FROM permguard_archives
+            unit.query(
+                "SELECT DISTINCT zone FROM permguard_archives
                      WHERE plane_id = $1 AND tenant = $2 AND request_id = $3
                      ORDER BY zone",
-                    &[&space, &tenant.to_string(), &request_id],
-                )?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
+                &[&space, &tenant.to_string(), &request_id],
+            )?
+            .iter()
+            .map(|row| {
+                let zone: &str = row.get(0);
+                ZoneId::parse(zone).ok_or_else(|| {
+                    Failure::Refused(ArchiveError::Record(format!(
+                        "the archives of `{zone}`, which is no zone's id"
+                    )))
+                })
+            })
+            .collect()
         })
     }
 
     fn keep(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         archive: &[u8],
         asked: &Requested,
         record: &ArchiveRecord,
@@ -186,7 +192,7 @@ impl ArchiveStore for PostgresArchives {
         );
         let key = format!("{}{}", self.objects(tenant, zone), record.id);
         let (space, tenant) = self.of(tenant);
-        let tenant_text = tenant.to_string();
+        let (tenant_text, zone_text) = (tenant.to_string(), zone.to_string());
         // What the zone already keeps is answered before anything is published.
         let held = |unit: &Unit| -> Step<Option<Keeping>> {
             if let Some((record, asked)) =
@@ -197,7 +203,7 @@ impl ArchiveStore for PostgresArchives {
             let named = unit.query_opt(
                 "SELECT 1 FROM permguard_archives
                  WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND name = $4",
-                &[&space, &tenant_text, &zone, &record.name],
+                &[&space, &tenant_text, &zone_text, &record.name],
             )?;
             Ok(named.map(|_| Keeping::Named))
         };
@@ -214,7 +220,7 @@ impl ArchiveStore for PostgresArchives {
                     .query_opt(
                         "SELECT 1 FROM permguard_archives
                          WHERE plane_id = $1 AND tenant = $2 AND zone = $3 AND id = $4",
-                        &[&space, &tenant_text, &zone, &record.id],
+                        &[&space, &tenant_text, &zone_text, &record.id],
                     )?
                     .is_some())
             })?;
@@ -244,7 +250,7 @@ impl ArchiveStore for PostgresArchives {
                 &[
                     &space,
                     &tenant_text,
-                    &zone,
+                    &zone_text,
                     &record.id,
                     &record.name,
                     &asked.request_id,

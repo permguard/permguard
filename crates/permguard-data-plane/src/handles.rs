@@ -18,6 +18,8 @@
 
 use std::sync::Arc;
 
+#[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+use permguard_core::identifier::HostId;
 use permguard_core::keys::PublicSet;
 use permguard_core::{Config, PlaneContext};
 use permguard_host::composition::{
@@ -350,7 +352,7 @@ pub(crate) fn event_consumer(
 
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
 /// This Host's `host_id`, when the composition knows it: what the decision stream is named by.
-pub(crate) fn host_id(context: &PlaneContext<'_>) -> Option<[u8; 16]> {
+pub(crate) fn host_id(context: &PlaneContext<'_>) -> Option<HostId> {
     registration(context)?.host_id()
 }
 

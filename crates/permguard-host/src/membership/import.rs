@@ -33,6 +33,7 @@
 //! membership does not (after the review). A checkpoint is signed for every `origins` request, even when no origin has a new
 //! record: its freshness is the member's age since it verified it, never an event's time.
 
+use permguard_core::identifier::HostId;
 use sha2::{Digest as _, Sha256};
 
 use permguard_core::domains::protected;
@@ -81,7 +82,7 @@ pub enum Request {
     Origins,
     /// The batch covering `seq` of `host_id`'s run `run`.
     Batch {
-        host_id: [u8; 16],
+        host_id: HostId,
         run: [u8; 16],
         seq: u64,
     },
@@ -93,7 +94,7 @@ impl Request {
             Self::Origins => encode(vec![(Value::Int(1), Value::Text(ORIGINS.to_owned()))]),
             Self::Batch { host_id, run, seq } => encode(vec![
                 (Value::Int(1), Value::Text(BATCH.to_owned())),
-                (Value::Int(2), Value::Bytes(host_id.to_vec())),
+                (Value::Int(2), Value::Bytes(host_id.as_bytes().to_vec())),
                 (Value::Int(3), Value::Bytes(run.to_vec())),
                 (Value::Int(4), uint(*seq)?),
             ]),
@@ -119,7 +120,7 @@ impl Request {
                     ));
                 }
                 Self::Batch {
-                    host_id: map.id(2)?,
+                    host_id: HostId::from_bytes(map.id(2)?),
                     run: map.id(3)?,
                     seq,
                 }
@@ -138,7 +139,7 @@ impl Request {
 /// One required origin: a member of the coordinator's whose `events.ship` covers the resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub membership_id: [u8; 16],
     /// The manifest in force, its envelope as the coordinator signed it.
     pub manifest: Vec<u8>,
@@ -154,7 +155,7 @@ pub struct OriginSet {
     /// Each origin's space, by `host_id`: whose `data.attest` keys, registered at the
     /// coordinator, its batches verify under, one its rotation replaced included
     /// (`req1-iam-community.md` Key registration).
-    pub spaces: Vec<([u8; 16], [u8; 16])>,
+    pub spaces: Vec<(HostId, [u8; 16])>,
 }
 
 /// The coordinator's answer to [`Request::Origins`].
@@ -177,7 +178,10 @@ impl Origins {
                         .iter()
                         .map(|origin| {
                             Value::Map(vec![
-                                (Value::Int(1), Value::Bytes(origin.host_id.to_vec())),
+                                (
+                                    Value::Int(1),
+                                    Value::Bytes(origin.host_id.as_bytes().to_vec()),
+                                ),
                                 (Value::Int(2), Value::Bytes(origin.membership_id.to_vec())),
                                 (Value::Int(3), Value::Bytes(origin.manifest.clone())),
                             ])
@@ -208,7 +212,7 @@ impl Origins {
         for item in items {
             let mut origin = Labelled::from_value(item, "an import origin")?;
             origins.push(Origin {
-                host_id: origin.id(1)?,
+                host_id: HostId::from_bytes(origin.id(1)?),
                 membership_id: origin.id(2)?,
                 manifest: origin.bytes(3)?,
             });
@@ -249,7 +253,7 @@ pub struct CheckpointRun {
 /// One required origin's runs, and the `data.attest` keys its batches verify under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointOrigin {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub runs: Vec<CheckpointRun>,
     /// Every `data.attest` key its registrations registered at the coordinator, at most
     /// [`MAX_KEYS`], the suite's raw public keys: signed here, so a batch sealed under a key a
@@ -261,7 +265,7 @@ pub struct CheckpointOrigin {
 /// 2026-10-18): what it held of each, at `issued_at`, for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
-    pub coordinator: [u8; 16],
+    pub coordinator: HostId,
     pub resource: String,
     /// The digest of the required-origin set, [`revision`].
     pub revision: [u8; 32],
@@ -296,7 +300,10 @@ impl Checkpoint {
                 runs.push(Value::Map(fields));
             }
             origins.push(Value::Map(vec![
-                (Value::Int(1), Value::Bytes(origin.host_id.to_vec())),
+                (
+                    Value::Int(1),
+                    Value::Bytes(origin.host_id.as_bytes().to_vec()),
+                ),
                 (Value::Int(2), Value::Array(runs)),
                 (
                     Value::Int(3),
@@ -305,7 +312,10 @@ impl Checkpoint {
             ]));
         }
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.coordinator.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.coordinator.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Text(self.resource.clone())),
             (Value::Int(3), Value::Bytes(self.revision.to_vec())),
             (Value::Int(4), Value::Array(origins)),
@@ -324,7 +334,7 @@ impl Checkpoint {
             ));
         }
         let mut map = Labelled::read(bytes, "an import checkpoint")?;
-        let coordinator = map.id(1)?;
+        let coordinator = HostId::from_bytes(map.id(1)?);
         let resource = map.text(2)?;
         if resource.is_empty() || resource.len() > MAX_RESOURCE_BYTES {
             return Err(RecordError(format!(
@@ -342,7 +352,7 @@ impl Checkpoint {
         let mut runs_named = 0usize;
         for item in items {
             let mut origin = Labelled::from_value(item, "a checkpoint origin")?;
-            let host_id = origin.id(1)?;
+            let host_id = HostId::from_bytes(origin.id(1)?);
             let held = origin.array(2)?;
             runs_named += held.len();
             if runs_named > MAX_CHECKPOINT_RUNS {
@@ -425,13 +435,13 @@ impl Checkpoint {
 
 /// The revision of a required-origin set: SHA-256 over the canonical CBOR array of each origin's
 /// `[host_id, membership_id]`, by `host_id`.
-pub fn revision(origins: &[([u8; 16], [u8; 16])]) -> Result<[u8; 32], RecordError> {
+pub fn revision(origins: &[(HostId, [u8; 16])]) -> Result<[u8; 32], RecordError> {
     let mut sorted = origins.to_vec();
     sorted.sort();
     let mut items = Vec::with_capacity(sorted.len());
     for (host_id, membership_id) in sorted {
         items.push(Value::Array(vec![
-            Value::Bytes(host_id.to_vec()),
+            Value::Bytes(host_id.as_bytes().to_vec()),
             Value::Bytes(membership_id.to_vec()),
         ]));
     }
@@ -474,7 +484,7 @@ pub fn verify_checkpoint(
 /// removed by the importer; no means resolves one yet (BUG-0128).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gap {
-    pub origin: [u8; 16],
+    pub origin: HostId,
     pub run: [u8; 16],
     /// The first sequence missing.
     pub from: u64,
@@ -512,7 +522,7 @@ impl State {
         let mut gaps = Vec::with_capacity(self.gaps.len());
         for gap in &self.gaps {
             let mut fields = vec![
-                (Value::Int(1), Value::Bytes(gap.origin.to_vec())),
+                (Value::Int(1), Value::Bytes(gap.origin.as_bytes().to_vec())),
                 (Value::Int(2), Value::Bytes(gap.run.to_vec())),
                 (Value::Int(3), uint(gap.from)?),
             ];
@@ -567,7 +577,7 @@ impl State {
         for item in items {
             let mut held = Labelled::from_value(item, "an import gap")?;
             let gap = Gap {
-                origin: held.id(1)?,
+                origin: HostId::from_bytes(held.id(1)?),
                 run: held.id(2)?,
                 from: held.uint(3)?,
                 through: held.optional_uint(4)?,
@@ -617,7 +627,7 @@ impl State {
     }
 
     /// How many gaps of `origin`'s run `run` are open: kept and not accepted.
-    pub fn open_gaps(&self, origin: &[u8; 16], run: &[u8; 16]) -> u64 {
+    pub fn open_gaps(&self, origin: &HostId, run: &[u8; 16]) -> u64 {
         self.gaps
             .iter()
             .filter(|gap| gap.origin == *origin && gap.run == *run && gap.accepted_at.is_none())
@@ -626,7 +636,7 @@ impl State {
 
     /// Accepts every open gap of `origin`'s run `run`, at `at` by `by` (BUG-0128): answers how
     /// many. They stay kept, marked.
-    pub fn accept_gaps(&mut self, origin: &[u8; 16], run: &[u8; 16], at: u64, by: &str) -> u64 {
+    pub fn accept_gaps(&mut self, origin: &HostId, run: &[u8; 16], at: u64, by: &str) -> u64 {
         let mut accepted = 0;
         for gap in &mut self.gaps {
             if gap.origin == *origin && gap.run == *run && gap.accepted_at.is_none() {
@@ -657,7 +667,7 @@ impl State {
 
     /// The first sequence of `origin`'s run `run` a gap holds, when one does: the run is not
     /// imported past it.
-    pub fn gapped_from(&self, origin: &[u8; 16], run: &[u8; 16]) -> Option<u64> {
+    pub fn gapped_from(&self, origin: &HostId, run: &[u8; 16]) -> Option<u64> {
         self.gaps
             .iter()
             .filter(|gap| gap.origin == *origin && gap.run == *run)
@@ -674,7 +684,7 @@ pub struct VerifiedOrigins {
     /// The required origins whose manifests verified, the member's own excluded.
     pub origins: Vec<(Origin, Manifest, Vec<Vec<u8>>)>,
     /// The origins whose manifests did not verify, by `host_id`: not imported this pass.
-    pub unverified: Vec<[u8; 16]>,
+    pub unverified: Vec<HostId>,
 }
 
 /// Verifies an `origins` answer at the member (owner decision of 2026-10-18): the checkpoint
@@ -687,7 +697,7 @@ pub fn verify_origins(
     answer: &Origins,
     coordinator: &crate::identity::Verified,
     rings: &crate::session::ProvedRings,
-    member: &[u8; 16],
+    member: &HostId,
     channel_binding: &[u8; 32],
     resource: &permguard_core::authz::Resource,
     now: u64,
@@ -704,13 +714,13 @@ pub fn verify_origins(
     if checkpoint.channel_binding != *channel_binding {
         return Err(unverified("the checkpoint answers another session"));
     }
-    let named: Vec<([u8; 16], [u8; 16])> = answer
+    let named: Vec<(HostId, [u8; 16])> = answer
         .origins
         .iter()
         .map(|origin| (origin.host_id, origin.membership_id))
         .collect();
-    let hosts: Vec<[u8; 16]> = answer.origins.iter().map(|origin| origin.host_id).collect();
-    let checkpointed: Vec<[u8; 16]> = checkpoint
+    let hosts: Vec<HostId> = answer.origins.iter().map(|origin| origin.host_id).collect();
+    let checkpointed: Vec<HostId> = checkpoint
         .origins
         .iter()
         .map(|origin| origin.host_id)

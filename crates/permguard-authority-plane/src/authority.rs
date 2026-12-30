@@ -61,14 +61,13 @@ use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
 use permguard_core::extension::{Admission, PermissionPolicy, TenantDirectory};
-use permguard_core::identifier::{PermguardId, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant, Uuid};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Refusal, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
 use permguard_host::composition::{
     AccessTokenV1, AuditHandle, AuditSchema, Jws, MutationHandle, Signer, StatusListTokenV1,
 };
-use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::{Initiator, RequestKey};
 use permguard_host::operations::mutation::{
     Applied, Applying, Begin, Failure, MutationError, Outcome,
@@ -1077,7 +1076,7 @@ impl Authority {
         format!(
             "{}/authority/v1/status-lists/{}",
             self.issuer,
-            uuid_text(list_id)
+            Uuid::from_bytes(*list_id)
         )
     }
 
@@ -1130,8 +1129,8 @@ impl Authority {
             .registry
             .list_ids()
             .map_err(unavailable)?
-            .iter()
-            .map(uuid_text)
+            .into_iter()
+            .map(|list_id| Uuid::from_bytes(list_id).to_string())
             .collect())
     }
 
@@ -1301,7 +1300,11 @@ impl Authority {
                 ),
             }
         }
-        trust.keep_named(&ids.iter().map(uuid_text).collect::<Vec<_>>());
+        trust.keep_named(
+            &ids.iter()
+                .map(|list_id| Uuid::from_bytes(*list_id).to_string())
+                .collect::<Vec<_>>(),
+        );
     }
 
     /// Retires the lists whose tokens have all expired: the plane's periodic pass.
@@ -1672,7 +1675,7 @@ impl Authority {
                     &principal,
                     &owner,
                     &Revocation::Token {
-                        jti: uuid_text(&id),
+                        jti: Uuid::from_bytes(id).to_string(),
                     },
                 )?;
                 let revoked = self.revoke(

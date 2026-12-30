@@ -12,6 +12,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{HostId, host_id};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -25,7 +26,8 @@ use crate::operations::mutation::{Applied, Failure};
 /// `GET /host/v1/identity`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityView {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub epoch: u64,
     /// The current identity key's fingerprint.
     pub fingerprint: String,
@@ -84,7 +86,8 @@ pub struct VerifyIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityVerified {
     pub identifier: String,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub epoch: u64,
     /// The current identity key's fingerprint, as [`IdentityView`] names it (BUG-0224).
     pub fingerprint: String,
@@ -177,7 +180,7 @@ impl HostApi {
         // One reading, as a peer is presented the identity (WP-28.5).
         let presented = identity.presented().map_err(refusal_of)?;
         Ok(IdentityView {
-            host_id: identity.host_id_text(),
+            host_id: identity.host_id(),
             epoch: presented.epoch,
             fingerprint: presented.fingerprint,
             first_fingerprint: identity.first_fingerprint().to_owned(),
@@ -247,7 +250,7 @@ impl HostApi {
         }
         Ok(IdentityVerified {
             identifier: proved.identifier.to_string(),
-            host_id: crate::identity::record::uuid_text(&proved.host_id),
+            host_id: proved.host_id,
             epoch: proved.epoch,
             fingerprint: proved.fingerprint,
             first_fingerprint: proved.first_fingerprint,
@@ -476,7 +479,7 @@ mod tests {
         let view = api.identity(&admin()).expect("read");
         assert_eq!(
             view.host_id,
-            api.host_identity().expect("identity").host_id_text()
+            api.host_identity().expect("identity").host_id()
         );
         assert_eq!(view.epoch, 1);
         assert_eq!(
@@ -550,7 +553,7 @@ mod tests {
         let proved_as = |identifier: &str| ProvedPeer {
             identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
-            host_id: [7; 16],
+            host_id: HostId::from_bytes([7; 16]),
             epoch: 4,
             fingerprint: CURRENT.to_owned(),
             first_fingerprint: FIRST.to_owned(),
@@ -574,7 +577,7 @@ mod tests {
             .await
             .expect("the Control Plane named proves the live channel");
         assert_eq!(proved.identifier, CONTROL_PLANE);
-        assert_eq!(proved.host_id, crate::identity::record::uuid_text(&[7; 16]));
+        assert_eq!(proved.host_id, HostId::from_bytes([7; 16]));
         assert_eq!(proved.epoch, 4);
         // BUG-0224: `fingerprint` is the current key's, as the identity view names it.
         assert_eq!(proved.fingerprint, CURRENT);

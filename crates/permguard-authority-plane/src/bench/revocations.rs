@@ -1049,7 +1049,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     Registered {
         host: format!(
             "permguard://acme.com/global/eu-west-1/platform/host/{}",
-            identity.host_id_text()
+            identity.host_id().hyphenated()
         ),
         enrollment: URL_SAFE_NO_PAD.encode(enrollment.bytes()),
         registration: URL_SAFE_NO_PAD.encode(registration.bytes()),

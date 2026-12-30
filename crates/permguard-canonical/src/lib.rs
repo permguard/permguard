@@ -10,7 +10,6 @@
 //! | ---------- | -------------------------------------------------------------------------------- |
 //! | [`jcs`]    | RFC 8785 canonical JSON, strict parsing and the decoding of canonical bytes      |
 //! | [`merkle`] | the Merkle tree over a batch, its inclusion paths and their verification         |
-//! | [`time`]   | the canonical instant of the temporal protocol, as epoch seconds and back        |
 //!
 //! Decision evidence, event evidence, the policy languages' descriptors and attestations and the
 //! streams all compute over these, and none owns them: here a wire-model consumer reaches them
@@ -18,4 +17,3 @@
 
 pub mod jcs;
 pub mod merkle;
-pub mod time;

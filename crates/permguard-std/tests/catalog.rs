@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_std::catalog::FileCatalog;
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -35,7 +36,7 @@ fn test_a_zone_lives_from_creation_to_deletion() {
         .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
         .expect("a zone is created");
     assert_eq!(zone.name, "delivery");
-    assert_eq!(zone.id.len(), 36, "the id is a guid");
+    assert_eq!(zone.id.to_string().len(), 36, "the id is a guid");
 
     // Referable by name and by id, and both answers are the same zone.
     let by_name = catalog
@@ -47,7 +48,7 @@ fn test_a_zone_lives_from_creation_to_deletion() {
     let by_id = catalog
         .get_zone(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::parse(&zone.id),
+            &Selector::parse(&zone.id.to_string()),
         )
         .expect("found by id");
     assert_eq!(by_name, by_id);
@@ -75,7 +76,7 @@ fn test_a_zone_lives_from_creation_to_deletion() {
         catalog
             .get_zone(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::parse(&zone.id)
+                &Selector::parse(&zone.id.to_string())
             )
             .is_err()
     );
@@ -232,10 +233,10 @@ fn test_the_catalog_is_the_disk_and_not_the_process() {
     let home = permguard_std::catalog::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
-        &zones[0].id,
+        zones[0].id,
     )
     .join("ledgers")
-    .join(&ledgers[0].id);
+    .join(ledgers[0].id.to_string());
     assert!(home.is_dir(), "{} is not a directory", home.display());
 }
 
@@ -281,7 +282,7 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
     let renamed = catalog
         .rename_zone_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "delivery-eu",
             &Write {
                 expected_revision: Some(1),
@@ -298,7 +299,7 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "main-ledger",
         )
         .expect("a ledger");
@@ -306,8 +307,8 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
     let ledger = catalog
         .rename_ledger_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
-            &Selector::Id(ledger.id.clone()),
+            &Selector::Id(zone.id),
+            &Selector::Id(ledger.id),
             "audit",
             &Write {
                 expected_revision: Some(1),
@@ -323,7 +324,7 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
     let read = again
         .get_zone(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
         )
         .expect("read");
     assert_eq!(
@@ -350,7 +351,7 @@ fn a_stale_revision_is_a_conflict_and_changes_nothing() {
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "main-ledger",
         )
         .expect("a ledger");
@@ -360,8 +361,8 @@ fn a_stale_revision_is_a_conflict_and_changes_nothing() {
         provenance: None,
         fence: None,
     };
-    let zone_id = Selector::Id(zone.id.clone());
-    let ledger_id = Selector::Id(ledger.id.clone());
+    let zone_id = Selector::Id(zone.id);
+    let ledger_id = Selector::Id(ledger.id);
     for refused in [
         catalog
             .rename_zone_with(
@@ -498,17 +499,17 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "policies",
         )
         .expect("a ledger");
     let held = permguard_std::catalog::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
-        &zone.id,
+        zone.id,
     )
     .join("ledgers")
-    .join(&ledger.id)
+    .join(ledger.id.to_string())
     .join("objects");
     std::fs::create_dir_all(&held).expect("the ledger's objects");
     std::fs::write(held.join("ab"), b"an object").expect("an object");
@@ -516,8 +517,8 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
         catalog
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &ledger.id
+                zone.id,
+                ledger.id
             )
             .expect("reads"),
         None
@@ -526,7 +527,7 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
     let deleted = catalog
         .delete_ledger_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             &Selector::Name("policies".to_owned()),
             &Write {
                 expected_revision: Some(1),
@@ -541,21 +542,21 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
     let tombstone = catalog
         .ledger_tombstone(
             permguard_core::identifier::Tenant::Platform,
-            &zone.id,
-            &ledger.id,
+            zone.id,
+            ledger.id,
         )
         .expect("reads")
         .expect("a tombstone");
-    assert_eq!(tombstone.id, ledger.id);
-    assert_eq!(tombstone.zone_id.as_deref(), Some(zone.id.as_str()));
+    assert_eq!(tombstone.id, ledger.id.uuid());
+    assert_eq!(tombstone.zone_id, Some(zone.id));
     assert_eq!(tombstone.name, "policies");
     assert_eq!(tombstone.revision, 1);
     assert_eq!(tombstone.operation.as_deref(), Some("op-delete"));
     assert!(matches!(
         catalog.get_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
-            &Selector::Id(ledger.id.clone())
+            &Selector::Id(zone.id),
+            &Selector::Id(ledger.id)
         ),
         Err(CatalogError::NotFound { .. })
     ));
@@ -563,7 +564,7 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
         catalog
             .list_ledgers(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone())
+                &Selector::Id(zone.id)
             )
             .expect("lists")
             .is_empty()
@@ -573,20 +574,23 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
         b"an object",
         "a delete destroys nothing"
     );
-    // A name or a malformed id forms no path and reads as no tombstone.
+    // An id nothing was deleted under has none; a name or a malformed id is not one, by its type.
     assert_eq!(
         catalog
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                "../x"
+                zone.id,
+                LedgerId::from_bytes([0xee; 16])
             )
             .expect("reads"),
         None
     );
     assert_eq!(
         catalog
-            .zone_tombstone(permguard_core::identifier::Tenant::Platform, "delivery")
+            .zone_tombstone(
+                permguard_core::identifier::Tenant::Platform,
+                ZoneId::from_bytes([0xee; 16])
+            )
             .expect("reads"),
         None
     );
@@ -595,7 +599,7 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
     let again = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "policies",
         )
         .expect("recreated");
@@ -611,7 +615,7 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
     let zone = catalog
         .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
-    let id = Selector::Id(zone.id.clone());
+    let id = Selector::Id(zone.id);
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
@@ -627,7 +631,7 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
         .delete_ledger(
             permguard_core::identifier::Tenant::Platform,
             &id,
-            &Selector::Id(ledger.id.clone()),
+            &Selector::Id(ledger.id),
         )
         .expect("the ledger deleted");
 
@@ -635,7 +639,7 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
         .delete_zone(permguard_core::identifier::Tenant::Platform, &id)
         .expect("an emptied zone is deleted");
     let tombstone = catalog
-        .zone_tombstone(permguard_core::identifier::Tenant::Platform, &zone.id)
+        .zone_tombstone(permguard_core::identifier::Tenant::Platform, zone.id)
         .expect("reads")
         .expect("a tombstone");
     assert_eq!(
@@ -651,10 +655,10 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
         permguard_std::catalog::zone_directory(
             &root,
             permguard_core::identifier::Tenant::Platform,
-            &zone.id
+            zone.id
         )
         .join("ledgers")
-        .join(&ledger.id)
+        .join(ledger.id.to_string())
         .is_dir(),
         "the deleted ledger's directory stays"
     );
@@ -662,8 +666,8 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
         catalog
             .ledger_tombstone(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &ledger.id
+                zone.id,
+                ledger.id
             )
             .expect("reads")
             .is_some()
@@ -680,10 +684,7 @@ fn a_ledger_is_archived_and_restored_in_the_store() {
     let zone = catalog
         .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
-    let (zone, ledger) = (
-        Selector::Id(zone.id.clone()),
-        Selector::Name("policies".to_owned()),
-    );
+    let (zone, ledger) = (Selector::Id(zone.id), Selector::Name("policies".to_owned()));
     let created = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
@@ -745,7 +746,7 @@ fn a_ledger_is_archived_and_restored_in_the_store() {
     );
 
     let old: permguard_core::catalog::Ledger = serde_json::from_str(
-        r#"{"id":"i","zone_id":"z","name":"n","created_at":1,"updated_at":1}"#,
+        r#"{"id":"01a00000-0000-7000-8000-000000000002","zone_id":"01a00000-0000-7000-8000-000000000001","name":"n","created_at":1,"updated_at":1}"#,
     )
     .expect("an old record");
     assert_eq!(old.state, LedgerState::Active);
@@ -762,7 +763,7 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
     let zone = catalog
         .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
-    let id = Selector::Id(zone.id.clone());
+    let id = Selector::Id(zone.id);
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
@@ -773,7 +774,7 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
     let stray = permguard_std::catalog::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
-        &zone.id,
+        zone.id,
     )
     .join("tombstones")
     .join(format!("{}.json", ledger.id));
@@ -788,7 +789,7 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
     )
     .expect("a stray tombstone");
 
-    let live = Selector::Id(ledger.id.clone());
+    let live = Selector::Id(ledger.id);
     assert_eq!(
         catalog
             .get_ledger(permguard_core::identifier::Tenant::Platform, &id, &live)
@@ -819,8 +820,8 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
     let tombstone = catalog
         .ledger_tombstone(
             permguard_core::identifier::Tenant::Platform,
-            &zone.id,
-            &ledger.id,
+            zone.id,
+            ledger.id,
         )
         .expect("reads")
         .expect("a tombstone");
@@ -855,7 +856,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
     let zone = catalog
         .create_zone("zonea", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
 
     // A ledger read at revision 1, deleted, and another created under its name.
     let first = catalog
@@ -870,7 +871,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
         .delete_ledger_with(
             permguard_core::identifier::Tenant::Platform,
             &zone_id,
-            &Selector::Id(first.id.clone()),
+            &Selector::Id(first.id),
             &stale(1),
         )
         .expect("deleted");
@@ -924,7 +925,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
         .rename_ledger_with(
             permguard_core::identifier::Tenant::Platform,
             &zone_id,
-            &Selector::Id(moved.id.clone()),
+            &Selector::Id(moved.id),
             "invoices",
             &stale(moved.revision),
         )
@@ -958,7 +959,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
         .rename_ledger_with(
             permguard_core::identifier::Tenant::Platform,
             &zone_id,
-            &Selector::Id(successor.id.clone()),
+            &Selector::Id(successor.id),
             "payments-old",
             &stale(successor.revision),
         )
@@ -973,7 +974,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
     catalog
         .delete_zone_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(other.id.clone()),
+            &Selector::Id(other.id),
             &stale(1),
         )
         .expect("deleted");
@@ -1036,7 +1037,7 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
     let zone = catalog
         .create_zone("acme", permguard_core::identifier::Tenant::Platform)
         .expect("a zone");
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
     let first = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
@@ -1048,7 +1049,7 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
         .delete_ledger_with(
             permguard_core::identifier::Tenant::Platform,
             &zone_id,
-            &Selector::Id(first.id.clone()),
+            &Selector::Id(first.id),
             &stale(first.revision),
         )
         .expect("the ledger deleted");
@@ -1066,7 +1067,7 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
     let second = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "payments",
         )
         .expect("the ledger recreated");
@@ -1077,14 +1078,14 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
     let moved = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "billing",
         )
         .expect("a ledger");
     catalog
         .rename_zone_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "acme-old",
             &stale(zone.revision),
         )
@@ -1095,7 +1096,7 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
     let successor = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(taken.id.clone()),
+            &Selector::Id(taken.id),
             "billing",
         )
         .expect("a ledger under the old path");
@@ -1138,18 +1139,14 @@ fn sec_023_a_tenants_reads_open_only_its_own_directory() {
         .create_zone("billing", Tenant::Platform)
         .expect("a zone");
     let ledger = catalog
-        .create_ledger(Tenant::Platform, &Selector::Id(mine.id.clone()), "orders")
+        .create_ledger(Tenant::Platform, &Selector::Id(mine.id), "orders")
         .expect("a ledger");
     let theirs = catalog.create_zone("payroll", other).expect("a zone");
     let gone = catalog
-        .create_ledger(other, &Selector::Id(theirs.id.clone()), "salaries")
+        .create_ledger(other, &Selector::Id(theirs.id), "salaries")
         .expect("a ledger");
     catalog
-        .delete_ledger(
-            other,
-            &Selector::Id(theirs.id.clone()),
-            &Selector::Id(gone.id),
-        )
+        .delete_ledger(other, &Selector::Id(theirs.id), &Selector::Id(gone.id))
         .expect("deleted");
 
     // Every record of a tenant is below its own directory.
@@ -1186,7 +1183,7 @@ fn sec_023_a_tenants_reads_open_only_its_own_directory() {
         .expect("read");
     assert_eq!(found.id, ledger.id);
     // A call for the other tenant reads its directory, never this one's in its place.
-    let refused = catalog.get_zone(other, &Selector::Id(theirs.id.clone()));
+    let refused = catalog.get_zone(other, &Selector::Id(theirs.id));
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).expect("opened");
     assert!(
         matches!(refused, Err(CatalogError::Backend { .. })),
@@ -1207,7 +1204,7 @@ fn arch_010_no_directory_is_a_profile() {
         .create_zone("billing", Tenant::Platform)
         .expect("a zone");
     catalog
-        .create_ledger(Tenant::Platform, &Selector::Id(zone.id.clone()), "orders")
+        .create_ledger(Tenant::Platform, &Selector::Id(zone.id), "orders")
         .expect("a ledger");
     for file in files_below(&root) {
         assert!(
@@ -1218,4 +1215,39 @@ fn arch_010_no_directory_is_a_profile() {
         );
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A zone's directory or a tombstone's file named by no id is a corrupt record: the export and the
+/// listing that meet it are refused, naming it, and never pass over what it holds.
+#[test]
+fn a_record_named_by_no_id_is_refused() {
+    use permguard_core::identifier::Tenant;
+
+    let root = scratch("named-by-no-id");
+    let catalog = FileCatalog::new(&root);
+    let zone = catalog
+        .create_zone("delivery", Tenant::Platform)
+        .expect("a zone");
+    catalog.export().expect("exports");
+    let tenant = permguard_std::catalog::tenant_directory(&root, Tenant::Platform);
+
+    let directory = tenant.join("zones").join("delivery");
+    std::fs::create_dir_all(&directory).expect("the directory");
+    let refused = catalog.export().expect_err("a zone's directory of no id");
+    assert!(refused.to_string().contains("zones/delivery"), "{refused}");
+    std::fs::remove_dir(&directory).expect("removed");
+
+    catalog
+        .delete_zone(Tenant::Platform, &Selector::Id(zone.id))
+        .expect("deleted");
+    let tombstones = tenant.join("tombstones").join("zones");
+    let kept = tombstones.join(format!("{}.json", zone.id));
+    std::fs::rename(&kept, tombstones.join("delivery.json")).expect("renamed");
+    for refused in [
+        catalog.export().map(|_| ()),
+        catalog.zone_tombstones(Tenant::Platform).map(|_| ()),
+    ] {
+        let refused = refused.expect_err("a tombstone of no id");
+        assert!(refused.to_string().contains("delivery.json"), "{refused}");
+    }
 }

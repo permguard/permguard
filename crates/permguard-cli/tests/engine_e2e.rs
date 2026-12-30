@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use base64::Engine as _;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -34,11 +35,11 @@ struct EngineRemote {
 
 impl EngineRemote {
     fn new(tag: &str) -> Self {
-        Self::for_ledger(tag, "ledger-guid")
+        Self::for_ledger(tag, LedgerId::from_bytes([0xc3; 16]))
     }
 
     /// The same plane, serving a different ledger: two of these are two ledgers of one zone.
-    fn for_ledger(tag: &str, ledger_id: &str) -> Self {
+    fn for_ledger(tag: &str, ledger_id: LedgerId) -> Self {
         let dir = std::env::temp_dir().join(format!("pg-ws-remote-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
@@ -52,8 +53,8 @@ impl EngineRemote {
             enabled: permguard_languages::registry::Enabled::everything(),
             identity: LedgerIdentity {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: "zone-guid".into(),
-                ledger_id: ledger_id.into(),
+                zone_id: ZoneId::from_bytes([0xb1; 16]),
+                ledger_id,
             },
             imported: None,
         }
@@ -70,7 +71,7 @@ impl EngineRemote {
     fn engine(&self) -> Engine<'_> {
         Engine {
             store: &self.store,
-            authority: [0x11; 16],
+            authority: HostId::from_bytes([0x11; 16]),
             // The test key is the `control.attest` set at epoch 1, the set its statements name.
             ring: (
                 1,
@@ -133,11 +134,8 @@ fn published(key: &Ed25519KeyPair) -> Vec<u8> {
 }
 
 impl Remote for EngineRemote {
-    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(String, String), String> {
-        Ok((
-            self.identity.zone_id.clone(),
-            self.identity.ledger_id.clone(),
-        ))
+    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(ZoneId, LedgerId), String> {
+        Ok((self.identity.zone_id, self.identity.ledger_id))
     }
 
     fn keyring(&self) -> Result<Vec<u8>, String> {
@@ -395,7 +393,7 @@ fn the_whole_developer_flow() {
 #[test]
 fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     let source = EngineRemote::new("rebind-source");
-    let empty = EngineRemote::for_ledger("rebind-empty", "ledger-empty-guid");
+    let empty = EngineRemote::for_ledger("rebind-empty", LedgerId::from_bytes([0xc4; 16]));
 
     let dir = scratch("rebind");
     let store = FsStore::new(&dir);
@@ -452,7 +450,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     let status = ws.status().unwrap();
     assert_eq!(
         status.ledger.as_ref().unwrap().ledger_id,
-        "ledger-empty-guid"
+        Some(LedgerId::from_bytes([0xc4; 16]))
     );
     assert!(
         status.checkpoint.is_none(),
@@ -497,7 +495,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
 #[test]
 fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     let source = EngineRemote::new("carry-source");
-    let other = EngineRemote::for_ledger("carry-other", "ledger-other-guid");
+    let other = EngineRemote::for_ledger("carry-other", LedgerId::from_bytes([0xc5; 16]));
     let dir = scratch("carry");
     let store = FsStore::new(&dir);
     let ws = Workspace::open(&store);
@@ -548,7 +546,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     let status = ws.status().unwrap();
     assert_eq!(
         status.ledger.as_ref().unwrap().ledger_id,
-        "ledger-guid",
+        Some(LedgerId::from_bytes([0xc3; 16])),
         "the binding did not move"
     );
     assert!(store.exists("cedar/extra.cedar"), "and nothing was lost");
@@ -560,7 +558,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
 #[test]
 fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     let source = EngineRemote::new("replace-source");
-    let other = EngineRemote::for_ledger("replace-other", "ledger-other-guid");
+    let other = EngineRemote::for_ledger("replace-other", LedgerId::from_bytes([0xc5; 16]));
 
     // The other ledger, published by another author.
     let dir_b = scratch("replace-author-b");
@@ -672,7 +670,7 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     let status = ws.status().unwrap();
     assert_eq!(
         status.ledger.as_ref().unwrap().ledger_id,
-        "ledger-other-guid"
+        Some(LedgerId::from_bytes([0xc5; 16]))
     );
     assert_eq!(status.checkpoint.unwrap().counter, 1);
     let (_, plan) = ws.plan().unwrap();
@@ -2348,7 +2346,10 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
         tracked.origin.and_then(|origin| origin.url).as_deref(),
         Some("test://")
     );
-    assert!(!tracked.zone_id.is_empty() && !tracked.ledger_id.is_empty());
+    assert_eq!(
+        tracked.ids,
+        Some((remote.identity.zone_id, remote.identity.ledger_id))
+    );
 
     // A second clone into the same folder is refused, and the first is left as it was.
     let refused = clone(
@@ -2368,7 +2369,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
 struct Unreachable;
 
 impl Remote for Unreachable {
-    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         Err("nothing is listening".into())
     }
     fn keyring(&self) -> Result<Vec<u8>, String> {
@@ -2826,10 +2827,11 @@ fn verify_tells_a_ledger_that_is_gone_from_a_missing_ref() {
     ws.verify(&remote).unwrap();
 
     // The ledger deleted, and a new one created under the same names: another id.
-    let recreated = EngineRemote::for_ledger("verify-recreated", "ledger-recreated-guid");
+    let recreated_id = LedgerId::from_bytes([0xc6; 16]);
+    let recreated = EngineRemote::for_ledger("verify-recreated", recreated_id);
     let refused = ws.verify(&recreated).unwrap_err().to_string();
     assert!(
-        refused.contains("no longer exists") && refused.contains("ledger-recreated-guid"),
+        refused.contains("no longer exists") && refused.contains(&recreated_id.to_string()),
         "{refused}"
     );
 
@@ -2907,7 +2909,7 @@ struct LosesFirstAnswer<'a> {
 }
 
 impl Remote for LosesFirstAnswer<'_> {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         self.inner.resolve(zone, ledger)
     }
     fn keyring(&self) -> Result<Vec<u8>, String> {
@@ -3085,7 +3087,7 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     let imported = ws.apply(&source, "alice@acme.com", "second").unwrap().head;
 
     // The re-home: every object landed in a new ledger, its head kept as a root, no ref.
-    let mut rehomed = EngineRemote::for_ledger("rehome-target", "ledger-rehomed-guid");
+    let mut rehomed = EngineRemote::for_ledger("rehome-target", LedgerId::from_bytes([0xc7; 16]));
     for object in source.store.list_objects().unwrap() {
         let bytes = source.store.get_object(&object.digest).unwrap().unwrap();
         rehomed.store.publish_object(&bytes).unwrap();

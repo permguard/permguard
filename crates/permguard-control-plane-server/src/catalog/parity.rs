@@ -315,6 +315,62 @@ mod tests {
             (status, field("class"), field("code"))
         }
 
+        /// The status and the body of one REST read.
+        pub(super) async fn rest_body(
+            facade: &CatalogFacade,
+            uri: &str,
+        ) -> (u16, serde_json::Value) {
+            let answer = routed(facade.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("the request builds"),
+                )
+                .await
+                .expect("the router answers");
+            let status = answer.status().as_u16();
+            let bytes = answer
+                .into_body()
+                .collect()
+                .await
+                .expect("the body reads")
+                .to_bytes();
+            (status, serde_json::from_slice(&bytes).expect("a JSON body"))
+        }
+
+        /// The status of one REST read, with the `(class, code, message)` it refuses with.
+        pub(super) async fn rest_refusal(
+            facade: &CatalogFacade,
+            uri: &str,
+        ) -> (u16, (String, String, String)) {
+            let (status, body) = rest_body(facade, uri).await;
+            let field = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
+            (status, (field("class"), field("code"), field("message")))
+        }
+
+        /// The code of one gRPC refusal, with its `(class, code, message)`.
+        pub(super) fn grpc_refusal(status: tonic::Status) -> (i32, (String, String, String)) {
+            let message = status.message().to_owned();
+            let (number, class, code) = grpc(status);
+            (number, (class, code, message))
+        }
+
+        pub(super) async fn ledger(
+            facade: &CatalogFacade,
+            zone: &str,
+            ledger: &str,
+        ) -> Result<v1::Ledger, tonic::Status> {
+            crate::served::Served(facade.clone())
+                .get_ledger(anonymous_request(v1::GetLedgerRequest {
+                    tenant: String::new(),
+                    zone: zone.to_owned(),
+                    ledger: ledger.to_owned(),
+                }))
+                .await
+                .map(|answer| answer.into_inner().ledger.expect("a ledger"))
+        }
+
         /// `(code, class, code)` of one gRPC refusal.
         pub(super) fn grpc(status: tonic::Status) -> (i32, String, String) {
             let metadata = |key: &str| {
@@ -380,6 +436,123 @@ mod tests {
                 }))
                 .await
                 .expect_err("the case is a refusal")
+        }
+    }
+
+    /// What a zone or a ledger named by an id that is none is answered, on both transports: an id
+    /// is a UUID, read whatever its case and answered in lower case, and anything else is a name,
+    /// so a malformed id is a zone that does not exist, `not_found`, never `invalid_argument`.
+    #[tokio::test]
+    async fn an_id_that_names_nothing_is_not_found_whatever_its_spelling() {
+        let facade = facade("ids");
+        let zone = facade
+            .catalog
+            .create_zone("billing", permguard_core::identifier::Tenant::Platform)
+            .expect("a zone");
+        let ledger = facade
+            .catalog
+            .create_ledger(
+                permguard_core::identifier::Tenant::Platform,
+                &permguard_core::catalog::Selector::parse("billing"),
+                "invoices",
+            )
+            .expect("a ledger");
+        let (zone_id, ledger_id) = (zone.id.to_string(), ledger.id.to_string());
+
+        // An id in upper case names the same record as in lower case.
+        for zone in [&zone_id, &zone_id.to_ascii_uppercase()] {
+            for ledger in [&ledger_id, &ledger_id.to_ascii_uppercase()] {
+                let (status, body) = raw::rest_body(
+                    &facade,
+                    &format!("/catalog/v1/zones/{zone}/ledgers/{ledger}"),
+                )
+                .await;
+                assert_eq!(status, 200, "{zone}/{ledger}: {body}");
+                assert_eq!(body["id"], ledger_id.as_str(), "{zone}/{ledger}");
+                assert_eq!(body["zone_id"], zone_id.as_str(), "{zone}/{ledger}");
+                let held = raw::ledger(&facade, zone, ledger)
+                    .await
+                    .expect("the ledger over gRPC");
+                assert_eq!(
+                    (held.id, held.zone_id),
+                    (ledger_id.clone(), zone_id.clone())
+                );
+            }
+        }
+
+        for (named, answered) in [
+            (
+                "0198f2aa-0000-7000-8000-000000000099",
+                "0198f2aa-0000-7000-8000-000000000099",
+            ),
+            (
+                "0198F2AA-0000-7000-8000-000000000099",
+                "0198f2aa-0000-7000-8000-000000000099",
+            ),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+            // Not a UUID: a name no zone has.
+            (
+                "0198f2aa000070008000000000000099",
+                "0198f2aa000070008000000000000099",
+            ),
+            (
+                "0198f2aa-0000-7000-8000-00000000009",
+                "0198f2aa-0000-7000-8000-00000000009",
+            ),
+            (
+                "0198f2aa-0000-7000-8000-0000000000999",
+                "0198f2aa-0000-7000-8000-0000000000999",
+            ),
+            (
+                "0198f2aa-0000-7000-8000-00000000009g",
+                "0198f2aa-0000-7000-8000-00000000009g",
+            ),
+            (
+                "+198f2aa-0000-7000-8000-000000000099",
+                "+198f2aa-0000-7000-8000-000000000099",
+            ),
+            ("zone-1", "zone-1"),
+        ] {
+            let zone_message = format!("no zone answers to `{answered}`");
+            let ledger_message = format!("no ledger answers to `{answered}`");
+            let not_found = |message: &str| {
+                (
+                    "not_found".to_owned(),
+                    "not_found".to_owned(),
+                    message.to_owned(),
+                )
+            };
+
+            let rest = raw::rest_refusal(&facade, &format!("/catalog/v1/zones/{named}")).await;
+            assert_eq!(rest, (404, not_found(&zone_message)), "zone {named}");
+            let grpc = raw::grpc_refusal(raw::get_zone(&facade, named).await);
+            assert_eq!(grpc, (5, not_found(&zone_message)), "zone {named}");
+
+            for zone in ["billing", zone_id.as_str()] {
+                let path = format!("/catalog/v1/zones/{zone}/ledgers/{named}");
+                let rest = raw::rest_refusal(&facade, &path).await;
+                assert_eq!(rest, (404, not_found(&ledger_message)), "ledger {named}");
+                let refused = raw::ledger(&facade, zone, named)
+                    .await
+                    .expect_err("no such ledger");
+                let grpc = raw::grpc_refusal(refused);
+                assert_eq!(grpc, (5, not_found(&ledger_message)), "ledger {named}");
+            }
+
+            let path = format!("/catalog/v1/zones/{named}/ledgers/{ledger_id}");
+            let rest = raw::rest_refusal(&facade, &path).await;
+            assert_eq!(rest, (404, not_found(&zone_message)), "zone {named}");
+            let refused = raw::ledger(&facade, named, &ledger_id)
+                .await
+                .expect_err("no such zone");
+            assert_eq!(
+                raw::grpc_refusal(refused),
+                (5, not_found(&zone_message)),
+                "zone {named}"
+            );
         }
     }
 

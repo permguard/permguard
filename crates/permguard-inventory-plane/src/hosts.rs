@@ -18,9 +18,11 @@ pub mod files;
 pub mod postgres;
 
 use permguard_core::Refusal;
+use permguard_core::identifier::HostId;
 use serde::{Deserialize, Serialize};
 
 use permguard_host::inventory::Ack;
+use permguard_host::listed::Listed;
 
 use crate::views::ReportView;
 
@@ -116,16 +118,20 @@ pub type Change<'a> = &'a (dyn Fn(Option<Kept>) -> Result<Step, Refusal> + Sync)
 
 /// Where the Inventory Plane keeps its Hosts.
 pub trait HostStore: Send + Sync {
-    /// Runs `change` on what is kept of `host_id`, a UUID's text, and keeps what it answers, in one
+    /// Runs `change` on what is kept of `host_id` and keeps what it answers, in one
     /// step; a refusal keeps nothing and is answered as it is.
-    fn change(&self, host_id: &str, change: Change<'_>)
-    -> Result<Result<Ack, Refusal>, StoreError>;
+    fn change(
+        &self,
+        host_id: HostId,
+        change: Change<'_>,
+    ) -> Result<Result<Ack, Refusal>, StoreError>;
 
     /// What is kept of `host_id`.
-    fn get(&self, host_id: &str) -> Result<Option<Kept>, StoreError>;
+    fn get(&self, host_id: HostId) -> Result<Option<Kept>, StoreError>;
 
-    /// Every Host kept, by `host_id`.
-    fn all(&self) -> Result<Vec<Kept>, StoreError>;
+    /// Every Host kept, by `host_id`, and beside them each name there that is no `host_id`, which no
+    /// report wrote: a view goes on without it, and says it.
+    fn all(&self) -> Result<Listed<Kept>, StoreError>;
 }
 
 /// The contract every store of the Hosts keeps, run on each backend.
@@ -134,23 +140,24 @@ pub(crate) mod suite {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::Uuid;
     use permguard_host::inventory::{Generation, Report};
 
     /// Two `host_id`s, UUID v7s as every Host's is, so each names its Host's identifier.
-    const ONE: [u8; 16] = [
+    const ONE: HostId = HostId::from_bytes([
         0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
         0x01,
-    ];
-    const TWO: [u8; 16] = [
+    ]);
+    const TWO: HostId = HostId::from_bytes([
         0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x72, 0x02, 0x82, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
         0x02,
-    ];
+    ]);
 
-    fn kept(host_id: [u8; 16], sequence: u64) -> Kept {
+    fn kept(host_id: HostId, sequence: u64) -> Kept {
         let report = Report {
             host: format!(
                 "permguard://acme.com/global/eu-west-1/platform/host/{}",
-                crate::views::uuid(&host_id)
+                host_id.hyphenated()
             ),
             host_id,
             boot_id: [0xb1; 16],
@@ -170,7 +177,7 @@ pub(crate) mod suite {
             report: ReportView::of(&report).expect("a report of identifiers"),
             digest: "00".repeat(32),
             generation: 2,
-            boot_id: crate::views::uuid(&[0xb1; 16]),
+            boot_id: Uuid::from_bytes([0xb1; 16]).to_string(),
             sequence,
             last_contact: 10,
             usage: Vec::new(),
@@ -182,7 +189,7 @@ pub(crate) mod suite {
         Ack {
             inventory_plane:
                 "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default".to_owned(),
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             sequence,
             digest: [0; 32],
             received_at: 10,
@@ -190,13 +197,13 @@ pub(crate) mod suite {
     }
 
     /// A change keeps what its step answers, given what was kept before; a refused step, or one
-    /// that keeps nothing, changes nothing; every Host is read back by its `host_id`.
-    pub(crate) fn contract(store: &dyn HostStore) {
-        let one = crate::views::uuid(&ONE);
-        let two = crate::views::uuid(&TWO);
-        assert_eq!(store.get(&one).expect("read"), None);
+    /// that keeps nothing, changes nothing; every Host is read back by its `host_id`. One kept under a
+    /// name that is no `host_id`, as `stray` keeps what it is given, is listed as that name, and the
+    /// others beside it.
+    pub(crate) fn contract(store: &dyn HostStore, stray: &dyn Fn(&str, &Kept)) {
+        assert_eq!(store.get(ONE).expect("read"), None);
         let answered = store
-            .change(&one, &|held| {
+            .change(ONE, &|held| {
                 assert_eq!(held, None, "nothing kept before");
                 Ok(Step {
                     keep: Some(kept(ONE, 1)),
@@ -207,7 +214,7 @@ pub(crate) mod suite {
             .expect("answered");
         assert_eq!(answered, ack(1));
         store
-            .change(&one, &|held| {
+            .change(ONE, &|held| {
                 assert_eq!(held.expect("kept").sequence, 1);
                 Ok(Step {
                     keep: Some(kept(ONE, 2)),
@@ -217,13 +224,13 @@ pub(crate) mod suite {
             .expect("stored")
             .expect("answered");
         let refused = store
-            .change(&one, &|_| {
+            .change(ONE, &|_| {
                 Err(crate::inventory::unavailable("refused by the step"))
             })
             .expect("stored");
         assert!(refused.is_err());
         store
-            .change(&two, &|_| {
+            .change(TWO, &|_| {
                 Ok(Step {
                     keep: None,
                     ack: ack(0),
@@ -231,14 +238,14 @@ pub(crate) mod suite {
             })
             .expect("stored")
             .expect("answered");
-        assert_eq!(store.get(&one).expect("read"), Some(kept(ONE, 2)));
+        assert_eq!(store.get(ONE).expect("read"), Some(kept(ONE, 2)));
         assert_eq!(
-            store.get(&two).expect("read"),
+            store.get(TWO).expect("read"),
             None,
             "a step that keeps nothing"
         );
         store
-            .change(&two, &|_| {
+            .change(TWO, &|_| {
                 Ok(Step {
                     keep: Some(kept(TWO, 7)),
                     ack: ack(7),
@@ -246,7 +253,16 @@ pub(crate) mod suite {
             })
             .expect("stored")
             .expect("answered");
-        let all = store.all().expect("read");
-        assert_eq!(all, vec![kept(ONE, 2), kept(TWO, 7)]);
+        let every = Ok(vec![kept(ONE, 2), kept(TWO, 7)]);
+        assert_eq!(store.all().expect("read").whole(), every);
+
+        // As long as a `host_id`, and none.
+        let none = format!("{}x", &ONE.hyphenated()[..35]);
+        stray(&none, &kept(ONE, 3));
+        let listed = store.all().expect("the others are read");
+        assert_eq!(listed.misnamed(), [format!("hosts/{none}")]);
+        assert!(listed.clone().whole().is_err());
+        assert_eq!(Ok(listed.warn_and_go_on("the suite")), every);
+        assert_eq!(store.get(ONE).expect("read"), Some(kept(ONE, 2)));
     }
 }

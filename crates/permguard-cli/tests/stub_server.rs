@@ -214,31 +214,58 @@ fn zones_commands_speak_to_a_server_end_to_end() {
             200,
             format!(
                 r#"{{"zones":[{},{}],"next_page_token":""}}"#,
-                zone_json("z-1", "acme"),
-                zone_json("z-2", "beta")
+                zone_json("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "acme"),
+                zone_json("a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2", "beta")
             ),
         ),
     );
     routes.insert(
         ("POST", "/catalog/v1/zones"),
-        (200, zone_answer(&zone_json("z-3", "gamma"))),
+        (
+            200,
+            zone_answer(&zone_json("a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3", "gamma")),
+        ),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/acme"),
-        (200, zone_json("z-1", "acme")),
+        (
+            200,
+            zone_json("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "acme"),
+        ),
     );
     // Read by name, changed by the id read (BUG-0146).
     routes.insert(
-        ("PATCH", "/catalog/v1/zones/z-1"),
-        (200, zone_answer(&zone_json("z-1", "renamed"))),
+        (
+            "PATCH",
+            "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1",
+        ),
+        (
+            200,
+            zone_answer(&zone_json(
+                "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1",
+                "renamed",
+            )),
+        ),
     );
     routes.insert(
-        ("GET", "/catalog/v1/zones/z-2"),
-        (200, zone_json("z-2", "beta")),
+        (
+            "GET",
+            "/catalog/v1/zones/a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2",
+        ),
+        (
+            200,
+            zone_json("a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2", "beta"),
+        ),
     );
     routes.insert(
-        ("DELETE", "/catalog/v1/zones/z-2"),
-        (200, zone_answer(&zone_json("z-2", "beta"))),
+        (
+            "DELETE",
+            "/catalog/v1/zones/a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2",
+        ),
+        (
+            200,
+            zone_answer(&zone_json("a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2", "beta")),
+        ),
     );
     routes.insert(("GET", "/catalog/v1/zones/missing"), (
         404,
@@ -300,7 +327,13 @@ fn zones_commands_speak_to_a_server_end_to_end() {
 
     let delete = run(
         &dir,
-        &["--control-endpoint", &endpoint, "zones", "delete", "z-2"],
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "zones",
+            "delete",
+            "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2",
+        ],
     );
     assert!(delete.status.success(), "{}", stderr(&delete));
 
@@ -319,7 +352,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
 
 #[test]
 fn ledgers_commands_speak_to_a_server_end_to_end() {
-    let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
+    let ledger = r#"{"id":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
     let mut routes = HashMap::new();
     routes.insert(
         ("GET", "/catalog/v1/zones/acme/ledgers"),
@@ -335,11 +368,11 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
     );
     // Read by names, changed by the ids read (BUG-0146).
     routes.insert(
-        ("PATCH", "/catalog/v1/zones/z-1/ledgers/l-1"),
+        ("PATCH", "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1/ledgers/b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1"),
         (200, ledger.to_owned()),
     );
     routes.insert(
-        ("DELETE", "/catalog/v1/zones/z-1/ledgers/l-1"),
+        ("DELETE", "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1/ledgers/b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1"),
         (200, ledger.to_owned()),
     );
     let stub = serve(routes);
@@ -354,7 +387,7 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
         ),
         (
             vec!["ledgers", "get", "main-ledger", "--zone", "acme"],
-            "l-1",
+            "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1",
         ),
         (
             vec![
@@ -366,11 +399,11 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
                 "--name",
                 "renamed",
             ],
-            "l-1",
+            "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1",
         ),
         (
             vec!["ledgers", "delete", "main-ledger", "--zone", "acme"],
-            "l-1",
+            "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1",
         ),
     ] {
         let mut full = vec!["--control-endpoint", endpoint.as_str()];
@@ -390,8 +423,8 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
 /// fresh idempotency key, the `Idempotency-Key` header, and no body names one.
 #[test]
 fn the_cli_renames_with_the_revision_it_read() {
-    let zone = r#"{"id":"z-1","name":"acme","tenant":"platform","created_at":1,"updated_at":1,"revision":7}"#;
-    let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":4}"#;
+    let zone = r#"{"id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"acme","tenant":"platform","created_at":1,"updated_at":1,"revision":7}"#;
+    let ledger = r#"{"id":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":4}"#;
     let mut routes = HashMap::new();
     // A change after a read is sent for the record read, by its ids; one given its revision is
     // sent by the names it was given (BUG-0146).
@@ -400,15 +433,24 @@ fn the_cli_renames_with_the_revision_it_read() {
         ("PATCH", "/catalog/v1/zones/acme"),
         (200, zone_answer(zone)),
     );
-    routes.insert(("PATCH", "/catalog/v1/zones/z-1"), (200, zone_answer(zone)));
     routes.insert(
-        ("DELETE", "/catalog/v1/zones/z-1"),
+        (
+            "PATCH",
+            "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1",
+        ),
+        (200, zone_answer(zone)),
+    );
+    routes.insert(
+        (
+            "DELETE",
+            "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1",
+        ),
         (200, zone_answer(zone)),
     );
     let path = "/catalog/v1/zones/acme/ledgers/main-ledger";
     routes.insert(("GET", path), (200, ledger.to_owned()));
     routes.insert(("DELETE", path), (200, ledger.to_owned()));
-    let by_ids = "/catalog/v1/zones/z-1/ledgers/l-1";
+    let by_ids = "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1/ledgers/b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1";
     routes.insert(("PATCH", by_ids), (200, ledger.to_owned()));
     let stub = serve(routes);
     let endpoint = format!("http://{}", stub.address);
@@ -435,7 +477,7 @@ fn the_cli_renames_with_the_revision_it_read() {
     assert_eq!(read_first.len(), 2, "{read_first:?}");
     assert!(read_first[0].starts_with("GET /catalog/v1/zones/acme "));
     assert!(
-        read_first[1].starts_with("PATCH /catalog/v1/zones/z-1 "),
+        read_first[1].starts_with("PATCH /catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1 "),
         "sent for the zone read, by its id: {read_first:?}"
     );
     let rename = body(&read_first[1]);
@@ -460,7 +502,7 @@ fn the_cli_renames_with_the_revision_it_read() {
 
     let delete = sent(&["zones", "delete", "acme"]);
     assert!(
-        delete[1].starts_with("DELETE /catalog/v1/zones/z-1?"),
+        delete[1].starts_with("DELETE /catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1?"),
         "{delete:?}"
     );
     assert!(delete[1].contains("expected_revision=7"), "{delete:?}");
@@ -477,7 +519,7 @@ fn the_cli_renames_with_the_revision_it_read() {
         "renamed",
     ]);
     assert!(
-        ledger_rename[1].starts_with("PATCH /catalog/v1/zones/z-1/ledgers/l-1 "),
+        ledger_rename[1].starts_with("PATCH /catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1/ledgers/b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1 "),
         "{ledger_rename:?}"
     );
     assert_eq!(body(&ledger_rename[1])["expected_revision"], 4);
@@ -521,7 +563,7 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     let path = "/catalog/v1/zones/acme/ledgers/main-ledger";
     let ledger = |state: &str, revision: u64| {
         format!(
-            r#"{{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":{revision},"state":"{state}"}}"#
+            r#"{{"id":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":{revision},"state":"{state}"}}"#
         )
     };
     let mut routes = HashMap::new();
@@ -530,7 +572,7 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
         (200, ledger("active", 6)),
     );
     // Read by names, archived by the ids read (BUG-0146).
-    let by_ids = "/catalog/v1/zones/z-1/ledgers/l-1";
+    let by_ids = "/catalog/v1/zones/a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1/ledgers/b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1";
     routes.insert(
         ("POST".to_owned(), format!("{by_ids}/archive")),
         (200, ledger("archived", 7)),
@@ -2120,7 +2162,7 @@ fn fence_answer(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
 #[test]
 fn zones_and_ledgers_name_their_tenant() {
     const TENANT: &str = "2000000000000170";
-    let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
+    let ledger = r#"{"id":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","zone_id":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
     let mut routes = HashMap::new();
     routes.insert(
         ("GET", "/catalog/v1/zones"),
@@ -2128,13 +2170,16 @@ fn zones_and_ledgers_name_their_tenant() {
             200,
             format!(
                 r#"{{"zones":[{}],"next_page_token":""}}"#,
-                zone_json("z-1", "acme")
+                zone_json("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1", "acme")
             ),
         ),
     );
     routes.insert(
         ("POST", "/catalog/v1/zones"),
-        (200, zone_answer(&zone_json("z-3", "gamma"))),
+        (
+            200,
+            zone_answer(&zone_json("a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3", "gamma")),
+        ),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/acme/ledgers"),

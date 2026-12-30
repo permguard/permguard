@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use permguard_core::fence::FenceState;
+use permguard_core::identifier::HostId;
 use permguard_mirror::fences::{Held, HeldFence};
 use tracing::warn;
 
@@ -62,11 +63,11 @@ fn cleaned(
 }
 
 /// What this replica reports to the coordinator `authority` in the first listing of a round.
-pub(crate) fn report(context: &super::round::Context, authority: &str) -> permguard_notp::Round {
+pub(crate) fn report(context: &super::round::Context, authority: HostId) -> permguard_notp::Round {
     let held = permguard_mirror::fences::read(&context.root, authority);
     let mirrored: Vec<_> = permguard_mirror::held::mirrors(&context.root)
         .into_iter()
-        .filter(|mirror| mirror.identity.authority.as_deref() == Some(authority))
+        .filter(|mirror| mirror.identity.authority == Some(authority))
         .collect();
     let mut fences: Vec<permguard_notp::Acknowledged> = held
         .map(|held| held.fences)
@@ -100,7 +101,7 @@ pub(crate) fn report(context: &super::round::Context, authority: &str) -> permgu
 /// A round whose listings answered none is kept as answered, the fences held unconfirmed.
 pub(crate) fn confirmed(
     root: &std::path::Path,
-    authority: &str,
+    authority: HostId,
     answered: Option<Vec<permguard_notp::MirroredFence>>,
     round_started: SystemTime,
 ) {
@@ -155,7 +156,7 @@ pub(crate) fn confirmed(
 
 /// Keeps `held` as what is held of the coordinator `authority`; when it cannot, forgets what was
 /// held, so the zones of that coordinator are never served under fences a round did not leave.
-fn keep(root: &std::path::Path, authority: &str, held: &Held) {
+fn keep(root: &std::path::Path, authority: HostId, held: &Held) {
     let Err(error) = permguard_mirror::fences::write(root, authority, held) else {
         return;
     };
@@ -177,11 +178,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use permguard_core::identifier::Tenant;
+    use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 
     use super::*;
 
-    const AUTHORITY: &str = "0123456789abcdef0123456789abcdef";
+    const AUTHORITY: HostId = HostId::from_bytes([0x23; 16]);
+    const ZONE: ZoneId = ZoneId::from_bytes([0x71; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([0x11; 16]);
 
     /// A replica's spool and directories: whether a run of the tenant still waits, how many
     /// times its directories were removed, and its space on the volume they are removed from.
@@ -260,7 +263,7 @@ mod tests {
             permits: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             metrics: permguard_core::Metrics::none(),
         };
-        let report = super::report(&context, "coordinator");
+        let report = super::report(&context, AUTHORITY);
         assert_eq!(report.plane_id, plane_id);
         assert_eq!(
             report.data_plane,
@@ -316,20 +319,20 @@ mod tests {
         let mirror = |tenant: Tenant| {
             let mirror = permguard_mirror::layout::Mirror {
                 tenant,
-                zone_id: "z1".to_owned(),
-                ledger_id: "l1".to_owned(),
+                zone_id: ZONE,
+                ledger_id: LEDGER,
             };
             let path = mirror.path(&root);
             std::fs::create_dir_all(&path).expect("made");
             permguard_mirror::held::record(
                 &path,
                 &permguard_mirror::held::Identity {
-                    zone_id: "z1".to_owned(),
+                    zone_id: ZONE,
                     zone_name: "z1".to_owned(),
-                    ledger_id: "l1".to_owned(),
+                    ledger_id: LEDGER,
                     ledger_name: "l1".to_owned(),
                     server: super::super::round::source_key(AUTHORITY),
-                    authority: Some(AUTHORITY.to_owned()),
+                    authority: Some(AUTHORITY),
                     task: Some("m/t".to_owned()),
                     tenant,
                 },

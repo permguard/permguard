@@ -21,6 +21,7 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -35,6 +36,14 @@ const OTHER: &str = "01a00000-0000-7000-8000-00000000000c";
 /// How a suite runs something inside one operation of the mutation engine: the token it is
 /// given is one the engine built, a new operation at every call, from any thread.
 pub type Operate<'a> = &'a (dyn Fn(&mut dyn FnMut(&Applying<'_>)) + Sync);
+
+fn zone_id(text: &str) -> ZoneId {
+    ZoneId::parse(text).expect("a zone's id")
+}
+
+fn ledger_id(text: &str) -> LedgerId {
+    LedgerId::parse(text).expect("a ledger's id")
+}
 
 fn id(n: usize) -> String {
     format!("01b00000-0000-7000-8000-{n:012x}")
@@ -99,7 +108,11 @@ pub fn run<S: HoldStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'_
 fn an_empty_store<S: HoldStore + ?Sized>(store: &S) {
     assert!(store.list().expect("the holds read").is_empty());
     assert!(store.get(&id(1)).expect("the hold reads").is_none());
-    assert!(!store.keeps(ZONE, LEDGER, NOW).expect("the holds read"));
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("the holds read")
+    );
     assert!(store.verify().expect("the holds read").is_empty());
     // An id that is not one names no hold: not found, never an error.
     assert!(store.get("../escape").expect("the hold reads").is_none());
@@ -119,12 +132,22 @@ fn a_hold_is_kept_and_read<S: HoldStore + ?Sized>(store: &S, operate: Operate<'_
         vec![first, second],
         "every hold, by id"
     );
-    assert!(store.keeps(ZONE, LEDGER, NOW).expect("the holds read"));
     assert!(
-        !store.keeps(ZONE, OTHER, NOW).expect("the holds read"),
+        store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("the holds read")
+    );
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(OTHER), NOW)
+            .expect("the holds read"),
         "a ledger no hold names"
     );
-    assert!(!store.keeps(OTHER, LEDGER, NOW).expect("the holds read"));
+    assert!(
+        !store
+            .keeps(zone_id(OTHER), ledger_id(LEDGER), NOW)
+            .expect("the holds read")
+    );
     assert!(store.verify().expect("the holds read").is_empty());
 }
 
@@ -172,10 +195,18 @@ fn a_release_answers_and_ends<S: HoldStore + ?Sized>(store: &S, operate: Operate
     ));
     // The other hold was never touched, and still keeps.
     assert_eq!(store.list().expect("the holds read"), vec![kept.clone()]);
-    assert!(store.keeps(ZONE, LEDGER, NOW).expect("the holds read"));
+    assert!(
+        store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("the holds read")
+    );
     assert!(store.verify().expect("the holds read").is_empty());
     released(store, operate, &kept.id).expect("released");
-    assert!(!store.keeps(ZONE, LEDGER, NOW).expect("the holds read"));
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("the holds read")
+    );
     assert!(store.list().expect("the holds read").is_empty());
     assert!(store.verify().expect("the holds read").is_empty());
 }
@@ -190,9 +221,15 @@ fn an_expired_hold_keeps_nothing<S: HoldStore + ?Sized>(store: &S, operate: Oper
         made = Some(expiring);
     });
     let expiring = made.expect("the operation ran");
-    assert!(store.keeps(ZONE, LEDGER, NOW + 59).expect("the holds read"));
     assert!(
-        !store.keeps(ZONE, LEDGER, NOW + 60).expect("the holds read"),
+        store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW + 59)
+            .expect("the holds read")
+    );
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW + 60)
+            .expect("the holds read"),
         "at its expiry a hold keeps nothing"
     );
     // Expired, and still held until it is released.

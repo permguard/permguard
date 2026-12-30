@@ -18,12 +18,12 @@ use crate::membership::tests::{Host, offered_nothing};
 use crate::operations::mutation::Applying;
 use crate::secrets::{Coordinator, Root};
 
-const ZONE: [u8; 16] = [
+const ZONE: ZoneId = ZoneId::from_bytes([
     0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x73, 0x33, 0xb3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
-];
-const LEDGER: [u8; 16] = [
+]);
+const LEDGER: LedgerId = LedgerId::from_bytes([
     0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x74, 0x44, 0xc4, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
-];
+]);
 const TASK: &str = "zone-keys";
 const PSEUDONYM: &str = permguard_core::domains::kdf::AUDIT_PSEUDONYM;
 const TAGS: &str = permguard_core::domains::kdf::DECISION_COMMITMENT;
@@ -41,14 +41,11 @@ fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {
 }
 
 fn zone_resource() -> String {
-    format!(
-        "plane/data/tenant/platform/profile/native/zone/{}",
-        uuid_text(&ZONE)
-    )
+    format!("plane/data/tenant/platform/profile/native/zone/{}", ZONE)
 }
 
 fn ledger_resource() -> String {
-    format!("{}/ledger/{}", zone_resource(), uuid_text(&LEDGER))
+    format!("{}/ledger/{}", zone_resource(), LEDGER)
 }
 
 /// A `zone.secrets` task over the zone and its ledgers, granting `purposes`.
@@ -214,7 +211,7 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
         vec![Tuple {
             purpose: ZonePurpose::AuditPseudonym,
             zone: ZONE,
-            scope: ZONE,
+            scope: ZONE.uuid(),
             version: 1,
         }]
     );
@@ -223,7 +220,7 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
         vec![Tuple {
             purpose: ZonePurpose::DecisionCommitment,
             zone: ZONE,
-            scope: LEDGER,
+            scope: LEDGER.uuid(),
             version: 2,
         }]
     );
@@ -235,7 +232,8 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
     assert!(
         grant(
             &both,
-            &Resource::zone("data", permguard_core::identifier::Tenant::Platform, "acme"),
+            &Resource::parse("plane/data/tenant/platform/profile/native/zone/acme")
+                .expect("a resource"),
             1
         )
         .is_err()
@@ -256,8 +254,12 @@ async fn a_member_stores_its_keys_then_confirms_them() {
     let connector = loopback(&m, &c);
     let acting = hosting(&m, &connector);
     for (resource, purpose, scope) in [
-        (zone_resource(), ZonePurpose::AuditPseudonym, ZONE),
-        (ledger_resource(), ZonePurpose::DecisionCommitment, LEDGER),
+        (zone_resource(), ZonePurpose::AuditPseudonym, ZONE.uuid()),
+        (
+            ledger_resource(),
+            ZonePurpose::DecisionCommitment,
+            LEDGER.uuid(),
+        ),
     ] {
         let receipt = acting
             .receive_zone_keys(who(), &id, TASK, &resource, &keys)
@@ -327,7 +329,7 @@ async fn a_delivered_key_is_kept_nowhere_at_the_coordinator() {
         .await
         .expect("received");
     let key = coordinator_of(&c.host)
-        .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+        .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE.uuid())
         .expect("derived");
     let mut files = vec![c.host.volume().host().path().to_path_buf()];
     let mut seen = 0;
@@ -425,12 +427,12 @@ async fn a_wrong_confirmation_is_refused_and_nothing_kept() {
     let granted = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
         zone: ZONE,
-        scope: ZONE,
+        scope: ZONE.uuid(),
         version: 1,
     };
     let other_zone = Tuple {
-        zone: LEDGER,
-        scope: LEDGER,
+        zone: ZoneId::from_uuid(LEDGER.uuid()),
+        scope: LEDGER.uuid(),
         ..granted
     };
     for confirmations in [
@@ -471,7 +473,7 @@ async fn a_changed_key_under_a_held_tuple_is_refused_and_not_confirmed() {
     let tuple = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
         zone: ZONE,
-        scope: ZONE,
+        scope: ZONE.uuid(),
         version: 1,
     };
     keys.store(
@@ -533,7 +535,7 @@ async fn a_revoked_member_receives_no_key() {
     let tuple = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
         zone: ZONE,
-        scope: ZONE,
+        scope: ZONE.uuid(),
         version: 1,
     };
     assert_eq!(
@@ -623,7 +625,7 @@ fn the_zone_records_read_back_and_refuse_what_they_forbid() {
     let tuple = Tuple {
         purpose: ZonePurpose::DecisionCommitment,
         zone: ZONE,
-        scope: LEDGER,
+        scope: LEDGER.uuid(),
         version: 1,
     };
     let confirm = Request::Confirm(vec![Confirmation {
@@ -685,7 +687,7 @@ fn the_zone_records_read_back_and_refuse_what_they_forbid() {
     let second = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
         zone: ZONE,
-        scope: ZONE,
+        scope: ZONE.uuid(),
         version: 1,
     };
     let unordered = encode(vec![
@@ -732,7 +734,7 @@ impl TaskHandler for Tampering {
                     Tuple {
                         purpose: ZonePurpose::DecisionCommitment,
                         zone: ZONE,
-                        scope: LEDGER,
+                        scope: LEDGER.uuid(),
                         version: 1,
                     },
                     Zeroizing::new([0x66; KEY_LEN]),
@@ -792,7 +794,7 @@ async fn a_member_refuses_an_ungranted_key_and_a_receipt_of_another_transcript()
         let tuple = Tuple {
             purpose: ZonePurpose::AuditPseudonym,
             zone: ZONE,
-            scope: ZONE,
+            scope: ZONE.uuid(),
             version: 1,
         };
         let held = keys
@@ -936,13 +938,18 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
     let coordinated =
         secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&c.host));
     assert_eq!(
-        handles[0].mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
-        coordinated.mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
+        handles[0].mac(TENANT, &ZONE, &ZONE.uuid(), &[b"alice"]),
+        coordinated.mac(TENANT, &ZONE, &ZONE.uuid(), &[b"alice"]),
         "the member MACs as its coordinator"
     );
     assert!(
         handles[0]
-            .mac(TENANT, &LEDGER, &LEDGER, &[b"alice"])
+            .mac(
+                TENANT,
+                &ZoneId::from_uuid(LEDGER.uuid()),
+                &LEDGER.uuid(),
+                &[b"alice"]
+            )
             .is_none()
     );
     // A second coordinator, as a build before the `control` rule let it (iteration 05): the
@@ -968,8 +975,8 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
         secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&other.host))
     };
     assert_eq!(
-        handles[0].mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
-        in_force.mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
+        handles[0].mac(TENANT, &ZONE, &ZONE.uuid(), &[b"alice"]),
+        in_force.mac(TENANT, &ZONE, &ZONE.uuid(), &[b"alice"]),
         "the member MACs as the coordinator in force"
     );
 }
@@ -995,14 +1002,14 @@ async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivere
         .expect("loaded");
     for purpose in [ZonePurpose::AuditPseudonym, ZonePurpose::DecisionCommitment] {
         assert_eq!(
-            held(purpose).fingerprint(TENANT, &ZONE, &ZONE),
-            mine(purpose).fingerprint(TENANT, &ZONE, &ZONE)
+            held(purpose).fingerprint(TENANT, &ZONE, &ZONE.uuid()),
+            mine(purpose).fingerprint(TENANT, &ZONE, &ZONE.uuid())
         );
     }
     assert_eq!(held(ZonePurpose::AuditPseudonym).version().get(), 1);
     assert_ne!(
-        held(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
-        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
+        held(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE.uuid()),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE.uuid()),
         "two keys under one version label"
     );
 
@@ -1017,8 +1024,8 @@ async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivere
         .expect("reloaded");
     let pseudonyms = held(ZonePurpose::AuditPseudonym);
     assert_eq!(
-        pseudonyms.fingerprint(TENANT, &ZONE, &ZONE),
-        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
+        pseudonyms.fingerprint(TENANT, &ZONE, &ZONE.uuid()),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE.uuid()),
         "the coordinator's key, named by the coordinator's fingerprint"
     );
     assert_eq!(
@@ -1027,8 +1034,8 @@ async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivere
         "a pseudonym comparable with the coordinator's"
     );
     assert_eq!(
-        held(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER),
-        mine(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER),
+        held(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER.uuid()),
+        mine(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER.uuid()),
         "what was not delivered stays under its own root"
     );
 }
@@ -1049,9 +1056,9 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     const ADDED_TASK: &str = "zone-keys-added";
     let added_zone = format!(
         "plane/data/tenant/platform/profile/native/zone/{}",
-        uuid_text(&ADDED)
+        Uuid::from_bytes(ADDED)
     );
-    let added_ledger = format!("{added_zone}/ledger/{}", uuid_text(&ADDED_LEDGER));
+    let added_ledger = format!("{added_zone}/ledger/{}", Uuid::from_bytes(ADDED_LEDGER));
     let added = Task {
         task_id: ADDED_TASK.to_owned(),
         selector: Selector::parse(&format!("{added_zone}/*")).expect("a selector"),
@@ -1084,13 +1091,18 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     );
     assert!(
         pseudonyms()
-            .pseudonym(TENANT, &ADDED, "user", "alice")
+            .pseudonym(TENANT, &ZoneId::from_bytes(ADDED), "user", "alice")
             .is_none(),
         "not received yet"
     );
     assert!(
         tags()
-            .mac(TENANT, &ADDED, &ADDED_LEDGER, &[b"input"])
+            .mac(
+                TENANT,
+                &ZoneId::from_bytes(ADDED),
+                &Uuid::from_bytes(ADDED_LEDGER),
+                &[b"input"]
+            )
             .is_none()
     );
 
@@ -1106,20 +1118,30 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
         .store
         .reload_zone_keys(&keys, &keyring, None)
         .expect("reloaded");
-    let pseudonym = pseudonyms().pseudonym(TENANT, &ADDED, "user", "alice");
+    let pseudonym = pseudonyms().pseudonym(TENANT, &ZoneId::from_bytes(ADDED), "user", "alice");
     assert!(pseudonym.is_some(), "the added zone pseudonymizes");
     assert_eq!(
         pseudonym,
-        coordinated(ZonePurpose::AuditPseudonym).pseudonym(TENANT, &ADDED, "user", "alice")
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(
+            TENANT,
+            &ZoneId::from_bytes(ADDED),
+            "user",
+            "alice"
+        )
     );
-    let tag = tags().mac(TENANT, &ADDED, &ADDED_LEDGER, &[b"input"]);
+    let tag = tags().mac(
+        TENANT,
+        &ZoneId::from_bytes(ADDED),
+        &Uuid::from_bytes(ADDED_LEDGER),
+        &[b"input"],
+    );
     assert!(tag.is_some(), "the added zone's ledger signs");
     assert_eq!(
         tag,
         coordinated(ZonePurpose::DecisionCommitment).mac(
             TENANT,
-            &ADDED,
-            &ADDED_LEDGER,
+            &ZoneId::from_bytes(ADDED),
+            &Uuid::from_bytes(ADDED_LEDGER),
             &[b"input"]
         )
     );

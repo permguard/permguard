@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{self, AuthorizationDetail, Selector};
-use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType};
+use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType, Uuid};
 use serde::{Deserialize, Serialize};
 
 use crate::identity_sources::SourceRef;
@@ -420,9 +420,7 @@ pub fn assignment_id(now_millis: u64) -> Result<String, String> {
     SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| "the system's random generator failed".to_owned())?;
-    Ok(permguard_host::identity::record::uuid_text(
-        &permguard_host::identity::record::uuid_v7(now_millis, random),
-    ))
+    Ok(Uuid::v7(now_millis, random).to_string())
 }
 
 /// The Plane a token for `destination` is for, as a selector names it: `None` for a Host, whose

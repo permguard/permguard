@@ -24,13 +24,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::authz::Principal;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use serde::{Deserialize, Serialize};
 
 use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
 use super::registrar::Registrar;
-use crate::identity::record::uuid_text;
 use crate::session::Refusal;
 
 /// The most registrations one report carries.
@@ -79,8 +78,12 @@ pub fn verify(report: &KeyReport) -> Result<(PermguardId, BTreeSet<String>), Str
     };
     let enrollment = Enrollment::decode(&decode(&report.enrollment, "enrollment")?)
         .map_err(|error| format!("the report's enrollment: {error}"))?;
-    let host_id = uuid_text(&enrollment.body().host_id);
-    if host.name().map(ToString::to_string).as_deref() != Some(host_id.as_str()) {
+    let host_id = enrollment.body().host_id;
+    if host
+        .name()
+        .and_then(|name| HostId::parse_hyphenated(name.as_str()))
+        != Some(host_id)
+    {
         return Err("the enrollment is of another Host than the one reported".to_owned());
     }
     let identity = enrollment.identity();

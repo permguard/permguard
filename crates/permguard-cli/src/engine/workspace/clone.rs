@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use permguard_client::{AnyRemote, FsStore, Store as _};
+use permguard_core::identifier::{LedgerId, ZoneId};
 
 use super::config::{RemoteConfig, WorkspaceConfig};
 use super::{DEFAULT_IGNORES, DEFAULT_REF, PullOutcome, Result, Workspace, err};
@@ -172,16 +173,16 @@ pub struct Tracked {
     /// The remote the workspace records under that name; `None` when it records none.
     pub origin: Option<RemoteConfig>,
     pub tenant: String,
-    pub zone_id: String,
-    pub ledger_id: String,
+    /// The ids of the zone and of the ledger, when the workspace knows them.
+    pub ids: Option<(ZoneId, LedgerId)>,
 }
 
 impl Tracked {
     /// Binds a remote to the tracked ledger's ids, when the workspace knows them: a binding written
     /// before the ids were recorded leaves the remote to resolve the names.
     pub fn bind(&self, remote: &AnyRemote) {
-        if !self.zone_id.is_empty() {
-            remote.bind(&self.zone_id, &self.ledger_id);
+        if let Some((zone, ledger)) = self.ids {
+            remote.bind(zone, ledger);
         }
     }
 }
@@ -195,11 +196,10 @@ impl Workspace<'_> {
             .ok_or_else(|| err("no tracked ledger: run `permguard checkout` first"))?;
         let origin = config.remotes.get(&ledger.remote).cloned();
         Ok(Tracked {
+            ids: ledger.ids(),
             remote: ledger.remote,
             origin,
             tenant: ledger.tenant,
-            zone_id: ledger.zone_id,
-            ledger_id: ledger.ledger_id,
         })
     }
 }
@@ -247,8 +247,8 @@ mod tests {
             tenant: "platform".to_owned(),
             zone: "commerce".to_owned(),
             ledger: "orders".to_owned(),
-            zone_id: "z-1".to_owned(),
-            ledger_id: "l-1".to_owned(),
+            zone_id: Some(ZoneId::from_bytes([0xa1; 16])),
+            ledger_id: Some(LedgerId::from_bytes([0xb1; 16])),
         });
         workspace.save_config(&config).expect("saved");
         assert_eq!(
@@ -257,8 +257,10 @@ mod tests {
                 remote: ORIGIN.to_owned(),
                 origin: Some(origin),
                 tenant: "platform".to_owned(),
-                zone_id: "z-1".to_owned(),
-                ledger_id: "l-1".to_owned(),
+                ids: Some((
+                    ZoneId::from_bytes([0xa1; 16]),
+                    LedgerId::from_bytes([0xb1; 16]),
+                )),
             }
         );
     }

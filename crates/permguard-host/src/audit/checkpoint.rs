@@ -27,6 +27,7 @@
 //! suppressed tail shows as a checkpoint missing.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::domains::digest::AUDIT_CHECKPOINT as CHECKPOINT_DIGEST;
@@ -69,7 +70,7 @@ pub struct Checkpoint {
     /// The digest of the trail's previous checkpoint envelope; [`genesis`] for the first.
     pub previous_checkpoint: Digest,
     /// The installation that sealed it.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The epoch of the `host.operations` ring whose key signs.
     pub key_set_epoch: u64,
     /// When it was sealed, in seconds.
@@ -89,7 +90,10 @@ impl Checkpoint {
                 Value::Int(6),
                 Value::Text(self.previous_checkpoint.to_string()),
             ),
-            (Value::Int(7), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(7),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(8), uint(self.key_set_epoch)?),
             (Value::Int(9), uint(self.created_at)?),
         ]))
@@ -111,7 +115,7 @@ impl Checkpoint {
             last_seq: map.uint(4)?,
             head_digest: map.digest(5)?,
             previous_checkpoint: map.digest(6)?,
-            host_id: id16(map.bytes(7)?)?,
+            host_id: HostId::from_bytes(id16(map.bytes(7)?)?),
             key_set_epoch: map.uint(8)?,
             created_at: map.uint(9)?,
         };
@@ -432,7 +436,7 @@ impl Keys {
     /// verified by its seals with the Host's keys").
     pub fn from_attested_document(
         text: &str,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         identity: &[(Suite, Vec<u8>)],
     ) -> std::result::Result<Self, String> {
         use base64::Engine as _;
@@ -613,7 +617,7 @@ mod tests {
             last_seq: 9,
             head_digest: Digest::compute(b"head"),
             previous_checkpoint: no_checkpoint(),
-            host_id: [7; 16],
+            host_id: HostId::from_bytes([7; 16]),
             key_set_epoch: 2,
             created_at: 1_800_000_000,
         }

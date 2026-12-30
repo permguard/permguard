@@ -32,13 +32,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 
 use super::MembershipError;
 use super::store::{Doc, Listing, MemberStore};
 
 const M: [u8; 16] = [0x0a; 16];
-const OTHER: [u8; 16] = [0x0b; 16];
+const OTHER: HostId = HostId::from_bytes([0x0b; 16]);
+const OTHER_M: [u8; 16] = [0x0b; 16];
 const TASK: &str = "decisions.ship";
 
 fn item(n: i64) -> Vec<u8> {
@@ -120,7 +122,7 @@ pub fn revoked_hosts_survive_a_restart(
     open: &dyn Fn() -> Arc<dyn MemberStore>,
     operate: Operate<'_>,
 ) {
-    const REVOKED: [u8; 16] = [0x0c; 16];
+    const REVOKED: HostId = HostId::from_bytes([0x0c; 16]);
     let side = super::Store::open_in(open(), None).expect("the side opens");
     assert!(!side.host_revoked(&REVOKED));
     let mut recorded = Vec::new();
@@ -266,7 +268,7 @@ fn a_document_is_kept_whole<S: MemberStore + ?Sized>(store: &S) {
             .keep(doc, format!("{n} of the first").as_bytes())
             .expect("kept");
     }
-    for (n, doc) in every_kind(&OTHER).iter().enumerate() {
+    for (n, doc) in every_kind(&OTHER_M).iter().enumerate() {
         store
             .keep(doc, format!("{n} of the other").as_bytes())
             .expect("kept");
@@ -377,7 +379,9 @@ fn a_document_is_changed_in_place<S: MemberStore + ?Sized>(store: &S) {
 
 fn a_document_is_removed<S: MemberStore + ?Sized>(store: &S) {
     let asked = Doc::Verification { membership: &M };
-    let stays = Doc::Verification { membership: &OTHER };
+    let stays = Doc::Verification {
+        membership: &OTHER_M,
+    };
     store.keep(&asked, b"asked").expect("kept");
     store.keep(&stays, b"asked too").expect("kept");
     assert!(store.remove(&asked).expect("removed"));
@@ -405,7 +409,7 @@ fn documents_are_listed<S: MemberStore + ?Sized>(store: &S) {
         .keep(&receipt(&M, "events.ship", "zone/a"), b"another task's")
         .expect("kept");
     store
-        .keep(&receipt(&OTHER, TASK, "zone/a"), b"another membership's")
+        .keep(&receipt(&OTHER_M, TASK, "zone/a"), b"another membership's")
         .expect("kept");
     // Beside the receipts, the other documents of the task are not receipts.
     store

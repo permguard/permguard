@@ -536,12 +536,8 @@ mod tests {
             &[operations::EVENT_SUBMIT],
             Selector::parse("plane/data/*").expect("a selector"),
         )]);
-        let ledger = Resource::ledger(
-            "data",
-            permguard_core::identifier::Tenant::Platform,
-            "z1",
-            "l1",
-        );
+        let ledger = Resource::parse("plane/data/tenant/platform/profile/native/zone/z1/ledger/l1")
+            .expect("a resource");
         let bearer = token(
             &[operations::DECISION_EVALUATE],
             "plane/data/tenant/platform/profile/native/zone/z1/*",
@@ -565,12 +561,8 @@ mod tests {
                 .authorize(
                     &bearer,
                     operations::DECISION_EVALUATE,
-                    &Resource::ledger(
-                        "data",
-                        permguard_core::identifier::Tenant::Platform,
-                        "z2",
-                        "l1"
-                    )
+                    &Resource::parse("plane/data/tenant/platform/profile/native/zone/z2/ledger/l1")
+                        .expect("a resource")
                 )
                 .is_err()
         );
@@ -588,11 +580,14 @@ mod tests {
             operations::DECISION_EVALUATE,
             &Resource::plane("data")
         ));
-        assert!(public.covers_whole(
-            &bearer,
-            operations::DECISION_EVALUATE,
-            &Resource::zone("data", permguard_core::identifier::Tenant::Platform, "z1")
-        ));
+        assert!(
+            public.covers_whole(
+                &bearer,
+                operations::DECISION_EVALUATE,
+                &Resource::parse("plane/data/tenant/platform/profile/native/zone/z1")
+                    .expect("a resource")
+            )
+        );
         assert_eq!(
             public
                 .authorize_by(&Actor::Anonymous, operations::EVENT_SUBMIT, &ledger)
@@ -605,11 +600,8 @@ mod tests {
     #[test]
     fn closed_refuses_everybody_and_public_admits_anonymous_and_authenticated_alike() {
         let closed = Authorization::closed();
-        let zone = Resource::zone(
-            "control",
-            permguard_core::identifier::Tenant::Platform,
-            "z1",
-        );
+        let zone = Resource::parse("plane/control/tenant/platform/profile/native/zone/z1")
+            .expect("a resource");
         assert_eq!(
             closed
                 .authorize(&Actor::Anonymous, operations::CATALOG_READ, &zone)
@@ -695,11 +687,8 @@ mod tests {
                 Selector::parse("plane/control/*").expect("a selector"),
             )
         }]);
-        let zone = Resource::zone(
-            "control",
-            permguard_core::identifier::Tenant::Platform,
-            "z1",
-        );
+        let zone = Resource::parse("plane/control/tenant/platform/profile/native/zone/z1")
+            .expect("a resource");
         assert_eq!(
             public
                 .may_act_under(&Actor::Anonymous, operations::CATALOG_READ, &zone)
@@ -737,12 +726,8 @@ mod tests {
             Authentication::Certificate,
             None,
         ));
-        let ledger = Resource::ledger(
-            "data",
-            permguard_core::identifier::Tenant::Platform,
-            "z",
-            "l",
-        );
+        let ledger = Resource::parse("plane/data/tenant/platform/profile/native/zone/z/ledger/l")
+            .expect("a resource");
         for (operation, resource) in [
             (operations::MEMBERSHIP_ADMIN, Resource::host()),
             (operations::MEMBERSHIP_READ, Resource::host()),

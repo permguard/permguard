@@ -232,14 +232,14 @@ fn by_tenant(
     let mut held: BTreeMap<String, (permguard_host::inventory::TenantHeld, u64)> = BTreeMap::new();
     for zone in &zones {
         let tenant = held.entry(zone.tenant.to_string()).or_default();
-        tenant.0.zones.insert(zone.id.clone());
-        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
+        tenant.0.zones.insert(zone.id);
+        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id)) {
             Ok(ledgers) => ledgers,
             Err(error) => {
                 warn!(
                     event.name = "inventory.zone_failed",
                     component = COMPONENT,
-                    zone = zone.id.as_str(),
+                    zone = %zone.id,
                     error = %error,
                     "a zone's ledgers could not be listed"
                 );
@@ -247,7 +247,7 @@ fn by_tenant(
             }
         };
         for ledger in &ledgers {
-            let objects = held_by(stores.ledger(zone.tenant, &zone.id, &ledger.id).as_ref());
+            let objects = held_by(stores.ledger(zone.tenant, zone.id, ledger.id).as_ref());
             tenant.0.bytes += objects.bytes;
             tenant.1 += objects.objects;
         }

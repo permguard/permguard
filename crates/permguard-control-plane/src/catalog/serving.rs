@@ -9,6 +9,7 @@
 //! a coordinator's guarantee that a member serves now; declared assurance is never rendered as
 //! verified, and no evidence leaves the Host.
 
+use permguard_core::identifier::{HostId, host_id};
 use serde::Serialize;
 
 use permguard_host::api::members::ServingMemberView;
@@ -45,7 +46,8 @@ pub struct ServingProgress {
 /// One member assigned to serve the ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServingMember {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub membership_id: String,
     pub task_id: String,
     pub declared_assurance: String,

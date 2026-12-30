@@ -24,6 +24,7 @@
 //! hands them back to the caller, which evicts them once every lock is released — an owner's lock
 //! is never taken under the budget's, so two owners charging at once cannot deadlock.
 
+use permguard_core::identifier::ZoneId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -86,7 +87,8 @@ pub fn evict_all(victims: Vec<Victim>) {
 /// One warm history, as the budget counts it.
 struct Entry {
     owner: u64,
-    zone: String,
+    /// None for a partition used outside a plane, which no zone holds.
+    zone: Option<ZoneId>,
     bytes: u64,
     /// Its place in the recency order.
     tick: u64,
@@ -100,7 +102,7 @@ struct Ledger {
     entries: HashMap<(u64, String), Entry>,
     /// Least recently used first.
     order: BTreeMap<u64, (u64, String)>,
-    zones: HashMap<String, u64>,
+    zones: HashMap<Option<ZoneId>, u64>,
     host: u64,
 }
 
@@ -203,7 +205,13 @@ impl Budget {
     /// engine it just used while this ledger no longer counts it: one spurious replay, never an
     /// undercount. A victim is found by scanning the recency order, linear in the warm histories
     /// held, which the byte bounds keep to thousands.
-    pub fn charge(&self, owner: u64, zone: &str, history: &str, bytes: u64) -> Vec<Victim> {
+    pub fn charge(
+        &self,
+        owner: u64,
+        zone: Option<ZoneId>,
+        history: &str,
+        bytes: u64,
+    ) -> Vec<Victim> {
         let Ok(mut ledger) = self.ledger.lock() else {
             return Vec::new();
         };
@@ -216,13 +224,13 @@ impl Budget {
             key.clone(),
             Entry {
                 owner,
-                zone: zone.to_owned(),
+                zone,
                 bytes,
                 tick,
             },
         );
         ledger.host = ledger.host.saturating_add(bytes);
-        *ledger.zones.entry(zone.to_owned()).or_default() += bytes;
+        *ledger.zones.entry(zone).or_default() += bytes;
         if let Some((_, held)) = ledger.owners.get_mut(&owner) {
             *held = held.saturating_add(bytes);
         }
@@ -230,7 +238,7 @@ impl Budget {
         let mut victims = Vec::new();
         loop {
             let owner_held = ledger.owners.get(&owner).map_or(0, |(_, held)| *held);
-            let zone_held = ledger.zones.get(zone).copied().unwrap_or(0);
+            let zone_held = ledger.zones.get(&zone).copied().unwrap_or(0);
             let victim = if owner_held > self.limits.partition {
                 ledger.coldest(&key, |entry| entry.owner == owner)
             } else if zone_held > self.limits.zone {
@@ -256,14 +264,14 @@ impl Budget {
     }
 
     /// The bytes held by the Host, by one zone, and by one owner.
-    pub fn held(&self, zone: &str, owner: u64) -> (u64, u64, u64) {
+    pub fn held(&self, zone: ZoneId, owner: u64) -> (u64, u64, u64) {
         let Ok(ledger) = self.ledger.lock() else {
             return (0, 0, 0);
         };
 
         (
             ledger.host,
-            ledger.zones.get(zone).copied().unwrap_or(0),
+            ledger.zones.get(&Some(zone)).copied().unwrap_or(0),
             ledger.owners.get(&owner).map_or(0, |(_, held)| *held),
         )
     }
@@ -282,6 +290,9 @@ mod tests {
             self.0.lock().expect("the record").push(history.to_owned());
         }
     }
+
+    const ACME: ZoneId = ZoneId::from_bytes([0xac; 16]);
+    const OTHER: ZoneId = ZoneId::from_bytes([0x07; 16]);
 
     fn owner(budget: &Budget) -> (Arc<Recorder>, u64) {
         let recorder = Arc::new(Recorder::default());
@@ -303,14 +314,14 @@ mod tests {
         });
         let (first, a) = owner(&budget);
         let (second, b) = owner(&budget);
-        evict_all(budget.charge(b, "acme", "other", 60));
-        evict_all(budget.charge(a, "acme", "h1", 40));
-        evict_all(budget.charge(a, "acme", "h2", 40));
-        evict_all(budget.charge(a, "acme", "h3", 40));
+        evict_all(budget.charge(b, Some(ACME), "other", 60));
+        evict_all(budget.charge(a, Some(ACME), "h1", 40));
+        evict_all(budget.charge(a, Some(ACME), "h2", 40));
+        evict_all(budget.charge(a, Some(ACME), "h3", 40));
 
         assert_eq!(evicted(&first), ["h1"], "its coldest, and only its own");
         assert!(evicted(&second).is_empty());
-        assert_eq!(budget.held("acme", a), (140, 140, 80));
+        assert_eq!(budget.held(ACME, a), (140, 140, 80));
     }
 
     #[test]
@@ -323,15 +334,15 @@ mod tests {
         let (first, a) = owner(&budget);
         let (second, b) = owner(&budget);
         let (third, c) = owner(&budget);
-        evict_all(budget.charge(a, "acme", "h1", 50));
-        evict_all(budget.charge(c, "other", "x", 500));
-        evict_all(budget.charge(b, "acme", "h2", 40));
-        evict_all(budget.charge(b, "acme", "h3", 40));
+        evict_all(budget.charge(a, Some(ACME), "h1", 50));
+        evict_all(budget.charge(c, Some(OTHER), "x", 500));
+        evict_all(budget.charge(b, Some(ACME), "h2", 40));
+        evict_all(budget.charge(b, Some(ACME), "h3", 40));
 
         assert_eq!(evicted(&first), ["h1"], "the zone's coldest");
         assert!(evicted(&second).is_empty());
         assert!(evicted(&third).is_empty(), "another zone is not touched");
-        assert_eq!(budget.held("acme", b).1, 80);
+        assert_eq!(budget.held(ACME, b).1, 80);
     }
 
     #[test]
@@ -343,11 +354,11 @@ mod tests {
         });
         let (first, a) = owner(&budget);
         let (_, b) = owner(&budget);
-        evict_all(budget.charge(a, "acme", "h1", 60));
-        evict_all(budget.charge(b, "other", "h2", 60));
+        evict_all(budget.charge(a, Some(ACME), "h1", 60));
+        evict_all(budget.charge(b, Some(OTHER), "h2", 60));
 
         assert_eq!(evicted(&first), ["h1"]);
-        assert_eq!(budget.held("other", b).0, 60);
+        assert_eq!(budget.held(OTHER, b).0, 60);
     }
 
     #[test]
@@ -358,17 +369,17 @@ mod tests {
             partition: 100,
         });
         let (first, a) = owner(&budget);
-        evict_all(budget.charge(a, "acme", "h1", 40));
-        evict_all(budget.charge(a, "acme", "h2", 40));
+        evict_all(budget.charge(a, Some(ACME), "h1", 40));
+        evict_all(budget.charge(a, Some(ACME), "h2", 40));
         // h1 used again: h2 is now the coldest.
-        evict_all(budget.charge(a, "acme", "h1", 40));
-        evict_all(budget.charge(a, "acme", "h3", 40));
+        evict_all(budget.charge(a, Some(ACME), "h1", 40));
+        evict_all(budget.charge(a, Some(ACME), "h3", 40));
         assert_eq!(evicted(&first), ["h2"]);
 
         // One history larger than every bound is held while it is the one charged.
-        evict_all(budget.charge(a, "acme", "huge", 500));
+        evict_all(budget.charge(a, Some(ACME), "huge", 500));
         assert_eq!(evicted(&first), ["h2", "h1", "h3"]);
-        assert_eq!(budget.held("acme", a), (500, 500, 500));
+        assert_eq!(budget.held(ACME, a), (500, 500, 500));
     }
 
     #[test]
@@ -376,12 +387,12 @@ mod tests {
         let budget = Budget::new(Limits::default());
         let (_, a) = owner(&budget);
         let (_, b) = owner(&budget);
-        evict_all(budget.charge(a, "acme", "h1", 10));
-        evict_all(budget.charge(a, "acme", "h2", 10));
-        evict_all(budget.charge(b, "acme", "h1", 5));
+        evict_all(budget.charge(a, Some(ACME), "h1", 10));
+        evict_all(budget.charge(a, Some(ACME), "h2", 10));
+        evict_all(budget.charge(b, Some(ACME), "h1", 5));
         budget.forget(a, "h2");
-        assert_eq!(budget.held("acme", a), (15, 15, 10));
+        assert_eq!(budget.held(ACME, a), (15, 15, 10));
         budget.release(a);
-        assert_eq!(budget.held("acme", a), (5, 5, 0));
+        assert_eq!(budget.held(ACME, a), (5, 5, 0));
     }
 }

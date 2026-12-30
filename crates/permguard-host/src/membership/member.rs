@@ -33,7 +33,6 @@ use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
     MembershipError, SYNC, Store,
 };
-use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
@@ -41,7 +40,7 @@ use crate::session::Refusal;
 use crate::session::record::Operation;
 use crate::spaces::{PlaneId, Space};
 use crate::time::TimeGuard;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId, Uuid};
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
 pub const UNSHIPPED: &str = "unshipped";
@@ -73,7 +72,7 @@ pub struct Target {
     pub space: Option<PlaneId>,
     /// The coordinator Host the membership names, for its endpoints only: never what proves who
     /// answers.
-    pub coordinator: Option<[u8; 16]>,
+    pub coordinator: Option<HostId>,
 }
 
 /// Builds the one request of a session from the coordinator Host the session proved and the
@@ -122,7 +121,7 @@ pub struct TaskOpened {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvedPeer {
     pub identifier: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub epoch: u64,
     /// The current epoch's key fingerprint.
     pub fingerprint: String,
@@ -396,7 +395,7 @@ pub(crate) fn record_dropped(
 ) {
     use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
 
-    let target = uuid_text(membership_id);
+    let target = Uuid::from_bytes(*membership_id).to_string();
     let facts = [
         ("task", Fact::Text(task_id)),
         ("stream", Fact::Text(resource)),
@@ -478,9 +477,9 @@ impl Member<'_> {
                     "{}: `{}` proved the Host {} at epoch {}, the membership names {} at epoch {}",
                     crate::session::ANOTHER_HOST,
                     named.identifier,
-                    uuid_text(&peer.host_id),
+                    peer.host_id.hyphenated(),
                     peer.epoch,
-                    uuid_text(&named.host_id),
+                    named.host_id.hyphenated(),
                     named.epoch
                 ),
             });
@@ -506,7 +505,7 @@ impl Member<'_> {
             return Err(MembershipError::MembershipConflict(format!(
                 "this space is the member of the membership {} of the Control Plane {other}: a \
                  space follows one Control Plane",
-                uuid_text(&id)
+                Uuid::from_bytes(id)
             )));
         }
         Ok(())
@@ -599,7 +598,7 @@ impl Member<'_> {
                     tracing::warn!(
                         event.name = "host.membership.join_unrecorded",
                         component = "host",
-                        membership = %uuid_text(&id),
+                        membership = %Uuid::from_bytes(id),
                         reason = %error,
                         "the coordinator made a membership this space does not take"
                     );
@@ -630,13 +629,13 @@ impl Member<'_> {
                     action: AUDIT_JOINED,
                     initiator,
                     request: None,
-                    target: Some(uuid_text(&id)),
+                    target: Some(Uuid::from_bytes(id).to_string()),
                 },
                 |applying| {
                     self.store.join(applying, pending, now).map_err(failure)?;
                     Ok(Applied {
                         revision: 1,
-                        target: Some(uuid_text(&id)),
+                        target: Some(Uuid::from_bytes(id).to_string()),
                         value: (),
                     })
                 },
@@ -674,7 +673,7 @@ impl Member<'_> {
         action: Action,
     ) -> Result<Held, MembershipError> {
         let held = self.store.membership(id).ok_or_else(|| {
-            MembershipError::Unknown(format!("no membership `{}`", uuid_text(id)))
+            MembershipError::Unknown(format!("no membership `{}`", Uuid::from_bytes(*id)))
         })?;
         if held.role != Role::Member {
             return Err(MembershipError::Unknown(
@@ -722,7 +721,7 @@ impl Member<'_> {
                 tracing::warn!(
                     event.name = "host.membership.reanchored",
                     component = "host",
-                    membership_id = %uuid_text(id),
+                    membership_id = %Uuid::from_bytes(*id),
                     epoch = manifest.epoch,
                     "the coordinator was restored from a snapshot and re-anchored this \
                      membership's chain: this Host adopts its manifest in place of the one it held"
@@ -741,7 +740,7 @@ impl Member<'_> {
                         },
                         initiator: initiator.clone(),
                         request: None,
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                     },
                     |applying| {
                         self.store
@@ -749,7 +748,7 @@ impl Member<'_> {
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: self.store.membership(id).map_or(0, |held| held.revision),
-                            target: Some(uuid_text(id)),
+                            target: Some(Uuid::from_bytes(*id).to_string()),
                             value: (),
                         })
                     },
@@ -808,7 +807,7 @@ impl Member<'_> {
                     tracing::info!(
                         event.name = "host.membership.synced",
                         component = "host",
-                        membership_id = %uuid_text(&id),
+                        membership_id = %Uuid::from_bytes(id),
                         status = %synced.status.as_str(),
                         "the coordinator moved this membership, and this Host adopted it"
                     );
@@ -823,7 +822,7 @@ impl Member<'_> {
                     tracing::warn!(
                         event.name = "host.membership.coordinator_changed",
                         component = "host",
-                        membership_id = %uuid_text(&id),
+                        membership_id = %Uuid::from_bytes(id),
                         error = %error,
                         "the coordinator at the pinned address answers as another Host: if its \
                          identity was reset, end this membership here with `host members revoke \
@@ -833,7 +832,7 @@ impl Member<'_> {
                 Err(error) => tracing::debug!(
                     event.name = "host.membership.sync_failed",
                     component = "host",
-                    membership_id = %uuid_text(&id),
+                    membership_id = %Uuid::from_bytes(id),
                     error = %error,
                     "the membership could not be synced: the next pass tries again"
                 ),
@@ -883,7 +882,7 @@ impl Member<'_> {
                         action: AUDIT_SYNCED,
                         initiator: initiator.clone(),
                         request: None,
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                     },
                     |applying| {
                         self.store
@@ -891,7 +890,7 @@ impl Member<'_> {
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: 0,
-                            target: Some(uuid_text(id)),
+                            target: Some(Uuid::from_bytes(*id).to_string()),
                             value: (),
                         })
                     },
@@ -1005,7 +1004,7 @@ impl Member<'_> {
                     tracing::warn!(
                         event.name = "host.membership.ship_failed",
                         component = "host",
-                        membership_id = %uuid_text(&id),
+                        membership_id = %Uuid::from_bytes(id),
                         error = %error,
                         "the subscriptions of an ended membership could not be dropped"
                     );
@@ -1034,7 +1033,7 @@ impl Member<'_> {
                 tracing::warn!(
                     event.name = "host.membership.ship_failed",
                     component = "host",
-                    membership_id = %uuid_text(&id),
+                    membership_id = %Uuid::from_bytes(id),
                     error = %error,
                     "the subscriptions of a membership could not be kept to its manifest"
                 );
@@ -1057,7 +1056,7 @@ impl Member<'_> {
                         tracing::warn!(
                             event.name = "host.membership.ship_failed",
                             component = "host",
-                            membership_id = %uuid_text(&id),
+                            membership_id = %Uuid::from_bytes(id),
                             task = %task.task_id,
                             error = %error,
                             "a ship task's streams could not be read: the next round tries again"
@@ -1090,7 +1089,7 @@ impl Member<'_> {
                             tracing::warn!(
                                 event.name = "host.membership.ship_failed",
                                 component = "host",
-                                membership_id = %uuid_text(&id),
+                                membership_id = %Uuid::from_bytes(id),
                                 task = %task.task_id,
                                 error = %error,
                                 "a stream could not be shipped: the next round tries again"
@@ -1151,7 +1150,7 @@ impl Member<'_> {
             tracing::debug!(
                 event.name = "host.stream.coordinator_probed",
                 component = "host",
-                membership_id = %uuid_text(&subscription.membership_id),
+                membership_id = %Uuid::from_bytes(subscription.membership_id),
                 task = %subscription.task_id,
                 streams = elsewhere.len(),
                 "the coordinator answers under another incarnation: the streams it acknowledged \
@@ -1209,7 +1208,7 @@ impl Member<'_> {
                     tracing::warn!(
                         event.name = "host.membership.sync_failed",
                         component = "host",
-                        membership_id = %uuid_text(&subscription.membership_id),
+                        membership_id = %Uuid::from_bytes(subscription.membership_id),
                         error = %sync,
                         "the membership a ship session was ended for could not be synced: the \
                          next pass does"
@@ -1451,7 +1450,7 @@ impl Member<'_> {
             tracing::warn!(
                 event.name = "host.membership.progress_failed",
                 component = "host",
-                membership_id = %uuid_text(&subscription.membership_id),
+                membership_id = %Uuid::from_bytes(subscription.membership_id),
                 task = %subscription.task_id,
                 error = %error,
                 "an unshipped stream could not be reported: the next pass reports it again"
@@ -1499,7 +1498,7 @@ impl Member<'_> {
         // A reset under way opens no task session under the identity it retires (WP-4.9).
         self.store.unfenced()?;
         let held = self.store.membership(id).ok_or_else(|| {
-            MembershipError::Unknown(format!("no membership `{}`", uuid_text(id)))
+            MembershipError::Unknown(format!("no membership `{}`", Uuid::from_bytes(*id)))
         })?;
         // The coordinator never dials: a membership this Host coordinates opens no task session.
         if held.role != Role::Member {
@@ -1524,8 +1523,8 @@ impl Member<'_> {
             return Err(MembershipError::MembershipConflict(format!(
                 "the `control` membership {} of the coordinator {} is ignored: this Host's \
                  `control` coordinator is another",
-                uuid_text(id),
-                uuid_text(coordinator)
+                Uuid::from_bytes(*id),
+                coordinator.hyphenated()
             )));
         }
         let boot_id = self.identity.boot_id();
@@ -1644,7 +1643,7 @@ impl Member<'_> {
         let Some(held) = store.membership(id) else {
             return Err(MembershipError::Unknown(format!(
                 "no membership `{}`",
-                uuid_text(id)
+                Uuid::from_bytes(*id)
             )));
         };
         let Some((manifest, ..)) = &held.manifest else {

@@ -475,7 +475,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
                 parameters: &[("mode", "emergency")],
                 principal,
             },
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             dual_control,
             now,
         )
@@ -528,7 +528,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         &api.replay,
         &offline_planner,
         &offline.envelope,
-        [1; 16],
+        HostId::from_bytes([1; 16]),
         now,
         &Standing::offline(),
     )
@@ -558,11 +558,11 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
         .expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();
     let retired = {
-        let mut other = this;
+        let mut other = *this.as_bytes();
         other[15] ^= 1;
-        other
+        HostId::from_bytes(other)
     };
-    let issue = |host_id: [u8; 16]| {
+    let issue = |host_id: HostId| {
         let issued = sign_plan(
             Some(signer.as_ref() as &dyn plan::PlanSigner),
             Issue {

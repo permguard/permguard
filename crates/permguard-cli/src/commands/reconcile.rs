@@ -34,7 +34,7 @@ use serde::Serialize;
 
 use permguard_core::authz::Resource;
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, Tenant};
+use permguard_core::identifier::{HostId, Kind, Tenant, Uuid};
 use permguard_core::security::{Gap, MutationRegistry, SecuritySeq};
 use permguard_host::audit::checkpoint::Keys;
 use permguard_host::membership::registration::registrar::{Change, RegistrationStore};
@@ -131,7 +131,7 @@ pub fn settling(
 
 /// `restore reconcile approve <plan> --operator <name>`: the plan `plan` names, approved.
 pub fn approving(plan: &str, operator: String) -> Result<Settling, Failure> {
-    let plan = permguard_host::secrets::parse_uuid(plan).ok_or_else(|| {
+    let plan = Uuid::parse(plan).ok_or_else(|| {
         Failure::usage(format!(
             "`{plan}` is not a plan: the UUID `restore reconcile --accept-risk` answered"
         ))
@@ -139,7 +139,10 @@ pub fn approving(plan: &str, operator: String) -> Result<Settling, Failure> {
     if operator.trim().is_empty() {
         return Err(Failure::usage("--operator names who approves the plan"));
     }
-    Ok(Settling::Approve { plan, operator })
+    Ok(Settling::Approve {
+        plan: *plan.as_bytes(),
+        operator,
+    })
 }
 
 /// A Host restored as `dr`, opened offline on its backend: what reconcile judges and settles each
@@ -149,7 +152,7 @@ struct Restored<'a> {
     marker_store: &'a dyn RestoreStore,
     marker: restore::Marker,
     spaces: Spaces,
-    host_id: [u8; 16],
+    host_id: HostId,
     keys: Keys,
     /// What the snapshot knew of a space's trails.
     known: &'a dyn Fn(PlaneId) -> Result<Vec<Known>, String>,
@@ -268,10 +271,7 @@ pub fn reconcile_shared(
     trace: &Trace,
 ) -> Result<(), Failure> {
     let backend = super::shared::SharedBackend::connect(server_config, trace)?;
-    let holder = format!(
-        "reconcile/{}",
-        permguard_host::identity::record::uuid_text(&rand16()?)
-    );
+    let holder = format!("reconcile/{}", Uuid::from_bytes(rand16()?));
     let fence = permguard_host_postgres_s3::restore::Fence::take(
         &backend.connected,
         &holder,
@@ -493,12 +493,7 @@ fn settle_all(
             ),
         };
         let identifier = space.as_ref().map_or_else(
-            || {
-                format!(
-                    "host/{}",
-                    permguard_host::identity::record::uuid_text(&host_id)
-                )
-            },
+            || format!("host/{}", host_id.hyphenated()),
             |space| space.identifier().to_string(),
         );
         let read = match &recovered {
@@ -643,10 +638,10 @@ fn settle_all(
                     trace.say(format!(
                         "{identifier}: under `regulated` another operator approves: permguard \
                          restore reconcile approve {} --operator <name>",
-                        permguard_host::identity::record::uuid_text(&plan.plan_id)
+                        Uuid::from_bytes(plan.plan_id)
                     ));
                     reports.push(SpaceReport {
-                        plan: Some(permguard_host::identity::record::uuid_text(&plan.plan_id)),
+                        plan: Some(Uuid::from_bytes(plan.plan_id).to_string()),
                         ..report("risk_planned", awaiting.last, 0, Some(why))
                     });
                 }
@@ -758,7 +753,7 @@ fn approve(
         Failure::usage(format!(
             "no plan `{}` awaits approval: `restore reconcile --accept-risk` under `regulated` \
              records one",
-            permguard_host::identity::record::uuid_text(plan_id)
+            Uuid::from_bytes(*plan_id)
         ))
     })?;
     if plan.operator == operator {
@@ -790,7 +785,7 @@ fn approve(
         replayed: 0,
         unreplayable: Vec::new(),
         why: Some(reason),
-        plan: Some(permguard_host::identity::record::uuid_text(plan_id)),
+        plan: Some(Uuid::from_bytes(*plan_id).to_string()),
     })
 }
 
@@ -828,13 +823,13 @@ fn answer(reports: Vec<SpaceReport>, globals: &Globals, trace: &Trace) -> Result
 /// of the `history` not answering is judged where a handover names it.
 fn fetch(
     globals: &Globals,
-    host_id: &[u8; 16],
+    host_id: &HostId,
     waiting: &[Awaiting],
     trace: &Trace,
 ) -> Result<Fetched, String> {
     let planes = super::audit::audit_planes(globals, trace)
         .map_err(|failure| format!("the Audit Plane cannot be reached: {}", failure.message))?;
-    let host = permguard_host::identity::record::uuid_text(host_id);
+    let host = host_id.hyphenated();
     let spaces: Vec<String> = waiting
         .iter()
         .map(|space| space.plane_id.to_string())
@@ -923,14 +918,14 @@ fn segment_of(
 /// certificate this command line presents, with no token (D-892): at the active Audit Plane, then
 /// at each of its `history`, as [`fetch`] reads the other spaces. The active one not answering
 /// leaves the space uncertain.
-fn recover(globals: &Globals, host_id: &[u8; 16], trace: &Trace) -> Result<Fetched, String> {
+fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched, String> {
     let planes = recovery_planes(globals, trace).map_err(|failure| {
         format!(
             "the Audit Plane cannot be read by the recovery principal: {}",
             failure.message
         )
     })?;
-    let host = permguard_host::identity::record::uuid_text(host_id);
+    let host = host_id.hyphenated();
     let mut fetched = Fetched::new();
     for (index, (identifier, client)) in planes.iter().enumerate() {
         let export = match client.recovery_export(&host) {
@@ -1457,7 +1452,7 @@ mod tests {
             seq: 1,
             operation_id: None,
             phase: None,
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             boot_id: [2; 16],
             plane_id: Some([7; 16]),
             component: "control-plane".to_owned(),

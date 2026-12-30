@@ -3,7 +3,7 @@
 
 //! The parts of a Permguard ID, each read in its one canonical spelling and never normalised.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// The positions of the hyphens in a UUID's text: 8-4-4-4-12.
 pub(crate) const UUID_HYPHENS: [usize; 4] = [8, 13, 18, 23];
@@ -23,17 +23,15 @@ impl Uuid {
         if bytes.len() != UUID_LENGTH || UUID_HYPHENS.iter().any(|at| bytes[*at] != b'-') {
             return None;
         }
-        let digits: Vec<u8> = bytes
+        let mut digits = [0u8; 32];
+        let hexadecimal = bytes
             .iter()
             .enumerate()
-            .filter(|(at, _)| !UUID_HYPHENS.contains(at))
-            .map(|(_, digit)| *digit)
-            .collect();
-        let mut value = [0u8; 16];
-        for (byte, pair) in value.iter_mut().zip(digits.chunks(2)) {
-            *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+            .filter(|(at, _)| !UUID_HYPHENS.contains(at));
+        for (digit, (_, byte)) in digits.iter_mut().zip(hexadecimal) {
+            *digit = *byte;
         }
-        Some(Self(value))
+        unhexadecimal(&digits).map(Self)
     }
 
     /// A UUID v7 (RFC 9562, section 5.7): 48 bits of Unix milliseconds, the version, the RFC
@@ -48,11 +46,16 @@ impl Uuid {
         Self(id)
     }
 
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
-    pub fn as_bytes(&self) -> &[u8; 16] {
+    /// Reads the 16 bytes a binary document or a column holds, and no other length.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        bytes.try_into().ok().map(Self)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
 
@@ -60,6 +63,39 @@ impl Uuid {
     pub fn is_v7(&self) -> bool {
         self.0[6] >> 4 == 7 && self.0[8] >> 6 == 0b10
     }
+}
+
+/// 16 bytes as 32 hexadecimal digits, in lower case.
+pub(crate) fn hexadecimal(bytes: &[u8; 16]) -> String {
+    bytes
+        .iter()
+        .fold(String::with_capacity(32), |mut out, byte| {
+            // Writing to a `String` never fails.
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The 16 bytes that exactly 32 lower-case hexadecimal digits spell.
+pub(crate) fn unhexadecimal(digits: &[u8]) -> Option<[u8; 16]> {
+    if digits.len() != 32 {
+        return None;
+    }
+    let mut value = [0u8; 16];
+    for (byte, pair) in value.iter_mut().zip(digits.chunks(2)) {
+        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Some(value)
+}
+
+/// Reads 16 bytes written as 32 hexadecimal digits in either case: the id of a run, a boot, a plan
+/// or an operation, which has no type of its own and which a caller may spell in upper case. An id
+/// that has a type is read by it, in its one spelling.
+// conformance: boundary
+pub fn read_hex(text: &str) -> Option<[u8; 16]> {
+    let mut digits: [u8; 32] = text.as_bytes().try_into().ok()?;
+    digits.make_ascii_lowercase();
+    unhexadecimal(&digits)
 }
 
 /// A lower-case hexadecimal digit's value: an upper-case one is another spelling, refused.

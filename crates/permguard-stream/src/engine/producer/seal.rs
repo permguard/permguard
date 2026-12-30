@@ -19,6 +19,7 @@
 //! registered (`req1-iam-community.md` Key registration).
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::Uuid;
 use permguard_core::keys::Jwk;
 use permguard_host::keys::ring::Ring;
 use permguard_host::storage::write::{publish_immutable, read_view, replace_view};
@@ -428,8 +429,7 @@ impl Physical {
             descriptor_version: descriptor.version,
             stream_key: KeyView::of(&self.key),
             run: hex(&run_id),
-            membership_id: fence
-                .map(|fence| permguard_host::identity::record::uuid_text(&fence.membership_id)),
+            membership_id: fence.map(|fence| Uuid::from_bytes(fence.membership_id).to_string()),
             epoch: fence.map(|fence| fence.epoch),
             first_seq: first,
             last_seq: last,

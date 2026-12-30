@@ -29,9 +29,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 
-use super::record::uuid_text;
 use super::store::{HeldEpoch, IdentityStore, Retired};
 use crate::operations::mutation::Applying;
 
@@ -39,8 +39,8 @@ use crate::operations::mutation::Applying;
 /// given is one the engine built, a new operation at every call.
 pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&Applying<'_>));
 
-const OLD: [u8; 16] = [0x0a; 16];
-const OLDER: [u8; 16] = [0x0b; 16];
+const OLD: HostId = HostId::from_bytes([0x0a; 16]);
+const OLDER: HostId = HostId::from_bytes([0x0b; 16]);
 
 fn item(n: i64) -> Vec<u8> {
     cbor::encode(&Value::Array(vec![
@@ -185,7 +185,10 @@ fn a_start_is_recorded<S: IdentityStore + ?Sized>(store: &S) {
 
 fn a_reset_is_marked_and_cleared<S: IdentityStore + ?Sized>(store: &S, operate: Operate<'_>) {
     operate(&mut |applying| store.mark_resetting(applying, &OLD).expect("marked"));
-    assert_eq!(store.resetting().expect("reads").as_deref(), Some(&OLD[..]));
+    assert_eq!(
+        store.resetting().expect("reads").as_deref(),
+        Some(&OLD.as_bytes()[..])
+    );
     store.clear_resetting().expect("cleared");
     assert_eq!(store.resetting().expect("reads"), None);
     store.clear_resetting().expect("twice");
@@ -208,7 +211,7 @@ fn a_retired_identity_keeps_its_evidence<S: IdentityStore + ?Sized>(
     assert_eq!(
         store.retired().expect("reads"),
         vec![Retired {
-            host_id: uuid_text(&OLD),
+            host_id: OLD,
             reset: Some(b"the reset of OLD".to_vec()),
             init: true,
         }]
@@ -234,15 +237,15 @@ fn a_retired_identity_keeps_its_evidence<S: IdentityStore + ?Sized>(
             .expect("retired");
     });
     let mut retired = store.retired().expect("reads");
-    retired.sort_by(|a, b| a.host_id.cmp(&b.host_id));
+    retired.sort_by_key(|a| a.host_id);
     assert_eq!(
         retired
             .iter()
-            .map(|retired| (retired.host_id.clone(), retired.reset.clone()))
+            .map(|retired| (retired.host_id, retired.reset.clone()))
             .collect::<Vec<_>>(),
         vec![
-            (uuid_text(&OLD), Some(b"the reset of OLD".to_vec())),
-            (uuid_text(&OLDER), Some(b"the reset of OLDER".to_vec())),
+            (OLD, Some(b"the reset of OLD".to_vec())),
+            (OLDER, Some(b"the reset of OLDER".to_vec())),
         ]
     );
 }
@@ -272,7 +275,10 @@ fn clear_leaves_what_is_not_the_identitys<S: IdentityStore + ?Sized>(
         store.init().expect("reads").as_deref(),
         Some(&b"record"[..])
     );
-    assert_eq!(store.resetting().expect("reads").as_deref(), Some(&OLD[..]));
+    assert_eq!(
+        store.resetting().expect("reads").as_deref(),
+        Some(&OLD.as_bytes()[..])
+    );
     assert_eq!(store.retired().expect("reads").len(), 1);
     // The next identity is written where the last one was.
     store.replace_document(b"next").expect("written");

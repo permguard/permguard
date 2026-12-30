@@ -53,7 +53,7 @@ struct HealthBody {
 /// pattern is uniform, and keys appear here the day this plane signs.
 fn discovery_routes(context: &PlaneContext<'_>) -> Router {
     permguard_server::plane::plane_discovery_routes(
-        permguard_server::plane::PlaneId::DATA,
+        permguard_server::plane::PlaneName::DATA,
         data_plane_configuration(context),
         context.health(),
         crate::handles::public_keys(context),
@@ -87,7 +87,7 @@ fn data_plane_configuration(
     let base = authz::base_url(context);
     let mut configuration = permguard_server::plane::plane_configuration(
         context.config(),
-        permguard_server::plane::PlaneId::DATA,
+        permguard_server::plane::PlaneName::DATA,
     );
     // Every runtime this build carries, and what this deployment does with it: discovery reads the
     // conformance gate (TL-6), so a caller learns a runtime is not served here, and why, from the

@@ -240,7 +240,7 @@ fn state_retired(api: &HostApi) {
                     component = COMPONENT,
                     stream = %stream.stream,
                     resource = %stream.resource,
-                    producer = %permguard_host::identity::record::uuid_text(&stream.producer),
+                    producer = %stream.producer.hyphenated(),
                     records = stream.records,
                     "an identity a reset retired left records no subscription acknowledged: they stay on the volume and are never shipped"
                 );

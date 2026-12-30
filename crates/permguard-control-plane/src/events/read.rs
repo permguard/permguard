@@ -42,8 +42,8 @@ use permguard_stream::{Block, Coverage, Frontier, Window};
 use serde_json::Value;
 
 use super::index::EventIndex;
-use crate::decisions::read::{HostRun, carried_copy_held, host_key, ledger_resource, unhex16};
-use permguard_core::identifier::Tenant;
+use crate::decisions::read::{HostRun, carried_copy_held, host_key, ledger_resource, producer_of};
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId, read_hex};
 use permguard_host::composition::StreamConsumer;
 
 /// The API family an event-log offset belongs to.
@@ -358,7 +358,7 @@ pub(crate) fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRu
             producer,
             instance,
         } => {
-            let (Some(producer), Some(run)) = (unhex16(producer), unhex16(instance)) else {
+            let (Some(producer), Some(run)) = (producer_of(producer), read_hex(instance)) else {
                 return Ok(Vec::new());
             };
             if class != permguard_events::PRODUCER_CLASS_DATA_PLANE {
@@ -801,16 +801,17 @@ fn identify(
 ) -> Result<(String, String), ReadError> {
     use permguard_core::catalog::Selector;
 
-    let (selected_zone, selected_ledger) = (Selector::parse(zone), Selector::parse(ledger));
+    let (selected_zone, selected_ledger): (Selector<ZoneId>, Selector<LedgerId>) =
+        (Selector::parse(zone), Selector::parse(ledger));
     // Both already identities: nothing to resolve, and nothing to ask.
     if let (Selector::Id(zone), Selector::Id(ledger)) = (&selected_zone, &selected_ledger) {
-        return Ok((zone.clone(), ledger.clone()));
+        return Ok((zone.to_string(), ledger.to_string()));
     }
 
     // In the read's tenant alone: a zone of another tenant names nothing here.
     let found = catalog.get_zone(tenant, &selected_zone).and_then(|found| {
-        let held = catalog.get_ledger(tenant, &Selector::Id(found.id.clone()), &selected_ledger)?;
-        Ok((found.id, held.id))
+        let held = catalog.get_ledger(tenant, &Selector::Id(found.id), &selected_ledger)?;
+        Ok((found.id.to_string(), held.id.to_string()))
     });
 
     found.map_err(|_| {
@@ -836,21 +837,13 @@ pub fn held_by_ids(
 
     // Only ids are taken as given: a name either resolved through the catalog or, with no
     // catalog composed, is the store's own key.
-    let ids = [zone, ledger]
-        .iter()
-        .all(|text| matches!(Selector::parse(text), Selector::Id(_)));
-    if !ids {
+    let (zone_id @ Selector::Id(_), ledger_id @ Selector::Id(_)) =
+        (Selector::parse(zone), Selector::parse(ledger))
+    else {
         return Ok(true);
-    }
-    let catalogued = catalog.is_some_and(|catalog| {
-        catalog
-            .get_ledger(
-                tenant,
-                &Selector::Id(zone.to_owned()),
-                &Selector::Id(ledger.to_owned()),
-            )
-            .is_ok()
-    });
+    };
+    let catalogued =
+        catalog.is_some_and(|catalog| catalog.get_ledger(tenant, &zone_id, &ledger_id).is_ok());
     if catalogued {
         return Ok(true);
     }
@@ -959,12 +952,16 @@ mod tests {
         let ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "agent-governance",
             )
             .expect("the ledger is created");
 
-        (std::sync::Arc::new(catalog), zone.id, ledger.id)
+        (
+            std::sync::Arc::new(catalog),
+            zone.id.to_string(),
+            ledger.id.to_string(),
+        )
     }
 
     /// A scope named by name reads the same records as one named by identity.
@@ -1116,8 +1113,8 @@ mod scope_tests {
         catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone_id.clone()),
-                &Selector::Id(ledger_id.clone()),
+                &Selector::parse(&zone_id),
+                &Selector::parse(&ledger_id),
             )
             .expect("the ledger is deleted");
 

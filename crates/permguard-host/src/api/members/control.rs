@@ -10,6 +10,7 @@
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended               |
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{HostId, Uuid, host_id};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,7 +25,6 @@ use permguard_core::{ErrorClass, codes};
 use super::{
     DOMAIN, HostApi, MemberView, Mutation, REVOKE_RUN, Refusal, failure, invalid, refusal_of,
 };
-use crate::identity::record::uuid_text;
 use crate::membership::AUDIT_REVOKED;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Failure};
@@ -73,7 +73,8 @@ pub struct ReleaseControl {
 pub struct ControlEnded {
     pub membership_id: String,
     /// The coordinator's `host_id`.
-    pub coordinator: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub coordinator: HostId,
     /// `revoked`, its coordinator acknowledging, or `orphaned`, ended here alone.
     pub status: String,
     /// How far its revocation went (Management APIs).
@@ -160,7 +161,7 @@ impl HostApi {
         let coordinator = Self::followed(memberships)?;
         // The coordinator in force and its live `control` memberships: what the replace ends.
         let ignored = memberships.store.ignored();
-        let in_force: BTreeMap<[u8; 16], [u8; 16]> = memberships
+        let in_force: BTreeMap<[u8; 16], HostId> = memberships
             .store
             .live_control()
             .into_iter()
@@ -352,7 +353,7 @@ impl HostApi {
             control: control.identifier.clone(),
             orphaned: orphaned
                 .iter()
-                .map(|held| uuid_text(&held.request.membership_id))
+                .map(|held| Uuid::from_bytes(held.request.membership_id).to_string())
                 .collect(),
             dropped,
         };
@@ -413,16 +414,16 @@ impl HostApi {
         let memberships = self.holding_as_member(id).ok_or_else(|| {
             refusal_of(crate::membership::MembershipError::Unknown(format!(
                 "no membership `{}`",
-                uuid_text(id)
+                Uuid::from_bytes(*id)
             )))
         })?;
         memberships.store.catch_up();
-        let text = uuid_text(id);
+        let text = Uuid::from_bytes(*id).to_string();
         let coordinator = memberships
             .store
             .membership(id)
-            .map(|held| uuid_text(&held.request.coordinator.host_id))
-            .unwrap_or_default();
+            .map(|held| held.request.coordinator.host_id)
+            .ok_or_else(|| invalid("the membership is no longer held"))?;
         let asked = self.ask_revoke(principal, id).await;
         let now = self.time.now_secs();
         // One request per membership, derived from the operator's, so a replace asked again

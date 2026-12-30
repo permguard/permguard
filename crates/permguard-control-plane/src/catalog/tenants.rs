@@ -16,7 +16,7 @@ use permguard_core::authz::{
 use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::fence::FenceState;
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{Tenant, TenantType};
+use permguard_core::identifier::{HostId, Tenant, TenantType};
 use permguard_core::{Refusal, codes};
 use permguard_host::composition::Authorization;
 use permguard_std::catalog::FileCatalog;
@@ -224,7 +224,7 @@ async fn arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_t
         let ledger = super::ledgers::create(
             &first,
             &admin,
-            ZoneRef::new(tenant, &zone.id),
+            ZoneRef::new(tenant, &zone.id.to_string()),
             "policies",
             &Idempotency::keyed("2"),
         )
@@ -245,7 +245,8 @@ async fn arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_t
     };
 
     let second = facade_at(&root);
-    let read = zones::get(&second, &admin, ZoneRef::new(tenant, &zone.id)).expect("the zone");
+    let read =
+        zones::get(&second, &admin, ZoneRef::new(tenant, &zone.id.to_string())).expect("the zone");
     assert_eq!(
         (&read.id, &read.name, read.tenant, read.revision),
         (&zone.id, &zone.name, zone.tenant, zone.revision)
@@ -253,7 +254,7 @@ async fn arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_t
     let ledgers = super::ledgers::list(
         &second,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         super::ListWindow::default(),
     )
     .expect("listed");
@@ -282,7 +283,7 @@ async fn arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_t
     let renamed = zones::rename(
         &second,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         "payroll-eu",
         zone.revision,
         &Idempotency::keyed("4"),
@@ -310,7 +311,7 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
     .expect("created")
     .zone;
     assert_eq!(
-        zone_resource(other(), &payroll.id).to_string(),
+        zone_resource(other(), payroll.id).to_string(),
         format!(
             "plane/control/tenant/{}/profile/native/zone/{}",
             other(),
@@ -318,12 +319,12 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
         )
     );
     // Named under its tenant: found, by name and by id.
-    for named in ["payroll", payroll.id.as_str()] {
+    for named in ["payroll", &payroll.id.to_string()] {
         let found = zones::get(&facade, &admin, ZoneRef::new(other(), named)).expect("found");
         assert_eq!(found.id, payroll.id);
     }
     // Named under `platform`, the default: not found, by name and by id.
-    for named in ["payroll", payroll.id.as_str()] {
+    for named in ["payroll", &payroll.id.to_string()] {
         let refused =
             zones::get(&facade, &admin, ZoneRef::from(named)).expect_err("another tenant's zone");
         assert_eq!(code(refused), (codes::common::NOT_FOUND, 404), "{named}");
@@ -336,8 +337,8 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
         "plane/control/tenant/platform/profile/native/*",
     );
     for zone in [
-        ZoneRef::new(other(), &payroll.id),
-        ZoneRef::new(Tenant::Platform, &payroll.id),
+        ZoneRef::new(other(), &payroll.id.to_string()),
+        ZoneRef::new(Tenant::Platform, &payroll.id.to_string()),
     ] {
         let refused = zones::get(&facade, &lucia, zone).expect_err("outside its tenant");
         assert_eq!(
@@ -374,7 +375,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     let refused = zones::rename(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         "payroll-eu",
         zone.revision,
         &Idempotency::keyed("2"),
@@ -382,7 +383,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     .await
     .expect_err("fenced");
     assert_eq!(code(refused), (codes::iam::TENANT_FENCED, 403));
-    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id)).is_ok());
+    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id.to_string())).is_ok());
     let refused = zones::create(&facade, &admin, "more", tenant, &Idempotency::keyed("3"))
         .await
         .expect_err("fenced");
@@ -409,7 +410,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
         )
         .expect("deleting");
     // The deletion sequence lists what it deletes, by name and id.
-    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id)).is_ok());
+    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id.to_string())).is_ok());
     let listed = zones::list(&facade, &admin, Some(tenant), super::Page::default())
         .expect("listed")
         .zones;
@@ -422,7 +423,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
         super::ledgers::list(
             &facade,
             &admin,
-            ZoneRef::new(tenant, &zone.id),
+            ZoneRef::new(tenant, &zone.id.to_string()),
             super::ListWindow::default()
         )
         .is_ok(),
@@ -444,7 +445,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     let refused = zones::rename(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         "payroll-eu",
         zone.revision,
         &Idempotency::keyed("6"),
@@ -455,7 +456,7 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     let deleted = zones::delete(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         zone.revision,
         &Idempotency::keyed("5"),
     )
@@ -582,7 +583,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
     zones::rename(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         "payroll-eu",
         zone.revision,
         &Idempotency::keyed("2"),
@@ -602,7 +603,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
     let renamed = zones::rename(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         "payroll-eu",
         zone.revision,
         &Idempotency::keyed("3"),
@@ -613,7 +614,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
     zones::delete(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &renamed.id),
+        ZoneRef::new(tenant, &renamed.id.to_string()),
         renamed.revision,
         &Idempotency::keyed("4"),
     )
@@ -691,7 +692,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
         );
         let buried = state
             .catalog
-            .zone_tombstone(tenant, &zone.id)
+            .zone_tombstone(tenant, zone.id)
             .expect("read")
             .expect("its tombstone");
         assert_eq!(
@@ -738,7 +739,7 @@ async fn sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so()
     zones::delete(
         &facade,
         &admin,
-        ZoneRef::new(tenant, &zone.id),
+        ZoneRef::new(tenant, &zone.id.to_string()),
         zone.revision,
         &Idempotency::keyed("2"),
     )
@@ -818,7 +819,7 @@ async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowl
             permguard_host::audit::Engine::open(
                 &volume,
                 permguard_host::audit::Stamp::draw(
-                    volume.id(),
+                    HostId::from_bytes(volume.id()),
                     "witnessed",
                     permguard_host::audit::config_revision(std::iter::empty()),
                 )

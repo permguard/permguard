@@ -4,9 +4,10 @@
 //! Every NOTP message is a closed envelope: a label the reader does not know is refused, never
 //! skipped, so a field a later version adds cannot be dropped by a reader that cannot honour it.
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::pull::*;
 use permguard_notp::push::*;
-use permguard_notp::{ExpectedRef, MirrorOperation, MirrorRequest, TransferId};
+use permguard_notp::{ExpectedRef, LedgerIds, MirrorOperation, MirrorRequest, TransferId};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
 
@@ -22,6 +23,19 @@ fn expected() -> Option<ExpectedRef> {
 }
 
 const TRANSFER: TransferId = [7; 16];
+
+/// The zone and the ledger whose ids end in `zone` and in `ledger`.
+fn ids(zone: u64, ledger: u64) -> LedgerIds {
+    let bytes = |at: u64| {
+        let mut id = [0; 16];
+        id[8..].copy_from_slice(&at.to_be_bytes());
+        id
+    };
+    LedgerIds {
+        zone_id: ZoneId::from_bytes(bytes(zone)),
+        ledger_id: LedgerId::from_bytes(bytes(ledger)),
+    }
+}
 
 /// The same bytes with one more top-level label, `99`, re-encoded canonically.
 fn with_unknown_label(bytes: &[u8]) -> Vec<u8> {
@@ -279,16 +293,19 @@ fn test_a_mirror_message_names_one_of_its_reads() {
 fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
     use permguard_notp::{ListLedgersAnswer, ListedLedger, MAX_LISTED_LEDGERS};
 
-    let ledger = |zone: &str, ledger: &str| ListedLedger {
-        zone_id: zone.to_owned(),
-        zone_name: format!("{zone}-name"),
-        ledger_id: ledger.to_owned(),
-        ledger_name: format!("{ledger}-name"),
-        tenant: permguard_core::identifier::Tenant::Platform,
+    let ledger = |zone: u64, ledger: u64| {
+        let ids = ids(zone, ledger);
+        ListedLedger {
+            zone_id: ids.zone_id,
+            zone_name: format!("{zone}-name"),
+            ledger_id: ids.ledger_id,
+            ledger_name: format!("{ledger}-name"),
+            tenant: permguard_core::identifier::Tenant::Platform,
+        }
     };
     for complete in [true, false] {
         let answer = ListLedgersAnswer {
-            ledgers: vec![ledger("a", "1"), ledger("a", "2"), ledger("b", "1")],
+            ledgers: vec![ledger(1, 1), ledger(1, 2), ledger(2, 1)],
             complete,
             deleted: None,
             fences: None,
@@ -299,10 +316,10 @@ fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
         );
     }
     for ledgers in [
-        vec![ledger("b", "1"), ledger("a", "1")],
-        vec![ledger("a", "1"), ledger("a", "1")],
+        vec![ledger(2, 1), ledger(1, 1)],
+        vec![ledger(1, 1), ledger(1, 1)],
         (0..=MAX_LISTED_LEDGERS)
-            .map(|at| ledger("a", &format!("{at:06}")))
+            .map(|at| ledger(1, at as u64))
             .collect(),
     ] {
         let answer = ListLedgersAnswer {
@@ -321,16 +338,11 @@ fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
 #[test]
 fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     use permguard_notp::{
-        LedgerIds, ListLedgersAnswer, ListLedgersRequest, MAX_LISTED_LEDGERS, MirrorOperation,
-        MirrorRequest,
+        ListLedgersAnswer, ListLedgersRequest, MAX_LISTED_LEDGERS, MirrorOperation, MirrorRequest,
     };
 
-    let ids = |zone: &str, ledger: &str| LedgerIds {
-        zone_id: zone.to_owned(),
-        ledger_id: ledger.to_owned(),
-    };
     let request = ListLedgersRequest {
-        held: vec![ids("a", "1"), ids("a", "2")],
+        held: vec![ids(1, 1), ids(1, 2)],
         after: None,
         round: None,
     };
@@ -340,7 +352,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     // carries no cursor, so a coordinator that predates paging reads it.
     let paged = ListLedgersRequest {
         held: Vec::new(),
-        after: Some(ids("a", "2")),
+        after: Some(ids(1, 2)),
         round: None,
     };
     assert_eq!(
@@ -358,11 +370,11 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
                     .map(|held| permguard_objects::cbor::Value::Map(vec![
                         (
                             permguard_objects::cbor::Value::Int(1),
-                            permguard_objects::cbor::Value::Text(held.zone_id.clone())
+                            permguard_objects::cbor::Value::Text(held.zone_id.to_string())
                         ),
                         (
                             permguard_objects::cbor::Value::Int(2),
-                            permguard_objects::cbor::Value::Text(held.ledger_id.clone())
+                            permguard_objects::cbor::Value::Text(held.ledger_id.to_string())
                         ),
                     ]))
                     .collect()
@@ -392,10 +404,10 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     };
     assert!(MirrorRequest::decode(&named.encode().expect("encodes")).is_err());
     for held in [
-        vec![ids("a", "2"), ids("a", "1")],
-        vec![ids("a", "1"), ids("a", "1")],
+        vec![ids(1, 2), ids(1, 1)],
+        vec![ids(1, 1), ids(1, 1)],
         (0..=MAX_LISTED_LEDGERS)
-            .map(|at| ids("a", &format!("{at:06}")))
+            .map(|at| ids(1, at as u64))
             .collect(),
     ] {
         let request = ListLedgersRequest {
@@ -409,7 +421,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     let answer = ListLedgersAnswer {
         ledgers: Vec::new(),
         complete: true,
-        deleted: Some(vec![ids("a", "1")]),
+        deleted: Some(vec![ids(1, 1)]),
         fences: None,
     };
     assert_eq!(
@@ -491,9 +503,9 @@ fn a_round_reports_its_fences_and_its_answer_carries_them() {
 
     let answer = ListLedgersAnswer {
         ledgers: vec![ListedLedger {
-            zone_id: "z".to_owned(),
+            zone_id: ids(1, 1).zone_id,
             zone_name: "billing".to_owned(),
-            ledger_id: "l".to_owned(),
+            ledger_id: ids(1, 1).ledger_id,
             ledger_name: "main".to_owned(),
             tenant: other,
         }],
@@ -516,4 +528,37 @@ fn a_round_reports_its_fences_and_its_answer_carries_them() {
         ListLedgersAnswer::decode(&answer.encode().expect("encodes")).expect("decodes"),
         answer
     );
+}
+
+/// A zone and a ledger are named by their ids in lower case with hyphens, and by nothing else.
+#[test]
+fn a_ledger_is_named_by_its_ids() {
+    use permguard_notp::ListLedgersRequest;
+
+    let held = ids(1, 1);
+    let listing = |zone: &str, ledger: &str| {
+        let ids = Value::Map(vec![
+            (Value::Int(1), Value::Text(zone.to_owned())),
+            (Value::Int(2), Value::Text(ledger.to_owned())),
+        ]);
+        cbor::encode(&Value::Map(vec![(Value::Int(1), Value::Array(vec![ids]))])).expect("encodes")
+    };
+    let (zone, ledger) = (held.zone_id.to_string(), held.ledger_id.to_string());
+    assert_eq!(
+        ListLedgersRequest::decode(&listing(&zone, &ledger))
+            .expect("two ids")
+            .held,
+        vec![held]
+    );
+    for (zone, ledger) in [
+        ("acme", ledger.as_str()),
+        (zone.as_str(), "main"),
+        ("00000000000000000000000000000001", ledger.as_str()),
+        (zone.as_str(), "00000000-0000-0000-0000-00000000000A"),
+    ] {
+        assert!(
+            ListLedgersRequest::decode(&listing(zone, ledger)).is_err(),
+            "{zone} {ledger}"
+        );
+    }
 }

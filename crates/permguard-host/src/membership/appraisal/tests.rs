@@ -97,7 +97,7 @@ fn member() -> SpaceRef {
             .identifier()
             .clone(),
         plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
-        host_id: [0x22; 16],
+        host_id: HostId::from_bytes([0x22; 16]),
         epoch: 1,
         fingerprint: format!("sha256:{}", "22".repeat(32)),
     }
@@ -168,7 +168,7 @@ fn manifest(tasks: Vec<Task>, binding: Option<AssuranceBinding>) -> Manifest {
                 .identifier()
                 .clone(),
             plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
-            host_id: [0x11; 16],
+            host_id: HostId::from_bytes([0x11; 16]),
             epoch: 1,
             fingerprint: format!("sha256:{}", "11".repeat(32)),
         },
@@ -388,10 +388,20 @@ fn attested_needs_a_registered_verifier_over_this_revisions_nonce() {
         .expect("accepted");
     // The nonce names the coordinator, the membership and the state.
     let state = Digest::compute(b"state");
-    let one = nonce(&[0x11; 16], &ID, &state);
-    assert_ne!(one, nonce(&[0x12; 16], &ID, &state));
-    assert_ne!(one, nonce(&[0x11; 16], &[0x45; 16], &state));
-    assert_ne!(one, nonce(&[0x11; 16], &ID, &Digest::compute(b"other")));
+    let one = nonce(&HostId::from_bytes([0x11; 16]), &ID, &state);
+    assert_ne!(one, nonce(&HostId::from_bytes([0x12; 16]), &ID, &state));
+    assert_ne!(
+        one,
+        nonce(&HostId::from_bytes([0x11; 16]), &[0x45; 16], &state)
+    );
+    assert_ne!(
+        one,
+        nonce(
+            &HostId::from_bytes([0x11; 16]),
+            &ID,
+            &Digest::compute(b"other")
+        )
+    );
 }
 
 #[test]

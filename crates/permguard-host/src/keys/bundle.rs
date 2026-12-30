@@ -40,6 +40,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use permguard_core::identifier::HostId;
 use sha2::{Digest as _, Sha256};
 
 use permguard_core::domains::protected;
@@ -547,7 +548,7 @@ impl Frontier {
 /// What the manifest signs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The resource the bundle was asked for, in the Operations API's grammar.
     pub resource: String,
     pub frontier: Frontier,
@@ -561,7 +562,10 @@ pub struct Manifest {
 impl Manifest {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Text(self.resource.clone())),
             (Value::Int(3), Value::Bytes(self.frontier.encode()?)),
             (Value::Int(4), uint(self.items)?),
@@ -578,7 +582,7 @@ impl Manifest {
         }
         let mut map = Labelled::read(bytes, "a bundle manifest")?;
         let manifest = Self {
-            host_id: map.id(1)?,
+            host_id: HostId::from_bytes(map.id(1)?),
             resource: map.text(2)?,
             frontier: Frontier::decode(&map.bytes(3)?)?,
             items: map.uint(4)?,

@@ -691,6 +691,66 @@
       "fuzz": "text_tokens"
     },
     {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "HostId::parse_hyphenated",
+      "entry": "permguard_id::HostId::parse_hyphenated",
+      "max_input_bytes": 36,
+      "limit": "exactly 36 bytes, checked before a digit is read, as `Uuid::parse`, which it calls: a field of the Host's or a Plane's API, of discovery or of a signed answer, or a record's member",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "HostId::parse_hex",
+      "entry": "permguard_id::HostId::parse_hex",
+      "max_input_bytes": 32,
+      "limit": "exactly 32 bytes, checked before a digit is read: the producer of a stream or of a run, or the source of an archive",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "read_hex",
+      "entry": "permguard_core::identifier::read_hex",
+      "max_input_bytes": 32,
+      "limit": "exactly 32 bytes, checked before a digit is read: the id of a run in a query, a shipped batch or a directory's name, or of a boot or a plan in a record a restore reads back",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "ZoneId::parse",
+      "entry": "permguard_id::ZoneId::parse",
+      "max_input_bytes": 36,
+      "limit": "exactly 36 bytes, checked before a digit is read, as `Uuid::parse`, which it calls: a path segment or a field of the API, a record's member or a directory's name",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-id",
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "LedgerId::parse",
+      "entry": "permguard_id::LedgerId::parse",
+      "max_input_bytes": 36,
+      "limit": "exactly 36 bytes, checked before a digit is read, as `Uuid::parse`, which it calls: a path segment or a field of the API, a record's member or a directory's name",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "PlaneId::parse",
+      "entry": "permguard_host::spaces::PlaneId::parse",
+      "max_input_bytes": 36,
+      "limit": "exactly 36 bytes, checked before a digit is read, as `Uuid::parse`, which it calls: a flag, a directory's name, or the end of a key's or a record's name",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
       "crate": "permguard-core",
       "source": "crates/permguard-core/src/identifier/reference.rs",
       "item": "Reference::parse",
@@ -2291,6 +2351,31 @@
       "source": "crates/permguard-id/src/parts.rs",
       "item": "Uuid::from_bytes",
       "reason": "sixteen bytes already in memory, made by `Uuid::v7` or read by a decoder that is the boundary; every value of sixteen bytes is a UUID"
+    },
+    {
+      "source": "crates/permguard-id/src/parts.rs",
+      "item": "Uuid::from_slice",
+      "reason": "a byte string already read by a decoder that is the boundary; every length but sixteen is refused"
+    },
+    {
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "HostId::from_bytes",
+      "reason": "sixteen bytes already in memory, minted by this process or read by a decoder that is the boundary; every value of sixteen bytes is an id"
+    },
+    {
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "HostId::from_slice",
+      "reason": "a byte string already read by a decoder that is the boundary; every length but sixteen is refused"
+    },
+    {
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "ZoneId::from_bytes",
+      "reason": "sixteen bytes already in memory, minted by this process or read by a decoder that is the boundary; every value of sixteen bytes is an id"
+    },
+    {
+      "source": "crates/permguard-id/src/ids.rs",
+      "item": "LedgerId::from_bytes",
+      "reason": "sixteen bytes already in memory, minted by this process or read by a decoder that is the boundary; every value of sixteen bytes is an id"
     }
   ]
 }

@@ -3125,8 +3125,8 @@ fn a_control_endpoint_named_for_the_run_is_refused_by_the_sync_commands() {
     std::fs::write(
         dir.join(".permguard/config"),
         "version = 3\n\n[remotes.origin]\nurl = \"http://127.0.0.1:9\"\n\n[ledger]\nremote = \
-         \"origin\"\nzone = \"z\"\nledger = \"l\"\nzone-id = \"zone-guid\"\nledger-id = \
-         \"ledger-guid\"\n",
+         \"origin\"\nzone = \"z\"\nledger = \"l\"\nzone-id = \"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\"\nledger-id = \
+         \"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1\"\n",
     )
     .expect("the binding is written");
     for args in [

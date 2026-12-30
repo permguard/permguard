@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use permguard_control_plane::catalog::postgres::PostgresCatalog;
 use permguard_control_plane::decisions::cursorkey::postgres::{PostgresCursorRoots, rotate};
 use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStores};
-use permguard_core::identifier::{Kind, Tenant};
+use permguard_core::identifier::{Kind, Tenant, ZoneId};
 use permguard_host::backend::{Outage, SharedCatalogs};
 use permguard_host::spaces::PlaneId;
 use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
@@ -130,6 +130,6 @@ pub(crate) fn tenant_objects(space: PlaneId, tenant: Tenant) -> String {
 
 /// Where the bucket keeps what `tenant`'s zone `zone` of the space `space` holds: its ledgers'
 /// objects and its archives, `<plane_id>/tenants/<tenant>/zones/<zone>/`.
-pub(crate) fn zone_objects(space: PlaneId, tenant: Tenant, zone: &str) -> String {
+pub(crate) fn zone_objects(space: PlaneId, tenant: Tenant, zone: ZoneId) -> String {
     format!("{}zones/{zone}/", tenant_objects(space, tenant))
 }

@@ -11,7 +11,7 @@ pub use permguard_control_plane::catalog::serving::*;
 /// The same member on gRPC.
 pub fn wire(member: ServingMember) -> v1::ServingMember {
     v1::ServingMember {
-        host_id: member.host_id,
+        host_id: member.host_id.hyphenated(),
         membership_id: member.membership_id,
         task_id: member.task_id,
         declared_assurance: member.declared_assurance,
@@ -50,12 +50,13 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     /// gRPC carries the same member as HTTP, field for field.
     #[test]
     fn grpc_carries_the_member_http_shows() {
         let member = ServingMember {
-            host_id: "member".to_owned(),
+            host_id: HostId::from_bytes([0x12; 16]),
             membership_id: "membership".to_owned(),
             task_id: "mirror".to_owned(),
             declared_assurance: "production".to_owned(),

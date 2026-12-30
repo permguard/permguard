@@ -20,6 +20,7 @@ use permguard_client::narrate::Silent;
 use permguard_client::remote::Remote;
 use permguard_client::remote_http::HttpRemote;
 use permguard_client::tls::TlsOptions;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, FetchObjectsRequest, NegotiatePullRequest, NegotiatePullResponse,
     NegotiatePushRequest, NegotiatePushResponse, ObjectClaim, UploadObjectsRequest,
@@ -136,8 +137,8 @@ fn route(
     routes.insert((method.to_owned(), path.to_owned()), (status, body));
 }
 
-const ZONE: &str = "z-1";
-const LEDGER: &str = "l-1";
+const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0x1e; 16]);
 
 fn base() -> String {
     format!("/notp/v1/zones/{ZONE}/ledgers/{LEDGER}")
@@ -245,7 +246,10 @@ fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
         "GET",
         "/catalog/v1/zones/acme/ledgers/main-ledger",
         200,
-        br#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#.to_vec(),
+        format!(
+            r#"{{"id":"{LEDGER}","zone_id":"{ZONE}","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}}"#
+        )
+        .into_bytes(),
     );
     let stub = serve(routes);
     let remote = HttpRemote::connect(
@@ -258,7 +262,7 @@ fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
         remote
             .resolve("acme", "main-ledger")
             .expect("the ledger resolves"),
-        (ZONE.to_owned(), LEDGER.to_owned())
+        (ZONE, LEDGER)
     );
 }
 

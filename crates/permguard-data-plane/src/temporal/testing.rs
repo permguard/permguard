@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::HostId;
 use permguard_host::composition::{
     BuildRecords, ConsumedPage, ProducedRun, StreamAppender, StreamFloor, StreamPosition,
     StreamReceipt,
@@ -241,4 +242,4 @@ pub fn host_side(root: &std::path::Path) -> super::streams::HostSide {
 }
 
 /// The `host_id` a test records under.
-pub const HOST_ID: [u8; 16] = [0xab; 16];
+pub const HOST_ID: HostId = HostId::from_bytes([0xab; 16]);

@@ -5,6 +5,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use permguard_core::identifier::HostId;
 use permguard_stream::engine::batch::digest_string;
 use serde_json::{Value, json};
 
@@ -24,7 +25,7 @@ fn entry(key: &Key, typ: &str) -> (Value, String) {
             key,
             typ,
             permguard_core::domains::digest::EVENT_RECORD,
-            &"01".repeat(16),
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &records,
@@ -41,7 +42,7 @@ fn a_host_entry_verifies_under_its_key_and_names_its_run() {
     let batch = host_batch(&value, Some(&[key.jwk()]), typ)
         .expect("a Host entry")
         .expect("it holds");
-    assert_eq!(batch.producer, "01".repeat(16));
+    assert_eq!(batch.producer, HostId::from_bytes([0x01; 16]));
     assert_eq!(batch.run, "07".repeat(16));
     assert_eq!(batch.merkle_root, root);
     assert!(batch.covers(&"01".repeat(16), &"07".repeat(16), 2));
@@ -109,7 +110,7 @@ fn a_signed_envelope_whose_range_and_count_disagree_does_not_hold() {
                 plane: "data".to_owned(),
                 stream_type: "events".to_owned(),
                 resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
-                producer_host_id: "01".repeat(16),
+                producer_host_id: HostId::from_bytes([0x01; 16]),
             },
             run: run.clone(),
             membership_id: None,

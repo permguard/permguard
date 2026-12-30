@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use std::time::Duration;
 
 use permguard_objects::cose::Sign1;
@@ -897,7 +898,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     let other_host = backup::sign(
         ring,
         &SnapshotManifest {
-            host_id: [0xee; 16],
+            host_id: HostId::from_bytes([0xee; 16]),
             ..held.clone()
         },
     )
@@ -1033,10 +1034,10 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
     let held = Manifest {
         host_id,
         exported_at: 1_800_000_000,
-        zone_id: "zone-id".to_owned(),
+        zone_id: ZoneId::from_bytes([0x11; 16]),
         zone_name: "delivery".to_owned(),
         ledgers: vec![ExportedLedger {
-            id: "ledger-id".to_owned(),
+            id: LedgerId::from_bytes([0x12; 16]),
             name: "release".to_owned(),
             default_ref: "main".to_owned(),
             refs: Vec::new(),
@@ -1064,7 +1065,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
         .expect_err("another protected type");
     assert!(refused.contains("signature"), "{refused}");
     let mut stranger = held.clone();
-    stranger.host_id = [9; 16];
+    stranger.host_id = HostId::from_bytes([9; 16]);
     let other = stranger.sign_with(ring.as_ref()).expect("signed");
     let refused =
         exports::verify(&other, &bundle_manifest, &items, &pin).expect_err("another Host");
@@ -1120,7 +1121,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
 }
 
 /// A snapshot manifest of `host_id`, signed under the same ring as an export.
-fn manifest_for(host_id: [u8; 16]) -> SnapshotManifest {
+fn manifest_for(host_id: HostId) -> SnapshotManifest {
     SnapshotManifest {
         operation_id: [1; 16],
         volume_id: [2; 16],

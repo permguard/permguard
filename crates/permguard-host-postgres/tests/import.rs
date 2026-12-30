@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::{HostId, Uuid, ZoneId};
 use permguard_host::audit::checkpoint::{Checkpoint, CheckpointSigner};
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{FileTrails, Trails};
@@ -22,7 +23,6 @@ use permguard_host::authz::held::files::FileHeld;
 use permguard_host::authz::held::{HeldStore, KeptKeys, Named};
 use permguard_host::authz::testing::TestAuthority;
 use permguard_host::identity::files::FileIdentity;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::identity::store::IdentityStore;
 use permguard_host::identity::witness::VersionWitnesses;
 use permguard_host::identity::witness::files::FileVersionWitnesses;
@@ -82,7 +82,7 @@ fn record(at: u64, target: &str) -> AuditRecord {
         seq: 0,
         operation_id: None,
         phase: None,
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         plane_id: None,
         component: "host".to_owned(),
@@ -125,7 +125,12 @@ fn an_audit_trail_is_imported_as_it_was_on_postgresql() {
                         && let Some(today) = trail.last_day().map(ToOwned::to_owned)
                     {
                         trail
-                            .seal_before(&today, &Signer, [1; 16], DAY_1 + day * DAY)
+                            .seal_before(
+                                &today,
+                                &Signer,
+                                HostId::from_bytes([1; 16]),
+                                DAY_1 + day * DAY,
+                            )
                             .expect("sealed");
                         trail.prune(&today, None).expect("pruned");
                     }
@@ -268,9 +273,10 @@ fn the_identity_and_a_ring_are_imported_as_they_were() {
         .expect("kept");
     on_files(&volume, &mut |applying| {
         identity
-            .retire(applying, &[0x0a; 16], b"the reset")
+            .retire(applying, &HostId::from_bytes([0x0a; 16]), b"the reset")
             .expect("retired");
-        ring.retire(applying, &[0x0a; 16]).expect("retired");
+        ring.retire(applying, &HostId::from_bytes([0x0a; 16]))
+            .expect("retired");
     });
     identity.clear().expect("cleared");
     identity.remove_init().expect("removed");
@@ -350,7 +356,7 @@ fn the_identity_and_a_ring_are_imported_as_they_were() {
     // A reset under way is not carried: the start on files completes it first.
     on_files(&volume, &mut |applying| {
         identity
-            .mark_resetting(applying, &[0x0c; 16])
+            .mark_resetting(applying, &HostId::from_bytes([0x0c; 16]))
             .expect("marked");
     });
     let refused = identity.export().expect_err("a reset under way");
@@ -391,7 +397,7 @@ fn the_identity_and_a_ring_are_imported_as_they_were() {
                 .query(
                     "SELECT kind, name, record FROM permguard_ring_evidence
                      WHERE ring = $1 AND host_id = $2 ORDER BY kind, name",
-                    &[&ring_name, &uuid_text(&[0x0a; 16])],
+                    &[&ring_name, &Uuid::from_bytes([0x0a; 16]).to_string()],
                 )?
                 .into_iter()
                 .map(|row| (row.get(0), row.get(1), row.get(2)))
@@ -574,10 +580,10 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
     let tenant = permguard_core::identifier::Tenant::Platform;
     let tuple = ZoneTuple {
         tenant,
-        authority: [1; 16],
-        zone: [2; 16],
+        authority: HostId::from_bytes([1; 16]),
+        zone: ZoneId::from_bytes([2; 16]),
         purpose: ZonePurpose::AuditPseudonym,
-        scope: [2; 16],
+        scope: Uuid::from_bytes([2; 16]),
         version: KeyVersion::new(2).expect("a version"),
     };
     secrets.keep(&tuple, &[5; 32]).expect("kept");

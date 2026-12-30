@@ -23,6 +23,7 @@ use std::sync::atomic::Ordering;
 
 use crate::keys::ring::Ring;
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 
 use super::record::{self, Init};
@@ -43,13 +44,13 @@ pub const AUDIT_RESET: &str = "host.identity.reset";
 /// Makes the provider of the identity a reset provisions, for the `host_id` just minted: a
 /// sealing provider binds every key to its Host (WP-3.2).
 pub type Provisioner =
-    Arc<dyn Fn(&[u8; 16]) -> Result<Arc<dyn KeyProvider>, IdentityError> + Send + Sync>;
+    Arc<dyn Fn(&HostId) -> Result<Arc<dyn KeyProvider>, IdentityError> + Send + Sync>;
 
 /// What a reset produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reset {
-    pub old_host_id: [u8; 16],
-    pub host_id: [u8; 16],
+    pub old_host_id: HostId,
+    pub host_id: HostId,
     /// The new identity's first fingerprint: its pin.
     pub fingerprint: String,
     /// The new identity's external witness, for `host.identity.witness`.
@@ -196,7 +197,7 @@ pub fn run(
             action: AUDIT_RESET,
             initiator,
             request: None,
-            target: Some(format!("reset:{}", identity.host_id_text())),
+            target: Some(format!("reset:{}", identity.host_id().hyphenated())),
         },
         |applying| {
             super::numbered(mutations, applying)?;
@@ -208,7 +209,7 @@ pub fn run(
                 })?;
             let applied = Applied {
                 revision: 1,
-                target: Some(format!("host:{}", record::uuid_text(&reset.host_id))),
+                target: Some(format!("host:{}", reset.host_id.hyphenated())),
                 value: (),
             };
             produced = Some(reset);
@@ -227,7 +228,7 @@ pub fn run(
 fn retire_rings(
     applying: &Applying<'_>,
     rings: &[Arc<Ring>],
-    old_host_id: &[u8; 16],
+    old_host_id: &HostId,
 ) -> Result<(), IdentityError> {
     for ring in rings {
         ring.retire(applying, old_host_id)
@@ -261,9 +262,10 @@ pub fn resume_run_in(
             "resolving the reset that stopped before it is completed: {error}"
         ))
     })?;
-    let target = <[u8; 16]>::try_from(marker.as_slice())
-        .map(|old| format!("reset:{}", record::uuid_text(&old)))
-        .unwrap_or_else(|_| "reset:unknown".to_owned());
+    let target = HostId::from_slice(&marker).map_or_else(
+        || "reset:unknown".to_owned(),
+        |old| format!("reset:{}", old.hyphenated()),
+    );
     let mut produced = None;
     let outcome = mutations.run(
         Begin {
@@ -293,7 +295,7 @@ pub fn resume_run_in(
             .ok_or_else(|| Failure::Refused(corrupt("the reset was completed meanwhile")))?;
             let applied = Applied {
                 revision: 1,
-                target: Some(format!("host:{}", record::uuid_text(&reset.host_id))),
+                target: Some(format!("host:{}", reset.host_id.hyphenated())),
                 value: (),
             };
             produced = Some(reset);
@@ -334,24 +336,22 @@ impl crate::operations::mutation::Domain for Resetting<'_> {
         }
         let unread = |error: IdentityError| error.to_string();
         let standing = match self.0.init().map_err(unread)? {
-            Some(bytes) => Some(record::uuid_text(
-                &Init::decode(&bytes).map_err(|error| error.0)?.host_id,
-            )),
+            Some(bytes) => Some(Init::decode(&bytes).map_err(|error| error.0)?.host_id),
             None => None,
         };
         Ok(reset_of(&self.0.retired().map_err(unread)?, operation_id)
             .filter(|_| standing.is_some())
-            .filter(|retired| standing.as_deref() != Some(retired.as_str()))
+            .filter(|retired| standing != Some(*retired))
             .and(standing)
             .map(|host_id| Observed {
                 revision: 1,
-                target: Some(format!("host:{host_id}")),
+                target: Some(format!("host:{}", host_id.hyphenated())),
             }))
     }
 }
 
 /// The retired identity whose reset record names the operation `operation_id`.
-fn reset_of(retired: &[super::store::Retired], operation_id: &OperationId) -> Option<String> {
+fn reset_of(retired: &[super::store::Retired], operation_id: &OperationId) -> Option<HostId> {
     retired.iter().find_map(|retired| {
         // A record that is not a reset's names no operation.
         let Ok(Value::Map(pairs)) = cbor::decode_canonical(retired.reset.as_deref()?) else {
@@ -362,18 +362,18 @@ fn reset_of(retired: &[super::store::Retired], operation_id: &OperationId) -> Op
             .any(|(key, value)| {
                 *key == Value::Int(3) && *value == Value::Bytes(operation_id.as_bytes().to_vec())
             })
-            .then(|| retired.host_id.clone())
+            .then_some(retired.host_id)
     })
 }
 
 /// The identity the mark `marker` of a reset under way names.
-pub(super) fn marked_host(marker: &[u8]) -> Result<[u8; 16], IdentityError> {
-    <[u8; 16]>::try_from(marker).map_err(|_| corrupt("RESETTING does not name a host_id"))
+pub(super) fn marked_host(marker: &[u8]) -> Result<HostId, IdentityError> {
+    HostId::from_slice(marker).ok_or_else(|| corrupt("RESETTING does not name a host_id"))
 }
 
 /// The identity a reset under way retires, when one is: the start refuses until it is
 /// completed.
-pub fn marked_in(store: &dyn IdentityStore) -> Result<Option<[u8; 16]>, IdentityError> {
+pub fn marked_in(store: &dyn IdentityStore) -> Result<Option<HostId>, IdentityError> {
     store
         .resetting()?
         .map(|marker| marked_host(&marker))
@@ -400,11 +400,10 @@ pub fn resume_in(
         return Ok(None);
     };
     let old_host_id = marked_host(&marker)?;
-    let old = record::uuid_text(&old_host_id);
     let kept = store
         .retired()?
         .into_iter()
-        .any(|retired| retired.host_id == old && retired.reset.is_some() && retired.init);
+        .any(|retired| retired.host_id == old_host_id && retired.reset.is_some() && retired.init);
     if !kept {
         return Err(corrupt(
             "RESETTING names an identity whose evidence was not kept: nothing is completed",
@@ -469,7 +468,7 @@ fn complete(
         .ok_or_else(|| corrupt("the new identity has no INIT"))?;
     let init = Init::decode(&bytes)?;
     Ok(Reset {
-        old_host_id: [0; 16],
+        old_host_id: HostId::from_bytes([0; 16]),
         host_id: init.host_id,
         witness: record::witness(&bytes, &volume_id, &init.fingerprint),
         fingerprint: init.fingerprint,
@@ -477,12 +476,12 @@ fn complete(
 }
 
 fn reset_record(
-    old_host_id: &[u8; 16],
+    old_host_id: &HostId,
     at: u64,
     operation_id: Option<&OperationId>,
 ) -> Result<Vec<u8>, IdentityError> {
     let mut pairs = vec![
-        (Value::Int(1), Value::Bytes(old_host_id.to_vec())),
+        (Value::Int(1), Value::Bytes(old_host_id.as_bytes().to_vec())),
         (
             Value::Int(2),
             Value::Int(i64::try_from(at).unwrap_or(i64::MAX)),
@@ -511,10 +510,10 @@ pub(super) fn observe(
         .retired()
         .map_err(|error| error.to_string())?;
     Ok(reset_of(&retired, operation_id)
-        .filter(|retired| *retired != identity.host_id_text())
+        .filter(|retired| *retired != identity.host_id())
         .map(|_| Observed {
             revision: 1,
-            target: Some(format!("host:{}", identity.host_id_text())),
+            target: Some(format!("host:{}", identity.host_id().hyphenated())),
         }))
 }
 

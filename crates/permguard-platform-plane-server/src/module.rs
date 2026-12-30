@@ -12,7 +12,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 
 use permguard_core::PlaneContext;
-use permguard_core::planes::discovery::{PlaneId, plane_http_base};
+use permguard_core::planes::discovery::{PlaneName, plane_http_base};
 use permguard_core::planes::settings::{PlaneSettingKeys, platform_plane_settings};
 use permguard_core::platform::PlatformPlaneConfig;
 use permguard_host::platform::document::{API_PATH, WELL_KNOWN_PATH};
@@ -96,7 +96,7 @@ impl PlatformPlaneModule {
                         String::new()
                     },
                     health: context.health(),
-                    base: plane_http_base(config, PlaneId::PLATFORM),
+                    base: plane_http_base(config, PlaneName::PLATFORM),
                 }))
             })
             .clone()

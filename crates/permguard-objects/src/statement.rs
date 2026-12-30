@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+use permguard_core::identifier::HostId;
 use ring::signature::Ed25519KeyPair;
 
 use crate::cbor::{self, CborError, Value};
@@ -55,7 +56,7 @@ pub struct HeadStatement {
     pub counter: u64,
     pub signed_at: i64,
     /// The Host whose Control Plane is the ref's authority.
-    pub authority_host_id: [u8; 16],
+    pub authority_host_id: HostId,
     /// The digest of the ref's state, `permguard_objects::refstate`.
     pub ref_digest: Digest,
     /// The epoch of the ring that signs it.
@@ -78,7 +79,7 @@ impl HeadStatement {
             (Value::Int(KEY_SIGNED_AT), Value::Int(self.signed_at)),
             (
                 Value::Int(KEY_AUTHORITY),
-                Value::Bytes(self.authority_host_id.to_vec()),
+                Value::Bytes(self.authority_host_id.as_bytes().to_vec()),
             ),
             (
                 Value::Int(KEY_REF_DIGEST),
@@ -123,8 +124,8 @@ impl HeadStatement {
             ));
         }
         let authority_host_id = match field(KEY_AUTHORITY) {
-            Some(Value::Bytes(bytes)) => <[u8; 16]>::try_from(bytes.as_slice())
-                .map_err(|_| StatementError::Schema("the authority is 16 bytes"))?,
+            Some(Value::Bytes(bytes)) => HostId::from_slice(bytes)
+                .ok_or(StatementError::Schema("the authority is 16 bytes"))?,
             _ => return Err(StatementError::Schema("expected the authority's bytes")),
         };
         Ok(HeadStatement {
@@ -443,7 +444,7 @@ mod tests {
             digest: Digest::compute(b"commit"),
             counter: 42,
             signed_at: 1_787_836_802,
-            authority_host_id: [7; 16],
+            authority_host_id: HostId::from_bytes([7; 16]),
             ref_digest: Digest::compute(b"ref state"),
             ring_epoch: 3,
             key_set_digest: Digest::compute(b"key set"),

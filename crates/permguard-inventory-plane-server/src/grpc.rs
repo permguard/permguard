@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use tonic::{Request, Response, Status};
 
 use permguard_core::{Disclosure, Refusal};
@@ -112,7 +113,7 @@ fn zones_out(zones: Vec<views::TenantZones>) -> Vec<v1::TenantZones> {
         .into_iter()
         .map(|zones| v1::TenantZones {
             tenant: zones.tenant,
-            zones: zones.zones,
+            zones: zones.zones.iter().map(ToString::to_string).collect(),
         })
         .collect()
 }
@@ -130,7 +131,7 @@ fn partition_out(view: views::PartitionView) -> v1::PartitionView {
                     .into_iter()
                     .map(|shared| v1::SharedPlaneView {
                         identifier: shared.identifier.to_string(),
-                        hosts: shared.hosts,
+                        hosts: shared.hosts.into_iter().map(HostId::hyphenated).collect(),
                     })
                     .collect(),
                 clusters: region
@@ -148,7 +149,7 @@ fn partition_out(view: views::PartitionView) -> v1::PartitionView {
                             .into_iter()
                             .map(|space| v1::SpaceView {
                                 identifier: space.identifier.to_string(),
-                                host_id: space.host_id,
+                                host_id: space.host_id.hyphenated(),
                                 plane_id: space.plane_id,
                                 endpoint: space.endpoint,
                                 state: space.state,
@@ -182,9 +183,9 @@ fn tenant_out(view: views::TenantView) -> v1::TenantView {
             .into_iter()
             .map(|space| v1::TenantSpace {
                 identifier: space.identifier.to_string(),
-                host_id: space.host_id,
+                host_id: space.host_id.hyphenated(),
                 plane_id: space.plane_id,
-                zones: space.zones,
+                zones: space.zones.iter().map(ToString::to_string).collect(),
                 usage: Some(usage_out(space.usage)),
             })
             .collect(),
@@ -195,7 +196,7 @@ fn tenant_out(view: views::TenantView) -> v1::TenantView {
 fn report_out(report: views::ReportView) -> v1::Report {
     v1::Report {
         host: report.host.to_string(),
-        host_id: report.host_id,
+        host_id: report.host_id.hyphenated(),
         boot_id: report.boot_id,
         claim_generation: report.claim_generation,
         lease_generation: report.lease_generation,
@@ -215,7 +216,7 @@ fn report_out(report: views::ReportView) -> v1::Report {
                     .into_iter()
                     .map(|served| v1::TenantServed {
                         tenant: served.tenant,
-                        zones: served.zones,
+                        zones: served.zones.iter().map(ToString::to_string).collect(),
                         usage: Some(usage_out(served.usage)),
                     })
                     .collect(),
@@ -239,7 +240,7 @@ fn report_out(report: views::ReportView) -> v1::Report {
 
 fn host_out(view: views::HostView) -> v1::HostView {
     v1::HostView {
-        host_id: view.host_id,
+        host_id: view.host_id.hyphenated(),
         state: match view.state {
             Liveness::Live => "live",
             Liveness::Stale => "stale",

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, Name, PermguardId, Segment, Tenant};
+use permguard_core::identifier::{HostId, Kind, Name, PermguardId, Segment, Tenant, Uuid};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Refusal};
 use permguard_host::authz::Authorization;
@@ -159,7 +159,7 @@ pub struct Inventory {
 /// Who reports: a Host of this partition, by its token's `sub`.
 struct Reporter {
     host: PermguardId,
-    host_id: [u8; 16],
+    host_id: HostId,
 }
 
 impl Inventory {
@@ -223,7 +223,7 @@ impl Inventory {
         use permguard_core::metrics::labels;
         let now = self.time.now_secs();
         let (mut live, mut stale, mut dead) = (0_u64, 0_u64, 0_u64);
-        for kept in self.hosts.all()? {
+        for kept in self.kept()? {
             match State::of(
                 kept.last_contact,
                 now,
@@ -239,6 +239,12 @@ impl Inventory {
             metrics.set(&HOSTS, &[(labels::LIVENESS, state)], count as f64);
         }
         Ok(())
+    }
+
+    /// Every Host kept here. One kept under a name that is no `host_id` is in no view and no metric,
+    /// and is said in the log by that name: a partition is read without it rather than not at all.
+    fn kept(&self) -> Result<Vec<Kept>, StoreError> {
+        Ok(self.hosts.all()?.warn_and_go_on("the Inventory Plane"))
     }
 
     /// Key registration's coordinator for this Plane's space.
@@ -316,10 +322,9 @@ impl Inventory {
             .map_err(|error| invalid(format!("not an inventory.report: {}", error.0)))?;
         self.check(&reporter, &report)?;
         let digest = digest(bytes);
-        let host_id = views::uuid(&reporter.host_id);
         let taken = ReportView::of(&report).map_err(invalid)?;
         let generation = report.generation.value();
-        self.store(&host_id, actor, &|held: Option<Kept>| {
+        self.store(reporter.host_id, actor, &|held: Option<Kept>| {
             let now = self.time.now_secs();
             let order = held.as_ref().map_or(Order::Take, |held| {
                 Order::of(held, generation, &taken.boot_id, report.sequence)
@@ -353,11 +358,10 @@ impl Inventory {
         if heartbeat.host_id != reporter.host_id {
             return Err(bound(&reporter.host, "its `host_id`"));
         }
-        let host_id = views::uuid(&reporter.host_id);
-        let boot_id = views::uuid(&heartbeat.boot_id);
+        let boot_id = Uuid::from_bytes(heartbeat.boot_id).to_string();
         let generation = heartbeat.generation.value();
         let standing_for = hex(&heartbeat.digest);
-        self.store(&host_id, actor, &|held: Option<Kept>| {
+        self.store(reporter.host_id, actor, &|held: Option<Kept>| {
             let now = self.time.now_secs();
             let Some(held) = held else {
                 return Err(not_found(
@@ -398,7 +402,7 @@ impl Inventory {
         if let Some(region) = region {
             self.region(region)?;
         }
-        let hosts = self.hosts.all().map_err(|error| unavailable(&error.0))?;
+        let hosts = self.kept().map_err(|error| unavailable(&error.0))?;
         Ok(views::partition(
             &self.own.partition().to_string(),
             &hosts,
@@ -418,7 +422,7 @@ impl Inventory {
             &Resource::plane_tenant(SELECTOR_PLANE, parsed),
         )?;
         self.readable()?;
-        let hosts = self.hosts.all().map_err(|error| unavailable(&error.0))?;
+        let hosts = self.kept().map_err(|error| unavailable(&error.0))?;
         Ok(views::tenant(&parsed.to_string(), &hosts))
     }
 
@@ -430,7 +434,7 @@ impl Inventory {
             &Resource::plane(SELECTOR_PLANE),
         )?;
         self.readable()?;
-        self.host_identifier(host_id)?;
+        let host_id = self.host_id_of(host_id)?;
         let kept = self
             .hosts
             .get(host_id)
@@ -516,11 +520,11 @@ impl Inventory {
         }
         let host_id = identifier
             .name()
-            .and_then(|name| uuid_bytes(name.as_str()))
+            .and_then(|name| HostId::parse_hyphenated(name.as_str()))
             .ok_or_else(|| AccessDenial::forbidden("a Host's name is its `host_id`"))?;
         // Bound to its registered Host: the enrollment the Host made here itself, never revoked.
         let registry = self.registrar.registry().map_err(answer_of)?;
-        match registry.hosts.get(&views::uuid(&host_id)) {
+        match registry.hosts.get(&host_id) {
             None => {
                 return Err(AccessDenial::forbidden(format!(
                     "{identifier} is not enrolled at this Inventory Plane: it enrolls first, \
@@ -592,12 +596,6 @@ impl Inventory {
                 if !tenants.insert(tenant) {
                     return Err(invalid("a space names each tenant once"));
                 }
-                for zone in &served.zones {
-                    Resource::parse(&format!(
-                        "plane/control/tenant/{tenant}/profile/native/zone/{zone}"
-                    ))
-                    .map_err(|_| invalid(format!("`{zone}` is not a zone's id")))?;
-                }
             }
             for membership in &space.memberships {
                 self.of_partition(&membership.with, "a membership's `with`")?;
@@ -622,12 +620,14 @@ impl Inventory {
     }
 
     /// A `host_id`, read as the name of a Host of this partition is: a UUID v7.
-    fn host_identifier(&self, host_id: &str) -> Result<PermguardId, Refusal> {
+    fn host_id_of(&self, host_id: &str) -> Result<HostId, Refusal> {
         Name::parse(host_id)
             .and_then(|name| {
                 PermguardId::instance(self.own.scope(), Tenant::Platform, Kind::Host, &name)
             })
-            .map_err(|_| invalid("a `host_id` is a UUID v7 in lower case with hyphens"))
+            .ok()
+            .and_then(|_| HostId::parse_hyphenated(host_id))
+            .ok_or_else(|| invalid("a `host_id` is a UUID v7 in lower case with hyphens"))
     }
 
     /// A region, read as the segment of an identifier is.
@@ -643,7 +643,7 @@ impl Inventory {
     /// retryably while one holds.
     fn store(
         &self,
-        host_id: &str,
+        host_id: HostId,
         actor: &Actor,
         decide: &(dyn Fn(Option<Kept>) -> Result<Step, Refusal> + Sync),
     ) -> Result<Ack, Refusal> {
@@ -680,7 +680,7 @@ impl Inventory {
     fn ack(&self, kept: &Kept, now: u64) -> Ack {
         Ack {
             inventory_plane: self.own.to_string(),
-            host_id: uuid_bytes(&kept.report.host_id).unwrap_or_default(),
+            host_id: kept.report.host_id,
             sequence: kept.sequence,
             digest: unhex(&kept.digest),
             received_at: now,
@@ -820,21 +820,4 @@ fn unhex(text: &str) -> [u8; 32] {
             .unwrap_or_default();
     }
     out
-}
-
-/// A UUID's text, in its one spelling, as 16 bytes.
-fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
-    let digits: String = text.chars().filter(|c| *c != '-').collect();
-    if text.len() != 36 || digits.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (at, byte) in out.iter_mut().enumerate() {
-        let pair = digits.get(at * 2..at * 2 + 2)?;
-        if pair.chars().any(|c| c.is_ascii_uppercase()) {
-            return None;
-        }
-        *byte = u8::from_str_radix(pair, 16).ok()?;
-    }
-    (views::uuid(&out) == text).then_some(out)
 }

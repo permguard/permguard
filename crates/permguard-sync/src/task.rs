@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::{MirrorSession, MirrorTask};
 use permguard_mirror::remote::{RefAnswer, Remote};
 use permguard_notp::{
@@ -159,8 +160,7 @@ pub async fn list(
             // A page that does not start past the cursor comes from a coordinator that does not
             // page, whatever it says: the listing stays what it gave.
             if let (Some(after), Some(first)) = (&after, page.ledgers.first())
-                && (first.zone_id.as_str(), first.ledger_id.as_str())
-                    <= (after.zone_id.as_str(), after.ledger_id.as_str())
+                && (first.zone_id, first.ledger_id) <= (after.zone_id, after.ledger_id)
             {
                 tracing::warn!(
                     event.name = "sync.listing_unpaged",
@@ -182,8 +182,8 @@ pub async fn list(
             whole.complete = page.complete;
             whole.ledgers.extend(page.ledgers);
             after = whole.ledgers.last().map(|last| LedgerIds {
-                zone_id: last.zone_id.clone(),
-                ledger_id: last.ledger_id.clone(),
+                zone_id: last.zone_id,
+                ledger_id: last.ledger_id,
             });
         }
         if whole.complete && parts.len() == 0 {
@@ -207,7 +207,7 @@ fn held_parts(held: &[LedgerIds], max_body_bytes: u64) -> Vec<Vec<LedgerIds>> {
     let mut taken = 0usize;
     for ids in held {
         // The ids, their map and labels, and the longest heads their texts take.
-        let bytes = ids.zone_id.len() + ids.ledger_id.len() + 13;
+        let bytes = ids.zone_id.to_string().len() + ids.ledger_id.to_string().len() + 13;
         match parts.last_mut() {
             Some(part) if part.len() < MAX_LISTED_LEDGERS && taken + bytes <= budget => {
                 taken += bytes;
@@ -239,7 +239,7 @@ pub fn verified_pull(
     tracked: &permguard_mirror::pull::TrackedRef,
     remote: &TaskRemote,
     ring: &permguard_host::composition::VerifiedRing,
-    coordinator: [u8; 16],
+    coordinator: HostId,
     reanchor: bool,
 ) -> Result<permguard_mirror::pull::VerifiedHead, String> {
     use permguard_mirror::pull;
@@ -266,8 +266,8 @@ pub fn verified_pull(
 pub struct TaskRemote {
     session: Shared,
     runtime: tokio::runtime::Handle,
-    zone_id: String,
-    ledger_id: String,
+    zone_id: ZoneId,
+    ledger_id: LedgerId,
     /// The signed task's bound on a message: a read larger than it is never sent.
     max_body_bytes: u64,
     /// The JWKS document of the coordinator's `control.attest` set (WP-7.2b).
@@ -282,8 +282,8 @@ impl TaskRemote {
     pub fn new(
         session: Shared,
         runtime: tokio::runtime::Handle,
-        zone_id: &str,
-        ledger_id: &str,
+        zone_id: ZoneId,
+        ledger_id: LedgerId,
         max_body_bytes: u64,
         ring: &permguard_host::composition::VerifiedRing,
     ) -> Self {
@@ -297,8 +297,8 @@ impl TaskRemote {
         Self {
             session,
             runtime,
-            zone_id: zone_id.to_owned(),
-            ledger_id: ledger_id.to_owned(),
+            zone_id,
+            ledger_id,
             max_body_bytes,
             keys: serde_json::to_vec(&serde_json::json!({ "keys": keys })).unwrap_or_default(),
         }
@@ -307,8 +307,8 @@ impl TaskRemote {
     fn call(&self, operation: MirrorOperation, body: Vec<u8>) -> Result<Vec<u8>, Refused> {
         let message = MirrorRequest {
             operation,
-            zone: self.zone_id.clone(),
-            ledger: self.ledger_id.clone(),
+            zone: self.zone_id.to_string(),
+            ledger: self.ledger_id.to_string(),
             body,
         }
         .encode()
@@ -347,9 +347,11 @@ impl Refused {
 
 impl Remote for TaskRemote {
     /// The session names ledgers by id only: a name is never resolved here.
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
-        if (zone, ledger) == (self.zone_id.as_str(), self.ledger_id.as_str()) {
-            Ok((self.zone_id.clone(), self.ledger_id.clone()))
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
+        if (ZoneId::parse(zone), LedgerId::parse(ledger))
+            == (Some(self.zone_id), Some(self.ledger_id))
+        {
+            Ok((self.zone_id, self.ledger_id))
         } else {
             Err("a task session names its ledger by id, and only the one it was opened for".into())
         }
@@ -476,7 +478,7 @@ mod tests {
         )
     }
 
-    const COORDINATOR: [u8; 16] = [0x11; 16];
+    const COORDINATOR: HostId = HostId::from_bytes([0x11; 16]);
 
     /// The `kid` `key` is published under in the `control.attest` ring.
     fn kid_of(key: &Ed25519KeyPair) -> String {
@@ -536,11 +538,14 @@ mod tests {
         (vec![commit, tree, manifest], head)
     }
 
+    const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([0x1e; 16]);
+
     /// The statement of `head` as the coordinator would sign it, every binding field given.
-    fn statement(head: &Digest, authority: [u8; 16], epoch: u64, set: &Digest) -> HeadStatement {
+    fn statement(head: &Digest, authority: HostId, epoch: u64, set: &Digest) -> HeadStatement {
         HeadStatement {
-            zone: "zone-id".into(),
-            ledger: "ledger-id".into(),
+            zone: ZONE.to_string(),
+            ledger: LEDGER.to_string(),
             r#ref: "main".into(),
             digest: head.clone(),
             counter: 1,
@@ -654,14 +659,7 @@ mod tests {
         // The runtime outlives the remote: this test drives it from its own thread.
         std::mem::forget(runtime);
         (
-            TaskRemote::new(
-                session,
-                handle,
-                "zone-id",
-                "ledger-id",
-                max_body_bytes,
-                ring,
-            ),
+            TaskRemote::new(session, handle, ZONE, LEDGER, max_body_bytes, ring),
             carried,
         )
     }
@@ -725,11 +723,15 @@ mod tests {
             carried
                 .iter()
                 .all(|request| (request.zone.as_str(), request.ledger.as_str())
-                    == ("zone-id", "ledger-id")),
+                    == (ZONE.to_string().as_str(), LEDGER.to_string().as_str())),
             "{carried:?}"
         );
 
-        assert!(remote.resolve("zone-id", "ledger-id").is_ok());
+        assert!(
+            remote
+                .resolve(&ZONE.to_string(), &LEDGER.to_string())
+                .is_ok()
+        );
         assert!(
             remote.resolve("acme", "main").is_err(),
             "names are not resolved"
@@ -754,8 +756,8 @@ mod tests {
     fn a_read_is_sent_up_to_the_task_bound_and_never_past_it() {
         let exact = MirrorRequest {
             operation: MirrorOperation::GetRef,
-            zone: "zone-id".to_owned(),
-            ledger: "ledger-id".to_owned(),
+            zone: ZONE.to_string(),
+            ledger: LEDGER.to_string(),
             body: GetRefRequest {
                 r#ref: "main".into(),
             }
@@ -790,8 +792,8 @@ mod tests {
 
     fn tracked() -> TrackedRef {
         TrackedRef {
-            zone_id: "zone-id".into(),
-            ledger_id: "ledger-id".into(),
+            zone_id: ZONE,
+            ledger_id: LEDGER,
             r#ref: "main".into(),
         }
     }
@@ -896,7 +898,7 @@ mod tests {
             (
                 "another authority",
                 &key,
-                statement(&head, [0x22; 16], ring.epoch, &set),
+                statement(&head, HostId::from_bytes([0x22; 16]), ring.epoch, &set),
                 "another authority",
             ),
             (
@@ -1024,9 +1026,9 @@ mod tests {
                     fences: None,
                     ledgers: vec![permguard_notp::ListedLedger {
                         tenant: permguard_core::identifier::Tenant::Platform,
-                        zone_id: "zone-id".into(),
+                        zone_id: ZONE,
                         zone_name: "acme".into(),
-                        ledger_id: "ledger-id".into(),
+                        ledger_id: LEDGER,
                         ledger_name: "main-ledger".into(),
                     }],
                     complete: true,
@@ -1145,9 +1147,10 @@ mod tests {
         assert_eq!(
             *reported.lock().expect("the log"),
             vec![vec![permguard_host::membership::record::ProgressResource {
-                resource:
-                    "plane/control/tenant/platform/profile/native/zone/zone-id/ledger/ledger-id"
-                        .to_owned(),
+                resource: format!(
+                    "plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+                )
+                .to_owned(),
                 state: super::super::progress::VERIFIED.to_owned(),
                 frontier: Some(state.counter.to_string()),
                 checkpoint_digest: Some(head.clone()),
@@ -1365,8 +1368,8 @@ mod tests {
     fn task_mirror(root: &std::path::Path) -> (std::path::PathBuf, String) {
         let mirror = super::super::layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: "zone-id".into(),
-            ledger_id: "ledger-id".into(),
+            zone_id: ZONE,
+            ledger_id: LEDGER,
         };
         (mirror.path(root), mirror.label())
     }
@@ -1679,18 +1682,18 @@ mod tests {
     fn a_listing_asks_which_mirrored_ledgers_were_deleted_and_falls_back_without() {
         let held = vec![
             LedgerIds {
-                zone_id: "z".into(),
-                ledger_id: "2".into(),
+                zone_id: ZONE,
+                ledger_id: LedgerId::from_bytes([2; 16]),
             },
             LedgerIds {
-                zone_id: "z".into(),
-                ledger_id: "1".into(),
+                zone_id: ZONE,
+                ledger_id: LedgerId::from_bytes([1; 16]),
             },
         ];
         let task = MirrorTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
-            coordinator: [2; 16],
+            coordinator: HostId::from_bytes([2; 16]),
             revision: 1,
             resource: "plane/control".into(),
             required: true,
@@ -1748,9 +1751,9 @@ mod tests {
                 first
                     .held
                     .iter()
-                    .map(|ids| ids.ledger_id.as_str())
+                    .map(|ids| ids.ledger_id)
                     .collect::<Vec<_>>(),
-                vec!["1", "2"],
+                vec![LedgerId::from_bytes([1; 16]), LedgerId::from_bytes([2; 16])],
                 "sorted"
             );
             if predates {
@@ -1762,8 +1765,8 @@ mod tests {
                 assert_eq!(
                     listing.deleted,
                     Some(vec![LedgerIds {
-                        zone_id: "z".into(),
-                        ledger_id: "1".into(),
+                        zone_id: ZONE,
+                        ledger_id: LedgerId::from_bytes([1; 16]),
                     }])
                 );
             }
@@ -1775,15 +1778,22 @@ mod tests {
     /// what it gave, not complete.
     #[test]
     fn a_listing_in_pages_is_asked_until_complete_and_held_in_parts() {
+        // The ledger's place in the listing is its id's last byte.
+        fn ledger(at: usize) -> LedgerId {
+            let mut bytes = [0; 16];
+            bytes[15] = u8::try_from(at).expect("a small listing");
+            LedgerId::from_bytes(bytes)
+        }
+        let place = |id: LedgerId| usize::from(id.as_bytes()[15]);
         let ids = |at: usize| LedgerIds {
-            zone_id: "z".into(),
-            ledger_id: format!("{at:04}"),
+            zone_id: ZONE,
+            ledger_id: ledger(at),
         };
         let listed = |at: usize| permguard_notp::ListedLedger {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: "z".into(),
+            zone_id: ZONE,
             zone_name: "acme".into(),
-            ledger_id: format!("{at:04}"),
+            ledger_id: ledger(at),
             ledger_name: format!("ledger-{at}"),
         };
         // Held: more than one request carries within a small task bound.
@@ -1791,7 +1801,7 @@ mod tests {
         let task = MirrorTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
-            coordinator: [2; 16],
+            coordinator: HostId::from_bytes([2; 16]),
             revision: 1,
             resource: "plane/control".into(),
             required: true,
@@ -1813,9 +1823,7 @@ mod tests {
                     });
                 }
                 // Seven ledgers, three a page; every held ledger with an odd id was deleted.
-                let from = asked.after.map_or(0, |after| {
-                    after.ledger_id.parse::<usize>().expect("an id") + 1
-                });
+                let from = asked.after.map_or(0, |after| place(after.ledger_id) + 1);
                 let page: Vec<_> = (from..7).take(3).map(listed).collect();
                 Ok(ListLedgersAnswer {
                     fences: None,
@@ -1825,7 +1833,7 @@ mod tests {
                         asked
                             .held
                             .into_iter()
-                            .filter(|held| held.ledger_id.parse::<usize>().expect("an id") % 2 == 1)
+                            .filter(|held| place(held.ledger_id) % 2 == 1)
                             .collect(),
                     ),
                 }

@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use permguard_control_plane::gc;
 use permguard_control_plane::store::{FileObjectStore, LedgerStore};
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_objects::digest::Digest;
 use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
 
@@ -242,9 +243,9 @@ fn pinning_session(
         transfer_id: [7; 16],
         direction: Direction::Push,
         principal: "operator".to_owned(),
-        authority_host_id: [1; 16],
-        zone: "zone".to_owned(),
-        ledger: "ledger".to_owned(),
+        authority_host_id: HostId::from_bytes([1; 16]),
+        zone: ZoneId::from_bytes([0xa1; 16]),
+        ledger: LedgerId::from_bytes([0xb1; 16]),
         r#ref: "main".to_owned(),
         request_id: "push-1".to_owned(),
         parameters: Digest::compute(b"parameters"),

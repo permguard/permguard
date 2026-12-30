@@ -16,6 +16,7 @@ use std::sync::Arc;
 use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
 };
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
 use permguard_host::composition::{
@@ -142,7 +143,7 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     ]);
     let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     );
     let registration = Host::builder()
         .ring(DATA_ATTEST, Arc::new(Ring("data")))
@@ -181,15 +182,15 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let value = serde_json::json!({"principal": {"id": "alice", "type": "user"}});
     let through_handle = permguard_decisions::Commitment::with_scoped_mac("v1", {
         let tags = Arc::clone(&tags);
-        move |(tenant, zone, ledger), parts| tags.mac(*tenant, zone, ledger, parts)
+        move |(tenant, zone, ledger), parts| tags.mac(*tenant, zone, &ledger.uuid(), parts)
     });
     let with_the_key = permguard_decisions::Commitment::new(
         coordinator
             .distributed(
                 permguard_core::identifier::Tenant::Platform,
                 ZonePurpose::DecisionCommitment,
-                &zone,
-                &ledger,
+                &ZoneId::from_bytes(zone),
+                &Uuid::from_bytes(ledger),
             )
             .expect("derived")
             .to_vec(),
@@ -197,7 +198,11 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     );
     let tagged = through_handle
         .commit_in(
-            Some(&(permguard_core::identifier::Tenant::Platform, zone, ledger)),
+            Some(&(
+                permguard_core::identifier::Tenant::Platform,
+                ZoneId::from_bytes(zone),
+                LedgerId::from_bytes(ledger),
+            )),
             &value,
         )
         .expect("committed");
@@ -206,7 +211,11 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
         tagged,
         through_handle
             .commit_in(
-                Some(&(permguard_core::identifier::Tenant::Platform, zone, other)),
+                Some(&(
+                    permguard_core::identifier::Tenant::Platform,
+                    ZoneId::from_bytes(zone),
+                    LedgerId::from_bytes(other)
+                )),
                 &value
             )
             .expect("committed"),
@@ -256,7 +265,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
 
     let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     );
     let coordinated = |purpose| ZoneHandle::coordinated(purpose, coordinator.clone());
     keyring.replace(vec![
@@ -268,8 +277,8 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         .expect("held now")
         .mac(
             permguard_core::identifier::Tenant::Platform,
-            &zone,
-            &ledger,
+            &ZoneId::from_bytes(zone),
+            &Uuid::from_bytes(ledger),
             &[b"input"],
         );
     assert!(tag.is_some());
@@ -277,8 +286,8 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         tag,
         coordinated(ZonePurpose::DecisionCommitment).mac(
             permguard_core::identifier::Tenant::Platform,
-            &zone,
-            &ledger,
+            &ZoneId::from_bytes(zone),
+            &Uuid::from_bytes(ledger),
             &[b"input"]
         ),
         "the registered Plane signs under the key held after it registered"
@@ -287,7 +296,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         .expect("held now")
         .pseudonym(
             permguard_core::identifier::Tenant::Platform,
-            &zone,
+            &ZoneId::from_bytes(zone),
             "user",
             "alice",
         );
@@ -296,7 +305,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         pseudonym,
         coordinated(ZonePurpose::AuditPseudonym).pseudonym(
             permguard_core::identifier::Tenant::Platform,
-            &zone,
+            &ZoneId::from_bytes(zone),
             "user",
             "alice"
         )
@@ -538,7 +547,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
     .expect("the volume");
     let registration = Host::builder()
         .streams(Arc::new(MemoryEngine(Arc::default())))
-        .host_id([1; 16])
+        .host_id(HostId::from_bytes([1; 16]))
         .volume(&volume)
         .space("data", space)
         .build()
@@ -554,7 +563,11 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
 
     let submitter = permguard_data_plane::temporal::submitter(&context).expect("composed");
     assert!(
-        submitter.streams().host_ledgers().is_empty(),
+        submitter
+            .streams()
+            .host_ledgers()
+            .expect("the Host's ledgers list")
+            .is_empty(),
         "no ledger of the legacy history is recorded on the Host"
     );
     assert!(submitter.consistency().is_shared());

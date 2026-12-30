@@ -14,7 +14,7 @@ pub fn to_proto(members: BTreeMap<String, MemberName>) -> Vec<crate::v1::MemberN
         .into_iter()
         .map(|(host_id, member)| crate::v1::MemberName {
             host_id,
-            member_id: member.member_id,
+            member_id: member.member_id.hyphenated(),
             name: member.name,
         })
         .collect()
@@ -23,15 +23,17 @@ pub fn to_proto(members: BTreeMap<String, MemberName>) -> Vec<crate::v1::MemberN
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::HostId;
     use serde_json::json;
 
     /// Names one Host id.
     struct One;
 
     impl NamesMembers for One {
-        fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
-            (host_id[0] == 0xab).then(|| MemberName {
-                member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+        fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
+            (*host_id == HostId::from_bytes([0xab; 16])).then(|| MemberName {
+                member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                    .expect("a host's id"),
                 name: "lab-a".to_owned(),
             })
         }

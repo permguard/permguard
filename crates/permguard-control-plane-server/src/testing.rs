@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::keys::PublicSet;
 use permguard_host::composition::{Declaration, HeadStatementV1, LedgerExportV1, Signer};
 
@@ -206,7 +207,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn get_zone(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -214,7 +215,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn rename_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -224,7 +225,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn delete_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -233,7 +234,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn create_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -243,7 +244,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn list_ledgers(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -251,8 +252,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn get_ledger(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -260,8 +261,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn rename_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -271,8 +272,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn delete_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -281,8 +282,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn set_ledger_state_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -335,7 +336,7 @@ impl permguard_core::catalog::Catalog for Slow {
     fn get_zone(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         self.nothing("zone")
     }
@@ -343,7 +344,7 @@ impl permguard_core::catalog::Catalog for Slow {
     fn rename_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -353,7 +354,7 @@ impl permguard_core::catalog::Catalog for Slow {
     fn delete_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         self.nothing("zone")
@@ -362,7 +363,7 @@ impl permguard_core::catalog::Catalog for Slow {
     fn create_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -372,7 +373,7 @@ impl permguard_core::catalog::Catalog for Slow {
     fn list_ledgers(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         self.nothing("ledger")
     }
@@ -380,8 +381,8 @@ impl permguard_core::catalog::Catalog for Slow {
     fn get_ledger(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         self.nothing("ledger")
     }
@@ -389,8 +390,8 @@ impl permguard_core::catalog::Catalog for Slow {
     fn rename_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -400,8 +401,8 @@ impl permguard_core::catalog::Catalog for Slow {
     fn delete_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         self.nothing("ledger")
@@ -410,8 +411,8 @@ impl permguard_core::catalog::Catalog for Slow {
     fn set_ledger_state_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -428,6 +429,7 @@ impl permguard_core::catalog::Catalog for Slow {
 
 /// An export over a ledger with a history, as the domain's export tests build it.
 pub mod exports {
+    use permguard_core::identifier::HostId;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -474,7 +476,7 @@ pub mod exports {
         let ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "release",
             )
             .expect("a ledger");
@@ -483,9 +485,9 @@ pub mod exports {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join(&zone.id)
+                .join(zone.id.to_string())
                 .join("ledgers")
-                .join(&ledger.id),
+                .join(ledger.id.to_string()),
         );
         let policy = store
             .put_object(&blob("permit (principal, action, resource);"))
@@ -543,7 +545,7 @@ pub mod exports {
                 Arc::new(FileLedgers::new(root.join("zones"))),
                 Arc::new(FileArchives::new(root.join("zones"))),
                 super::export_signer_for_tests(Arc::clone(&ring)),
-                [7; 16],
+                HostId::from_bytes([7; 16]),
                 max_bytes,
             ),
             zone,
@@ -558,6 +560,7 @@ pub mod exports {
 
 /// The event reads over a fake of the Host's consumer holding two producers' runs of one ledger.
 pub mod events {
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
     use std::sync::{Arc, Mutex};
 
     use base64::Engine as _;
@@ -573,8 +576,8 @@ pub mod events {
     use serde_json::json;
 
     pub const ROOT: &[u8] = b"a-test-cursor-key-of-32-bytes!!!!";
-    pub const ZONE: &str = "zone-1";
-    pub const LEDGER: &str = "ledger-1";
+    pub const ZONE: ZoneId = ZoneId::from_bytes([0xa1; 16]);
+    pub const LEDGER: LedgerId = LedgerId::from_bytes([0xb1; 16]);
     pub const LOGIN: &str = permguard_core::domains::event::DOGWOOD_V1;
 
     pub fn scratch(tag: &str) -> std::path::PathBuf {
@@ -620,7 +623,7 @@ pub mod events {
                     plane: "data".to_owned(),
                     stream_type: "events".to_owned(),
                     resource: run.resource.to_string(),
-                    producer_host_id: hex(&run.run.producer),
+                    producer_host_id: run.run.producer,
                 },
                 run: hex(&run.run.run),
                 membership_id: None,
@@ -663,7 +666,7 @@ pub mod events {
         fn locate(
             &self,
             tenant: permguard_core::identifier::Tenant,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
         ) -> Result<Option<Resource>, String> {
             Ok(self
@@ -682,7 +685,7 @@ pub mod events {
         fn records(
             &self,
             _: &Resource,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
             from: u64,
             limit: usize,
@@ -705,7 +708,7 @@ pub mod events {
         fn batch(
             &self,
             _: &Resource,
-            producer: &[u8; 16],
+            producer: &HostId,
             run: &[u8; 16],
             seq: u64,
         ) -> Result<Option<Vec<u8>>, String> {
@@ -732,7 +735,7 @@ pub mod events {
                     acked: held.run.acked,
                     spans: vec![(
                         1,
-                        format!("kid-{}", held.run.producer[0]),
+                        format!("kid-{}", held.run.producer.as_bytes()[0]),
                         json!({"kty": "OKP", "crv": "Ed25519", "x": "AAAA"}).to_string(),
                     )],
                 })
@@ -767,7 +770,7 @@ pub mod events {
         Run {
             resource: resource.clone(),
             run: ConsumedRun {
-                producer: [producer; 16],
+                producer: HostId::from_bytes([producer; 16]),
                 run: [run; 16],
                 acked: types.len() as u64,
                 oldest_retained: 1,
@@ -808,7 +811,8 @@ pub mod events {
                 index: Arc::new(EventIndex::new(root.join("data"))),
                 consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
                 held,
-                keys: CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key"),
+                keys: CursorKeys::from_root(ROOT, HostId::from_bytes([1; 16]), "events")
+                    .expect("a cursor key"),
             }
         }
     }

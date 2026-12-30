@@ -25,6 +25,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::identifier::HostId;
 use serde::{Deserialize, Serialize};
 
 use super::record::{Entry, Kind, chain};
@@ -132,7 +133,10 @@ fn held_revision(state: &State, entry: &Entry) -> Option<u64> {
         Kind::Granted | Kind::GrantSuspended | Kind::GrantResumed | Kind::GrantRevoked => {
             state.grants.get(&entry.subject).map(|held| held.revision)
         }
-        Kind::HostRevoked => state.revoked_hosts.contains(&entry.subject).then_some(1),
+        Kind::HostRevoked => state
+            .revoked_hosts
+            .contains(&HostId::from_bytes(entry.subject))
+            .then_some(1),
         Kind::Enrolled | Kind::Manifest | Kind::Held | Kind::Joined | Kind::Orphaned => state
             .memberships
             .get(&entry.subject)

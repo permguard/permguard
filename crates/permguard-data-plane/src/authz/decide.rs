@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{ApiError, ErrorClass, Metrics, Subject};
 use permguard_languages::attestation::Evidence;
 #[cfg(feature = "decision-evidence")]
@@ -292,8 +292,8 @@ impl Loading {
             Err(refusal) => return Err(self.refuse(mirror, &refusal)),
         };
         let key = Cache::head_key(
-            &mirror.identity.zone_id,
-            &mirror.identity.ledger_id,
+            mirror.identity.zone_id,
+            mirror.identity.ledger_id,
             &checkpoint.head,
         );
         if let Some(head) = self.cache.head(&key) {
@@ -396,7 +396,7 @@ impl Loading {
             );
             let evicted =
                 self.cache
-                    .keep_partition(key, &mirror.identity.zone_id, Arc::clone(&partition));
+                    .keep_partition(key, mirror.identity.zone_id, Arc::clone(&partition));
             count_evictions(&self.metrics, evicted);
             compiled.push(partition);
         }
@@ -985,7 +985,7 @@ impl Decider {
                 Ok(partition) => {
                     let evicted =
                         self.cache
-                            .keep_partition(key, &mirror.identity.zone_id, partition);
+                            .keep_partition(key, mirror.identity.zone_id, partition);
                     count_evictions(&self.metrics, evicted);
                     compiled += 1;
                 }
@@ -1056,7 +1056,7 @@ impl Decider {
         &self,
         request: &CheckRequest,
         trace: Option<TraceContext>,
-        authorized: Option<&(String, String)>,
+        authorized: Option<&(ZoneId, LedgerId)>,
     ) -> Result<CheckResponse, ApiError> {
         self.decide_signed(request, trace, authorized, Asker::default())
             .await
@@ -1069,7 +1069,7 @@ impl Decider {
         &self,
         request: &CheckRequest,
         trace: Option<TraceContext>,
-        authorized: Option<&(String, String)>,
+        authorized: Option<&(ZoneId, LedgerId)>,
         asker: Asker,
     ) -> Result<CheckResponse, ApiError> {
         let started = Instant::now();
@@ -1091,7 +1091,7 @@ impl Decider {
         &self,
         request: &CheckRequest,
         trace: Option<TraceContext>,
-        authorized: Option<&(String, String)>,
+        authorized: Option<&(ZoneId, LedgerId)>,
         asker: Asker,
     ) -> Result<CheckResponse, ApiError> {
         // The decision's own clock, which the log records: how long the plane
@@ -1187,7 +1187,7 @@ impl Decider {
             )
             .await?;
         if let Some((zone_id, ledger_id)) = authorized
-            && (&mirror.identity.zone_id, &mirror.identity.ledger_id) != (zone_id, ledger_id)
+            && (mirror.identity.zone_id, mirror.identity.ledger_id) != (*zone_id, *ledger_id)
         {
             self.metrics.count(
                 &super::measure::REFUSALS,
@@ -1559,8 +1559,7 @@ impl Decider {
     ) -> Result<permguard_languages::attestation::Attestation, ApiError> {
         use permguard_languages::attestation::{Payload, Policy, response_digest};
 
-        let (Some(authority), Some(reference)) =
-            (head.authority_host_id.clone(), head.reference.clone())
+        let (Some(authority), Some(reference)) = (head.authority_host_id, head.reference.clone())
         else {
             return Err(self.signing_unavailable(
                 "this ledger's mirror was pulled before it kept the authority of its head \
@@ -1606,8 +1605,8 @@ impl Decider {
             audience: signed.audience,
             policy: Policy {
                 authority_host_id: authority,
-                zone_id: mirror.identity.zone_id.clone(),
-                ledger_id: mirror.identity.ledger_id.clone(),
+                zone_id: mirror.identity.zone_id,
+                ledger_id: mirror.identity.ledger_id,
                 reference,
                 commit: head.commit.clone(),
                 counter: head.counter.to_string(),
@@ -1870,18 +1869,6 @@ struct Signed {
 }
 
 #[cfg(feature = "decision-evidence")]
-/// The tenant of `mirror`, and its zone and ledger as their 16 UUID bytes: the scope its records'
-/// tags and pseudonyms are keyed by, under the tenant's zone root (WP-3.3); `None` for ids that
-/// are not UUIDs.
-fn scope_of(mirror: &store::Mirror) -> Option<permguard_decisions::commitment::Scope> {
-    Some((
-        mirror.identity.tenant,
-        permguard_host::secrets::parse_uuid(&mirror.identity.zone_id)?,
-        permguard_host::secrets::parse_uuid(&mirror.identity.ledger_id)?,
-    ))
-}
-
-#[cfg(feature = "decision-evidence")]
 /// A decision whose subject cannot be pseudonymised under its zone's key is not recorded: an
 /// identifier never leaves this plane raw.
 fn unpseudonymizable() -> ApiError {
@@ -1899,10 +1886,9 @@ struct OwnedDecided {
     at: String,
     zone: String,
     ledger: String,
-    zone_id: String,
-    ledger_id: String,
+    zone_id: ZoneId,
+    ledger_id: LedgerId,
     tenant: permguard_core::identifier::Tenant,
-    scope: Option<permguard_decisions::commitment::Scope>,
     commit: String,
     counter: u64,
     profile: String,
@@ -1945,7 +1931,7 @@ fn quarantine_key(zone: &str, ledger: &str, profile: &str, head: &Head) -> Strin
         "{zone}/{ledger}/{profile}@{}~{}^{}",
         head.commit,
         block::engine(),
-        head.authority_host_id.as_deref().unwrap_or("-")
+        super::cache::authority_name(head.authority_host_id)
     )
 }
 
@@ -1990,8 +1976,8 @@ fn partition_key(
 
     let options = enabled.names().collect::<Vec<_>>().join(",");
     Cache::partition_key(
-        &mirror.identity.zone_id,
-        &mirror.identity.ledger_id,
+        mirror.identity.zone_id,
+        mirror.identity.ledger_id,
         &head.commit,
         partition,
         &super::cache::Compiled {
@@ -1999,7 +1985,7 @@ fn partition_key(
             descriptor,
             profile: profile.as_str(),
             options: &options,
-            authority: head.authority_host_id.as_deref().unwrap_or("-"),
+            authority: head.authority_host_id,
         },
     )
 }
@@ -2144,10 +2130,9 @@ impl OwnedDecided {
             at: self.at.clone(),
             zone: self.zone.as_str(),
             ledger: self.ledger.as_str(),
-            zone_id: self.zone_id.as_str(),
-            ledger_id: self.ledger_id.as_str(),
+            zone_id: self.zone_id,
+            ledger_id: self.ledger_id,
             tenant: self.tenant,
-            scope: self.scope,
             commit: self.commit.as_str(),
             counter: self.counter,
             profile: self.profile.as_str(),
@@ -2213,16 +2198,12 @@ impl Decider {
         // holds a raw identifier, neither does any consumer of the log, and every replica of the
         // zone writes the same token (WP-3.3). Without the zone's key nothing is written raw: the
         // decision is unrecordable. The keys are taken once, and the record is made under them.
-        let scope = scope_of(mirror);
+        let (tenant, zone) = (mirror.identity.tenant, mirror.identity.zone_id);
         let (keys, subjects) = self.keys_of(journal.as_ref());
         let token = |identifier_type: &str, value: &str| -> Result<String, ApiError> {
             subjects
                 .as_ref()
-                .and_then(|subjects| {
-                    scope.and_then(|(tenant, zone, _)| {
-                        subjects.pseudonym(tenant, &zone, identifier_type, value)
-                    })
-                })
+                .and_then(|subjects| subjects.pseudonym(tenant, &zone, identifier_type, value))
                 .ok_or_else(unpseudonymizable)
         };
         let at = now_rfc3339();
@@ -2269,10 +2250,9 @@ impl Decider {
                 zone: mirror.identity.zone_name.clone(),
                 ledger: mirror.identity.ledger_name.clone(),
                 // The ids name the Host stream the record lands on (WP-6.1).
-                zone_id: mirror.identity.zone_id.clone(),
-                ledger_id: mirror.identity.ledger_id.clone(),
+                zone_id: mirror.identity.zone_id,
+                ledger_id: mirror.identity.ledger_id,
                 tenant: mirror.identity.tenant,
-                scope,
                 commit: head.commit.clone(),
                 counter: head.counter,
                 profile: resolved.profile.clone(),
@@ -2360,16 +2340,12 @@ impl Decider {
         let Some(journal) = &self.journal else {
             return Ok(());
         };
-        let scope = scope_of(at.mirror);
+        let (tenant, zone) = (at.mirror.identity.tenant, at.mirror.identity.zone_id);
         let (keys, subjects) = self.keys_of(journal.as_ref());
         let token = |identifier_type: &str, value: &str| -> Result<String, ApiError> {
             subjects
                 .as_ref()
-                .and_then(|subjects| {
-                    scope.and_then(|(tenant, zone, _)| {
-                        subjects.pseudonym(tenant, &zone, identifier_type, value)
-                    })
-                })
+                .and_then(|subjects| subjects.pseudonym(tenant, &zone, identifier_type, value))
                 .ok_or_else(unpseudonymizable)
         };
         let decided = OwnedDecided {
@@ -2377,10 +2353,9 @@ impl Decider {
             at: now_rfc3339(),
             zone: at.mirror.identity.zone_name.clone(),
             ledger: at.mirror.identity.ledger_name.clone(),
-            zone_id: at.mirror.identity.zone_id.clone(),
-            ledger_id: at.mirror.identity.ledger_id.clone(),
+            zone_id: at.mirror.identity.zone_id,
+            ledger_id: at.mirror.identity.ledger_id,
             tenant: at.mirror.identity.tenant,
-            scope,
             commit: at.head.commit.clone(),
             counter: at.head.counter,
             profile: at.profile.to_owned(),
@@ -2950,6 +2925,7 @@ fn blocked_key(mirror: &store::Mirror) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::HostId;
 
     use permguard_languages::Verdict;
 
@@ -2959,17 +2935,35 @@ mod tests {
     #[test]
     fn a_quarantine_is_keyed_by_commit_engine_and_authority() {
         let head = Head {
-            authority_host_id: Some("host-a".to_owned()),
+            authority_host_id: Some(HostId::from_bytes([0x13; 16])),
             ..Head::for_test()
         };
         let key = quarantine_key("z", "l", "default", &head);
-        assert!(key.contains(&block::engine()), "{key}");
+        // The whole text, since it is the target of the quarantine's audit record: the authority
+        // is named as its head statement names it.
+        assert_eq!(
+            key,
+            format!(
+                "z/l/default@{}~{}^13131313-1313-1313-1313-131313131313",
+                head.commit,
+                block::engine()
+            )
+        );
+        let unsigned = Head {
+            authority_host_id: None,
+            ..head.clone()
+        };
+        assert_eq!(
+            quarantine_key("z", "l", "default", &unsigned),
+            format!("z/l/default@{}~{}^-", head.commit, block::engine()),
+            "no authority"
+        );
         let next = Head {
             commit: "sha256:next".to_owned(),
             ..head.clone()
         };
         let other = Head {
-            authority_host_id: Some("host-b".to_owned()),
+            authority_host_id: Some(HostId::from_bytes([0x14; 16])),
             ..head.clone()
         };
         assert_ne!(

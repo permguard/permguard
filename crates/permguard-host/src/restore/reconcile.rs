@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use permguard_core::identifier::HostId;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::digest::Digest;
 
@@ -306,7 +307,7 @@ struct Read {
 /// keys. Reads only.
 pub fn reconcile(
     space: PlaneId,
-    host_id: [u8; 16],
+    host_id: HostId,
     last: Option<SecuritySeq>,
     known: &[Known],
     exported: &[Exported],
@@ -491,7 +492,7 @@ enum Verdict {
 /// Reads `trail`'s segments into one chain: every record decoded, of the trail and the Host,
 /// held once whichever segments hold it, each chained to the record before it; every seal
 /// verified under `keys`, chained to the one before it, and naming the record it seals.
-fn read_trail(trail: &Exported, host_id: [u8; 16], keys: &Keys) -> Result<Read, Verdict> {
+fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Verdict> {
     let fork = |why: String| Verdict::NotReady(format!("the trail `{}`: {why}", trail.name));
     let mut records: BTreeMap<u64, (Digest, AuditRecord)> = BTreeMap::new();
     let mut handed_from = BTreeSet::new();

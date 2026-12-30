@@ -19,6 +19,7 @@ use std::time::Duration;
 use permguard_core::KeyManager as _;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::{Principal, Resource, Selector, operations};
+use permguard_core::identifier::HostId;
 use permguard_core::{Disclosure, Health, PeerSessionsReport, TlsSettings};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
@@ -361,7 +362,7 @@ fn launch_host(
             )
             .expect("a space");
             let data = Space::new(
-                PlaneId::from_bytes(identity.host_id()),
+                PlaneId::from_bytes(*identity.host_id().as_bytes()),
                 members::data_plane(&stem),
             )
             .expect("a space");
@@ -470,7 +471,7 @@ fn launch_host(
                     space: None,
                     identifier: permguard_core::identifier::PermguardId::parse(&format!(
                         "permguard://cluster.local/global/local-region/platform/host/{}",
-                        identity.host_id_text()
+                        identity.host_id().hyphenated()
                     ))
                     .expect("the Host's identifier"),
                     source: permguard_host::credential::Source::Files {
@@ -541,7 +542,7 @@ fn launch_host(
                 .send(Endpoint {
                     address: surface.address(),
                     peer: format!("https://localhost:{}", peer.address().port()),
-                    host_id: identity.host_id_text(),
+                    host_id: identity.host_id().hyphenated(),
                     fingerprint: identity.first_fingerprint().to_owned(),
                     control: control.identifier().clone(),
                     registrations,
@@ -1025,11 +1026,14 @@ fn the_cli_drives_a_two_host_membership_lifecycle_over_grpc() {
 struct FixedStreams;
 
 const RUN: &str = "0123456789abcdef0123456789abcdef";
+const PRODUCER: HostId = HostId::from_bytes([
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+]);
 
 fn fixed_anchor() -> permguard_host::api::streams::AnchorView {
     permguard_host::api::streams::AnchorView {
         role: "producer".to_owned(),
-        producer: RUN.to_owned(),
+        producer: PRODUCER,
         run: RUN.to_owned(),
         through: 4,
         low_watermark: 5,
@@ -1055,6 +1059,10 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             }],
         }])
     }
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
     fn frontier(
         &self,
         plane: &str,
@@ -1081,7 +1089,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         _: &str,
         _: &str,
         _: &str,
-        _: Option<(&[u8; 16], &[u8; 16])>,
+        _: Option<(&HostId, &[u8; 16])>,
         _: u64,
         _: usize,
     ) -> Result<Option<permguard_host::api::streams::RecordPage>, String> {
@@ -1095,7 +1103,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
     ) -> Result<Option<Vec<permguard_host::api::streams::RunSigners>>, String> {
         Ok(Some(vec![permguard_host::api::streams::RunSigners {
             role: "producer".to_owned(),
-            producer: RUN.to_owned(),
+            producer: PRODUCER,
             run: RUN.to_owned(),
             spans: vec![permguard_host::api::streams::SpanView {
                 from_seq: 1,
@@ -1130,7 +1138,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
     ) -> Result<Option<Vec<permguard_host::api::streams::GapEntry>>, String> {
         Ok(Some(vec![permguard_host::api::streams::GapEntry {
             role: "producer".to_owned(),
-            producer: RUN.to_owned(),
+            producer: PRODUCER,
             run: RUN.to_owned(),
             low_watermark: 5,
         }]))

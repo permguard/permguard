@@ -27,6 +27,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 
 use super::RingError;
@@ -37,7 +38,7 @@ use crate::operations::mutation::Applying;
 /// given is one the engine built, a new operation at every call.
 pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&Applying<'_>));
 
-const OLD: [u8; 16] = [0x0a; 16];
+const OLD: HostId = HostId::from_bytes([0x0a; 16]);
 
 fn item(n: i64) -> Vec<u8> {
     cbor::encode(&Value::Array(vec![

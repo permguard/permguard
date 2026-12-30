@@ -50,7 +50,7 @@ pub mod revocations;
 pub mod settings;
 
 pub use discovery::{
-    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneId, PlaneKeys,
+    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneKeys, PlaneName,
     discovered_planes, plane_configuration, plane_discovery_routes, plane_http_base,
     plane_keys_route, server_configuration_document, streams_document, streams_route,
 };
@@ -327,7 +327,7 @@ impl PlaneService {
     /// logs use, and where its listeners read their addresses from.
     pub fn descriptor(&self) -> PlaneDescriptor {
         PlaneDescriptor::new(
-            PlaneId::new(self.module.id(), self.module.component()),
+            PlaneName::new(self.module.id(), self.module.component()),
             self.addresses,
         )
     }
@@ -1362,13 +1362,13 @@ fn held_listener_key(
 }
 
 /// Permguard's own Planes, whose ids no other Plane takes.
-const PERMGUARD_PLANES: [PlaneId; 6] = [
-    PlaneId::PLATFORM,
-    PlaneId::AUTHORITY,
-    PlaneId::AUDIT,
-    PlaneId::CONTROL,
-    PlaneId::DATA,
-    PlaneId::INVENTORY,
+const PERMGUARD_PLANES: [PlaneName; 6] = [
+    PlaneName::PLATFORM,
+    PlaneName::AUTHORITY,
+    PlaneName::AUDIT,
+    PlaneName::CONTROL,
+    PlaneName::DATA,
+    PlaneName::INVENTORY,
 ];
 
 /// Why a module named `component` may not take the id `id`: it is one of Permguard's Plane ids,

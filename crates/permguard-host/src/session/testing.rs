@@ -53,7 +53,7 @@ pub fn control_space() -> Space {
 pub fn host_identifier(identity: &Identity) -> PermguardId {
     PermguardId::parse(&format!(
         "permguard://cluster.local/global/local-region/platform/host/{}",
-        identity.host_id_text()
+        identity.host_id().hyphenated()
     ))
     .expect("a Host identifier")
 }

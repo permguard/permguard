@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid, ZoneId, host_id};
 use permguard_host::inventory::{Generation, Report};
 
 use crate::hosts::Kept;
@@ -70,7 +70,7 @@ impl Usage {
 #[serde(deny_unknown_fields)]
 pub struct TenantServed {
     pub tenant: String,
-    pub zones: Vec<String>,
+    pub zones: Vec<ZoneId>,
     pub usage: Usage,
 }
 
@@ -115,7 +115,8 @@ pub struct PlatformView {
 pub struct ReportView {
     /// `…/host/<host_id>`, the reporting Host's identifier.
     pub host: PermguardId,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub boot_id: String,
     pub claim_generation: Option<u64>,
     pub lease_generation: Option<u64>,
@@ -139,8 +140,8 @@ impl ReportView {
         };
         Ok(Self {
             host: identifier(&report.host, "the Host's `host`")?,
-            host_id: uuid(&report.host_id),
-            boot_id: uuid(&report.boot_id),
+            host_id: report.host_id,
+            boot_id: Uuid::from_bytes(report.boot_id).to_string(),
             claim_generation,
             lease_generation,
             sequence: report.sequence,
@@ -151,7 +152,7 @@ impl ReportView {
                 .iter()
                 .map(|space| {
                     Ok(SpaceReport {
-                        plane_id: uuid(&space.plane_id),
+                        plane_id: Uuid::from_bytes(space.plane_id).to_string(),
                         identifier: identifier(&space.identifier, "a space's identifier")?,
                         endpoint: space.endpoint.clone(),
                         state: space.state.clone(),
@@ -190,16 +191,12 @@ impl ReportView {
     }
 }
 
-/// A 16-byte id in its UUID text.
-pub fn uuid(id: &[u8; 16]) -> String {
-    permguard_host::identity::record::uuid_text(id)
-}
-
 /// One Host as the Inventory Plane holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostView {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub state: Liveness,
     /// RFC 3339: the last report or heartbeat.
     pub last_contact: String,
@@ -211,7 +208,7 @@ pub struct HostView {
 #[serde(deny_unknown_fields)]
 pub struct TenantZones {
     pub tenant: String,
-    pub zones: Vec<String>,
+    pub zones: Vec<ZoneId>,
 }
 
 /// One space as the partition view shows it.
@@ -219,7 +216,8 @@ pub struct TenantZones {
 #[serde(deny_unknown_fields)]
 pub struct SpaceView {
     pub identifier: PermguardId,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
     pub endpoint: Option<String>,
     pub state: String,
@@ -245,7 +243,8 @@ pub struct ClusterView {
 pub struct SharedPlaneView {
     pub identifier: PermguardId,
     /// The `host_id`s of the Hosts that run it, UUIDs.
-    pub hosts: Vec<String>,
+    #[serde(with = "host_id::hyphenated::list")]
+    pub hosts: Vec<HostId>,
 }
 
 /// One region of the partition.
@@ -279,9 +278,10 @@ pub struct PartitionView {
 #[serde(deny_unknown_fields)]
 pub struct TenantSpace {
     pub identifier: PermguardId,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
-    pub zones: Vec<String>,
+    pub zones: Vec<ZoneId>,
     pub usage: Usage,
 }
 
@@ -345,7 +345,7 @@ pub fn splits(hosts: &[Kept]) -> Vec<ClusterSplit> {
 /// The partition `partition` as `hosts` report it, by region, cluster, Host and space; only
 /// `region`'s part when one is asked.
 pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> PartitionView {
-    let mut shared: BTreeMap<String, BTreeMap<PermguardId, BTreeSet<String>>> = BTreeMap::new();
+    let mut shared: BTreeMap<String, BTreeMap<PermguardId, BTreeSet<HostId>>> = BTreeMap::new();
     // region → Control Plane, none for the spaces that follow none → spaces
     let mut clusters: BTreeMap<String, BTreeMap<Option<PermguardId>, Vec<SpaceView>>> =
         BTreeMap::new();
@@ -364,12 +364,12 @@ pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> Parti
                     .or_default()
                     .entry(space.identifier.clone())
                     .or_default()
-                    .insert(kept.report.host_id.clone());
+                    .insert(kept.report.host_id);
                 continue;
             }
             let view = SpaceView {
                 identifier: space.identifier.clone(),
-                host_id: kept.report.host_id.clone(),
+                host_id: kept.report.host_id,
                 plane_id: space.plane_id.clone(),
                 endpoint: space.endpoint.clone(),
                 state: space.state.clone(),
@@ -435,13 +435,13 @@ pub fn partition(partition: &str, hosts: &[Kept], region: Option<&str>) -> Parti
 
 /// The tenants a cluster serves, with the zones its spaces hold.
 fn cluster_tenants(spaces: &[SpaceView]) -> Vec<TenantZones> {
-    let mut tenants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut tenants: BTreeMap<String, BTreeSet<ZoneId>> = BTreeMap::new();
     for space in spaces {
         for served in &space.tenants {
             tenants
                 .entry(served.tenant.clone())
                 .or_default()
-                .extend(served.zones.iter().cloned());
+                .extend(served.zones.iter().copied());
         }
     }
     tenants
@@ -475,7 +475,7 @@ pub fn tenant(tenant: &str, hosts: &[Kept]) -> TenantView {
             total.add(usage);
             spaces.push(TenantSpace {
                 identifier: space.identifier.clone(),
-                host_id: kept.report.host_id.clone(),
+                host_id: kept.report.host_id,
                 plane_id: space.plane_id.clone(),
                 zones: served.zones.clone(),
                 usage,
@@ -492,7 +492,7 @@ pub fn tenant(tenant: &str, hosts: &[Kept]) -> TenantView {
 /// One Host, its liveness at `now`.
 pub fn host(kept: &Kept, now: u64, interval: Duration, dead_after: Duration) -> HostView {
     HostView {
-        host_id: kept.report.host_id.clone(),
+        host_id: kept.report.host_id,
         state: Liveness::of(kept.last_contact, now, interval, dead_after),
         last_contact: permguard_core::time::to_rfc3339(
             i64::try_from(kept.last_contact).unwrap_or(i64::MAX),

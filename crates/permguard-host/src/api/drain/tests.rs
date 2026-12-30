@@ -6,6 +6,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use permguard_core::identifier::HostId;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -18,8 +19,9 @@ use crate::api::streams::{
 use crate::api::testing::{reopen_with, scratch};
 use crate::operations::drain;
 
-/// A stream engine holding one shipped stream of `ledger`, its runs as given.
-struct Shipped(Vec<ProducerRun>);
+/// A stream engine holding one shipped stream of `ledger`, its runs as given, and what it keeps of
+/// it under no producer's id.
+struct Shipped(Vec<ProducerRun>, Vec<String>);
 
 impl StreamReads for Shipped {
     fn list(&self) -> Result<Vec<StreamView>, String> {
@@ -53,6 +55,10 @@ impl StreamReads for Shipped {
             },
         ])
     }
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
+        Ok(self.1.clone())
+    }
+
     fn frontier(
         &self,
         plane: &str,
@@ -75,7 +81,7 @@ impl StreamReads for Shipped {
         _: &str,
         _: &str,
         _: &str,
-        _: Option<(&[u8; 16], &[u8; 16])>,
+        _: Option<(&HostId, &[u8; 16])>,
         _: u64,
         _: usize,
     ) -> Result<Option<RecordPage>, String> {
@@ -118,6 +124,10 @@ fn run(run: &str, last_seq: u64, acknowledged: Option<u64>) -> ProducerRun {
 }
 
 fn host(tag: &str, runs: Vec<ProducerRun>) -> HostApi {
+    host_keeping(tag, runs, Vec::new())
+}
+
+fn host_keeping(tag: &str, runs: Vec<ProducerRun>, misnamed: Vec<String>) -> HostApi {
     let root = scratch(tag);
     let (api, _, volume) = reopen_with(
         &root,
@@ -125,7 +135,7 @@ fn host(tag: &str, runs: Vec<ProducerRun>) -> HostApi {
         Arc::new(crate::api::testing::Recording::default()),
     );
     std::mem::forget(volume);
-    api.with_streams(Arc::new(Shipped(runs)))
+    api.with_streams(Arc::new(Shipped(runs, misnamed)))
         .with_volume(VOLUME, 3)
 }
 
@@ -211,6 +221,22 @@ fn records_no_required_subscription_acknowledges_issue_no_receipt() {
         .expect("nothing is owed");
 }
 
+/// A receipt is what a volume is deleted on: one that keeps a producer's directory under a name
+/// that is no producer's id may hold records nobody else has, so none is issued, and the refusal
+/// names the directory.
+#[test]
+fn a_directory_named_by_no_producer_issues_no_receipt() {
+    let api = host_keeping(
+        "drain-misnamed",
+        vec![run(RUN_A, 12, Some(12))],
+        vec!["c0ffee/a-host".to_owned()],
+    );
+    let refused = api
+        .drain_receipt_at(1_800_000_000)
+        .expect_err("what it holds cannot be told");
+    assert!(refused.contains("`c0ffee/a-host`"), "{refused}");
+}
+
 #[test]
 fn a_receipt_verifies_only_under_its_own_hosts_pin_and_bytes() {
     let api = host("drain-pin", vec![run(RUN_A, 2, Some(2))]);
@@ -258,7 +284,7 @@ fn another_signed_statement_is_not_a_drain_receipt() {
 #[test]
 fn the_receipt_payload_is_closed() {
     let receipt = drain::DrainReceipt {
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         volume_id: [2; 16],
         generation: 3,
         drained_at: 4,
@@ -314,8 +340,8 @@ fn write_the_reclamation_fixtures() {
         serde_json::json!({
             "export": export,
             "pin": identity.first_fingerprint(),
-            "host_id": identity.host_id_text(),
-            "host_id_hex": identity.host_id().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "host_id": identity.host_id().hyphenated(),
+            "host_id_hex": identity.host_id().as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
             "generation": 3,
         })
     };
@@ -338,7 +364,7 @@ fn a_receipt_naming_another_host_does_not_verify_under_its_signers_bundle() {
     let (_, manifest, items) = bytes(&api.drain_receipt_at(1).expect("issued"));
     // Signed by this Host's `host.operations` key, naming another Host.
     let forged = drain::DrainReceipt {
-        host_id: [9; 16],
+        host_id: HostId::from_bytes([9; 16]),
         volume_id: VOLUME,
         generation: 3,
         drained_at: 1,
@@ -358,7 +384,7 @@ fn a_receipt_is_bounded_in_bytes() {
         "z".repeat(300)
     );
     let receipt = drain::DrainReceipt {
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         volume_id: [2; 16],
         generation: 3,
         drained_at: 4,

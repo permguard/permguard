@@ -398,11 +398,10 @@ fn under_dual_control_the_offline_reset_is_refused_until_approved() {
     )
     .expect("the volume reopens");
     assert_eq!(
-        permguard_host::identity::record::uuid_text(
-            &permguard_host::identity::host_id_of(&held)
-                .expect("the identity reads")
-                .expect("the identity exists"),
-        ),
+        permguard_host::identity::host_id_of(&held)
+            .expect("the identity reads")
+            .expect("the identity exists")
+            .hyphenated(),
         provisioned["host_id"].as_str().expect("a host id"),
         "nothing was reset"
     );
@@ -461,11 +460,10 @@ fn an_interrupted_reset_is_completed_by_reset_run_without_a_plan() {
     )
     .expect("the volume reopens");
     assert_eq!(
-        permguard_host::identity::record::uuid_text(
-            &permguard_host::identity::host_id_of(&held)
-                .expect("the identity reads")
-                .expect("the identity exists"),
-        ),
+        permguard_host::identity::host_id_of(&held)
+            .expect("the identity reads")
+            .expect("the identity exists")
+            .hyphenated(),
         resumed["host_id"].as_str().expect("a host id")
     );
     assert!(!identity.join("RESETTING").exists(), "the marker is gone");

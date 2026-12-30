@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use permguard_core::identifier::HostId;
 
 use permguard_core::{
     AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigSection, Metrics, ProductIdentity,
@@ -242,7 +243,7 @@ impl App {
     /// A build that registers none never writes one: its Host is given its credential.
     pub fn with_host_credential_provisioner<F>(mut self, provisioner: F) -> Self
     where
-        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+        F: Fn(&Config, HostId) -> Result<()> + Send + Sync + 'static,
     {
         self.composition = self
             .composition

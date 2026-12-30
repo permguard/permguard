@@ -391,7 +391,7 @@ fn pick_instance(
 ) -> Result<String, String> {
     let instances: std::collections::BTreeSet<&str> = runs
         .iter()
-        .filter(|run| run.producer.eq_ignore_ascii_case(pdp_id))
+        .filter(|run| run.producer.hex().eq_ignore_ascii_case(pdp_id))
         .map(|run| run.run.as_str())
         .collect();
     match instances.len() {
@@ -450,12 +450,7 @@ fn bound(
             ledger,
         } => {
             let binding = format!("{tenant}/{zone}/{ledger}");
-            let is_id = |name: &str| {
-                matches!(
-                    permguard_core::catalog::Selector::parse(name),
-                    permguard_core::catalog::Selector::Id(_)
-                )
-            };
+            let is_id = super::host_ops::catalog_id;
             // The batches: one ledger, and its ids the binding's where the binding names ids.
             let mut ledgers = Vec::new();
             for resource in resources {
@@ -1167,6 +1162,7 @@ mod host_verify {
     use super::super::host_proof::testing::{Key, sealed};
     use super::*;
     use crate::decisions::verify;
+    use permguard_core::identifier::HostId;
     use permguard_decisions::{merkle, record};
 
     fn build() -> Build {
@@ -1273,7 +1269,7 @@ mod host_verify {
             key,
             permguard_core::domains::protected::DECISION_BATCH,
             permguard_core::domains::digest::DECISION_RECORD,
-            &"01".repeat(16),
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &bytes,
@@ -1329,7 +1325,7 @@ mod host_verify {
             .iter()
             .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
             .collect();
-        let forged = |producer: &str, first: u64| {
+        let forged = |producer: HostId, first: u64| {
             vec![sealed(
                 &key,
                 permguard_core::domains::protected::DECISION_BATCH,
@@ -1341,8 +1337,14 @@ mod host_verify {
             )]
         };
         for (proof, what) in [
-            (forged(&"02".repeat(16), 1), "another producer's batch"),
-            (forged(&"01".repeat(16), 900), "a batch of other sequences"),
+            (
+                forged(HostId::from_bytes([0x02; 16]), 1),
+                "another producer's batch",
+            ),
+            (
+                forged(HostId::from_bytes([0x01; 16]), 900),
+                "a batch of other sequences",
+            ),
         ] {
             let verified = verify(&tenant, &records, &proof, &inclusion, Some(&[key.jwk()]));
             assert_eq!(verified.signatures, 1, "{what}: the signature itself holds");
@@ -1367,7 +1369,7 @@ mod host_verify {
         );
         assert_eq!(as_records_print("pdp-eu-west-1"), "pdp-eu-west-1");
         let batch = crate::host_proof::HostBatch {
-            producer: "01010101-0101-0101-0101-010101010101".to_owned(),
+            producer: HostId::from_bytes([1; 16]),
             run: "07".repeat(16),
             first_seq: 1,
             last_seq: 2,
@@ -1392,7 +1394,7 @@ mod host_verify {
             &key,
             permguard_core::domains::protected::DECISION_BATCH,
             permguard_core::domains::digest::DECISION_RECORD,
-            "01010101-0101-0101-0101-010101010101",
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &bytes,
@@ -1495,7 +1497,7 @@ mod host_verify {
                 key,
                 permguard_core::domains::protected::DECISION_BATCH,
                 permguard_core::domains::digest::DECISION_RECORD,
-                &"01".repeat(16),
+                HostId::from_bytes([0x01; 16]),
                 run,
                 1,
                 &bytes,
@@ -1600,7 +1602,7 @@ mod host_verify {
             &key,
             permguard_core::domains::protected::DECISION_BATCH,
             permguard_core::domains::digest::DECISION_RECORD,
-            &"01".repeat(16),
+            HostId::from_bytes([0x01; 16]),
             &"08".repeat(16),
             1,
             &[b"{}".to_vec(), b"{}".to_vec()],
@@ -1623,6 +1625,7 @@ mod archive_verify {
 
     use super::super::host_proof::testing::{Key, sealed};
     use super::*;
+    use permguard_core::identifier::HostId;
     use permguard_decisions::{merkle, record};
 
     /// A key document of `keys`, no revocation.
@@ -1710,7 +1713,7 @@ mod archive_verify {
                 key,
                 permguard_core::domains::protected::DECISION_BATCH,
                 permguard_core::domains::digest::DECISION_RECORD,
-                &pdp.repeat(16),
+                HostId::parse_hex(&pdp.repeat(16)).expect("two hex digits, repeated"),
                 &run.repeat(16),
                 1,
                 &bytes,
@@ -2431,24 +2434,25 @@ mod instances {
     //! refusal says which, case aside.
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     #[test]
     fn a_producer_named_alone_reads_its_only_instance_or_names_them() {
-        let run = |producer: &str, run: &str| permguard_host::api::streams::ConsumerRun {
-            producer: producer.to_owned(),
+        let run = |producer: u8, run: &str| permguard_host::api::streams::ConsumerRun {
+            producer: HostId::from_bytes([producer; 16]),
             run: run.to_owned(),
             acked: 1,
             oldest_retained: 1,
         };
-        let one = [run("aa", "01"), run("aa", "01"), run("bb", "02")];
-        assert_eq!(pick_instance("AA", &one).as_deref(), Ok("01"));
-        let several = [run("aa", "01"), run("aa", "03"), run("bb", "02")];
+        let one = [run(0xaa, "01"), run(0xaa, "01"), run(0xbb, "02")];
+        assert_eq!(pick_instance(&"AA".repeat(16), &one).as_deref(), Ok("01"));
+        let several = [run(0xaa, "01"), run(0xaa, "03"), run(0xbb, "02")];
         assert_eq!(
-            pick_instance("aa", &several),
+            pick_instance(&"aa".repeat(16), &several),
             Err("it has several, 01, 03".to_owned())
         );
         assert_eq!(
-            pick_instance("cc", &several),
+            pick_instance(&"cc".repeat(16), &several),
             Err("the Host holds no run of it".to_owned())
         );
     }

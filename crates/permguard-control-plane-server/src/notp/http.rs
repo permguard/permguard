@@ -295,6 +295,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// The routes behind the boundary every served surface has (WP-2.4): every request here is
     /// anonymous, and the permissive authorization admits it.
@@ -360,7 +361,7 @@ mod tests {
         let ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &permguard_core::catalog::Selector::Id(zone.id.clone()),
+                &permguard_core::catalog::Selector::Id(zone.id),
                 "main-ledger",
             )
             .expect("a ledger");
@@ -376,7 +377,7 @@ mod tests {
                 root.join("zones"),
             )),
             keys,
-            [0x11; 16],
+            HostId::from_bytes([0x11; 16]),
             EngineLimits {
                 max_batch_bytes: 8 * 1024 * 1024,
                 max_batch_objects: 1000,
@@ -454,6 +455,76 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    }
+
+    /// A ledger named by an id that names nothing, or by a text that is no id, is not found over
+    /// REST and over gRPC alike; an id in upper case names the same ledger as in lower case.
+    #[tokio::test]
+    async fn a_ledger_named_by_what_is_not_its_id_is_not_found() {
+        use permguard_core::identifier::Tenant;
+
+        use crate::v1::git_like_store_server::GitLikeStore as _;
+
+        let (facade, zone, ledger) = testing_facade_with(None, None);
+        let routes = routes(facade.clone());
+        let (objects, head) = build_commit();
+        let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
+        rest_push(&routes, &base, &objects, &head).await;
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(Tenant::Platform, &zone, &ledger)
+            .expect("the ledger");
+        let (zone_id, ledger_id) = (zone_id.to_string(), ledger_id.to_string());
+        let read = |zone: &str, ledger: &str| {
+            let mut request = tonic::Request::new(crate::v1::GetRefRequest {
+                zone: zone.to_owned(),
+                ledger: ledger.to_owned(),
+                r#ref: "main".to_owned(),
+            });
+            request
+                .extensions_mut()
+                .insert(Arc::new(permguard_core::authz::Actor::Anonymous));
+            let served = crate::served::Served(facade.clone());
+            async move { served.get_ref(request).await }
+        };
+
+        let (upper_zone, upper_ledger) =
+            (zone_id.to_ascii_uppercase(), ledger_id.to_ascii_uppercase());
+        for (zone, ledger) in [(&zone_id, &ledger_id), (&upper_zone, &upper_ledger)] {
+            let path = format!("/notp/v1/zones/{zone}/ledgers/{ledger}/refs/main");
+            assert_eq!(get_of(&routes, &path).await.0, 200, "{path}");
+            assert!(read(zone, ledger).await.is_ok(), "{path}");
+        }
+
+        for named in [
+            "0198f2aa-0000-7000-8000-000000000099",
+            "0198f2aa000070008000000000000099",
+            "0198f2aa-0000-7000-8000-00000000009g",
+            "zone-1",
+        ] {
+            for (zone, ledger, kind) in [
+                (named, ledger_id.as_str(), "zone"),
+                (zone_id.as_str(), named, "ledger"),
+            ] {
+                let message = format!("no {kind} answers to `{named}`");
+                let path = format!("/notp/v1/zones/{zone}/ledgers/{ledger}/refs/main");
+                let (status, body) = get_of(&routes, &path).await;
+                let body: serde_json::Value = serde_json::from_slice(&body).expect("a refusal");
+                assert_eq!(status, 404, "{path}: {body}");
+                assert_eq!(body["code"], "not_found", "{path}");
+                assert_eq!(body["message"], message.as_str(), "{path}");
+                let refused = read(zone, ledger).await.expect_err("nothing of that name");
+                assert_eq!(refused.code(), tonic::Code::NotFound, "{path}");
+                assert_eq!(refused.message(), message, "{path}");
+                assert_eq!(
+                    refused
+                        .metadata()
+                        .get(permguard_core::GRPC_ERROR_CODE)
+                        .and_then(|code| code.to_str().ok()),
+                    Some("not_found"),
+                    "{path}"
+                );
+            }
+        }
     }
 
     /// BUG-0208: under a backup barrier a push is refused at its negotiation and at its upload,
@@ -539,7 +610,7 @@ mod tests {
             catalog
                 .create_ledger(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(crowded.id.clone()),
+                    &Selector::Id(crowded.id),
                     &format!("l{at:062}"),
                 )
                 .expect("a ledger");
@@ -550,7 +621,7 @@ mod tests {
         let later_ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(later.id.clone()),
+                &Selector::Id(later.id),
                 "main",
             )
             .expect("its ledger");
@@ -567,7 +638,7 @@ mod tests {
             version: 1,
             epoch: 1,
             resource: "plane/control".to_owned(),
-            member: [0x43; 16],
+            member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
@@ -613,8 +684,8 @@ mod tests {
                 break;
             }
             after = listed.last().map(|last| LedgerIds {
-                zone_id: last.zone_id.clone(),
-                ledger_id: last.ledger_id.clone(),
+                zone_id: last.zone_id,
+                ledger_id: last.ledger_id,
             });
             assert!(pages < 100, "the pages end");
         }
@@ -623,7 +694,7 @@ mod tests {
         assert_eq!(listed.len(), 302);
         let mut ids: Vec<_> = listed
             .iter()
-            .map(|ledger| (ledger.zone_id.clone(), ledger.ledger_id.clone()))
+            .map(|ledger| (ledger.zone_id, ledger.ledger_id))
             .collect();
         ids.dedup();
         assert_eq!(ids.len(), listed.len(), "sorted, each once");
@@ -667,7 +738,7 @@ mod tests {
             version: 1,
             epoch: 1,
             resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
-            member: [0x43; 16],
+            member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
@@ -682,8 +753,8 @@ mod tests {
         let message = |operation, body: Vec<u8>| {
             MirrorRequest {
                 operation,
-                zone: zone_id.clone(),
-                ledger: ledger_id.clone(),
+                zone: zone_id.clone().to_string(),
+                ledger: ledger_id.clone().to_string(),
                 body,
             }
             .encode()
@@ -810,7 +881,7 @@ mod tests {
             version: 1,
             epoch: 1,
             resource,
-            member: [0x43; 16],
+            member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
@@ -825,8 +896,8 @@ mod tests {
         let message = |operation, body: Vec<u8>| {
             MirrorRequest {
                 operation,
-                zone: zone_id.clone(),
-                ledger: ledger_id.clone(),
+                zone: zone_id.clone().to_string(),
+                ledger: ledger_id.clone().to_string(),
                 body,
             }
             .encode()
@@ -970,9 +1041,9 @@ mod tests {
             listed.ledgers,
             vec![permguard_notp::ListedLedger {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: zone_id.clone(),
+                zone_id,
                 zone_name: zone.clone(),
-                ledger_id: ledger_id.clone(),
+                ledger_id,
                 ledger_name: ledger.clone(),
             }]
         );
@@ -1031,10 +1102,7 @@ mod tests {
             .encode()
             .expect("it encodes")
         };
-        let held = vec![permguard_notp::LedgerIds {
-            zone_id: zone_id.clone(),
-            ledger_id: ledger_id.clone(),
-        }];
+        let held = vec![permguard_notp::LedgerIds { zone_id, ledger_id }];
         let deleted_of = |context: &permguard_host::membership::task::TaskContext| {
             permguard_notp::ListLedgersAnswer::decode(
                 &mirror
@@ -1053,8 +1121,8 @@ mod tests {
             .catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &permguard_core::catalog::Selector::Id(zone_id.clone()),
-                &permguard_core::catalog::Selector::Id(ledger_id.clone()),
+                &permguard_core::catalog::Selector::Id(zone_id),
+                &permguard_core::catalog::Selector::Id(ledger_id),
             )
             .expect("deleted");
         assert_eq!(deleted_of(&session), Some(held.clone()));
@@ -1433,8 +1501,8 @@ mod tests {
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
             epoch: 1,
-            coordinator: [2; 16],
-            member: [3; 16],
+            coordinator: HostId::from_bytes([2; 16]),
+            member: HostId::from_bytes([3; 16]),
             coordinator_boot_id: [4; 16],
             member_boot_id: [5; 16],
             coordinator_plane_id: [7; 16],
@@ -1736,9 +1804,9 @@ mod tests {
         let (objects, head) = build_commit();
         let provenance = permguard_core::Provenance {
             manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-            source_host_id: "07".repeat(16),
-            source_zone_id: "source-zone".into(),
-            source_ledger_id: "source-ledger".into(),
+            source_host_id: HostId::from_bytes([0x07; 16]),
+            source_zone_id: ZoneId::from_bytes([0xa4; 16]),
+            source_ledger_id: LedgerId::from_bytes([0xba; 16]),
             exported_at: 1_700_000_000,
             heads: vec![permguard_core::ImportedHead {
                 r#ref: "main".into(),
@@ -1811,8 +1879,8 @@ mod tests {
             .expect("the ledger");
         let store = facade.ledgers.ledger(
             permguard_core::identifier::Tenant::Platform,
-            &zone_id,
-            &ledger_id,
+            zone_id,
+            ledger_id,
         );
         for bytes in &objects {
             store.publish_object(bytes).expect("landed");
@@ -1854,8 +1922,8 @@ mod tests {
             .catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone_id.clone()),
-                &Selector::Id(ledger_id.clone()),
+                &Selector::Id(zone_id),
+                &Selector::Id(ledger_id),
             )
             .expect("deleted");
 
@@ -1878,8 +1946,8 @@ mod tests {
             .ledgers
             .ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &zone_id,
-                &ledger_id,
+                zone_id,
+                ledger_id,
             )
             .read_ref("main")
             .expect("the store reads");
@@ -2173,7 +2241,7 @@ mod tests {
             .statement_unverified()
             .expect("a payload");
         assert_eq!(statement.ref_digest, committed.ref_digest);
-        assert_eq!(statement.authority_host_id, [0x11; 16]);
+        assert_eq!(statement.authority_host_id, HostId::from_bytes([0x11; 16]));
         assert_eq!(
             statement.ring_epoch, 1,
             "the ring's epoch, bound by the signer"
@@ -2401,8 +2469,8 @@ mod tests {
         fn ledger(
             &self,
             tenant: permguard_core::identifier::Tenant,
-            zone: &str,
-            ledger: &str,
+            zone: ZoneId,
+            ledger: LedgerId,
         ) -> Arc<dyn permguard_control_plane::store::LedgerStore> {
             std::thread::sleep(self.delay);
             self.inner.ledger(tenant, zone, ledger)
@@ -2411,7 +2479,7 @@ mod tests {
         fn remove_zone(
             &self,
             tenant: permguard_core::identifier::Tenant,
-            zone: &str,
+            zone: ZoneId,
         ) -> Result<bool, permguard_control_plane::store::StoreError> {
             self.inner.remove_zone(tenant, zone)
         }

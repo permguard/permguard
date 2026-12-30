@@ -8,6 +8,7 @@
 #![allow(clippy::expect_used, dead_code)]
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,8 +69,8 @@ pub fn ledger(n: u8) -> Resource {
     Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        format!("ledger-{n}"),
+        ZoneId::from_bytes([0x0a; 16]),
+        LedgerId::from_bytes([n; 16]),
     )
 }
 
@@ -176,7 +177,7 @@ impl Host {
             .join("1")
             .join("producer")
             .join(key.resource_component())
-            .join(hex(&self.identity.host_id()))
+            .join(self.identity.host_id().hex())
     }
 }
 

@@ -18,6 +18,8 @@
 
 use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, read_hex};
+use permguard_host::listed::Listed;
 
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
@@ -25,9 +27,7 @@ use super::super::producer::{RECORDS, Spans, decode_group};
 use super::super::retention::{Audit, Pruned, prune_bound};
 use super::super::{RecordCodec, Retention, StreamError, StreamKey};
 use super::store::RunFiles;
-use super::{
-    ADMITTED, BATCHES, Consumer, ConsumerState, Held, SIGNERS, STATE, encode_admitted, unhex16,
-};
+use super::{ADMITTED, BATCHES, Consumer, ConsumerState, Held, SIGNERS, STATE, encode_admitted};
 
 /// The name the job and the audit record give a consumer stream: plane, type, resource digest,
 /// producer and run.
@@ -37,7 +37,7 @@ pub(super) fn pruned_name(key: &StreamKey, run: &[u8; 16]) -> String {
         key.plane,
         key.stream_type,
         key.resource_component(),
-        hex(&key.producer_host_id),
+        key.producer_host_id.hex(),
         hex(run)
     )
 }
@@ -78,9 +78,13 @@ fn resource_of(run: &dyn RunFiles) -> Result<Option<String>, StreamError> {
         .map(|anchor| anchor.resource))
 }
 
+/// The runs a consumer's listing read, `(key, run)`, and the names of producers and runs it met
+/// that are no id, by their paths.
+pub(super) type HeldRuns = Listed<(StreamKey, [u8; 16])>;
+
 impl<C: RecordCodec> Consumer<C> {
-    /// Every run this consumer holds: `(key, run)`.
-    pub(super) fn runs(&self) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+    /// Every run this consumer holds.
+    pub(super) fn runs(&self) -> Result<HeldRuns, StreamError> {
         self.runs_in(self.runs.components()?, None)
     }
 
@@ -89,38 +93,49 @@ impl<C: RecordCodec> Consumer<C> {
     pub(super) fn runs_of_tenant(
         &self,
         tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+    ) -> Result<HeldRuns, StreamError> {
         self.runs_in(self.runs.components_of(&tenant.to_string())?, None)
     }
 
     /// The runs this consumer holds of `resource`, reading its directory alone, never another
     /// resource's or another tenant's (WP-6.1b; Tenants on the volume, At rest, by directory).
+    ///
+    /// Every one, or a refusal: what is read of one resource, the records and signers of a
+    /// ledger's history, is read as all of it, so a name there that is no id refuses this resource
+    /// and no other.
     pub(super) fn runs_of(
         &self,
         resource: &Resource,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        let component = self.descriptor.key(resource, [0; 16])?.consumer_component();
-        self.runs_in(vec![component], Some(resource))
+        self.runs_in(vec![self.component_of(resource)?], Some(resource))?
+            .whole()
+            .map_err(StreamError::Corruption)
+    }
+
+    /// The component the runs of `resource` are held under, whichever producer they are of.
+    pub(super) fn component_of(&self, resource: &Resource) -> Result<String, StreamError> {
+        Ok(self
+            .descriptor
+            .key(resource, HostId::from_bytes([0; 16]))?
+            .consumer_component())
     }
 
     /// The runs held under `components`; of one resource when `only` names it, the one component
     /// its directory is.
-    fn runs_in(
+    pub(super) fn runs_in(
         &self,
         components: Vec<String>,
         only: Option<&Resource>,
-    ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        let mut found = Vec::new();
+    ) -> Result<HeldRuns, StreamError> {
+        let mut found = HeldRuns::default();
         for component in components {
-            for producer in self.runs.producers(&component)? {
-                let Some(producer_id) = unhex16(&producer) else {
-                    continue;
-                };
-                for run in self.runs.runs(&component, &producer)? {
-                    let Some(run_id) = unhex16(&run) else {
+            for producer in found.absorb(self.runs.producers(&component)?) {
+                for run in self.runs.runs(&component, producer)? {
+                    let Some(run_id) = read_hex(&run) else {
+                        found.misname(format!("{component}/{}/{run}", producer.hex()));
                         continue;
                     };
-                    let Some(held) = self.runs.peek(&component, &producer, &run)? else {
+                    let Some(held) = self.runs.peek(&component, producer, &run)? else {
                         continue;
                     };
                     let resource = match resource_of(held.as_ref())? {
@@ -135,10 +150,11 @@ impl<C: RecordCodec> Consumer<C> {
                             _ => continue,
                         },
                     };
-                    let key = self.descriptor.key(&resource, producer_id)?;
+                    let key = self.descriptor.key(&resource, producer)?;
                     if key.consumer_component() != component {
                         return Err(StreamError::Corruption(format!(
-                            "the run at `{component}/{producer}/{run}` holds another resource"
+                            "the run at `{component}/{}/{run}` holds another resource",
+                            producer.hex()
                         )));
                     }
                     found.push((key, run_id));
@@ -269,9 +285,9 @@ impl<C: RecordCodec> Consumer<C> {
         audit: Audit<'_>,
     ) -> Result<(), StreamError> {
         let (component, producer) = Self::place_of(key);
-        self.runs.release_reserve(&component, &producer)?;
+        self.runs.release_reserve(&component, producer)?;
         let deleted = self.delete_reserved(held, key, run, files, pruned, audit);
-        self.runs.keep_reserve(&component, &producer);
+        self.runs.keep_reserve(&component, producer);
         deleted
     }
 

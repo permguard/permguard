@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_host::spaces::tenants::{ZONES, tenant_directory, zone_directory};
 
 use permguard_host::storage::write::publish_immutable;
@@ -57,7 +57,7 @@ impl FileArchives {
     }
 
     /// The zone's archives directory, created on first use.
-    fn directory(&self, tenant: Tenant, zone: &str) -> Result<Dir, ArchiveError> {
+    fn directory(&self, tenant: Tenant, zone: ZoneId) -> Result<Dir, ArchiveError> {
         Ok(Dir::create_root(&zone_directory(&self.root, tenant, zone))?.subdir(ARCHIVES, true)?)
     }
 
@@ -66,7 +66,7 @@ impl FileArchives {
     fn kept(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
     ) -> Result<Vec<(ArchiveRecord, Option<Requested>)>, ArchiveError> {
         let dir = self.directory(tenant, zone)?;
         let mut kept = Vec::new();
@@ -100,7 +100,7 @@ impl FileArchives {
     pub fn export(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
     ) -> Result<Vec<(ArchiveRecord, Requested, Vec<u8>)>, ArchiveError> {
         if !zone_directory(&self.root, tenant, zone)
             .join(ARCHIVES)
@@ -127,7 +127,7 @@ impl FileArchives {
 }
 
 impl ArchiveStore for FileArchives {
-    fn archived(&self, tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
+    fn archived(&self, tenant: Tenant, zone: ZoneId) -> Result<Vec<ArchiveRecord>, ArchiveError> {
         Ok(self
             .kept(tenant, zone)?
             .into_iter()
@@ -138,7 +138,7 @@ impl ArchiveStore for FileArchives {
     fn kept_by(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError> {
         Ok(self
@@ -151,19 +151,22 @@ impl ArchiveStore for FileArchives {
             }))
     }
 
-    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<ZoneId>, ArchiveError> {
         let zones_root = tenant_directory(&self.root, tenant).join(ZONES);
         if !zones_root.is_dir() {
             return Ok(Vec::new());
         }
         let mut zones = Vec::new();
-        for zone in Dir::create_root(&zones_root)?.subdirs()? {
+        for name in Dir::create_root(&zones_root)?.subdirs()? {
             // Read without writing: a zone that never kept an archive has no directory for them.
-            if !zones_root.join(&zone).join(ARCHIVES).is_dir() {
+            if !zones_root.join(&name).join(ARCHIVES).is_dir() {
                 continue;
             }
+            let zone = ZoneId::parse(&name).ok_or_else(|| {
+                ArchiveError::Record(format!("the archives of `{name}`, which is no zone's id"))
+            })?;
             let kept = self
-                .kept(tenant, &zone)?
+                .kept(tenant, zone)?
                 .into_iter()
                 .any(|(_, asked)| asked.is_some_and(|asked| asked.request_id == request_id));
             if kept {
@@ -177,7 +180,7 @@ impl ArchiveStore for FileArchives {
     fn keep(
         &self,
         tenant: Tenant,
-        zone: &str,
+        zone: ZoneId,
         archive: &[u8],
         asked: &Requested,
         record: &ArchiveRecord,
@@ -227,8 +230,9 @@ mod tests {
 
     use super::*;
     use crate::catalog::archives::suite;
+    use permguard_core::identifier::{HostId, ZoneId};
 
-    const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
+    const ZONE: ZoneId = ZoneId::from_bytes([0x0a; 16]);
     const APP: Tenant = Tenant::Platform;
 
     fn scratch(tag: &str) -> PathBuf {
@@ -247,8 +251,8 @@ mod tests {
             name: name.to_owned(),
             imported_at: 1_800_000_000,
             manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-            source_host_id: "11".repeat(16),
-            source_zone_id: "source-zone".to_owned(),
+            source_host_id: HostId::from_bytes([0x11; 16]),
+            source_zone_id: ZoneId::from_bytes([0xa4; 16]),
             source_zone_name: "delivery".to_owned(),
             ledgers: Vec::new(),
         }
@@ -314,6 +318,20 @@ mod tests {
             again.kept_by(APP, ZONE, "import-1").expect("read"),
             Some((record.clone(), asked("import-1", &record)))
         );
+    }
+
+    /// A directory of archives below what is no zone's id is refused: the request looked for could
+    /// be there.
+    #[test]
+    fn archives_below_no_zones_id_are_refused() {
+        let root = scratch("named-by-none");
+        let zones = tenant_directory(&root, APP).join(ZONES);
+        std::fs::create_dir_all(zones.join("a-zone").join(ARCHIVES)).expect("made");
+        assert!(matches!(
+            FileArchives::new(&root).zones_keeping(APP, "import-1"),
+            Err(ArchiveError::Record(why)) if why.contains("`a-zone`")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An archive a crash left without its record keeps nothing yet: it is not listed, not

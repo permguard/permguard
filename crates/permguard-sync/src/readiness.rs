@@ -20,6 +20,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use permguard_core::PlaneHealth;
+use permguard_core::identifier::HostId;
 
 use super::round::Outcome;
 use permguard_mirror::held as store;
@@ -38,10 +39,10 @@ pub fn report(
     // their signed tasks is, their mirrors the ones of their authority.
     for (key, required) in &outcome.coordinators {
         let requirement = format!("mirrors:{key}");
-        let authority = key.strip_prefix("host:").unwrap_or(key);
+        let authority = key.strip_prefix("host:").and_then(HostId::parse_hex);
         match satisfied(
             key,
-            |identity| identity.authority.as_deref() == Some(authority),
+            |identity| authority.is_some() && identity.authority == authority,
             expire_after,
             outcome,
             &held,
@@ -232,14 +233,25 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
     use permguard_core::lifecycle::{Kind, Phase};
     use permguard_core::{Health, PlaneHealth};
 
-    const CP: &str = "11111111111111111111111111111111";
-    const OTHER: &str = "22222222222222222222222222222222";
+    const CP: HostId = HostId::from_bytes([0x11; 16]);
+    const OTHER: HostId = HostId::from_bytes([0x22; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([0x1e; 16]);
 
-    fn key(authority: &str) -> String {
-        format!("host:{authority}")
+    fn key(authority: HostId) -> String {
+        super::super::round::source_key(authority)
+    }
+
+    /// The id a test gives the zone it calls `name`: the name's own first bytes.
+    fn zone_id(name: &str) -> ZoneId {
+        let mut bytes = [0; 16];
+        for (byte, letter) in bytes.iter_mut().zip(name.bytes()) {
+            *byte = letter;
+        }
+        ZoneId::from_bytes(bytes)
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -265,14 +277,14 @@ mod tests {
     }
 
     /// A round in which each `(authority, required, answered)` coordinator answered or not.
-    fn round(coordinators: &[(&str, bool, bool)]) -> Outcome {
+    fn round(coordinators: &[(HostId, bool, bool)]) -> Outcome {
         Outcome {
             unreachable: coordinators.iter().filter(|(_, _, up)| !up).count(),
             sources: coordinators
                 .iter()
                 .map(
                     |(authority, _, answered)| super::super::round::SourceOutcome {
-                        url: key(authority),
+                        url: key(*authority),
                         answered: *answered,
                         refused: None,
                         failed: 0,
@@ -282,17 +294,17 @@ mod tests {
                 .collect(),
             coordinators: coordinators
                 .iter()
-                .map(|(authority, required, _)| (key(authority), *required))
+                .map(|(authority, required, _)| (key(*authority), *required))
                 .collect(),
             ..Outcome::default()
         }
     }
 
-    fn mirror(root: &Path, authority: &str, zone: &str, synced: Option<SystemTime>) {
+    fn mirror(root: &Path, authority: HostId, zone: &str, synced: Option<SystemTime>) {
         let path = super::super::layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: format!("{zone}-id"),
-            ledger_id: "main-id".to_owned(),
+            zone_id: zone_id(zone),
+            ledger_id: LEDGER,
         }
         .path(root);
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
@@ -301,10 +313,10 @@ mod tests {
             &store::Identity {
                 tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
-                authority: Some(authority.to_owned()),
-                zone_id: format!("{zone}-id"),
+                authority: Some(authority),
+                zone_id: zone_id(zone),
                 zone_name: zone.to_owned(),
-                ledger_id: "main-id".to_owned(),
+                ledger_id: LEDGER,
                 ledger_name: "main".to_owned(),
                 server: key(authority),
             },

@@ -16,6 +16,7 @@
 //! and the acceptance is audited. The run is still not imported past it.
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::HostId;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Resource, operations};
@@ -65,12 +66,10 @@ fn invalid(message: impl Into<String>) -> Refusal {
 
 /// The origin Host's id, as `host.membership.import_gap` logs it, its UUID text, or as 32 hex
 /// digits (BUG-0352).
-fn host_id(text: &str) -> Result<[u8; 16], Refusal> {
-    match crate::secrets::parse_uuid(text) {
-        Some(id) => Ok(id),
-        None => id16(text, "origin")
-            .map_err(|_| invalid("`origin` is the Host id: its UUID text, or 32 hex digits")),
-    }
+fn host_id(text: &str) -> Result<HostId, Refusal> {
+    HostId::parse_hyphenated(text)
+        .or_else(|| HostId::parse_hex(&text.to_ascii_lowercase()))
+        .ok_or_else(|| invalid("`origin` is the Host id: its UUID text, or 32 hex digits"))
 }
 
 fn id16(text: &str, what: &str) -> Result<[u8; 16], Refusal> {
@@ -174,7 +173,7 @@ impl HostApi {
         let now = self.time.now_secs();
         let principal = admitted.principal.clone();
         // The origin in one form, whichever the operator typed: as `import_gap` logs it.
-        let origin_text = crate::identity::record::uuid_text(&origin);
+        let origin_text = origin.hyphenated();
         let target = format!("{}/{}/{}", accept.resource, origin_text, accept.run);
         self.transact(
             crate::membership::DOMAIN,
@@ -241,6 +240,7 @@ mod tests {
     use crate::api::testing::{actor, admin, facade, grant_to};
     use crate::composition::{ImportOrigin, Imported, StreamImport};
     use crate::membership::import::{Gap, RETENTION, State};
+    use permguard_core::identifier::Uuid;
 
     const LEDGER: &str = "plane/data/tenant/platform/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
 
@@ -249,7 +249,7 @@ mod tests {
     struct Held(Mutex<Option<State>>);
 
     impl StreamImport for Held {
-        fn held(&self, _: &Resource, _: &[u8; 16], _: &[u8; 16]) -> Result<u64, String> {
+        fn held(&self, _: &Resource, _: &HostId, _: &[u8; 16]) -> Result<u64, String> {
             Ok(0)
         }
         fn import(&self, _: &Resource, _: &ImportOrigin<'_>, _: &[u8]) -> Result<Imported, String> {
@@ -266,7 +266,7 @@ mod tests {
 
     fn gap(run: u8, from: u64) -> Gap {
         Gap {
-            origin: [1; 16],
+            origin: HostId::from_bytes([1; 16]),
             run: [run; 16],
             from,
             through: Some(from + 1),
@@ -312,9 +312,9 @@ mod tests {
             .expect("accepted");
         assert_eq!(accepted.accepted, 2);
         let state = held.0.lock().expect("lock").clone().expect("kept");
-        assert_eq!(state.open_gaps(&[1; 16], &[4; 16]), 0);
+        assert_eq!(state.open_gaps(&HostId::from_bytes([1; 16]), &[4; 16]), 0);
         assert_eq!(
-            state.open_gaps(&[1; 16], &[5; 16]),
+            state.open_gaps(&HostId::from_bytes([1; 16]), &[5; 16]),
             1,
             "another run's gap stays open"
         );
@@ -357,7 +357,7 @@ mod tests {
                 .expect("lock")
                 .clone()
                 .expect("kept")
-                .open_gaps(&[1; 16], &[5; 16]),
+                .open_gaps(&HostId::from_bytes([1; 16]), &[5; 16]),
             1
         );
     }
@@ -375,7 +375,7 @@ mod tests {
             gaps: vec![gap(4, 1), gap(5, 1)],
         });
         let api = facade("imports-origin").with_imports(Arc::clone(&held) as Arc<dyn StreamImport>);
-        let logged = crate::identity::record::uuid_text(&[1; 16]);
+        let logged = Uuid::from_bytes([1; 16]).to_string();
 
         for text in [
             "01010101-0101-0101-0101-01010101010".to_owned(),
@@ -409,7 +409,7 @@ mod tests {
             .expect("accepted in hex");
         assert_eq!(accepted.accepted, 1);
         let state = held.0.lock().expect("lock").clone().expect("kept");
-        assert_eq!(state.open_gaps(&[1; 16], &[4; 16]), 0);
-        assert_eq!(state.open_gaps(&[1; 16], &[5; 16]), 0);
+        assert_eq!(state.open_gaps(&HostId::from_bytes([1; 16]), &[4; 16]), 0);
+        assert_eq!(state.open_gaps(&HostId::from_bytes([1; 16]), &[5; 16]), 0);
     }
 }

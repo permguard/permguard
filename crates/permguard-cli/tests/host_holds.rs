@@ -87,11 +87,11 @@ fn catalogued(volume: &Path, zone: &str) -> (String, String) {
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &permguard_core::catalog::Selector::Id(zone.id.clone()),
+            &permguard_core::catalog::Selector::Id(zone.id),
             "policies",
         )
         .expect("a ledger");
-    (zone.id, ledger.id)
+    (zone.id.to_string(), ledger.id.to_string())
 }
 
 /// WP-7.3c, owner decision of 2026-10-21: `add` writes the hold, `list` shows where it stands,

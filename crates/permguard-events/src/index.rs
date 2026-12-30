@@ -335,7 +335,7 @@ pub fn entry_of(record: &Value, segment: u64, offset: u64, length: u64) -> Optio
     let occurred_at = record
         .get("occurred_at")
         .and_then(Value::as_str)
-        .and_then(epoch_seconds)?;
+        .and_then(permguard_core::time::from_canonical)?;
 
     Some((
         Key {
@@ -354,9 +354,6 @@ pub fn entry_of(record: &Value, segment: u64, offset: u64, length: u64) -> Optio
         },
     ))
 }
-
-/// The canonical instant of the temporal protocol, read and rendered: `permguard-canonical`'s.
-pub use permguard_canonical::time::{epoch_seconds, render_epoch_seconds};
 
 #[cfg(test)]
 mod tests {

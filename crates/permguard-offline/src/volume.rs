@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use permguard_core::identifier::HostId;
 use permguard_core::{Config, ConfigFile, Layers};
 use permguard_host::keys::custody::Custodian;
 use permguard_host::storage::volume::Volume;
@@ -255,7 +256,7 @@ pub fn provisioner(
 pub fn rings(
     config: &Config,
     volume: &Volume,
-    host_id: [u8; 16],
+    host_id: HostId,
     binder: Option<Arc<dyn permguard_host::keys::ring::Binder>>,
     custodian: &Arc<Custodian>,
     time: Arc<permguard_host::time::TimeGuard>,
@@ -496,7 +497,7 @@ mod tests {
             let mut ids: Vec<_> = rings(
                 config,
                 &volume,
-                [7; 16],
+                HostId::from_bytes([7; 16]),
                 None,
                 &custodian,
                 Arc::clone(&time),
@@ -527,7 +528,7 @@ mod tests {
                 volume: &volume,
                 time: Arc::clone(&time),
             }),
-            host_id: [7; 16],
+            host_id: HostId::from_bytes([7; 16]),
             custodian: Arc::clone(&custodian),
             time: Arc::clone(&time),
             binder: None,

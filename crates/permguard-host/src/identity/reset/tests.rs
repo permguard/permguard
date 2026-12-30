@@ -114,7 +114,7 @@ fn a_reset_retires_the_identity_keeps_its_public_evidence_and_provisions_another
     // Its public records are kept apart, and nothing private of it is left anywhere: `keys/`
     // holds the new identity's epoch 1 alone.
     let identity_dir = root.join("host/identity");
-    let retired = format!("{RETIRED}/{}", record::uuid_text(&old));
+    let retired = format!("{RETIRED}/{}", old.hyphenated());
     let held = files(&identity_dir);
     let kept: Vec<String> = held
         .iter()
@@ -144,19 +144,19 @@ fn a_reset_retires_the_identity_keeps_its_public_evidence_and_provisions_another
     let observed = Identities(&reopened)
         .observe(
             &applying.operation_id(),
-            Some(&format!("reset:{}", record::uuid_text(&old))),
+            Some(&format!("reset:{}", old.hyphenated())),
         )
         .expect("the domain answers")
         .expect("observed");
     assert_eq!(
         observed.target,
-        Some(format!("host:{}", reopened.host_id_text()))
+        Some(format!("host:{}", reopened.host_id().hyphenated()))
     );
     assert!(
         Identities(&reopened)
             .observe(
                 &Applying::for_tests(8).operation_id(),
-                Some(&format!("reset:{}", record::uuid_text(&old)))
+                Some(&format!("reset:{}", old.hyphenated()))
             )
             .expect("the domain answers")
             .is_none(),
@@ -183,7 +183,7 @@ fn an_interrupted_reset_refuses_the_open_and_completes_when_run_again() {
         )
     };
     // A marker with no kept evidence completes nothing: it would destroy a live identity.
-    write::replace_bytes(&dir, RESETTING, &old).expect("marked");
+    write::replace_bytes(&dir, RESETTING, old.as_bytes()).expect("marked");
     assert!(matches!(resume_now(), Err(IdentityError::Corrupt(_))));
     assert!(
         dir.read(INIT).expect("readable").is_some(),
@@ -253,7 +253,7 @@ fn a_reset_that_published_its_identity_and_kept_its_marker_is_completed_by_resum
     drop(identity);
     // A crash between the new INIT and the marker's removal leaves the marker behind.
     let (dir, _) = directories(&volume).expect("directories");
-    write::replace_bytes(&dir, RESETTING, &old).expect("marked again");
+    write::replace_bytes(&dir, RESETTING, old.as_bytes()).expect("marked again");
     let provider: Arc<dyn KeyProvider> = Arc::new(FileKeyProvider::new(
         directories(&volume).expect("directories").1,
     ));

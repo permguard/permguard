@@ -5,6 +5,7 @@
 //! [`crate::verify::verify_anchor`] verified, never the one the server serves, and every pull
 //! through it is bound to that set's authority, epoch and digest.
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
     NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest, NegotiatePushResponse,
@@ -48,7 +49,7 @@ impl<R> std::ops::Deref for Anchored<R> {
 }
 
 impl<R: Remote> Remote for Anchored<R> {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         self.remote.resolve(zone, ledger)
     }
 

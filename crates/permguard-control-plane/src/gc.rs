@@ -68,6 +68,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::metrics::{Metric, SECONDS};
 use permguard_core::{BoxFuture, Metrics, PlaneContext, PlaneTask, Subject, ready};
 use permguard_objects::digest::Digest;
@@ -302,8 +303,8 @@ struct Sweep {
     holds: std::result::Result<Option<Arc<dyn permguard_host::holds::HoldStore>>, ()>,
     /// The most objects one pass removes (WP-7.11).
     max_removals: usize,
-    /// The ledger, `<zone>/<ledger>`, the last pass stopped in at its bound: where the next starts.
-    cursor: Arc<Mutex<Option<String>>>,
+    /// The zone and the ledger the last pass stopped in at its bound: where the next starts.
+    cursor: Arc<Mutex<Option<(ZoneId, LedgerId)>>>,
     /// Held by every pass that removes: the background pass and an operator's run never
     /// interleave (WP-7.11b).
     serial: Arc<Mutex<()>>,
@@ -313,39 +314,49 @@ struct Sweep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Scope {
     All,
-    Zone(String),
-    Ledger(String, String),
+    Zone(ZoneId),
+    Ledger(ZoneId, LedgerId),
 }
 
 impl Scope {
-    /// The scope an operator's plan names: this Plane, or a zone or a ledger of it.
+    /// The scope an operator's plan names: this Plane, or a zone or a ledger of it. A resource
+    /// names a zone and a ledger by text: one that is no id is one the catalog does not hold.
     fn of(resource: &permguard_core::authz::Resource) -> std::result::Result<Self, String> {
         use permguard_core::authz::Resource;
         match resource {
             Resource::Plane { plane } if plane == crate::PLANE => Ok(Self::All),
-            Resource::Zone { plane, zone_id, .. } if plane == crate::PLANE => {
-                Ok(Self::Zone(zone_id.clone()))
-            }
+            Resource::Zone {
+                plane,
+                tenant,
+                zone_id,
+            } if plane == crate::PLANE => ZoneId::parse(zone_id)
+                .map(Self::Zone)
+                .ok_or_else(|| no_zone(*tenant, zone_id)),
             Resource::Ledger {
                 plane,
+                tenant,
                 zone_id,
                 ledger_id,
-                ..
-            } if plane == crate::PLANE => Ok(Self::Ledger(zone_id.clone(), ledger_id.clone())),
+            } if plane == crate::PLANE => {
+                let zone = ZoneId::parse(zone_id).ok_or_else(|| no_zone(*tenant, zone_id))?;
+                let ledger = LedgerId::parse(ledger_id)
+                    .ok_or_else(|| no_ledger(&format!("ledger {zone_id}/{ledger_id}")))?;
+                Ok(Self::Ledger(zone, ledger))
+            }
             other => Err(format!("`{other}` is not this Plane's to sweep")),
         }
     }
 
-    fn covers_zone(&self, zone: &str) -> bool {
+    fn covers_zone(&self, zone: ZoneId) -> bool {
         match self {
             Self::All => true,
-            Self::Zone(of) | Self::Ledger(of, _) => of == zone,
+            Self::Zone(of) | Self::Ledger(of, _) => *of == zone,
         }
     }
 
-    fn covers(&self, zone: &str, ledger: &str) -> bool {
+    fn covers(&self, zone: ZoneId, ledger: LedgerId) -> bool {
         match self {
-            Self::Ledger(of, which) => of == zone && which == ledger,
+            Self::Ledger(of, which) => *of == zone && *which == ledger,
             _ => self.covers_zone(zone),
         }
     }
@@ -371,7 +382,7 @@ enum Left {
 #[derive(Debug, Default)]
 struct Pass {
     outcome: Outcome,
-    ledgers: Vec<(String, String, Left)>,
+    ledgers: Vec<(ZoneId, LedgerId, Left)>,
 }
 
 /// What a sweep did.
@@ -391,9 +402,8 @@ pub struct Outcome {
     pub held: usize,
     /// The holds could not be read: nothing was swept (after the review).
     pub holds_unreadable: bool,
-    /// The pass reached its removal bound in this ledger, `<zone>/<ledger>`: the next starts there
-    /// (WP-7.11).
-    pub resumes_at: Option<String>,
+    /// The pass reached its removal bound in this zone's ledger: the next starts there (WP-7.11).
+    pub resumes_at: Option<(ZoneId, LedgerId)>,
 }
 
 impl Outcome {
@@ -433,7 +443,7 @@ impl Sweep {
             }
         };
         for zone in zones {
-            match archives.sweep_unnamed(zone.tenant, &zone.id, self.grace) {
+            match archives.sweep_unnamed(zone.tenant, zone.id, self.grace) {
                 Ok(0) => {}
                 Ok(removed) => info!(
                     event.name = "gc.archives_swept",
@@ -509,18 +519,18 @@ impl Sweep {
         };
 
         let mut listed = std::collections::BTreeSet::new();
-        let mut order: Vec<(permguard_core::identifier::Tenant, String, String)> = Vec::new();
-        for zone in zones.iter().filter(|zone| scope.covers_zone(&zone.id)) {
+        let mut order: Vec<(permguard_core::identifier::Tenant, ZoneId, LedgerId)> = Vec::new();
+        for zone in zones.iter().filter(|zone| scope.covers_zone(zone.id)) {
             let ledgers = match self
                 .catalog
-                .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+                .list_ledgers(zone.tenant, &Selector::Id(zone.id))
             {
                 Ok(ledgers) => ledgers,
                 Err(error) => {
                     warn!(
                         event.name = "gc.zone_failed",
                         component = COMPONENT,
-                        zone = zone.id.as_str(),
+                        zone = %zone.id,
                         error = %error,
                         "a zone's ledgers could not be listed"
                     );
@@ -530,10 +540,10 @@ impl Sweep {
             };
             for ledger in ledgers
                 .iter()
-                .filter(|ledger| scope.covers(&zone.id, &ledger.id))
+                .filter(|ledger| scope.covers(zone.id, ledger.id))
             {
                 listed.insert(format!("{}/{}", zone.id, ledger.id));
-                order.push((zone.tenant, zone.id.clone(), ledger.id.clone()));
+                order.push((zone.tenant, zone.id, ledger.id));
             }
         }
         // Where the last whole pass stopped at its bound, wrapping around: every ledger gets its
@@ -548,7 +558,7 @@ impl Sweep {
                 .and_then(|key| {
                     order
                         .iter()
-                        .position(|(_, zone, ledger)| format!("{zone}/{ledger}") == key)
+                        .position(|(_, zone, ledger)| (*zone, *ledger) == key)
                 })
                 .unwrap_or(0);
             order.rotate_left(start);
@@ -558,10 +568,10 @@ impl Sweep {
             Act::Sweep => self.max_removals,
             Act::Plan => usize::MAX,
         };
-        for (tenant, zone, ledger) in &order {
+        for (tenant, zone, ledger) in order {
             let outcome = &mut pass.outcome;
             outcome.ledgers += 1;
-            let store = self.ledgers.ledger(*tenant, zone, ledger);
+            let store = self.ledgers.ledger(tenant, zone, ledger);
             let store = store.as_ref();
             if holds.iter().any(|hold| hold.keeps(zone, ledger, now)) {
                 outcome.held += 1;
@@ -570,7 +580,7 @@ impl Sweep {
                         Ok(objects) => Left::Held(objects.len()),
                         Err(error) => Left::Skipped(error.to_string()),
                     };
-                    pass.ledgers.push((zone.clone(), ledger.clone(), left));
+                    pass.ledgers.push((zone, ledger, left));
                 }
                 continue;
             }
@@ -585,17 +595,15 @@ impl Sweep {
                     }
                     let exhausted = swept.exhausted;
                     if listing {
-                        pass.ledgers
-                            .push((zone.clone(), ledger.clone(), Left::Swept(swept)));
+                        pass.ledgers.push((zone, ledger, Left::Swept(swept)));
                     }
                     if exhausted {
-                        let key = format!("{zone}/{ledger}");
+                        let key = (zone, ledger);
                         if cursored {
                             *self
                                 .cursor
                                 .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                Some(key.clone());
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
                         }
                         pass.outcome.resumes_at = Some(key);
                         break;
@@ -603,11 +611,8 @@ impl Sweep {
                 }
                 Err(error) => {
                     if listing {
-                        pass.ledgers.push((
-                            zone.clone(),
-                            ledger.clone(),
-                            Left::Skipped(error.to_string()),
-                        ));
+                        pass.ledgers
+                            .push((zone, ledger, Left::Skipped(error.to_string())));
                     }
                     let outcome = &mut pass.outcome;
                     outcome.skipped += 1;
@@ -621,8 +626,8 @@ impl Sweep {
                             warn!(
                                 event.name = "gc.ledger_failed",
                                 component = COMPONENT,
-                                zone = zone.as_str(),
-                                ledger = ledger.as_str(),
+                                zone = %zone,
+                                ledger = %ledger,
                                 removed = stopped.swept.removed,
                                 bytes = stopped.swept.reclaimed,
                                 error = %error,
@@ -633,8 +638,8 @@ impl Sweep {
                         None => warn!(
                             event.name = "gc.ledger_failed",
                             component = COMPONENT,
-                            zone = zone.as_str(),
-                            ledger = ledger.as_str(),
+                            zone = %zone,
+                            ledger = %ledger,
                             error = %error,
                             "this ledger was left exactly as it was"
                         ),
@@ -677,8 +682,8 @@ impl Sweep {
     fn sweep_ledger(
         &self,
         store: &dyn LedgerStore,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         budget: &mut usize,
     ) -> Result<Swept> {
         self.sweep_ledger_as(store, zone, ledger, budget, Act::Sweep)
@@ -688,8 +693,8 @@ impl Sweep {
     fn sweep_ledger_as(
         &self,
         store: &dyn LedgerStore,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         budget: &mut usize,
         act: Act,
     ) -> Result<Swept> {
@@ -736,7 +741,7 @@ impl Sweep {
     }
 
     /// The removal metrics and log line of one ledger's sweep, whole or stopped part way.
-    fn count_removed(&self, zone: &str, ledger: &str, swept: &Swept) {
+    fn count_removed(&self, zone: ZoneId, ledger: LedgerId, swept: &Swept) {
         if swept.removed == 0 {
             return;
         }
@@ -745,8 +750,8 @@ impl Sweep {
         info!(
             event.name = "gc.ledger_swept",
             component = COMPONENT,
-            zone = zone,
-            ledger = ledger,
+            zone = %zone,
+            ledger = %ledger,
             removed = swept.removed,
             bytes = swept.reclaimed,
             "unreferenced objects were reclaimed"
@@ -804,6 +809,19 @@ impl Sweep {
     }
 }
 
+/// What an operator is told of a zone the catalog does not hold in `tenant`.
+fn no_zone(tenant: permguard_core::identifier::Tenant, zone: &str) -> String {
+    format!("the catalog holds no zone {zone} of the tenant `{tenant}`")
+}
+
+/// What an operator is told of a scope, as [`scope_label`] names it, that holds no ledger.
+fn no_ledger(scope: &str) -> String {
+    format!(
+        "the catalog holds no ledger of {scope}: no zone or ledger has that id, or it holds none \
+         (`permguard zones list` prints the ids)"
+    )
+}
+
 /// The scope a run swept, as its record names it.
 fn scope_label(scope: &Scope) -> String {
     match scope {
@@ -839,10 +857,8 @@ impl ObjectsJob {
             // An id that names no zone or ledger reads the same as one holding none: both are
             // said, so the answer is never taken for an empty zone the operator named by name
             // (BUG-0297).
-            return Err(permguard_host::gc::GcError::NotFound(format!(
-                "the catalog holds no ledger of {}: no zone or ledger has that id, or it holds \
-                 none (`permguard zones list` prints the ids)",
-                scope_label(scope)
+            return Err(permguard_host::gc::GcError::NotFound(no_ledger(
+                &scope_label(scope),
             )));
         }
         Ok(pass)
@@ -856,20 +872,21 @@ impl ObjectsJob {
         &self,
         resource: &permguard_core::authz::Resource,
     ) -> std::result::Result<Scope, permguard_host::gc::GcError> {
-        let scope = Scope::of(resource).map_err(permguard_host::gc::GcError::NotFound)?;
-        if let (Some(tenant), Some(zone_id)) = (resource.tenant(), resource.zone_id()) {
-            let held = self
-                .sweep
-                .catalog
-                .get_zone(tenant, &Selector::Id(zone_id.to_owned()))
-                .is_ok();
+        // The zone first: a ledger of a zone the tenant does not hold is answered as the zone is.
+        if resource.plane_id() == Some(crate::PLANE)
+            && let (Some(tenant), Some(zone)) = (resource.tenant(), resource.zone_id())
+        {
+            let held = ZoneId::parse(zone).is_some_and(|zone| {
+                self.sweep
+                    .catalog
+                    .get_zone(tenant, &Selector::Id(zone))
+                    .is_ok()
+            });
             if !held {
-                return Err(permguard_host::gc::GcError::NotFound(format!(
-                    "the catalog holds no zone {zone_id} of the tenant `{tenant}`"
-                )));
+                return Err(permguard_host::gc::GcError::NotFound(no_zone(tenant, zone)));
             }
         }
-        Ok(scope)
+        Scope::of(resource).map_err(permguard_host::gc::GcError::NotFound)
     }
 }
 
@@ -931,21 +948,21 @@ fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host::gc::Report {
     };
     // Each ledger named under its zone's tenant; a zone the catalog no longer lists is named
     // by the Plane alone.
-    let tenants: std::collections::BTreeMap<String, permguard_core::identifier::Tenant> = catalog
+    let tenants: std::collections::BTreeMap<ZoneId, permguard_core::identifier::Tenant> = catalog
         .all_zones()
         .unwrap_or_default()
         .into_iter()
         .map(|zone| (zone.id, zone.tenant))
         .collect();
-    let resource = |zone: &str, ledger: &str| match tenants.get(zone) {
+    let resource = |zone: ZoneId, ledger: LedgerId| match tenants.get(&zone) {
         Some(tenant) => crate::catalog::ledger_resource(*tenant, zone, ledger).to_string(),
         None => crate::catalog::plane_resource().to_string(),
     };
     let mut report = Report {
-        resumes_at: pass.outcome.resumes_at.as_ref().map(|at| {
-            let (zone, ledger) = at.split_once('/').unwrap_or((at.as_str(), ""));
-            resource(zone, ledger)
-        }),
+        resumes_at: pass
+            .outcome
+            .resumes_at
+            .map(|(zone, ledger)| resource(zone, ledger)),
         ..Report::default()
     };
     if pass.outcome.holds_unreadable {
@@ -954,6 +971,7 @@ fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host::gc::Report {
             .push("every ledger: the holds could not be read, nothing was swept".to_owned());
     }
     for (zone, ledger, left) in &pass.ledgers {
+        let (zone, ledger) = (*zone, *ledger);
         let entry = match left {
             Left::Skipped(error) => {
                 report
@@ -1010,7 +1028,9 @@ fn trail_target(outcome: &Outcome) -> String {
         outcome.held
     );
     match &outcome.resumes_at {
-        Some(at) => format!("{counts}; stopped at its bound, resumes at {at}"),
+        Some((zone, ledger)) => {
+            format!("{counts}; stopped at its bound, resumes at {zone}/{ledger}")
+        }
         None => counts,
     }
 }
@@ -1302,6 +1322,7 @@ mod tests {
 
     use super::*;
     use crate::store::{FileLedgers, FileObjectStore};
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// Two ledgers of one zone, each holding one orphan old enough to go, and the volume's holds.
     struct Fixture {
@@ -1310,8 +1331,8 @@ mod tests {
         /// The volume's security trail, which the transaction writes, read in place.
         trail: Arc<permguard_host::holds::files::VolumeTrail>,
         mutations: Mutations,
-        zone: String,
-        ledgers: Vec<(String, Arc<FileObjectStore>, permguard_objects::Digest)>,
+        zone: ZoneId,
+        ledgers: Vec<(LedgerId, Arc<FileObjectStore>, permguard_objects::Digest)>,
         root: std::path::PathBuf,
     }
 
@@ -1333,14 +1354,14 @@ mod tests {
             let ledger = catalog
                 .create_ledger(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(zone.id.clone()),
+                    &Selector::Id(zone.id),
                     name,
                 )
                 .expect("a ledger");
             let store = files.file(
                 permguard_core::identifier::Tenant::Platform,
-                &zone.id,
-                &ledger.id,
+                zone.id,
+                ledger.id,
             );
             let bytes = Blob {
                 media_type: "application/vnd.permguard.policy.cedar".to_owned(),
@@ -1460,8 +1481,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = FileLedgers::new(root.join("zones")).file(
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "ledger",
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([0xb1; 16]),
         );
         let orphans = REMOVALS_PER_CHECK + 6;
         for n in 0..orphans {
@@ -1636,7 +1657,7 @@ mod tests {
         assert!(
             !fixture
                 .holds
-                .keeps(&fixture.zone, &fixture.ledgers[0].0, now)
+                .keeps(fixture.zone, fixture.ledgers[0].0, now)
                 .expect("the index agrees"),
             "the index alone reads the hold as expired"
         );
@@ -1758,7 +1779,7 @@ mod tests {
         let mut budget = usize::MAX;
         let swept = fixture
             .sweep
-            .sweep_ledger(store.as_ref(), &fixture.zone, ledger, &mut budget)
+            .sweep_ledger(store.as_ref(), fixture.zone, *ledger, &mut budget)
             .expect("swept");
         assert!(swept.held);
         assert_eq!((swept.removed, swept.temporaries), (0, 0));
@@ -1776,7 +1797,7 @@ mod tests {
             .expect("aged");
         let swept = fixture
             .sweep
-            .sweep_ledger(free.as_ref(), &fixture.zone, other, &mut budget)
+            .sweep_ledger(free.as_ref(), fixture.zone, *other, &mut budget)
             .expect("swept");
         assert_eq!((swept.held, swept.temporaries), (false, 1));
     }
@@ -1789,8 +1810,8 @@ mod tests {
         fixture.sweep.max_removals = 1;
         let first = fixture.sweep.run();
         assert_eq!(first.removed, 1);
-        let resumes = first.resumes_at.clone().expect("cut at its bound");
-        assert!(trail_target(&first).contains(&format!("resumes at {resumes}")));
+        let (zone, ledger) = first.resumes_at.expect("cut at its bound");
+        assert!(trail_target(&first).contains(&format!("resumes at {zone}/{ledger}")));
         let gone: Vec<bool> = present(&fixture).iter().map(|held| !held).collect();
         assert_eq!(gone.iter().filter(|gone| **gone).count(), 1);
         let (stopped, _, _) = fixture
@@ -1798,7 +1819,7 @@ mod tests {
             .iter()
             .find(|(_, store, digest)| store.has_object(digest))
             .expect("one left");
-        assert_eq!(resumes, format!("{}/{}", fixture.zone, stopped));
+        assert_eq!((zone, ledger), (fixture.zone, *stopped));
         // An old orphan appears where the first pass already swept: the next pass starts where
         // the first stopped, so it removes the stopped ledger's and leaves this one's.
         let (_, swept_store, _) = fixture
@@ -1850,7 +1871,7 @@ mod tests {
         let mut budget = 0;
         let swept = fixture
             .sweep
-            .sweep_ledger(store.as_ref(), &fixture.zone, ledger, &mut budget)
+            .sweep_ledger(store.as_ref(), fixture.zone, *ledger, &mut budget)
             .expect("swept");
         assert!(swept.exhausted);
         assert_eq!(swept.removed, 0);
@@ -1888,8 +1909,8 @@ mod tests {
         permguard_core::authz::Resource::ledger(
             crate::PLANE,
             permguard_core::identifier::Tenant::Platform,
-            &fixture.zone,
-            &fixture.ledgers[index].0,
+            fixture.zone,
+            fixture.ledgers[index].0,
         )
     }
 
@@ -1954,7 +1975,7 @@ mod tests {
             .plan(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
                 permguard_core::identifier::Tenant::Platform,
-                &fixture.zone,
+                fixture.zone,
             ))
             .expect("planned");
         let candidates: Vec<u64> = replanned
@@ -1981,9 +2002,9 @@ mod tests {
                 transfer_id: [7; 16],
                 direction: Direction::Push,
                 principal: "operator".to_owned(),
-                authority_host_id: [1; 16],
-                zone: fixture.zone.clone(),
-                ledger: fixture.ledgers[0].0.clone(),
+                authority_host_id: HostId::from_bytes([1; 16]),
+                zone: fixture.zone,
+                ledger: fixture.ledgers[0].0,
                 r#ref: "main".to_owned(),
                 request_id: "push-1".to_owned(),
                 parameters: permguard_objects::Digest::compute(b"parameters"),
@@ -2073,25 +2094,21 @@ mod tests {
         let mut fixture = fixture("job-cursor");
         fixture.sweep.max_removals = 0;
         let first = fixture.sweep.run();
-        let at = first.resumes_at.clone().expect("stopped at its bound");
-        let cursor = || fixture.sweep.cursor.lock().expect("the cursor").clone();
-        assert_eq!(cursor().as_deref(), Some(at.as_str()));
+        let at = first.resumes_at.expect("stopped at its bound");
+        let cursor = || *fixture.sweep.cursor.lock().expect("the cursor");
+        assert_eq!(cursor(), Some(at));
         let job = job(&fixture);
         job.plan(&permguard_core::authz::Resource::plane(crate::PLANE))
             .expect("planned");
-        assert_eq!(cursor().as_deref(), Some(at.as_str()), "a plan leaves it");
+        assert_eq!(cursor(), Some(at), "a plan leaves it");
         job.run(&ledger_resource(&fixture, 1), "plan-5")
             .expect("ran");
-        assert_eq!(
-            cursor().as_deref(),
-            Some(at.as_str()),
-            "a scoped run leaves it"
-        );
+        assert_eq!(cursor(), Some(at), "a scoped run leaves it");
         assert!(matches!(
             job.plan(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
                 permguard_core::identifier::Tenant::Platform,
-                "nothing"
+                ZoneId::from_bytes([0xa7; 16])
             )),
             Err(GcError::NotFound(_))
         ));
@@ -2100,8 +2117,8 @@ mod tests {
                 &permguard_core::authz::Resource::ledger(
                     crate::PLANE,
                     permguard_core::identifier::Tenant::Platform,
-                    &fixture.zone,
-                    "nothing"
+                    fixture.zone,
+                    LedgerId::from_bytes([0xb7; 16])
                 ),
                 "plan-6"
             ),
@@ -2204,21 +2221,48 @@ mod tests {
     #[test]
     fn a_run_record_names_its_plan_and_scope() {
         assert_eq!(scope_label(&Scope::All), "every ledger");
-        assert_eq!(scope_label(&Scope::Zone("z".to_owned())), "zone z");
         assert_eq!(
-            scope_label(&Scope::Ledger("z".to_owned(), "l".to_owned())),
-            "ledger z/l"
+            scope_label(&Scope::Zone(ZoneId::from_bytes([0xa5; 16]))),
+            "zone a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5"
+        );
+        assert_eq!(
+            scope_label(&Scope::Ledger(
+                ZoneId::from_bytes([0xa5; 16]),
+                LedgerId::from_bytes([0xb4; 16])
+            )),
+            "ledger a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5/b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4"
         );
         assert_eq!(
             Scope::of(&permguard_core::authz::Resource::zone(
                 crate::PLANE,
                 permguard_core::identifier::Tenant::Platform,
-                "z"
+                ZoneId::from_bytes([0xa5; 16])
             )),
-            Ok(Scope::Zone("z".to_owned()))
+            Ok(Scope::Zone(ZoneId::from_bytes([0xa5; 16])))
         );
-        assert!(Scope::Ledger("z".to_owned(), "l".to_owned()).covers("z", "l"));
-        assert!(!Scope::Ledger("z".to_owned(), "l".to_owned()).covers("z", "m"));
-        assert!(!Scope::Zone("z".to_owned()).covers("y", "l"));
+        assert!(
+            Scope::Ledger(
+                ZoneId::from_bytes([0xa5; 16]),
+                LedgerId::from_bytes([0xb4; 16])
+            )
+            .covers(
+                ZoneId::from_bytes([0xa5; 16]),
+                LedgerId::from_bytes([0xb4; 16])
+            )
+        );
+        assert!(
+            !Scope::Ledger(
+                ZoneId::from_bytes([0xa5; 16]),
+                LedgerId::from_bytes([0xb4; 16])
+            )
+            .covers(
+                ZoneId::from_bytes([0xa5; 16]),
+                LedgerId::from_bytes([0xb8; 16])
+            )
+        );
+        assert!(!Scope::Zone(ZoneId::from_bytes([0xa5; 16])).covers(
+            ZoneId::from_bytes([0xa8; 16]),
+            LedgerId::from_bytes([0xb4; 16])
+        ));
     }
 }

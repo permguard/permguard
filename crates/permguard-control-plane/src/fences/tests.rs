@@ -33,6 +33,10 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     root
 }
 
+fn host(at: u8) -> HostId {
+    HostId::from_bytes([at; 16])
+}
+
 /// The fences under `root`, changed through a mutation transaction of their own.
 fn fences(root: &std::path::Path) -> Arc<Fences> {
     let volume = permguard_host::storage::volume::Volume::claim(
@@ -249,13 +253,12 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     let root = scratch("replicas");
     let fences = fences(&root);
     let admin = administrator();
-    let host = |at: u8| format!("{at:032x}");
     // Two replicas of one Data Plane mirror a zone of the tenant: both are participants.
     fences
-        .round(&host(1), &report("p1", Vec::new()), &application())
+        .round(host(1), &report("p1", Vec::new()), &application())
         .expect("a round");
     fences
-        .round(&host(2), &report("p2", Vec::new()), &application())
+        .round(host(2), &report("p2", Vec::new()), &application())
         .expect("a round");
     let changed = fences
         .set(
@@ -273,7 +276,7 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     // The first replica acknowledges in a round of its own session: the second still has not.
     let answered = fences
         .round(
-            &host(1),
+            host(1),
             &report("p1", vec![(Tenant::Platform, 1, false)]),
             &application(),
         )
@@ -288,7 +291,7 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     // A replica acknowledging a generation it was never given counts only up to the live one.
     fences
         .round(
-            &host(2),
+            host(2),
             &report("p2", vec![(Tenant::Platform, 9, false)]),
             &application(),
         )
@@ -299,7 +302,7 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
 
     // A round that no longer lists the tenant, a closed session, removes no participant.
     fences
-        .round(&host(1), &report("p1", Vec::new()), &BTreeSet::new())
+        .round(host(1), &report("p1", Vec::new()), &BTreeSet::new())
         .expect("a round");
     assert_eq!(
         fences
@@ -321,12 +324,11 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
     let fences = fences(&root);
     let admin = administrator();
     let dp = "permguard://cluster.local/global/local-region/platform/data-plane/dp-01";
-    let host = |at: u8| format!("{at:032x}");
     let other = Tenant::parse("2000000000000170").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(other).collect();
     for (at, plane) in [(1, "p1"), (2, "p2"), (3, "p3")] {
         fences
-            .round(&host(at), &report(plane, Vec::new()), &reached)
+            .round(host(at), &report(plane, Vec::new()), &reached)
             .expect("a round");
     }
     let refused = fences
@@ -334,7 +336,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
             &admin,
             other,
             dp,
-            Some(&host(1)),
+            Some(&host(1).hyphenated()),
             Barrier::Stopped,
             None,
             &Idempotency::keyed("e0"),
@@ -353,7 +355,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
 
     // The first replica cleans up and acknowledges in its round.
     fences
-        .round(&host(1), &report("p1", vec![(other, 1, true)]), &reached)
+        .round(host(1), &report("p1", vec![(other, 1, true)]), &reached)
         .expect("a round");
     let record = fences.record(other).expect("read");
     assert_eq!(record.deletion(), Some("pending"));
@@ -365,7 +367,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
             &admin,
             other,
             dp,
-            Some(&host(2)),
+            Some(&host(2).hyphenated()),
             Barrier::Expired,
             None,
             &Idempotency::keyed("e1"),
@@ -388,7 +390,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
             &admin,
             other,
             dp,
-            Some(&host(2)),
+            Some(&host(2).hyphenated()),
             Barrier::Expired,
             None,
             &Idempotency::keyed("e2"),
@@ -410,7 +412,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
             &admin,
             other,
             dp,
-            Some(&host(3)),
+            Some(&host(3).hyphenated()),
             Barrier::Expired,
             None,
             &Idempotency::keyed("e3"),
@@ -422,7 +424,7 @@ fn sec_038_a_replica_is_excluded_only_on_its_own_barrier() {
             &admin,
             other,
             dp,
-            Some(&host(3)),
+            Some(&host(3).hyphenated()),
             Barrier::Stopped,
             None,
             &Idempotency::keyed("e4"),
@@ -476,12 +478,11 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
         "plane/control/*",
     );
     let dp = "permguard://cluster.local/global/local-region/platform/data-plane/dp-01";
-    let host = |at: u8| format!("{at:032x}");
     let tenant = Tenant::parse("2000000000000187").expect("a tenant");
     let reached: BTreeSet<Tenant> = std::iter::once(tenant).collect();
     for (at, plane) in [(1, "p1"), (2, "p2")] {
         fences
-            .round(&host(at), &report(plane, Vec::new()), &reached)
+            .round(host(at), &report(plane, Vec::new()), &reached)
             .expect("a round");
     }
     fences
@@ -498,7 +499,7 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
             actor,
             tenant,
             dp,
-            Some(&host(at)),
+            Some(&host(at).hyphenated()),
             Barrier::Stopped,
             plan,
             &Idempotency::keyed(key),
@@ -564,7 +565,7 @@ fn sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal() {
             &mario,
             tenant,
             dp,
-            Some(&host(2)),
+            Some(&host(2).hyphenated()),
             Barrier::Expired,
             None,
             &Idempotency::keyed("x7"),
@@ -666,11 +667,7 @@ fn arch_003_arch_005_a_fence_is_state_read_the_same_by_another_composition() {
     let root = scratch("state");
     let first = fences(&root);
     first
-        .round(
-            &format!("{:032x}", 7),
-            &report("p7", Vec::new()),
-            &application(),
-        )
+        .round(host(7), &report("p7", Vec::new()), &application())
         .expect("a round");
     first
         .set(
@@ -739,10 +736,9 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
     let root = scratch("late");
     let patient = fences(&root);
     let admin = administrator();
-    let host = |at: u8| format!("{at:032x}");
     for (at, plane) in [(1, "p1"), (2, "p2")] {
         patient
-            .round(&host(at), &report(plane, Vec::new()), &application())
+            .round(host(at), &report(plane, Vec::new()), &application())
             .expect("a round");
     }
     patient
@@ -756,7 +752,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
         .expect("suspended");
     patient
         .round(
-            &host(1),
+            host(1),
             &report("p1", vec![(Tenant::Platform, 1, false)]),
             &application(),
         )
@@ -816,7 +812,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
             UNACKNOWLEDGED.to_owned(),
             format!(
                 "fence/platform/permguard://cluster.local/global/local-region/platform/data-plane/dp-01 {}/p2",
-                host(2)
+                host(2).hyphenated()
             )
         )]
     );
@@ -831,7 +827,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
 
     // Once it acknowledges, the fence is in force and nothing more is noted.
     past.round(
-        &host(2),
+        host(2),
         &report("p2", vec![(Tenant::Platform, 1, false)]),
         &application(),
     )

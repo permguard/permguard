@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use zeroize::Zeroizing;
 
+use permguard_core::identifier::HostId;
 use permguard_objects::crypto::random::{self, SystemEntropy};
 use permguard_objects::crypto::seal::{
     self, Binding, DEK_LEN, KEK_WRAP_LIMIT, KeyWrap, NONCE_LEN, SealedKey, TAG_LEN,
@@ -173,7 +174,7 @@ pub(crate) fn is_plaintext(bytes: &[u8]) -> bool {
 /// Private keys sealed, each the key of its slot.
 pub struct SealedFileKeyProvider {
     slots: Arc<dyn SlotStore>,
-    host_id: [u8; 16],
+    host_id: HostId,
     ring: &'static str,
     keks: Keks,
     stored: StoredPublic,
@@ -194,7 +195,7 @@ impl SealedFileKeyProvider {
     /// Over the slots `slots` keeps, for `ring` of `host_id`.
     pub fn new(
         slots: Arc<dyn SlotStore>,
-        host_id: [u8; 16],
+        host_id: HostId,
         ring: &'static str,
         keks: Keks,
         stored: StoredPublic,
@@ -223,7 +224,7 @@ impl SealedFileKeyProvider {
     fn seal(&self, suite: Suite, pkcs8: &[u8], public: &[u8]) -> Result<Vec<u8>, KeyError> {
         let kid = self.kid_of(suite, public)?;
         let binding = Binding {
-            host_id: &self.host_id,
+            host_id: self.host_id,
             ring: self.ring,
             kid: &kid,
             suite,
@@ -316,7 +317,7 @@ impl SealedFileKeyProvider {
         let stored = self.stored_public(slot, suite)?;
         let kid = self.kid_of(suite, &stored)?;
         let binding = Binding {
-            host_id: &self.host_id,
+            host_id: self.host_id,
             ring: self.ring,
             kid: &kid,
             suite,
@@ -386,7 +387,7 @@ impl SealedFileKeyProvider {
                     let stored = self.stored_public(&slot, suite)?;
                     let kid = self.kid_of(suite, &stored)?;
                     let binding = Binding {
-                        host_id: &self.host_id,
+                        host_id: self.host_id,
                         ring: self.ring,
                         kid: &kid,
                         suite,
@@ -566,7 +567,7 @@ impl Custodian {
     /// keys and its cursor roots (iteration 03, WP-27.5): the `file` custody's key-encryption key,
     /// the current one and the one a rotation left. None is configured: refused, as a `file`
     /// custody without one is.
-    pub fn sealer(&self, host_id: [u8; 16]) -> Result<crate::secrets::sealed::Sealer, String> {
+    pub fn sealer(&self, host_id: HostId) -> Result<crate::secrets::sealed::Sealer, String> {
         let keks = self.keks.clone()?.ok_or_else(|| {
             "the secrets of a shared backend are sealed under a key-encryption key, and none is \
              configured: set `operations.keys.kek_ref`"
@@ -585,7 +586,7 @@ impl Custodian {
     pub fn provider(
         &self,
         ring: &'static str,
-        host_id: [u8; 16],
+        host_id: HostId,
         slots: Arc<dyn SlotStore>,
         stored: StoredPublic,
         suite: Suite,
@@ -631,7 +632,7 @@ impl Custodian {
     pub fn plan(
         &self,
         ring: &'static str,
-        host_id: [u8; 16],
+        host_id: HostId,
         slots: Arc<dyn SlotStore>,
         stored: StoredPublic,
         suite: Suite,

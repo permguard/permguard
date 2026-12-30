@@ -6,6 +6,7 @@
 //! against the persisted checkpoint. Fail-closed at every step.
 
 use base64::Engine as _;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 use permguard_objects::statement::{Freshness, HeadStatement, SignedHead, check_freshness};
@@ -122,8 +123,8 @@ pub fn diverged(error: &str) -> bool {
 pub fn verify_statement(
     jwks: &[u8],
     envelope: &[u8],
-    expected_zone: &str,
-    expected_ledger: &str,
+    expected_zone: ZoneId,
+    expected_ledger: LedgerId,
     expected_ref: &str,
     checkpoint: Option<&Checkpoint>,
 ) -> Result<HeadStatement, String> {
@@ -178,7 +179,9 @@ pub fn verify_statement(
     }
     crate::pull::ring_continuity(checkpoint, statement.ring_epoch, &statement.key_set_digest)?;
 
-    if statement.zone != expected_zone || statement.ledger != expected_ledger {
+    if statement.zone != expected_zone.to_string()
+        || statement.ledger != expected_ledger.to_string()
+    {
         return Err(format!(
             "the statement attests zone `{}` ledger `{}`, not the tracked ledger",
             statement.zone, statement.ledger
@@ -234,7 +237,7 @@ pub fn verify_statement(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
     /// The Host id the identity names.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The fingerprint of the identity's epoch-1 key: what a pin names.
     pub first_fingerprint: String,
     /// The fingerprint of the identity's current key, an identity rotation followed.

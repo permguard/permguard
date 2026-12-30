@@ -22,7 +22,7 @@
 //! the bucket is named, so no row ever names bytes the bucket lacks.
 
 use permguard_core::Refusal;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Row, ToSql, Unit};
 
@@ -49,10 +49,9 @@ fn unsigned(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 
-fn id16(bytes: &[u8]) -> Result<[u8; 16], StoreError> {
-    bytes
-        .try_into()
-        .map_err(|_| StoreError::Unavailable("an id is not 16 bytes".to_owned()))
+fn host_of(bytes: &[u8]) -> Result<HostId, StoreError> {
+    HostId::from_slice(bytes)
+        .ok_or_else(|| StoreError::Unavailable("an id is not 16 bytes".to_owned()))
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
@@ -147,8 +146,11 @@ impl Store for PostgresStore {
             .collect()
     }
 
-    fn host_trails(&self, host_id: &[u8; 16]) -> Result<Vec<Trail>, StoreError> {
-        self.trails_where("host_id = $2", &[&self.plane(), &host_id.as_slice()])
+    fn host_trails(&self, host_id: &HostId) -> Result<Vec<Trail>, StoreError> {
+        self.trails_where(
+            "host_id = $2",
+            &[&self.plane(), &host_id.as_bytes().as_slice()],
+        )
     }
 
     fn record(&self, digest: &str, seq: u64) -> Result<Option<KeptRecord>, StoreError> {
@@ -215,7 +217,7 @@ impl Store for PostgresStore {
     ) -> Result<Vec<(Trail, KeptRecord)>, StoreError> {
         let tenant = tenant.to_string();
         let named = reach == Reach::Named;
-        let host = query.host_id.map(|id| id.to_vec());
+        let host = query.host_id.map(|id| id.as_bytes().to_vec());
         let space = query.plane_id.map(|id| id.to_vec());
         let from = query.from.map(signed).transpose()?;
         let to = query.to.map(signed).transpose()?;
@@ -325,7 +327,7 @@ impl Store for PostgresStore {
                     &self.plane(),
                     &tenant,
                     &digest,
-                    &trail.key.host_id.as_slice(),
+                    &trail.key.host_id.as_bytes().as_slice(),
                     &space,
                     &trail.key.class(),
                     &trail.zone,
@@ -355,7 +357,7 @@ impl Store for PostgresStore {
                 "SELECT COALESCE(SUM(size) FILTER (WHERE host_id = $2), 0)::bigint, \
                  COALESCE(SUM(size), 0)::bigint FROM permguard_audit_plane_quarantine \
                  WHERE plane_id = $1 AND bytes IS NOT NULL",
-                &[&self.plane(), &entry.host_id.as_slice()],
+                &[&self.plane(), &entry.host_id.as_bytes().as_slice()],
             )?;
             let (host, total): (i64, i64) = (row.get(0), row.get(1));
             if host.saturating_add(size) > host_quota || total.saturating_add(size) > total_quota {
@@ -367,7 +369,7 @@ impl Store for PostgresStore {
                  ON CONFLICT DO NOTHING",
                 &[
                     &self.plane(),
-                    &entry.host_id.as_slice(),
+                    &entry.host_id.as_bytes().as_slice(),
                     &arrived,
                     &entry.digest,
                     &size,
@@ -380,24 +382,24 @@ impl Store for PostgresStore {
         answer.map_err(|_| StoreError::Unavailable("the quarantine refused".to_owned()))
     }
 
-    fn quarantine_usage(&self, host_id: &[u8; 16]) -> Result<(u64, u64), StoreError> {
+    fn quarantine_usage(&self, host_id: &HostId) -> Result<(u64, u64), StoreError> {
         let row = self.read(|unit| {
             Ok(unit.query_one(
                 "SELECT COALESCE(SUM(size) FILTER (WHERE host_id = $2), 0)::bigint, \
                  COALESCE(SUM(size), 0)::bigint FROM permguard_audit_plane_quarantine \
                  WHERE plane_id = $1 AND bytes IS NOT NULL",
-                &[&self.plane(), &host_id.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice()],
             )?)
         })?;
         Ok((unsigned(row.get(0)), unsigned(row.get(1))))
     }
 
-    fn quarantined(&self, host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError> {
+    fn quarantined(&self, host_id: &HostId) -> Result<Vec<Quarantined>, StoreError> {
         let rows = self.read(|unit| {
             Ok(unit.query(
                 "SELECT arrived_at, digest, size, reason FROM permguard_audit_plane_quarantine \
                  WHERE plane_id = $1 AND host_id = $2 ORDER BY arrived_at, digest",
-                &[&self.plane(), &host_id.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice()],
             )?)
         })?;
         rows.iter()
@@ -417,7 +419,7 @@ impl Store for PostgresStore {
     fn expire_quarantine(
         &self,
         before: u64,
-        held: &dyn Fn(&[u8; 16], &str) -> bool,
+        held: &dyn Fn(&HostId, &str) -> bool,
     ) -> Result<u64, StoreError> {
         let before = signed(before)?;
         Ok(self.database.write(|unit| {
@@ -431,9 +433,7 @@ impl Store for PostgresStore {
                 let (host_id, arrived_at, digest): (Vec<u8>, i64, String) =
                     (row.get(0), row.get(1), row.get(2));
                 // A row's Host id is 16 bytes by the table's check; one that were not is kept.
-                if <[u8; 16]>::try_from(host_id.as_slice())
-                    .map_or(true, |host| held(&host, &digest))
-                {
+                if HostId::from_slice(&host_id).is_none_or(|host| held(&host, &digest)) {
                     continue;
                 }
                 expired += unit.execute(
@@ -446,14 +446,14 @@ impl Store for PostgresStore {
         })?)
     }
 
-    fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), StoreError> {
+    fn contact(&self, host_id: &HostId, at: u64) -> Result<(), StoreError> {
         let at = signed(at)?;
         self.database.write(|unit| {
             unit.execute(
                 "INSERT INTO permguard_audit_plane_contacts (plane_id, host_id, last_contact) \
                  VALUES ($1, $2, $3) ON CONFLICT (plane_id, host_id) DO UPDATE SET \
                  last_contact = GREATEST(permguard_audit_plane_contacts.last_contact, $3)",
-                &[&self.plane(), &host_id.as_slice(), &at],
+                &[&self.plane(), &host_id.as_bytes().as_slice(), &at],
             )
             .map(|_| ())
         })?;
@@ -462,10 +462,10 @@ impl Store for PostgresStore {
 
     fn contacts(
         &self,
-        after: Option<&[u8; 16]>,
+        after: Option<&HostId>,
         limit: usize,
-    ) -> Result<Vec<([u8; 16], u64)>, StoreError> {
-        let after = after.map_or_else(Vec::new, |id| id.to_vec());
+    ) -> Result<Vec<(HostId, u64)>, StoreError> {
+        let after = after.map_or_else(Vec::new, |id| id.as_bytes().to_vec());
         let limit = signed(limit.min(i64::MAX as usize) as u64)?;
         let rows = self.read(|unit| {
             Ok(unit.query(
@@ -475,16 +475,16 @@ impl Store for PostgresStore {
             )?)
         })?;
         rows.iter()
-            .map(|row| Ok((id16(&row.get::<_, Vec<u8>>(0))?, unsigned(row.get(1)))))
+            .map(|row| Ok((host_of(&row.get::<_, Vec<u8>>(0))?, unsigned(row.get(1)))))
             .collect()
     }
 
-    fn contact_of(&self, host_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+    fn contact_of(&self, host_id: &HostId) -> Result<Option<u64>, StoreError> {
         let row = self.read(|unit| {
             Ok(unit.query_opt(
                 "SELECT last_contact FROM permguard_audit_plane_contacts WHERE plane_id = $1 AND \
                  host_id = $2",
-                &[&self.plane(), &host_id.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice()],
             )?)
         })?;
         Ok(row.map(|row| unsigned(row.get(0))))
@@ -492,17 +492,18 @@ impl Store for PostgresStore {
 
     fn registered(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         plane_id: Option<&[u8; 16]>,
     ) -> Result<Option<Registered>, StoreError> {
         let space = plane_id.copied().unwrap_or(NO_SPACE);
-        let row = self.read(|unit| {
-            Ok(unit.query_opt(
+        let row =
+            self.read(|unit| {
+                Ok(unit.query_opt(
                 "SELECT registered FROM permguard_audit_plane_registrations WHERE plane_id = $1 \
                  AND host_id = $2 AND space = $3",
-                &[&self.plane(), &host_id.as_slice(), &space.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice(), &space.as_slice()],
             )?)
-        })?;
+            })?;
         row.map(|row| from_json(&row.get::<_, String>(0)))
             .transpose()
     }
@@ -534,7 +535,7 @@ impl Store for PostgresStore {
                  UPDATE SET registered = $4",
                 &[
                     &self.plane(),
-                    &registered.host_id.as_slice(),
+                    &registered.host_id.as_bytes().as_slice(),
                     &space.as_slice(),
                     &text,
                 ],
@@ -562,7 +563,7 @@ impl Store for PostgresStore {
                  AND space = $3 AND boot_id <> $4 AND expires_at <= $5",
                 &[
                     &self.plane(),
-                    &session.host_id.as_slice(),
+                    &session.host_id.as_bytes().as_slice(),
                     &session.space.as_slice(),
                     &session.boot_id.as_slice(),
                     &expired_by,
@@ -575,7 +576,7 @@ impl Store for PostgresStore {
                  GREATEST(permguard_audit_plane_sessions.expires_at, $5)",
                 &[
                     &self.plane(),
-                    &session.host_id.as_slice(),
+                    &session.host_id.as_bytes().as_slice(),
                     &session.space.as_slice(),
                     &session.boot_id.as_slice(),
                     &expires_at,
@@ -597,14 +598,15 @@ impl Store for PostgresStore {
         Ok(row.get::<_, Option<i64>>(0).map(unsigned))
     }
 
-    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError> {
-        let ended = self.database.write(|unit| {
-            unit.execute(
+    fn close_sessions(&self, host_id: &HostId, boot_id: &[u8; 16]) -> Result<usize, StoreError> {
+        let ended =
+            self.database.write(|unit| {
+                unit.execute(
                 "DELETE FROM permguard_audit_plane_sessions WHERE plane_id = $1 AND host_id = $2 \
                  AND boot_id = $3",
-                &[&self.plane(), &host_id.as_slice(), &boot_id.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice(), &boot_id.as_slice()],
             )
-        })?;
+            })?;
         Ok(usize::try_from(ended).unwrap_or(usize::MAX))
     }
 
@@ -619,7 +621,7 @@ impl Store for PostgresStore {
             unit.execute(
                 "INSERT INTO permguard_audit_plane_stated (plane_id, host_id, stated) VALUES ($1, \
                  $2, $3) ON CONFLICT (plane_id, host_id) DO UPDATE SET stated = $3",
-                &[&self.plane(), &stated.host_id.as_slice(), &text],
+                &[&self.plane(), &stated.host_id.as_bytes().as_slice(), &text],
             )?;
             Ok(())
         })?;
@@ -630,12 +632,12 @@ impl Store for PostgresStore {
         }
     }
 
-    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+    fn stated(&self, host_id: &HostId) -> Result<Option<Stated>, StoreError> {
         let row = self.read(|unit| {
             Ok(unit.query_opt(
                 "SELECT stated FROM permguard_audit_plane_stated WHERE plane_id = $1 AND \
                  host_id = $2",
-                &[&self.plane(), &host_id.as_slice()],
+                &[&self.plane(), &host_id.as_bytes().as_slice()],
             )?)
         })?;
         row.map(|row| from_json(&row.get::<_, String>(0)))

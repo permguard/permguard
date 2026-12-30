@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Principal;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{Registration, RevokedHosts};
 use permguard_host::membership::registration::report;
@@ -39,12 +39,12 @@ use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watchi
 const COMPONENT: &str = "control-plane";
 
 /// The `host_id` of each Host identifier among `revoked`; any other identifier names no Host.
-pub fn host_ids(revoked: &[PermguardId]) -> BTreeSet<[u8; 16]> {
+pub fn host_ids(revoked: &[PermguardId]) -> BTreeSet<HostId> {
     revoked
         .iter()
         .filter(|identifier| identifier.kind() == Kind::Host)
         .filter_map(|identifier| identifier.name())
-        .filter_map(|name| permguard_host::secrets::parse_uuid(name.as_str()))
+        .filter_map(|name| HostId::parse_hyphenated(name.as_str()))
         .collect()
 }
 
@@ -170,10 +170,9 @@ mod tests {
         ]);
         assert_eq!(
             ids,
-            BTreeSet::from([permguard_host::secrets::parse_uuid(
-                "01a26437-4af8-7cdf-a862-9ef8d58f9abf"
-            )
-            .expect("a UUID")])
+            BTreeSet::from([
+                HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a UUID")
+            ])
         );
     }
 }

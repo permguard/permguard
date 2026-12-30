@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use permguard_core::identifier::Uuid;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 /// Distinguishes two identifiers minted in one process when the generator could not.
@@ -41,8 +42,10 @@ static MINTED: AtomicU64 = AtomicU64::new(0);
 /// sound here because these are names, not secrets: nothing authenticates by guessing one. What is
 /// preserved is the property everything else depends on, which is that they are all different.
 pub fn mint() -> String {
-    let mut bytes = [0u8; 16];
-    if SystemRandom::new().fill(&mut bytes).is_err() {
+    // What the generator fills: a UUID's bytes after its timestamp, the version and the variant
+    // written over them.
+    let mut random = [0u8; 10];
+    if SystemRandom::new().fill(&mut random).is_err() {
         // Whatever else is true, these ten bytes will not repeat inside this process.
         let counted = MINTED.fetch_add(1, Ordering::Relaxed);
         let pid = u64::from(std::process::id());
@@ -50,34 +53,17 @@ pub fn mint() -> String {
             .duration_since(UNIX_EPOCH)
             .map(|since| since.subsec_nanos())
             .unwrap_or_default();
-        for (index, shift) in (6..14).zip([56, 48, 40, 32, 24, 16, 8, 0]) {
-            bytes[index] = ((counted ^ pid.rotate_left(17) ^ u64::from(nanos)) >> shift) as u8;
-        }
-        bytes[14] = (counted >> 8) as u8;
-        bytes[15] = counted as u8;
+        let mixed = counted ^ pid.rotate_left(17) ^ u64::from(nanos);
+        random[..8].copy_from_slice(&mixed.to_be_bytes());
+        random[8..].copy_from_slice(&(counted as u16).to_be_bytes());
     }
 
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or_default();
-    for (index, shift) in [40, 32, 24, 16, 8, 0].into_iter().enumerate() {
-        bytes[index] = ((millis >> shift) & 0xff) as u8;
-    }
-    // Version 7, variant RFC 4122.
-    bytes[6] = 0x70 | (bytes[6] & 0x0f);
-    bytes[8] = 0x80 | (bytes[8] & 0x3f);
 
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    Uuid::v7(millis, random).to_string()
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 use permguard_host::secrets::files::FileSpaceSecrets;
 use permguard_host::secrets::{
     Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle, ZoneKeys,
@@ -21,14 +21,14 @@ use permguard_host::secrets::{
 use permguard_host::spaces::PlaneId;
 use permguard_host::storage::volume::Volume;
 
-const COORDINATOR: [u8; 16] = [0xc0; 16];
+const COORDINATOR: HostId = HostId::from_bytes([0xc0; 16]);
 const TENANT: Tenant = Tenant::Platform;
 /// The Control Plane's space the coordinator's roots are kept in, and a member's space.
 const CONTROL: PlaneId = PlaneId::from_bytes([0xc1; 16]);
 const MEMBER: PlaneId = PlaneId::from_bytes([0xd1; 16]);
-const ZONE: [u8; 16] = [0x20; 16];
-const LEDGER: [u8; 16] = [0x30; 16];
-const OTHER_LEDGER: [u8; 16] = [0x31; 16];
+const ZONE: ZoneId = ZoneId::from_bytes([0x20; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0x30; 16]);
+const OTHER_LEDGER: LedgerId = LedgerId::from_bytes([0x31; 16]);
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -74,7 +74,13 @@ fn member(root: &std::path::Path) -> Member {
     let keys = ZoneKeys::open(&volume, MEMBER).expect("the zone keys");
     let coordinator = coordinator();
     coordinator
-        .deliver(&keys, TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+        .deliver(
+            &keys,
+            TENANT,
+            ZonePurpose::AuditPseudonym,
+            &ZONE,
+            &ZONE.uuid(),
+        )
         .expect("the zone's pseudonym key");
     coordinator
         .deliver(
@@ -82,7 +88,7 @@ fn member(root: &std::path::Path) -> Member {
             TENANT,
             ZonePurpose::DecisionCommitment,
             &ZONE,
-            &LEDGER,
+            &LEDGER.uuid(),
         )
         .expect("the ledger's commitment key");
     Member {
@@ -120,7 +126,7 @@ fn replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_diff
             .mac(
                 TENANT,
                 &ZONE,
-                &LEDGER,
+                &LEDGER.uuid(),
                 &[b"permguard.input.v1\n", b"\"HR\""],
             )
             .expect("held")
@@ -154,7 +160,7 @@ fn replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_diff
     let local = |owner: u8| {
         let host = HostLocal::new(
             Root::from_material(&[0x77; 32], v(1)).expect("a root"),
-            [owner; 16],
+            HostId::from_bytes([owner; 16]),
         );
         host_pseudonym(
             &host
@@ -179,28 +185,36 @@ fn a_member_cannot_derive_a_sibling_purpose_scope_or_version() {
     let root = scratch("siblings");
     let a = member(&root.join("a"));
     let tags = handle(&a, ZonePurpose::DecisionCommitment);
-    assert!(tags.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_some());
+    assert!(tags.mac(TENANT, &ZONE, &LEDGER.uuid(), &[b"x"]).is_some());
     assert!(
-        tags.mac(TENANT, &ZONE, &OTHER_LEDGER, &[b"x"]).is_none(),
+        tags.mac(TENANT, &ZONE, &OTHER_LEDGER.uuid(), &[b"x"])
+            .is_none(),
         "a ledger never delivered"
     );
     let at_two =
         ZoneHandle::delivered(ZonePurpose::DecisionCommitment, &COORDINATOR, v(2), &a.keys)
             .expect("read");
     assert!(
-        at_two.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_none(),
+        at_two.mac(TENANT, &ZONE, &LEDGER.uuid(), &[b"x"]).is_none(),
         "a future version"
     );
     let pseudonyms = handle(&a, ZonePurpose::AuditPseudonym);
     assert!(
-        pseudonyms.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_none(),
+        pseudonyms
+            .mac(TENANT, &ZONE, &LEDGER.uuid(), &[b"x"])
+            .is_none(),
         "the pseudonym key does not stand in for the ledger's"
     );
     // The keys themselves are unrelated: the delivered pseudonym key is not the commitment key
     // of the zone's own scope, and neither is the coordinator's for another ledger.
     let coordinator = coordinator();
     let delivered = coordinator
-        .distributed(TENANT, ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
+        .distributed(
+            TENANT,
+            ZonePurpose::DecisionCommitment,
+            &ZONE,
+            &LEDGER.uuid(),
+        )
         .expect("derived");
     for sibling in [
         coordinator
@@ -208,14 +222,19 @@ fn a_member_cannot_derive_a_sibling_purpose_scope_or_version() {
                 TENANT,
                 ZonePurpose::DecisionCommitment,
                 &ZONE,
-                &OTHER_LEDGER,
+                &OTHER_LEDGER.uuid(),
             )
             .expect("derived"),
         coordinator
-            .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+            .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE.uuid())
             .expect("derived"),
         coordinator_at(&scratch("coordinator-v2"), 0x5a, 2)
-            .distributed(TENANT, ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
+            .distributed(
+                TENANT,
+                ZonePurpose::DecisionCommitment,
+                &ZONE,
+                &LEDGER.uuid(),
+            )
             .expect("derived"),
     ] {
         assert_ne!(*sibling, *delivered);

@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use permguard_client::credentials::{CertificateCredential, Listener};
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{
@@ -363,10 +363,9 @@ fn registering(dir: &Path) -> (PermguardId, Vec<(PlaneId, PermguardId)>) {
 fn held_key(dir: &Path, plane_id: &PlaneId) -> String {
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    space_key(
-        host.name().expect("a Host's name").as_str(),
-        &plane_id.to_string(),
-    )
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
+    space_key(&host_id, &plane_id.to_string())
 }
 
 /// Whether every space of `registering` is registered at the Audit Plane, and its acknowledgement
@@ -402,7 +401,8 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     attach_permissions(&dir, ports);
 
     let (host, registering) = registering(&dir);
-    let host_id = host.name().expect("a Host's name").as_str().to_owned();
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     let registered = || acknowledged(&dir, &registering);
     wait_until(
         &dir,
@@ -607,8 +607,8 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
     // The boot before ships: its stream is a live session at the Audit Plane.
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     wait_until(&dir, "the Host's trails shipped", || {
         use permguard_audit_plane::store::Store as _;
         let Ok(Some(audit)) = permguard_host::spaces::space_at(&dir, Kind::AuditPlane) else {
@@ -706,8 +706,8 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     let own = held_key(&dir, &PlaneId::HOST);
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     wait_until(&dir, "the Host's trails shipped", || {
         use permguard_audit_plane::store::Store as _;
         let Ok(Some(audit)) = permguard_host::spaces::space_at(&dir, Kind::AuditPlane) else {

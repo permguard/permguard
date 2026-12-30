@@ -32,12 +32,12 @@ pub(crate) struct Host {
 
 /// The Data Plane space the Host `host_id` runs as a member: its own, so two members of a test
 /// are two spaces; a copy of the Host's volume runs the same one.
-fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
+fn data_space_of(host_id: &HostId) -> crate::spaces::Space {
     crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes(*host_id),
+        crate::spaces::PlaneId::from_bytes(*host_id.as_bytes()),
         permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/data-plane/dp-{}",
-            hex(&host_id[10..])
+            hex(&host_id.as_bytes()[10..])
         ))
         .expect("an identifier"),
     )
@@ -46,12 +46,12 @@ fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
 
 /// The Control Plane space the Host `host_id` coordinates from: its own, so two coordinators of a
 /// test are two Control Planes.
-fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
+fn control_space_of(host_id: &HostId) -> crate::spaces::Space {
     crate::spaces::Space::new(
         crate::keys::ring::testing::CONTROL_SPACE,
         permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/control-plane/cp-{}",
-            hex(&host_id[10..])
+            hex(&host_id.as_bytes()[10..])
         ))
         .expect("an identifier"),
     )
@@ -60,7 +60,7 @@ fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
 
 /// Writes the credentials of the Host `host_id` at `root`, its Control Plane `control`'s among
 /// them, under a new test CA: answers the CA's DER.
-fn attest(root: &std::path::Path, host_id: &[u8; 16], control: &crate::spaces::Space) -> Vec<u8> {
+fn attest(root: &std::path::Path, host_id: &HostId, control: &crate::spaces::Space) -> Vec<u8> {
     let ca = crate::x509::testing::Ca::new("acme-ca", None);
     let (data, data_key) = ca.issue(&data_space_of(host_id).identifier().to_string());
     let (control, control_key) = ca.issue_server(&control.identifier().to_string(), &["localhost"]);
@@ -600,7 +600,7 @@ fn a_member_records_one_control_coordinator() {
         .expect_err("another coordinator");
     assert!(
         matches!(&refused, MembershipError::MembershipConflict(why)
-            if why.contains(&uuid_text(&first.membership_id))
+            if why.contains(&Uuid::from_bytes(first.membership_id).to_string())
                 && why.contains(&coordinator.control_space().identifier().to_string())),
         "{refused}"
     );
@@ -766,7 +766,7 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
             request_id,
             digest: "the same request digest".to_owned(),
         }),
-        target: Some(uuid_text(&id)),
+        target: Some(Uuid::from_bytes(id).to_string()),
     };
     let interrupted = mutations.run::<String, String>(begin.clone(), |applying| {
         coordinator
@@ -829,7 +829,10 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
             target,
         } => {
             assert_eq!(revision, first_revision);
-            assert_eq!(target.as_deref(), Some(uuid_text(&id).as_str()));
+            assert_eq!(
+                target.as_deref(),
+                Some(Uuid::from_bytes(id).to_string().as_str())
+            );
             operation_id
         }
         other => panic!("the interrupted apply reconciles, not {other:?}"),
@@ -843,7 +846,10 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
     );
     assert_eq!(
         Memberships(coordinator.store.as_ref())
-            .observe(&operation_id, Some(&uuid_text(&[0x55; 16])))
+            .observe(
+                &operation_id,
+                Some(&Uuid::from_bytes([0x55; 16]).to_string())
+            )
             .expect("the domain answers"),
         None,
         "the immutable result belongs only to its original target"
@@ -1905,18 +1911,14 @@ pub(crate) mod protocol {
             .expect("the registry reads");
         let held = registry
             .spaces
-            .get(&uuid_text(m.host.data_space().plane_id().as_bytes()))
+            .get(&m.host.data_space().plane_id().to_string())
             .cloned();
-        if held
-            .as_ref()
-            .is_some_and(|held| held.boot_id == uuid_text(&m.host.identity.boot_id()))
-        {
+        if held.as_ref().is_some_and(|held| {
+            held.boot_id == Uuid::from_bytes(m.host.identity.boot_id()).to_string()
+        }) {
             return;
         }
-        if !registry
-            .hosts
-            .contains_key(&uuid_text(&m.host.identity.host_id()))
-        {
+        if !registry.hosts.contains_key(&m.host.identity.host_id()) {
             crate::session::testing::enroll(&registrations, &m.host.identity, now);
         }
         let (credential, key) = m.host.credential("data");
@@ -2106,7 +2108,10 @@ pub(crate) mod protocol {
                 let (mut responder, peer, rings) = self.opened(
                     &target,
                     exchange.operation,
-                    exchange.membership_id.as_ref().map(uuid_text),
+                    exchange
+                        .membership_id
+                        .as_ref()
+                        .map(|id| Uuid::from_bytes(*id).to_string()),
                     None,
                     EXPORTER,
                 )?;
@@ -2146,7 +2151,7 @@ pub(crate) mod protocol {
                 let (mut responder, peer, rings) = self.opened(
                     &target,
                     crate::session::record::Operation::Task,
-                    Some(uuid_text(&open.membership_id)),
+                    Some(Uuid::from_bytes(open.membership_id).to_string()),
                     Some(open.task_id.clone()),
                     exporter,
                 )?;
@@ -2357,10 +2362,10 @@ pub(crate) mod protocol {
             .unwrap_or_else(|| {
                 panic!(
                     "a membership under the grant {}: {:?}",
-                    uuid_text(&grant.grant_id),
+                    Uuid::from_bytes(grant.grant_id),
                     joined
                         .iter()
-                        .map(|held| uuid_text(&held.request.grant_id))
+                        .map(|held| Uuid::from_bytes(held.request.grant_id).to_string())
                         .collect::<Vec<_>>()
                 )
             })
@@ -2595,7 +2600,7 @@ pub(crate) mod protocol {
             .expect_err("a second coordinator");
         assert!(
             matches!(&refused, MembershipError::MembershipConflict(why)
-                if why.contains(&uuid_text(&first))),
+                if why.contains(&Uuid::from_bytes(first).to_string())),
             "{refused}"
         );
         assert!(
@@ -2916,7 +2921,7 @@ fn an_expired_grant_admits_nobody_and_a_presentation_of_another_host_is_refused(
         .check_join(&c.coordinator(), &enrolling, &request, at + 1)
         .expect("joins");
     let pending = &plan.new[0].0;
-    assert!(crate::identity::record::is_uuid_v7(&pending.membership_id));
+    assert!(Uuid::from_bytes(pending.membership_id).is_v7());
     assert_eq!(
         pending.identity.as_deref(),
         Some(m.presentation().as_slice())
@@ -2947,7 +2952,7 @@ fn recovery_sees_the_operation_that_wrote_a_membership_and_no_other() {
         .expect("the enrollment is observed");
     assert_eq!(
         observed.target,
-        Some(crate::identity::record::uuid_text(&pending.membership_id))
+        Some(Uuid::from_bytes(pending.membership_id).to_string())
     );
     assert!(
         Memberships(&c.store)
@@ -3498,10 +3503,7 @@ fn a_member_host_is_one_member_record_and_its_name_is_held_by_it_alone() {
     assert_eq!(manifest.member_record.name, "dp-a");
     assert_eq!(manifest.member_record.groups, vec!["eu".to_owned()]);
     let member_id = manifest.member_record.member_id;
-    assert!(
-        identity::record::is_uuid_v7(&member_id),
-        "the coordinator makes a UUIDv7"
-    );
+    assert!(member_id.uuid().is_v7(), "the coordinator makes a UUIDv7");
 
     // A second membership of the same Host is the same member: its record, as it stands.
     let second = enroll(&c, &m1).membership_id;
@@ -4257,7 +4259,7 @@ fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
     .expect("claimed");
     let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
     let stamp = crate::audit::Stamp::draw(
-        volume.id(),
+        HostId::from_bytes(volume.id()),
         "9.9.9",
         crate::audit::config_revision(std::iter::empty()),
     )
@@ -4287,7 +4289,7 @@ fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
         .expect("the drop is recorded");
     assert_eq!(
         dropped.target.as_deref(),
-        Some(uuid_text(&[9; 16]).as_str())
+        Some(Uuid::from_bytes([9; 16]).to_string().as_str())
     );
     assert_eq!(dropped.outcome, "ok");
     assert_eq!(

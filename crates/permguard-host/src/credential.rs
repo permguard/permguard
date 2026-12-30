@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use permguard_core::Config;
 use permguard_core::credential::{Credential, CredentialKeys};
 use permguard_core::identifier::{
-    Kind, Name, Org, Partition, PermguardId, Scope, Segment, Tenant, TenantType,
+    HostId, Kind, Name, Org, Partition, PermguardId, Scope, Segment, Tenant, TenantType,
 };
 use permguard_core::planes::settings::{
     AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL, SETTING_AUDIT_PLANE_NAME,
@@ -328,8 +328,9 @@ pub fn runs_here(
 }
 
 /// The Host's identifier in development, `…/platform/host/<host_id>`, its name its `host_id`.
-pub fn host_development_identifier(host_id: &str) -> Result<PermguardId, String> {
-    let name = Name::parse(host_id).map_err(|error| format!("the Host's `host_id` {error}"))?;
+pub fn host_development_identifier(host_id: HostId) -> Result<PermguardId, String> {
+    let name = Name::parse(&host_id.hyphenated())
+        .map_err(|error| format!("the Host's `host_id` {error}"))?;
     instance(&HOST, &name)
 }
 
@@ -1112,7 +1113,7 @@ pub mod testing {
     /// Writes the Host's credential at the configured `credential.cert` and `.key` when the
     /// certificate is not there yet: the step a test composition registers to run once the Host
     /// identity is open.
-    pub fn provision_host(config: &Config, host_id: &str) -> Result<(), String> {
+    pub fn provision_host(config: &Config, host_id: HostId) -> Result<(), String> {
         let Some(Credential::Files { cert, key, .. }) = stated(config, &HOST)? else {
             return Ok(());
         };

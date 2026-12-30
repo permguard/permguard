@@ -65,7 +65,7 @@ impl AuditCursorRoot {
     }
 
     fn host_id(&self) -> &[u8] {
-        self.sealer.host_id().as_slice()
+        self.sealer.host_id().as_bytes().as_slice()
     }
 
     /// The name the root's seal binds it to: its Host and what it is the root of.
@@ -144,6 +144,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{Cases, server};
+    use permguard_core::identifier::HostId;
 
     /// The key-encryption key `version` of the test's custody.
     fn kek(version: u64) -> Arc<SecretKek> {
@@ -154,7 +155,7 @@ mod tests {
 
     /// What seals the secrets of the Host `host_id` under the key `current`, the one a rotation
     /// left behind still opening what it sealed.
-    fn sealer(host_id: [u8; 16], current: u64, previous: Option<u64>) -> Arc<Sealer> {
+    fn sealer(host_id: HostId, current: u64, previous: Option<u64>) -> Arc<Sealer> {
         Arc::new(Sealer::new(
             Keks {
                 current: kek(current),
@@ -191,7 +192,10 @@ mod tests {
         let asked: Vec<_> = std::thread::scope(|scope| {
             let instances: Vec<_> = (0..4)
                 .map(|_| {
-                    let root = AuditCursorRoot::new(database.clone(), sealer([1; 16], 1, None));
+                    let root = AuditCursorRoot::new(
+                        database.clone(),
+                        sealer(HostId::from_bytes([1; 16]), 1, None),
+                    );
                     scope.spawn(move || root.root().expect("the root"))
                 })
                 .collect();
@@ -229,14 +233,20 @@ mod tests {
         let cases = Cases::new(server);
         let database = cases.next();
         let ask = |sealer| AuditCursorRoot::new(database.clone(), sealer).root();
-        let first = ask(sealer([1; 16], 1, None)).expect("minted");
+        let first = ask(sealer(HostId::from_bytes([1; 16]), 1, None)).expect("minted");
         assert!(
-            ask(sealer([1; 16], 2, None)).is_err(),
+            ask(sealer(HostId::from_bytes([1; 16]), 2, None)).is_err(),
             "sealed under a key not held"
         );
-        assert_eq!(ask(sealer([1; 16], 2, Some(1))).expect("opened"), first);
+        assert_eq!(
+            ask(sealer(HostId::from_bytes([1; 16]), 2, Some(1))).expect("opened"),
+            first
+        );
         assert_eq!(sealed_under(&database), [2]);
-        assert_eq!(ask(sealer([1; 16], 2, None)).expect("opened"), first);
+        assert_eq!(
+            ask(sealer(HostId::from_bytes([1; 16]), 2, None)).expect("opened"),
+            first
+        );
     }
 
     /// A Host under another identity, a clone or a reset one, mints a root of its own where the
@@ -251,10 +261,10 @@ mod tests {
         let cases = Cases::new(server);
         let database = cases.next();
         let ask = |host| AuditCursorRoot::new(database.clone(), sealer(host, 1, None)).root();
-        let before = ask([1; 16]).expect("minted");
-        let after = ask([2; 16]).expect("minted again");
+        let before = ask(HostId::from_bytes([1; 16])).expect("minted");
+        let after = ask(HostId::from_bytes([2; 16])).expect("minted again");
         assert_ne!(before, after);
-        assert_eq!(ask([2; 16]).expect("read"), after);
+        assert_eq!(ask(HostId::from_bytes([2; 16])).expect("read"), after);
         assert_eq!(
             sealed_under(&database).len(),
             1,

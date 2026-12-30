@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 
 /// The directory below the root each tenant's mirrors live under, `tenants/<tenant>/`.
 pub const TENANTS: &str = "tenants";
@@ -36,8 +36,8 @@ pub const LEDGERS: &str = "ledgers";
 pub struct Mirror {
     /// The tenant the zone belongs to, as its coordinator listed it.
     pub tenant: Tenant,
-    pub zone_id: String,
-    pub ledger_id: String,
+    pub zone_id: ZoneId,
+    pub ledger_id: LedgerId,
 }
 
 impl Mirror {
@@ -45,9 +45,9 @@ impl Mirror {
     pub fn path(&self, root: &Path) -> PathBuf {
         tenant_path(root, self.tenant)
             .join(ZONES)
-            .join(&self.zone_id)
+            .join(self.zone_id.to_string())
             .join(LEDGERS)
-            .join(&self.ledger_id)
+            .join(self.ledger_id.to_string())
     }
 
     /// How it reads in a log line or an audit record: `<tenant>/<zone>/<ledger>`, ids only.
@@ -61,16 +61,11 @@ pub fn tenant_path(root: &Path, tenant: Tenant) -> PathBuf {
     root.join(TENANTS).join(tenant.to_string())
 }
 
-/// A Host id as the coordinator a mirror's identity and its fences name.
-pub fn authority_name(host_id: &[u8; 16]) -> String {
-    host_id.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Every mirror currently on disk, whether or not it is still wanted.
 ///
-/// Tolerant by design: a directory that does not look like a mirror, or a tenant's directory whose
-/// name is no tenant, is ignored rather than reported, because the volume belongs to the operator
-/// and this plane is a guest in it.
+/// Tolerant by design: a directory that does not look like a mirror, or one whose name is no
+/// tenant, no zone's id or no ledger's, is ignored rather than reported, because the volume belongs
+/// to the operator and this plane is a guest in it.
 pub fn on_disk(root: &Path) -> Result<Vec<Mirror>> {
     let mut found = Vec::new();
     let tenants = root.join(TENANTS);
@@ -98,12 +93,15 @@ pub fn on_disk_of(root: &Path, tenant: Tenant) -> Vec<Mirror> {
     let zones = tenant_path(root, tenant).join(ZONES);
     let mut found = Vec::new();
     for zone in subdirectories(&zones) {
+        let Some(zone_id) = ZoneId::parse(&zone) else {
+            continue;
+        };
         for ledger in subdirectories(&zones.join(&zone).join(LEDGERS)) {
-            found.push(Mirror {
+            found.extend(LedgerId::parse(&ledger).map(|ledger_id| Mirror {
                 tenant,
-                zone_id: zone.clone(),
-                ledger_id: ledger,
-            });
+                zone_id,
+                ledger_id,
+            }));
         }
     }
     found.sort();
@@ -234,15 +232,15 @@ mod tests {
         dir
     }
 
-    fn plant(root: &Path, zone: &str, ledger: &str) -> Mirror {
+    fn plant(root: &Path, zone: u8, ledger: u8) -> Mirror {
         plant_of(root, Tenant::Platform, zone, ledger)
     }
 
-    fn plant_of(root: &Path, tenant: Tenant, zone: &str, ledger: &str) -> Mirror {
+    fn plant_of(root: &Path, tenant: Tenant, zone: u8, ledger: u8) -> Mirror {
         let mirror = Mirror {
             tenant,
-            zone_id: zone.to_owned(),
-            ledger_id: ledger.to_owned(),
+            zone_id: ZoneId::from_bytes([zone; 16]),
+            ledger_id: LedgerId::from_bytes([ledger; 16]),
         };
         let path = mirror.path(root);
         std::fs::create_dir_all(path.join("objects/ab")).expect("the mirror is planted");
@@ -260,29 +258,36 @@ mod tests {
     #[test]
     fn what_is_on_disk_is_listed_by_identity() {
         let root = scratch("listing");
-        plant(&root, "z-1", "l-1");
-        plant(&root, "z-1", "l-2");
-        plant(&root, "z-2", "l-3");
+        plant(&root, 1, 1);
+        plant(&root, 1, 2);
+        plant(&root, 2, 3);
         let tenant = Tenant::parse("2000000000000077").expect("a tenant");
-        plant_of(&root, tenant, "z-1", "l-1");
+        plant_of(&root, tenant, 1, 1);
         std::fs::write(root.join("stray-file"), b"not a mirror").expect("writes");
         std::fs::create_dir_all(root.join("tenants/not-a-tenant/zones/z/ledgers/l"))
             .expect("a stray directory");
+        for stray in [
+            "not-a-zone/ledgers/l".to_owned(),
+            format!("{}/ledgers/not-a-ledger", ZoneId::from_bytes([1; 16])),
+        ] {
+            std::fs::create_dir_all(root.join("tenants/platform/zones").join(stray))
+                .expect("a stray directory");
+        }
         std::fs::create_dir_all(root.join("fences")).expect("the fences beside the tenants");
 
         let found = on_disk(&root).expect("the listing works");
         assert_eq!(
             found.iter().map(Mirror::label).collect::<Vec<_>>(),
             vec![
-                "platform/z-1/l-1",
-                "platform/z-1/l-2",
-                "platform/z-2/l-3",
-                "2000000000000077/z-1/l-1",
+                "platform/01010101-0101-0101-0101-010101010101/01010101-0101-0101-0101-010101010101",
+                "platform/01010101-0101-0101-0101-010101010101/02020202-0202-0202-0202-020202020202",
+                "platform/02020202-0202-0202-0202-020202020202/03030303-0303-0303-0303-030303030303",
+                "2000000000000077/01010101-0101-0101-0101-010101010101/01010101-0101-0101-0101-010101010101",
             ]
         );
         assert_eq!(
-            plant(&root, "z-9", "l-9").path(&root),
-            root.join("tenants/platform/zones/z-9/ledgers/l-9"),
+            plant(&root, 9, 9).path(&root),
+            root.join("tenants/platform/zones/09090909-0909-0909-0909-090909090909/ledgers/09090909-0909-0909-0909-090909090909"),
             "a mirror lives under its tenant, its zone and its ledger"
         );
     }
@@ -290,7 +295,7 @@ mod tests {
     #[test]
     fn a_mirror_is_removed_and_its_empty_zone_with_it() {
         let root = scratch("remove");
-        let mirror = plant(&root, "z-1", "l-1");
+        let mirror = plant(&root, 1, 1);
 
         std::fs::write(root.join("tenants/platform/ZONE_KEYS"), b"v1\t-\n")
             .expect("the tenant's zone keys");
@@ -310,8 +315,8 @@ mod tests {
     #[test]
     fn a_zone_with_another_mirror_survives_a_removal() {
         let root = scratch("remove-one");
-        let kept = plant(&root, "z-1", "keep");
-        let dropped = plant(&root, "z-1", "drop");
+        let kept = plant(&root, 1, 1);
+        let dropped = plant(&root, 1, 2);
 
         remove(&root, &dropped).expect("the mirror is removed");
         assert!(kept.path(&root).exists(), "the sibling is untouched");
@@ -322,8 +327,8 @@ mod tests {
         let root = scratch("refuse");
         let stranger = Mirror {
             tenant: Tenant::Platform,
-            zone_id: "z-1".to_owned(),
-            ledger_id: "somebody-elses-data".to_owned(),
+            zone_id: ZoneId::from_bytes([1; 16]),
+            ledger_id: LedgerId::from_bytes([2; 16]),
         };
         let path = stranger.path(&root);
         std::fs::create_dir_all(&path).expect("the directory exists");
@@ -343,8 +348,8 @@ mod tests {
         let root = scratch("empty");
         let mirror = Mirror {
             tenant: Tenant::Platform,
-            zone_id: "z-1".to_owned(),
-            ledger_id: "l-1".to_owned(),
+            zone_id: ZoneId::from_bytes([1; 16]),
+            ledger_id: LedgerId::from_bytes([1; 16]),
         };
         std::fs::create_dir_all(mirror.path(&root)).expect("the directory exists");
 
@@ -355,7 +360,7 @@ mod tests {
     #[test]
     fn size_counts_what_the_mirror_actually_holds() {
         let root = scratch("size");
-        let mirror = plant(&root, "z-1", "l-1");
+        let mirror = plant(&root, 1, 1);
 
         // The object (5 bytes) plus the FORMAT pin (2).
         assert_eq!(size_of(&root, &mirror), 7);
@@ -369,12 +374,12 @@ mod tests {
         use crate::store::FsStore;
 
         let root = scratch("shared-object");
-        let mirrors: Vec<Mirror> = ["one", "two"]
+        let mirrors: Vec<Mirror> = [1, 2]
             .into_iter()
             .map(|ledger| Mirror {
                 tenant: Tenant::Platform,
-                zone_id: "zone".to_owned(),
-                ledger_id: ledger.to_owned(),
+                zone_id: ZoneId::from_bytes([1; 16]),
+                ledger_id: LedgerId::from_bytes([ledger; 16]),
             })
             .collect();
         let mut digests = Vec::new();

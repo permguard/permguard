@@ -57,6 +57,7 @@
 //! longer than the inventory, never different.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -295,7 +296,7 @@ pub struct Root {
 pub struct SnapshotManifest {
     pub operation_id: [u8; 16],
     pub volume_id: [u8; 16],
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub revisions: BTreeMap<String, u64>,
     pub roots: Vec<Root>,
     pub at: u64,
@@ -311,7 +312,10 @@ impl SnapshotManifest {
             (Value::Int(1), Value::Int(VERSION)),
             (Value::Int(2), Value::Bytes(self.operation_id.to_vec())),
             (Value::Int(3), Value::Bytes(self.volume_id.to_vec())),
-            (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(4),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (
                 Value::Int(5),
                 Value::Map(
@@ -364,7 +368,7 @@ impl SnapshotManifest {
         held.remove(&1);
         let operation_id = take_bytes::<16>(&mut held, 2, "the operation id")?;
         let volume_id = take_bytes::<16>(&mut held, 3, "the volume id")?;
-        let host_id = take_bytes::<16>(&mut held, 4, "the host id")?;
+        let host_id = HostId::from_bytes(take_bytes::<16>(&mut held, 4, "the host id")?);
         let revisions = match held.remove(&5) {
             Some(Value::Map(pairs)) => pairs
                 .into_iter()
@@ -797,7 +801,7 @@ enum Ending<'a> {
 /// What a backup signs with and binds.
 pub struct Signing<'a> {
     pub ring: &'a Ring,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub recovery_key_id: Option<String>,
     pub encryption_profile: Option<String>,
 }
@@ -2010,6 +2014,7 @@ mod tests {
     use permguard_core::assurance::AssuranceProfile;
 
     use super::*;
+    use permguard_core::identifier::{Uuid, ZoneId};
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -2026,7 +2031,7 @@ mod tests {
         SnapshotManifest {
             operation_id: [1; 16],
             volume_id: [2; 16],
-            host_id: [3; 16],
+            host_id: HostId::from_bytes([3; 16]),
             revisions: BTreeMap::from([("mutations".to_owned(), 7)]),
             roots: vec![Root {
                 name: "host".to_owned(),
@@ -2159,7 +2164,7 @@ mod tests {
         let tenant = permguard_core::identifier::Tenant::Platform;
         let coordinator = Coordinator::new(
             std::sync::Arc::new(files::FileSpaceSecrets::open(&volume, control).expect("opens")),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
             KeyVersion::new(1).expect("v1"),
         );
         let keys = ZoneKeys::open(&volume, data).expect("opens");
@@ -2168,8 +2173,8 @@ mod tests {
                 &keys,
                 tenant,
                 ZonePurpose::AuditPseudonym,
-                &[3; 16],
-                &[3; 16],
+                &ZoneId::from_bytes([3; 16]),
+                &Uuid::from_bytes([3; 16]),
             )
             .expect("delivered");
         let entries = inventory(&root).expect("the inventory");

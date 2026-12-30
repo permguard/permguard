@@ -18,6 +18,7 @@ use permguard_cli::engine::remote::{RefAnswer, Remote};
 use permguard_cli::engine::{FsStore, Store as _, Workspace};
 use permguard_control_plane::engine::{Engine, EngineError, EngineLimits, LedgerIdentity};
 use permguard_control_plane::store::FileObjectStore;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
     NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest, NegotiatePushResponse,
@@ -27,6 +28,10 @@ use permguard_objects::object::Blob;
 use permguard_objects::statement::SignedHead;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+/// The zone and the ledger the plane of these tests serves, by their ids.
+const ZONE: ZoneId = ZoneId::from_bytes([0xb1; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0xc3; 16]);
 
 // ---- the honest half: the same in-process engine the e2e suite drives ----
 
@@ -55,7 +60,7 @@ impl EngineRemote {
     fn engine(&self) -> Engine<'_> {
         Engine {
             store: &self.store,
-            authority: [0x11; 16],
+            authority: HostId::from_bytes([0x11; 16]),
             // The test key is the `control.attest` set at epoch 1, the set its statements name.
             ring: (
                 1,
@@ -70,8 +75,8 @@ impl EngineRemote {
             },
             identity: LedgerIdentity {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: "zone-guid".into(),
-                ledger_id: "ledger-guid".into(),
+                zone_id: ZONE,
+                ledger_id: LEDGER,
             },
             limits: EngineLimits {
                 max_batch_bytes: 8 * 1024 * 1024,
@@ -101,8 +106,8 @@ impl EngineRemote {
 }
 
 impl Remote for EngineRemote {
-    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(String, String), String> {
-        Ok(("zone-guid".into(), "ledger-guid".into()))
+    fn resolve(&self, _zone: &str, _ledger: &str) -> Result<(ZoneId, LedgerId), String> {
+        Ok((ZONE, LEDGER))
     }
 
     fn keyring(&self) -> Result<Vec<u8>, String> {
@@ -231,7 +236,7 @@ impl HostileRemote {
 }
 
 impl Remote for HostileRemote {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         self.honest.resolve(zone, ledger)
     }
 
@@ -343,8 +348,8 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
         remote,
         "origin",
         "platform",
-        "zone-guid",
-        "ledger-guid",
+        &ZONE.to_string(),
+        &LEDGER.to_string(),
         "main",
     );
     let applied = ws.apply(remote, "tester", "seed").unwrap();
@@ -677,7 +682,7 @@ fn a_corrupt_local_checkpoint_stops_the_sync_instead_of_trusting_it() {
 fn anchor_of(remote: &EngineRemote, epoch: u64) -> permguard_client::verify::Anchor {
     let jwks = published(&remote.key);
     permguard_client::verify::Anchor {
-        host_id: [0x11; 16],
+        host_id: HostId::from_bytes([0x11; 16]),
         first_fingerprint: "sha256:pinned".to_owned(),
         fingerprint: "sha256:pinned".to_owned(),
         epoch,

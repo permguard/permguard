@@ -23,6 +23,7 @@ use std::time::Duration;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Resource;
 use permguard_core::domains::digest;
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 use permguard_objects::digest::Digest;
 
@@ -168,9 +169,9 @@ impl Verifiers {
 
 /// The nonce evidence for one appraisal is bound to: the coordinator, the membership and the state
 /// appraised, so a result serves one revision.
-pub fn nonce(coordinator: &[u8; 16], membership_id: &[u8; 16], state: &Digest) -> [u8; 32] {
+pub fn nonce(coordinator: &HostId, membership_id: &[u8; 16], state: &Digest) -> [u8; 32] {
     let mut input = digest::MEMBERSHIP_ASSURANCE_NONCE.as_bytes().to_vec();
-    input.extend_from_slice(coordinator);
+    input.extend_from_slice(coordinator.as_bytes());
     input.extend_from_slice(membership_id);
     input.extend_from_slice(state.to_string().as_bytes());
     *Digest::compute(&input).raw()

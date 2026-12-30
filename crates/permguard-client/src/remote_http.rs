@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
     GetRefResponse, NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest,
@@ -34,7 +35,7 @@ pub struct HttpRemote {
     narrator: Box<dyn Narrator>,
     /// The resolved (zone GUID, ledger GUID), set by `resolve` or pre-bound
     /// from the workspace config.
-    ids: RefCell<Option<(String, String)>>,
+    ids: RefCell<Option<(ZoneId, LedgerId)>>,
     /// The refs and heads a re-home imported, as the ledger `resolve` read names them
     /// (BUG-0185).
     imported: RefCell<Vec<permguard_core::ImportedHead>>,
@@ -53,8 +54,8 @@ pub struct HttpRemote {
 /// imported.
 #[derive(Debug, Deserialize)]
 struct LedgerAnswer {
-    id: String,
-    zone_id: String,
+    id: LedgerId,
+    zone_id: ZoneId,
     #[serde(default)]
     provenance: Option<permguard_core::Provenance>,
 }
@@ -74,7 +75,7 @@ impl HttpRemote {
         narrator: Box<dyn Narrator>,
     ) -> Result<Self, String> {
         let (base, prefix) = split_prefix(url)?;
-        let endpoint = Endpoint::parse(&base).map_err(|error| error.to_string())?;
+        let endpoint = Endpoint::parse(&base.to_string()).map_err(|error| error.to_string())?;
         let client = Client::new(
             std::time::Duration::from_secs(30),
             tls.clone(),
@@ -84,7 +85,7 @@ impl HttpRemote {
         Ok(Self {
             client,
             endpoint,
-            prefix,
+            prefix: prefix.to_string(),
             narrator,
             ids: RefCell::new(None),
             imported: RefCell::new(Vec::new()),
@@ -157,8 +158,8 @@ impl HttpRemote {
     }
 
     /// Pre-binds the resolved GUIDs, for workspaces that already carry them.
-    pub fn bind(&self, zone_id: &str, ledger_id: &str) {
-        *self.ids.borrow_mut() = Some((zone_id.to_owned(), ledger_id.to_owned()));
+    pub fn bind(&self, zone_id: ZoneId, ledger_id: LedgerId) {
+        *self.ids.borrow_mut() = Some((zone_id, ledger_id));
     }
 
     /// Reads the discovery document — the proof this URL is a Permguard
@@ -287,7 +288,7 @@ pub(crate) fn split_prefix(url: &str) -> Result<(String, String), String> {
 }
 
 impl Remote for HttpRemote {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         // The ledger alone, its zone named as given: the ledger names its zone's id, and a grant
         // on the one ledger, the scope a pull is authorized under, need not read the zone's own
         // record (BUG-0485).
@@ -310,7 +311,7 @@ impl Remote for HttpRemote {
             .provenance
             .map(|provenance| provenance.heads)
             .unwrap_or_default();
-        self.bind(&zone_id, &ledger_id);
+        self.bind(zone_id, ledger_id);
         Ok((zone_id, ledger_id))
     }
 

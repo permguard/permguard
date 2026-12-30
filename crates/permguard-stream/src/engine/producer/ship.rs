@@ -30,6 +30,7 @@
 //! batch sent again. A stream is probed in its next session, once it has something to ship.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::Uuid;
 use std::sync::PoisonError;
 
 use permguard_core::authz::Resource;
@@ -885,7 +886,7 @@ impl<C: RecordCodec> Producer<C> {
                 resource = %physical.key.resource,
                 run = %hex(run),
                 records = *last,
-                membership_id = %permguard_host::identity::record::uuid_text(&subscribed.membership_id),
+                membership_id = %Uuid::from_bytes(subscribed.membership_id),
                 reason,
                 "the records of this run are not shipped to this membership's coordinator"
             );
@@ -928,8 +929,8 @@ impl<C: RecordCodec> Producer<C> {
                         component = "stream",
                         stream = %self.stream_name(),
                         resource = %physical.key.resource,
-                        membership_id = %permguard_host::identity::record::uuid_text(&subscribed.membership_id),
-                        holder = %permguard_host::identity::record::uuid_text(&holder),
+                        membership_id = %Uuid::from_bytes(subscribed.membership_id),
+                        holder = %Uuid::from_bytes(holder),
                         "the stream's open run is fenced by another live membership: nothing is shipped to this one"
                     );
                 }
@@ -1377,7 +1378,10 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
     }
 
     fn retired(&self) -> Result<Vec<composition::Retired>, String> {
-        self.retired_streams().map_err(|error| error.to_string())
+        Ok(self
+            .retired_streams()
+            .map_err(|error| error.to_string())?
+            .warn_and_go_on(&super::super::retention::Prunable::name(self)))
     }
 
     fn close(&self) -> Result<usize, String> {
@@ -1497,7 +1501,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 task_id: task_id.clone(),
                 state: format!(
                     "its open run is fenced by membership {}",
-                    permguard_host::identity::record::uuid_text(holder)
+                    Uuid::from_bytes(*holder)
                 ),
             });
         }
@@ -1703,7 +1707,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 event.name = "host.stream.subscription_stopped",
                 component = "host",
                 code = codes::stream::UNSHIPPABLE,
-                membership_id = %permguard_host::identity::record::uuid_text(&subscribed.membership_id),
+                membership_id = %Uuid::from_bytes(subscribed.membership_id),
                 task = %subscribed.task_id,
                 stream = %resource,
                 run = %hex(run),

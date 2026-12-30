@@ -46,6 +46,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_languages::Evaluator;
 use permguard_languages::registry;
 use permguard_mirror::objects;
@@ -107,7 +108,7 @@ pub struct Head {
     pub counter: u64,
     /// The Host the verified head statement names as its authority, a canonical UUID; absent for
     /// a mirror pulled before it was kept (WP-6.6b).
-    pub authority_host_id: Option<String>,
+    pub authority_host_id: Option<HostId>,
     /// The ref the verified head statement signed (WP-6.6b).
     pub reference: Option<String>,
     pub manifest: Manifest,

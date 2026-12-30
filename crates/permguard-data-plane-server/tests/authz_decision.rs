@@ -30,6 +30,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -108,7 +109,7 @@ use recorder::{TestRecorder, WhenFull};
 
 /// The authority every mirror of these tests lives under (WP-7.2a): a mirror in a configured URL's
 /// shape is never served since WP-7.7.
-const MIRROR_AUTHORITY: &str = "11111111111111111111111111111111";
+const MIRROR_AUTHORITY: HostId = HostId::from_bytes([0x11; 16]);
 /// The task the mirrors of these tests were listed by: the local task.
 const MIRROR_TASK: &str = "00000000-0000-0000-0000-000000000000/local";
 
@@ -245,7 +246,7 @@ fn provision(
     manifest: &Manifest,
     contents: &[(&str, Vec<&Policy>, Option<&str>)],
 ) -> Mirror {
-    let path = mirror_at(root, &uuid_of(zone), &uuid_of(ledger));
+    let path = mirror_at(root, zone_id_of(zone), ledger_id_of(ledger));
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -325,7 +326,7 @@ fn provision(
             counter: 1,
             ref_digest: None,
             // The Host and ref the head statement vouched for (WP-6.6b).
-            authority_host_id: Some(AUTHORITY.to_owned()),
+            authority_host_id: Some(AUTHORITY),
             reference: Some("main".to_owned()),
             ring_epoch: None,
             key_set_digest: None,
@@ -336,10 +337,10 @@ fn provision(
     let identity = Identity {
         tenant: permguard_core::identifier::Tenant::Platform,
         task: Some(MIRROR_TASK.to_owned()),
-        authority: Some(MIRROR_AUTHORITY.to_owned()),
-        zone_id: uuid_of(zone),
+        authority: Some(MIRROR_AUTHORITY),
+        zone_id: zone_id_of(zone),
         zone_name: zone.to_owned(),
-        ledger_id: uuid_of(ledger),
+        ledger_id: ledger_id_of(ledger),
         ledger_name: ledger.to_owned(),
         server: "http://127.0.0.1:6443".to_owned(),
     };
@@ -349,23 +350,25 @@ fn provision(
     Mirror { path, identity }
 }
 
-/// A zone or ledger id as the catalog mints it, a UUIDv7, derived from `name` so a test can name
-/// it again: zone keys are keyed by ids of 16 bytes (WP-3.3).
 /// The Host whose head statement every provisioned ledger carries.
-const AUTHORITY: &str = "01937000-0000-7000-8000-00000000a0a0";
+const AUTHORITY: HostId = HostId::from_bytes([
+    0x01, 0x93, 0x70, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0xa0, 0xa0,
+]);
 
 /// Where the mirror of `zone_id`/`ledger_id` of the tenant `platform` lives under `root`, the
 /// Data Plane's data in its space.
-fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+fn mirror_at(root: &Path, zone_id: ZoneId, ledger_id: LedgerId) -> std::path::PathBuf {
     permguard_mirror::layout::Mirror {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone_id: zone_id.to_owned(),
-        ledger_id: ledger_id.to_owned(),
+        zone_id,
+        ledger_id,
     }
     .path(root)
 }
 
-fn uuid_of(name: &str) -> String {
+/// A zone or ledger id as the catalog mints it, a UUIDv7, derived from `name` so a test can name
+/// it again: zone keys are keyed by ids of 16 bytes (WP-3.3).
+fn uuid_of(name: &str) -> Uuid {
     use std::hash::{Hash as _, Hasher as _};
     let mut bytes = [0u8; 16];
     for (half, salt) in [(0usize, 0u8), (8, 1)] {
@@ -375,15 +378,17 @@ fn uuid_of(name: &str) -> String {
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    Uuid::from_bytes(bytes)
+}
+
+/// The id of the zone a test calls `name`.
+fn zone_id_of(name: &str) -> ZoneId {
+    ZoneId::from_uuid(uuid_of(name))
+}
+
+/// The id of the ledger a test calls `name`.
+fn ledger_id_of(name: &str) -> LedgerId {
+    LedgerId::from_uuid(uuid_of(name))
 }
 
 /// The zone's shared pseudonyms, as the Host's coordinator holds them (WP-3.3).
@@ -394,7 +399,7 @@ fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
         )
         .expect("a root"),
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     );
     Some(Arc::new(permguard_host::secrets::ZoneHandle::coordinated(
         permguard_host::secrets::ZonePurpose::AuditPseudonym,
@@ -1178,7 +1183,12 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
 
     decider
         .decide(
-            &ask(&uuid_of("acme"), &uuid_of("main-ledger"), "alice", "read"),
+            &ask(
+                &uuid_of("acme").to_string(),
+                &uuid_of("main-ledger").to_string(),
+                "alice",
+                "read",
+            ),
             None,
         )
         .await
@@ -1207,7 +1217,7 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
     assert_eq!(decisions[0]["store"]["ledger"], json!("main-ledger"));
     // WP-3.3: the subject is the zone's shared pseudonym, the same on every replica holding the
     // zone's key, and never the identifier.
-    let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
+    let zone = zone_id_of("acme");
     let expected = subjects()
         .expect("a handle")
         .pseudonym(
@@ -1342,17 +1352,17 @@ async fn a_ledger_this_plane_does_not_mirror_is_not_found() {
 #[tokio::test]
 async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let root = scratch("empty").join("mirrors");
-    let path = mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger"));
+    let path = mirror_at(&root, zone_id_of("acme"), ledger_id_of("main-ledger"));
     std::fs::create_dir_all(&path).expect("the directory exists");
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
             tenant: permguard_core::identifier::Tenant::Platform,
             task: Some(MIRROR_TASK.to_owned()),
-            authority: Some(MIRROR_AUTHORITY.to_owned()),
-            zone_id: uuid_of("acme"),
+            authority: Some(MIRROR_AUTHORITY),
+            zone_id: zone_id_of("acme"),
             zone_name: "acme".to_owned(),
-            ledger_id: uuid_of("main-ledger"),
+            ledger_id: ledger_id_of("main-ledger"),
             ledger_name: "main-ledger".to_owned(),
             server: "http://127.0.0.1:6443".to_owned(),
         },
@@ -2948,10 +2958,10 @@ mod adversarial_ids {
             &Identity {
                 tenant: permguard_core::identifier::Tenant::Platform,
                 task: Some(MIRROR_TASK.to_owned()),
-                authority: Some(MIRROR_AUTHORITY.to_owned()),
-                zone_id: uuid_of("acme"),
+                authority: Some(MIRROR_AUTHORITY),
+                zone_id: zone_id_of("acme"),
                 zone_name: ZONE.to_owned(),
-                ledger_id: uuid_of("main"),
+                ledger_id: ledger_id_of("main"),
                 ledger_name: LEDGER.to_owned(),
                 server: "http://127.0.0.1:6443".to_owned(),
             },
@@ -3607,6 +3617,7 @@ mod host_log {
     use permguard_core::Metrics;
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::authz::{Resource, Selector};
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
     use permguard_data_plane::decisions::host::Bounds;
     use permguard_data_plane::decisions::{Decided, HostLog, Written};
     use permguard_decisions::record::{GENESIS, digest_of};
@@ -3621,6 +3632,10 @@ mod host_log {
     use permguard_host::time::TimeGuard;
     use permguard_stream::engine::{Producer, Served, Streams};
     use serde_json::{Value, json};
+
+    /// The zone and the ledger every decision of these tests is taken in.
+    const ZONE: ZoneId = ZoneId::from_bytes([0xa3; 16]);
+    const LEDGER: LedgerId = LedgerId::from_bytes([0xb3; 16]);
 
     pub(super) struct HostStream {
         volume: Volume,
@@ -3796,7 +3811,7 @@ mod host_log {
         }
 
         pub(super) fn host_hex(&self) -> String {
-            hex(&self.identity.host_id())
+            self.identity.host_id().hex()
         }
     }
 
@@ -3809,7 +3824,7 @@ mod host_log {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    pub(super) fn ledger(zone_id: &str, ledger_id: &str) -> Resource {
+    pub(super) fn ledger(zone_id: ZoneId, ledger_id: LedgerId) -> Resource {
         Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
@@ -3846,9 +3861,8 @@ mod host_log {
             at: "2026-10-18T10:00:00Z".to_owned(),
             zone: "acme",
             ledger: "main-ledger",
-            zone_id: "zone-1",
-            ledger_id: "ledger-1",
-            scope: None,
+            zone_id: ZONE,
+            ledger_id: LEDGER,
             commit: "sha256:ec1773bf",
             counter: 3,
             profile: "default",
@@ -3902,7 +3916,7 @@ mod host_log {
             Written::Recorded { seq: 3 },
             "one marker per run"
         );
-        let resource = ledger("zone-1", "ledger-1");
+        let resource = ledger(ZONE, LEDGER);
         let run = producer
             .state(&resource)
             .expect("state")
@@ -3959,7 +3973,7 @@ mod host_log {
     #[test]
     fn a_deny_is_never_sampled_out_and_only_a_permit_is() {
         let host = HostStream::new("host-log-sampling");
-        let resource = ledger("zone-1", "ledger-1");
+        let resource = ledger(ZONE, LEDGER);
         let producer = host.producer();
         let log = host.log_sampled(&producer, LOOSE, "0.0");
         assert_eq!(
@@ -3986,7 +4000,7 @@ mod host_log {
     #[test]
     fn a_marker_heads_every_run() {
         let host = HostStream::new("host-log-runs");
-        let resource = ledger("zone-1", "ledger-1");
+        let resource = ledger(ZONE, LEDGER);
         let producer = host.producer();
         let log = host.log(&producer, LOOSE);
         log.record(&decided("d-1", false)).expect("recorded");
@@ -4036,7 +4050,7 @@ mod host_log {
     #[test]
     fn the_bounds_measure_only_what_a_required_subscription_owes() {
         let host = HostStream::new("host-log-pressure");
-        let resource = ledger("zone-1", "ledger-1");
+        let resource = ledger(ZONE, LEDGER);
         let producer = host.producer();
         let tight = Bounds {
             max_bytes: 1,
@@ -4167,7 +4181,7 @@ mod host_log {
                 .stream_producer(STREAM)
                 .expect("declared")
                 .expect("composed"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             permguard_data_plane::decisions::Epoch {
                 version: "0.1.0".to_owned(),
                 build: None,
@@ -4227,7 +4241,7 @@ mod host_log {
                 .stream_producer(STREAM)
                 .expect("declared")
                 .expect("composed"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             permguard_data_plane::decisions::Epoch {
                 version: "0.1.0".to_owned(),
                 build: None,
@@ -4333,7 +4347,7 @@ mod host_log {
                 .stream_producer(STREAM)
                 .expect("declared")
                 .expect("composed"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             permguard_data_plane::decisions::Epoch {
                 version: "0.1.0".to_owned(),
                 build: None,
@@ -4376,7 +4390,7 @@ mod host_log {
                 .stream_producer(STREAM)
                 .expect("declared")
                 .expect("composed"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             permguard_data_plane::decisions::Epoch {
                 version: "0.1.0".to_owned(),
                 build: None,
@@ -4414,7 +4428,7 @@ mod host_log {
             log.record(&decided("next", false)).expect("recorded"),
             Written::Recorded { seq: 2 }
         );
-        let records = records(&producer, &ledger("zone-1", "ledger-1"));
+        let records = records(&producer, &ledger(ZONE, LEDGER));
         assert_eq!(records[0].1["kind"], json!("marker"));
         assert_eq!(records[1].1["id"], json!("next"));
     }
@@ -4424,7 +4438,7 @@ mod host_log {
     #[test]
     fn every_recorded_decision_is_durable_at_its_sequence() {
         let host = HostStream::new("host-log-durable");
-        let resource = ledger("zone-1", "ledger-1");
+        let resource = ledger(ZONE, LEDGER);
         let producer = host.producer();
         let log = Arc::new(host.log(&producer, LOOSE));
         let threads: Vec<_> = (0..8)
@@ -4499,7 +4513,7 @@ async fn a_saturated_required_log_refuses_with_unavailable_and_every_answer_is_r
             permguard_core::decisions::IncludeSection::default(),
         ),
     );
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     producer.open_run(&resource, None).expect("a genesis run");
     permguard_host::composition::StreamShipping::due(
         producer.as_ref(),
@@ -4592,8 +4606,8 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
         "action": {"name": "read"},
     }))
     .expect("a request");
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
-    let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
+    let zone = zone_id_of("acme");
     let records = || -> Vec<Value> {
         host_log::records(&producer, &resource)
             .into_iter()
@@ -4614,7 +4628,7 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
     let keyed = |material: u8| {
         let coordinator = Coordinator::of_root(
             Root::from_material(&[material; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
-            [5; 16],
+            HostId::from_bytes([5; 16]),
         );
         keyring.replace(vec![
             ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone()),
@@ -4632,7 +4646,11 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
                 )
                 .expect("a pseudonym"),
             subjects
-                .fingerprint(permguard_core::identifier::Tenant::Platform, &zone, &zone)
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Platform,
+                    &zone,
+                    &zone.uuid(),
+                )
                 .expect("a fingerprint"),
         )
     };
@@ -4771,7 +4789,7 @@ async fn a_record_binds_its_interface_its_actor_apart_from_the_asserted_principa
             .expect("decided");
     }
 
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     let records: Vec<Value> = host_log::records(&producer, &resource)
         .into_iter()
         .map(|(_, record)| record)
@@ -5090,19 +5108,23 @@ async fn a_ledger_two_mirrors_answer_to_is_refused_as_contested() {
 
     // A ledger of the same names from a second authority, a zone of its own: two mirrors answer
     // to one name.
-    let authority = "22222222222222222222222222222222";
-    let elsewhere = mirror_at(&root, &uuid_of("acme-elsewhere"), &uuid_of("main-ledger"));
+    let authority = HostId::from_bytes([0x22; 16]);
+    let elsewhere = mirror_at(
+        &root,
+        zone_id_of("acme-elsewhere"),
+        ledger_id_of("main-ledger"),
+    );
     copy(
-        &mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger")),
+        &mirror_at(&root, zone_id_of("acme"), ledger_id_of("main-ledger")),
         &elsewhere,
     );
     let identity = permguard_data_plane::authz::store::identity_of(&elsewhere).expect("copied");
     permguard_data_plane::authz::store::record(
         &elsewhere,
         &Identity {
-            authority: Some(authority.to_owned()),
-            server: format!("host:{authority}"),
-            zone_id: uuid_of("acme-elsewhere"),
+            authority: Some(authority),
+            server: format!("host:{}", authority.hex()),
+            zone_id: zone_id_of("acme-elsewhere"),
             ..identity
         },
     )
@@ -5197,29 +5219,29 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
     let staging = scratch("one-name-staging");
     let root = scratch("one-name").join("mirrors");
     let (permits, denies) = (
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        HostId::from_bytes([0xaa; 16]),
+        HostId::from_bytes([0xbb; 16]),
     );
     for (authority, policies) in [(permits, vec![&CEDAR_READ]), (denies, vec![&CEDAR_NOT_BOB])] {
         let held = provision(
-            &staging.join(authority),
+            &staging.join(authority.hex()),
             "acme",
             "main-ledger",
             &manifest(&[("app", "cedar", false)], ">=0.0.0"),
             &[("app", policies, None)],
         );
         // Each coordinator's zone has its own id, whatever its name.
-        let zone_id = uuid_of(&format!("acme-{authority}"));
-        let target = mirror_at(&root, &zone_id, &uuid_of("main-ledger"));
+        let zone_id = zone_id_of(&format!("acme-{}", authority.hex()));
+        let target = mirror_at(&root, zone_id, ledger_id_of("main-ledger"));
         std::fs::create_dir_all(target.parent().expect("a zone")).expect("the zone");
         std::fs::rename(&held.path, &target).expect("moved into the mirrors' root");
         store::record(
             &target,
             &Identity {
                 zone_id,
-                authority: Some(authority.to_owned()),
-                task: Some(format!("membership/{authority}")),
-                server: format!("host:{authority}"),
+                authority: Some(authority),
+                task: Some(format!("membership/{}", authority.hex())),
+                server: format!("host:{}", authority.hex()),
                 ..held.identity
             },
         )
@@ -5242,10 +5264,10 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
         "the round sees the contest"
     );
 
-    let alias = |authority: &str| Alias {
+    let alias = |authority: HostId| Alias {
         zone: "acme".to_owned(),
         ledger: "main-ledger".to_owned(),
-        authority: authority.to_owned(),
+        authority,
     };
     store::assign_aliases(&root, vec![alias(permits)]);
     assert!(
@@ -5264,8 +5286,7 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
         store::find(&root, "acme", "main-ledger")
             .expect("one")
             .identity
-            .authority
-            .as_deref(),
+            .authority,
         Some(permits)
     );
 
@@ -5279,7 +5300,7 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
         "the other authority's policy decides, never the first by order"
     );
 
-    store::assign_aliases(&root, vec![alias("cccccccccccccccccccccccccccccccc")]);
+    store::assign_aliases(&root, vec![alias(HostId::from_bytes([0xcc; 16]))]);
     let refused = decider(&root)
         .decide(&alice, None)
         .await
@@ -5378,8 +5399,8 @@ async fn every_decision_names_its_evidence_and_a_nonce_is_refused_until_somethin
         .expect("as the contract allows");
     let position = evidence.position.expect("a durable position");
     let host_hex = host.host_hex();
-    assert_eq!(position.host_id.replace('-', ""), host_hex);
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    assert_eq!(position.host_id.hex(), host_hex);
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     let records = host_log::records(&producer, &resource);
     let (sequence, record) = records.last().expect("the record");
     assert_eq!(position.sequence, sequence.to_string());
@@ -5660,8 +5681,8 @@ mod signed_response {
                 .and_then(|context| context.evidence.as_ref())
         );
         assert_eq!(payload.policy.authority_host_id, AUTHORITY);
-        assert_eq!(payload.policy.zone_id, uuid_of("acme"));
-        assert_eq!(payload.policy.ledger_id, uuid_of("main-ledger"));
+        assert_eq!(payload.policy.zone_id, zone_id_of("acme"));
+        assert_eq!(payload.policy.ledger_id, ledger_id_of("main-ledger"));
         assert_eq!(payload.policy.reference, "main");
         assert_eq!(payload.policy.counter, "1");
         assert_eq!(payload.policy.profile, "default");
@@ -5721,7 +5742,7 @@ mod signed_response {
             &[("app", vec![&CEDAR_READ], None)],
         );
         let host = host_log::HostStream::new("signed-refusals-volume");
-        let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+        let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
         let request = signed_ask(json!({
             "zone": "acme", "ledger": "main-ledger",
             "subject": {"type": "user", "id": "alice"},
@@ -5840,24 +5861,35 @@ mod signed_response {
             "refused before anything is decided"
         );
 
-        // An authority the payload could not name canonically: the payload is checked whole and
-        // the answer refused rather than signed with a malformed state.
+        // An authority that is no Host's id: the checkpoint is corrupt, and the answer is refused
+        // rather than signed with a malformed state.
         permguard_mirror::checkpoint::write(
             &store,
             "refs/main",
             &permguard_mirror::checkpoint::Checkpoint {
-                authority_host_id: Some("NOT-A-UUID".to_owned()),
+                authority_host_id: Some(HostId::from_bytes([0x15; 16])),
                 reference: Some("main".to_owned()),
                 ..held.clone()
             },
         )
         .expect("written");
+        let path = permguard_data_plane::authz::store::find(&root, "acme", "main-ledger")
+            .expect("located")
+            .path
+            .join("refs/main");
+        let written = std::fs::read_to_string(&path).expect("the checkpoint reads");
+        let malformed = written.replace(&HostId::from_bytes([0x15; 16]).hyphenated(), "NOT-A-UUID");
+        assert_ne!(malformed, written);
+        std::fs::write(&path, malformed).expect("written");
         let tampered = decider_signing_on(&root, &host, &producer, false);
         let refused = tampered
             .decide_signed(&request, None, None, asker(&request))
             .await
             .expect_err("not exact");
-        assert_eq!(refused.code(), "response_signing_unavailable");
+        assert_eq!(
+            (refused.class(), refused.code()),
+            (permguard_core::ErrorClass::Unavailable, "ledger_damaged")
+        );
     }
 
     fn authenticated() -> Arc<permguard_core::authz::Actor> {
@@ -6470,7 +6502,7 @@ async fn a_slow_disk_delays_or_refuses_decisions_and_never_answers_one_unrecorde
         answered >= 4,
         "the four evidence slots answered: {answered}"
     );
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     let decisions = host_log::records(&producer, &resource)
         .iter()
         .filter(|(_, record)| record["kind"] == "decision")
@@ -6523,7 +6555,7 @@ async fn a_full_volume_refuses_decisions_until_it_has_room_and_then_records_ever
             .expect("answered")
             .decision
     );
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     // A new run: the next decision is preceded by its marker, which the full volume refuses too.
     producer.rollover(&resource, None).expect("rolled over");
 
@@ -6621,7 +6653,7 @@ async fn a_volume_full_before_the_first_decision_records_once_it_has_room_and_re
         )
     };
     let request = ask("acme", "main-ledger", "alice", "read");
-    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let resource = host_log::ledger(zone_id_of("acme"), ledger_id_of("main-ledger"));
     let producer = host.producer();
     let log = Arc::new(host.log(&producer, host_log::LOOSE));
     let decider = decider_on(&log);
@@ -7083,7 +7115,7 @@ async fn an_empty_profile_over_grpc_is_refused_naming_the_ledgers_profiles() {
 
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
-fn confirm_fences(path: &std::path::Path, authority: &str) {
+fn confirm_fences(path: &std::path::Path, authority: HostId) {
     let root = path
         .ancestors()
         .nth(6)

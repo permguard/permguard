@@ -8,6 +8,7 @@
 
 use http::Request;
 use http_body_util::BodyExt as _;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
@@ -571,7 +572,8 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
     .with_mirror_aliases(vec![permguard_core::mirrors::MirrorAlias {
         zone: "acme".to_owned(),
         ledger: "main".to_owned(),
-        authority: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_owned(),
+        authority: HostId::parse_hyphenated("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+            .expect("a host's id"),
     }])
     .expect("one alias");
     // The Data Plane's space on the volume, where its mirrors are.
@@ -580,14 +582,14 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         "permguard://cluster.local/global/local-region/platform/data-plane/aliases",
     )
     .expect("the Data Plane's space");
-    for authority in ["a", "b"] {
-        let hex = authority.repeat(32);
+    for authority in [0xaa, 0xbb] {
+        let coordinator = HostId::from_bytes([authority; 16]);
         // Each coordinator's zone of the same name has its own id.
-        let zone_id = format!("zone-{authority}");
+        let zone_id = ZoneId::from_bytes([authority; 16]);
         let path = permguard_mirror::layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: zone_id.clone(),
-            ledger_id: "ledger-id".to_owned(),
+            zone_id,
+            ledger_id: LedgerId::from_bytes([0xbe; 16]),
         }
         .path(&root);
         std::fs::create_dir_all(&path).expect("the mirror");
@@ -597,15 +599,15 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
                 tenant: permguard_core::identifier::Tenant::Platform,
                 zone_id,
                 zone_name: "acme".to_owned(),
-                ledger_id: "ledger-id".to_owned(),
+                ledger_id: LedgerId::from_bytes([0xbe; 16]),
                 ledger_name: "main".to_owned(),
-                server: format!("host:{hex}"),
-                authority: Some(hex.clone()),
+                server: format!("host:{}", coordinator.hex()),
+                authority: Some(coordinator),
                 task: Some(format!("m/{authority}")),
             },
         )
         .expect("the identity");
-        confirm_fences(&path, &hex);
+        confirm_fences(&path, coordinator);
     }
     assert!(
         permguard_data_plane::authz::store::find(&root, "acme", "main").is_none(),
@@ -632,8 +634,8 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
     let found = permguard_data_plane::authz::store::find(&root, "acme", "main")
         .expect("the alias resolves the pair");
     assert_eq!(
-        found.identity.authority.as_deref(),
-        Some("b".repeat(32).as_str())
+        found.identity.authority,
+        Some(HostId::from_bytes([0xbb; 16]))
     );
 }
 
@@ -707,7 +709,7 @@ fn a_decision_log_server_or_an_event_destination_is_refused_as_retired() {
 
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
-fn confirm_fences(path: &std::path::Path, authority: &str) {
+fn confirm_fences(path: &std::path::Path, authority: HostId) {
     let root = path
         .ancestors()
         .nth(6)

@@ -33,6 +33,7 @@
 //! — the trace, the header's request id, the deadline — is not the question and is left out.
 
 use base64::Engine as _;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -98,7 +99,8 @@ pub enum EvidenceStatus {
 #[serde(deny_unknown_fields)]
 pub struct Position {
     /// The Host's id, a lowercase hyphenated UUID.
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     /// The run, as the record's stream names it: 32 lowercase hex digits.
     pub run: String,
     /// The sequence in the run, unsigned decimal text.
@@ -188,9 +190,6 @@ fn to_text<T: Serialize>(value: &T) -> String {
 
 /// The canonical forms of a durable position.
 fn position_forms(position: &Position) -> Result<(), String> {
-    if !is_uuid(&position.host_id) {
-        return Err("`position.host_id` is not a lowercase hyphenated UUID".to_owned());
-    }
     if position.run.len() != 32 || !is_lower_hex(&position.run) {
         return Err("`position.run` is not 32 lowercase hex digits".to_owned());
     }
@@ -198,16 +197,6 @@ fn position_forms(position: &Position) -> Result<(), String> {
         return Err("`position.sequence` is not unsigned decimal text".to_owned());
     }
     Ok(())
-}
-
-/// Whether `text` is a UUID in its canonical lowercase hyphenated form.
-pub fn is_uuid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(at, byte)| match at {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
-        })
 }
 
 fn is_lower_hex(text: &str) -> bool {
@@ -407,9 +396,10 @@ pub const PAYLOAD_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     /// The Host whose head statement vouched for it, a canonical UUID.
-    pub authority_host_id: String,
-    pub zone_id: String,
-    pub ledger_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub authority_host_id: HostId,
+    pub zone_id: ZoneId,
+    pub ledger_id: LedgerId,
     /// The resolved ref.
     #[serde(rename = "ref")]
     pub reference: String,
@@ -444,7 +434,7 @@ pub struct Payload {
 
 impl Payload {
     /// Checks every form the contract fixes, beyond the closed shape: the version and interface,
-    /// the digests, the nonce, the UUIDs, the counter, the evidence and the times, `issued_at`
+    /// the digests, the nonce, the counter, the evidence and the times, `issued_at`
     /// strictly before `expires_at`.
     pub fn check(&self) -> Result<(), String> {
         if self.v != PAYLOAD_VERSION {
@@ -473,15 +463,6 @@ impl Payload {
         }
         if self.audience.is_empty() {
             return Err("`audience` is empty".to_owned());
-        }
-        for (name, id) in [
-            ("policy.authority_host_id", &self.policy.authority_host_id),
-            ("policy.zone_id", &self.policy.zone_id),
-            ("policy.ledger_id", &self.policy.ledger_id),
-        ] {
-            if !is_uuid(id) {
-                return Err(format!("`{name}` is not a lowercase hyphenated UUID"));
-            }
         }
         if !is_decimal_u64(&self.policy.counter) {
             return Err("`policy.counter` is not unsigned decimal text".to_owned());

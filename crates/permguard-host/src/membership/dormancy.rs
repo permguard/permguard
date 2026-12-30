@@ -33,6 +33,7 @@ use super::{
     RECORD_REVOKED_HOST, REVOKE_DORMANT, SUSPEND_REVOKED_HOST, Store,
 };
 use crate::operations::journal::Initiator;
+use permguard_core::identifier::{HostId, Uuid};
 
 /// The initiator of dormancy's transitions, naming their reason.
 pub const INITIATOR: &str = "dormancy";
@@ -131,7 +132,7 @@ impl Coordinating {
                 Err(error) => tracing::warn!(
                     event.name = "host.membership.dormancy_failed",
                     component = "host",
-                    membership = %crate::identity::record::uuid_text(&id),
+                    membership = %Uuid::from_bytes(id),
                     error = %error,
                     "a dormant membership could not be moved; the next pass tries again"
                 ),
@@ -181,7 +182,7 @@ impl Coordinating {
     /// that fails is logged and tried again at the next reading.
     pub fn revoked_hosts(
         &self,
-        hosts: &std::collections::BTreeSet<[u8; 16]>,
+        hosts: &std::collections::BTreeSet<HostId>,
     ) -> crate::composition::HostsRevoked {
         let learnt = self.store.hold_revoked_hosts(hosts, self.time.now_secs());
         for host_id in hosts {
@@ -192,7 +193,7 @@ impl Coordinating {
                 tracing::warn!(
                     event.name = "host.membership.revoked_host_unrecorded",
                     component = "host",
-                    host_id = %crate::identity::record::uuid_text(host_id),
+                    host_id = %host_id.hyphenated(),
                     error = %error,
                     "a revoked Host could not be recorded, only held until the process stops; the \
                      next reading tries again"
@@ -212,7 +213,7 @@ impl Coordinating {
                 Err(error) => tracing::warn!(
                     event.name = "host.membership.revoked_host_unsuspended",
                     component = "host",
-                    membership = %crate::identity::record::uuid_text(&id),
+                    membership = %Uuid::from_bytes(id),
                     error = %error,
                     "a membership of a revoked Host could not be suspended; the next reading \
                      tries again"
@@ -225,13 +226,13 @@ impl Coordinating {
         }
     }
 
-    fn record_revoked(&self, host_id: &[u8; 16]) -> Result<(), MembershipError> {
+    fn record_revoked(&self, host_id: &HostId) -> Result<(), MembershipError> {
         let now = self.time.now_secs();
         self.change(
             RECORD_REVOKED_HOST,
             AUDIT_HOST_REVOKED,
             Initiator::System(REVOCATION.to_owned()),
-            host_id,
+            host_id.as_bytes(),
             |applying| {
                 self.store
                     .record_revoked_host(applying, host_id, now)
@@ -263,7 +264,7 @@ impl Coordinating {
 impl crate::composition::RevokedHosts for Coordinating {
     fn revoked(
         &self,
-        hosts: &std::collections::BTreeSet<[u8; 16]>,
+        hosts: &std::collections::BTreeSet<HostId>,
     ) -> crate::composition::HostsRevoked {
         self.revoked_hosts(hosts)
     }

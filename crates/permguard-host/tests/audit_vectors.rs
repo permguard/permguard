@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::HostId;
 use permguard_host::audit::checkpoint::{Anchor, Checkpoint, Keys, envelope_digest, no_checkpoint};
 use permguard_host::audit::record::{AuditRecord, FactValue, genesis};
 use permguard_objects::cose::Sign1;
@@ -44,7 +45,7 @@ const TRAIL: &str = "security:plane/control";
 #[test]
 fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
     let v = vectors();
-    let host_id: [u8; 16] = hex(&v["host_id"]).try_into().expect("16 bytes");
+    let host_id = HostId::from_slice(&hex(&v["host_id"])).expect("16 bytes");
 
     let record = AuditRecord {
         trail: TRAIL.to_owned(),

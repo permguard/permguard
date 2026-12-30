@@ -7,6 +7,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::HostId;
 use permguard_host::audit::checkpoint::Keys;
 use permguard_host::operations::plan::{
     Approval, KEYS_REVOKE, PlanReceipt, approvals_required, lifetime, plan_body, plan_digest,
@@ -77,7 +78,7 @@ fn the_receipt_and_the_approval_are_the_bytes_the_independent_generator_computed
         expires: AT + lifetime(approvals).as_secs(),
         nonce: id(&v["nonce"]),
         approvals_required: approvals,
-        host_id: id(&v["host_id"]),
+        host_id: HostId::from_bytes(id(&v["host_id"])),
         created_at: AT,
         issuer: None,
     };
@@ -89,7 +90,7 @@ fn the_receipt_and_the_approval_are_the_bytes_the_independent_generator_computed
         plan_digest: digest,
         principal: "spiffe://acme/operators/bob".to_owned(),
         approved_at: AT + 600,
-        host_id: id(&v["host_id"]),
+        host_id: HostId::from_bytes(id(&v["host_id"])),
         issuer: None,
     };
     assert_eq!(

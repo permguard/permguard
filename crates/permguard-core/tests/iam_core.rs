@@ -22,12 +22,21 @@ use permguard_core::extension::{
     Admission, AdmissionRequest, AdmitAll, FixedTenants, PermissionPolicy, TenantBound,
     TenantDirectory, TenantEntry, TenantState,
 };
-use permguard_core::identifier::{PermguardId, Tenant, TenantType};
+use permguard_core::identifier::{LedgerId, PermguardId, Tenant, TenantType, ZoneId};
 use permguard_core::security::{MutationRegistry, MutationType, SecuritySeq};
 use permguard_core::{ApiError, ErrorClass};
 
 const ISSUER: &str = "https://ap.acme.com:8443";
 const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+const LEDGER: &str = "0198f2aa-0000-7000-8000-000000000020";
+
+fn zone_id() -> ZoneId {
+    ZoneId::parse(ZONE).expect("a zone's id")
+}
+
+fn ledger_id() -> LedgerId {
+    LedgerId::parse(LEDGER).expect("a ledger's id")
+}
 /// A tenant other than `platform`: an Account ID.
 const ACCOUNT: &str = "1048293746102938";
 
@@ -175,7 +184,7 @@ fn sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_ow
             .iter()
             .all(|element| contained(Tenant::Platform, &element.selector))
     );
-    let elsewhere = Resource::zone("control", account(ACCOUNT), ZONE);
+    let elsewhere = Resource::zone("control", account(ACCOUNT), zone_id());
     assert!(!grant(elements).permits(operations::CATALOG_READ, &elsewhere));
 }
 
@@ -261,13 +270,13 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
     let ledger = Resource::ledger(
         "control",
         Tenant::Platform,
-        ZONE,
-        "0198f2aa-0000-7000-8000-000000000011",
+        zone_id(),
+        LedgerId::parse("0198f2aa-0000-7000-8000-000000000011").expect("a ledger's id"),
     );
     let other = Resource::zone(
         "control",
         Tenant::Platform,
-        "0198f2aa-0000-7000-8000-000000000012",
+        ZoneId::parse("0198f2aa-0000-7000-8000-000000000012").expect("a zone's id"),
     );
     for caller in callers {
         let actor = ActorContext::of_token(caller.clone(), grant(elements.clone()));
@@ -294,7 +303,7 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
         )),
         actions: BTreeSet::from([operations::DECISIONS_SHIP.to_owned()]),
     }]);
-    let data_zone = Resource::zone("data", Tenant::Platform, ZONE);
+    let data_zone = Resource::zone("data", Tenant::Platform, zone_id());
     assert!(shipping_only.permits(operations::DECISIONS_SHIP, &data_zone));
     assert!(!shipping_only.permits(operations::EVENTS_SHIP, &data_zone));
     // Elements are never joined: one holds the operation, another the selector.
@@ -350,7 +359,10 @@ fn sec_048_another_profile_none_or_a_wildcard_is_refused_and_never_read_as_nativ
     let native = format!("plane/control/tenant/platform/profile/native/zone/{ZONE}");
     let resource = Resource::parse(&native).expect("the native form");
     assert_eq!(resource.to_string(), native, "one canonical form");
-    assert_eq!(resource, Resource::zone("control", Tenant::Platform, ZONE));
+    assert_eq!(
+        resource,
+        Resource::zone("control", Tenant::Platform, zone_id())
+    );
     for refused in [
         format!("plane/control/tenant/platform/profile/iam/zone/{ZONE}"),
         format!("plane/control/tenant/platform/zone/{ZONE}"),
@@ -400,7 +412,7 @@ fn sec_048_another_profile_none_or_a_wildcard_is_refused_and_never_read_as_nativ
 /// identifiers and principals carry none.
 #[test]
 fn arch_010_the_profile_is_written_in_resources_and_selectors_and_kept_in_no_type() {
-    let ledger = Resource::ledger("data", Tenant::Platform, ZONE, "l1");
+    let ledger = Resource::ledger("data", Tenant::Platform, zone_id(), ledger_id());
     let Resource::Ledger {
         plane,
         tenant,
@@ -417,11 +429,11 @@ fn arch_010_the_profile_is_written_in_resources_and_selectors_and_kept_in_no_typ
             zone_id.as_str(),
             ledger_id.as_str()
         ),
-        ("data", Tenant::Platform, ZONE, "l1")
+        ("data", Tenant::Platform, ZONE, LEDGER)
     );
     assert_eq!(
         ledger.to_string(),
-        format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/ledger/l1")
+        format!("plane/data/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
     );
     let persisted = selector("plane/data/tenant/platform/profile/native/*");
     assert_eq!(

@@ -19,6 +19,7 @@
 //!
 //! [`Anchor`]: super::anchor::Anchor
 
+use permguard_core::identifier::HostId;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::StreamError;
@@ -109,7 +110,7 @@ impl RetentionFloor for PlaneFloor {
 /// A consumer's retention at the job (WP-5.6b): the `retention_seconds` of the task that ships
 /// `resource` from `producer`; `None` when no task does, which keeps everything.
 pub trait RetentionSource: Send + Sync {
-    fn retention_seconds(&self, resource: &str, producer: &[u8; 16]) -> Option<u64>;
+    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64>;
 }
 
 /// The audit record a pass writes for each stream before it deletes anything.

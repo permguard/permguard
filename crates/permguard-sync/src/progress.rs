@@ -55,7 +55,6 @@ pub fn resources(
     task: &MirrorTask,
     stale_after: Option<Duration>,
 ) -> Vec<ProgressResource> {
-    let authority = layout::authority_name(&task.coordinator);
     let label = super::round::task_label(task);
     // The ledgers as the coordinator's plane names them, under the resource the task covers.
     let plane = permguard_core::authz::Resource::parse(&task.resource)
@@ -70,7 +69,7 @@ pub fn resources(
         .filter_map(|mirror| {
             let path = mirror.path(root);
             let identity = permguard_mirror::held::identity_of(&path)?;
-            (identity.authority.as_deref() == Some(authority.as_str())
+            (identity.authority == Some(task.coordinator)
                 && identity.task.as_deref() == Some(label.as_str()))
             .then(|| one(&path, &mirror, &plane, stale_after))
         })
@@ -96,8 +95,8 @@ fn one(
     let resource = permguard_core::authz::Resource::ledger(
         plane,
         mirror.tenant,
-        &mirror.zone_id,
-        &mirror.ledger_id,
+        mirror.zone_id,
+        mirror.ledger_id,
     )
     .to_string();
     // Read only: an abandoned switch may still be appending, and a reader must not cut it.
@@ -196,6 +195,7 @@ mod tests {
     use super::*;
     use crate::state::{MirrorState, commit};
     use crate::tombstone::{Tombstone, write};
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
     use permguard_mirror::held::{Identity, record};
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -213,7 +213,7 @@ mod tests {
         MirrorTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
-            coordinator: [0x11; 16],
+            coordinator: HostId::from_bytes([0x11; 16]),
             revision: 2,
             resource: "plane/control".into(),
             required: true,
@@ -223,20 +223,38 @@ mod tests {
         }
     }
 
+    const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+
+    /// The id a test gives the ledger it calls `name`: the name's own first bytes.
+    fn ledger_id(name: &str) -> LedgerId {
+        let mut bytes = [0; 16];
+        for (byte, letter) in bytes.iter_mut().zip(name.bytes()) {
+            *byte = letter;
+        }
+        LedgerId::from_bytes(bytes)
+    }
+
+    /// The resource a report names the ledger `name` by.
+    fn reported_as(name: &str) -> String {
+        format!(
+            "plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{}",
+            ledger_id(name)
+        )
+    }
+
     /// A mirror of `ledger` of `coordinator`, listed by `label`, verified at `verified_at` when
     /// given; its path.
     fn mirror(
         root: &Path,
-        coordinator: [u8; 16],
+        coordinator: HostId,
         label: &str,
         ledger: &str,
         verified_at: Option<u64>,
     ) -> std::path::PathBuf {
-        let authority = layout::authority_name(&coordinator);
         let path = layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: "zone".to_owned(),
-            ledger_id: ledger.to_owned(),
+            zone_id: ZONE,
+            ledger_id: ledger_id(ledger),
         }
         .path(root);
         std::fs::create_dir_all(&path).expect("the mirror");
@@ -244,12 +262,12 @@ mod tests {
             &path,
             &Identity {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: "zone".into(),
+                zone_id: ZONE,
                 zone_name: "acme".into(),
-                ledger_id: ledger.into(),
+                ledger_id: ledger_id(ledger),
                 ledger_name: ledger.into(),
-                server: format!("host:{authority}"),
-                authority: Some(authority),
+                server: super::super::round::source_key(coordinator),
+                authority: Some(coordinator),
                 task: Some(label.into()),
             },
         )
@@ -260,8 +278,8 @@ mod tests {
                 &MirrorState {
                     revision: 2,
                     authority: coordinator,
-                    zone: "zone".into(),
-                    ledger: ledger.into(),
+                    zone: ZONE,
+                    ledger: ledger_id(ledger),
                     reference: "main".into(),
                     head: Digest::compute(ledger.as_bytes()),
                     counter: 7,
@@ -287,16 +305,46 @@ mod tests {
     fn a_task_reports_each_of_its_mirrors_most_urgent_first() {
         let root = scratch("states");
         let label = super::super::round::task_label(&task());
-        mirror(&root, [0x11; 16], &label, "verified-new", Some(200));
-        mirror(&root, [0x11; 16], &label, "verified-old", Some(100));
-        mirror(&root, [0x11; 16], &label, "unverified", None);
-        let blocked = mirror(&root, [0x11; 16], &label, "blocked", Some(300));
+        mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "verified-new",
+            Some(200),
+        );
+        mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "verified-old",
+            Some(100),
+        );
+        mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "unverified",
+            None,
+        );
+        let blocked = mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "blocked",
+            Some(300),
+        );
         permguard_mirror::block::write(
             &blocked,
             &Digest::compute(b"blocked").to_string(),
             "this engine may not serve it",
         );
-        let tombstoned = mirror(&root, [0x11; 16], &label, "tombstoned", Some(400));
+        let tombstoned = mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "tombstoned",
+            Some(400),
+        );
         write(
             &tombstoned,
             &Tombstone {
@@ -307,37 +355,34 @@ mod tests {
         )
         .expect("a candidate");
         // Not this task's: another task of the coordinator, and this label under another one.
-        mirror(&root, [0x11; 16], "another/task", "other-task", Some(1));
-        mirror(&root, [0x22; 16], &label, "other-authority", Some(1));
+        mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            "another/task",
+            "other-task",
+            Some(1),
+        );
+        mirror(
+            &root,
+            HostId::from_bytes([0x22; 16]),
+            &label,
+            "other-authority",
+            Some(1),
+        );
 
         let reported = resources(&root, &task(), None);
-        let states: Vec<(&str, &str)> = reported
+        let states: Vec<(String, &str)> = reported
             .iter()
-            .map(|resource| (resource.resource.as_str(), resource.state.as_str()))
+            .map(|resource| (resource.resource.clone(), resource.state.as_str()))
             .collect();
         assert_eq!(
             states,
             vec![
-                (
-                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/unverified",
-                    UNVERIFIED
-                ),
-                (
-                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/blocked",
-                    BLOCKED
-                ),
-                (
-                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/tombstoned",
-                    TOMBSTONED
-                ),
-                (
-                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-old",
-                    VERIFIED
-                ),
-                (
-                    "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-new",
-                    VERIFIED
-                ),
+                (reported_as("unverified"), UNVERIFIED),
+                (reported_as("blocked"), BLOCKED),
+                (reported_as("tombstoned"), TOMBSTONED),
+                (reported_as("verified-old"), VERIFIED),
+                (reported_as("verified-new"), VERIFIED),
             ]
         );
         let blocked = &reported[1];
@@ -358,8 +403,8 @@ mod tests {
         // Past the staleness bound, a verified mirror is stale, and says how old.
         let aged = layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: "zone".to_owned(),
-            ledger_id: "verified-new".to_owned(),
+            zone_id: ZONE,
+            ledger_id: ledger_id("verified-new"),
         }
         .path(&root)
         .join(permguard_mirror::held::SYNCED_FILE);
@@ -375,10 +420,7 @@ mod tests {
             .filter(|resource| resource.state == STALE)
             .collect();
         assert_eq!(stale.len(), 1, "{reported:?}");
-        assert_eq!(
-            stale[0].resource,
-            "plane/control/tenant/platform/profile/native/zone/zone/ledger/verified-new"
-        );
+        assert_eq!(stale[0].resource, reported_as("verified-new"));
         assert!(
             stale[0]
                 .reason
@@ -401,13 +443,19 @@ mod tests {
         for at in 0..MAX_PROGRESS_RESOURCES {
             mirror(
                 &root,
-                [0x11; 16],
+                HostId::from_bytes([0x11; 16]),
                 &label,
                 &format!("verified-{at:03}"),
                 Some(1000 + at as u64),
             );
         }
-        mirror(&root, [0x11; 16], &label, "unverified", None);
+        mirror(
+            &root,
+            HostId::from_bytes([0x11; 16]),
+            &label,
+            "unverified",
+            None,
+        );
         let reported = resources(&root, &task(), None);
         assert_eq!(reported.len(), MAX_PROGRESS_RESOURCES);
         assert_eq!(reported[0].state, UNVERIFIED);

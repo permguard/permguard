@@ -1318,8 +1318,8 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         &Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "ledger"
+            permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+            permguard_core::identifier::LedgerId::from_bytes([0x0b; 16])
         )
     ));
     assert!(!grant.permits("catalog.read", &Resource::plane("control")));
@@ -2047,7 +2047,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     assert!(!trails.is_empty(), "the bootstrap wrote no security record");
     for day in &trails {
         assert!(
-            holds(day, &host_id),
+            holds(day, host_id.as_bytes()),
             "a record names no host_id {host_id:02x?}"
         );
         assert!(

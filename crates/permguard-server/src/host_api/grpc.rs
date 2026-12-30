@@ -421,7 +421,7 @@ impl IdentityService for Served {
                 .collect::<Result<_, _>>()?,
             first_public_key: raw(&view.first_public_key)?,
             protocol_versions: view.protocol_versions,
-            host_id: view.host_id,
+            host_id: view.host_id.hyphenated(),
             epoch: view.epoch,
             fingerprint: view.fingerprint,
             first_fingerprint: view.first_fingerprint,
@@ -448,7 +448,7 @@ impl IdentityService for Served {
             .await?;
         Ok(Response::new(v1::VerifyIdentityResponse {
             identifier: proved.identifier,
-            host_id: proved.host_id,
+            host_id: proved.host_id.hyphenated(),
             epoch: proved.epoch,
             fingerprint: proved.fingerprint,
             first_fingerprint: proved.first_fingerprint,
@@ -554,8 +554,8 @@ impl IdentityService for Served {
             .await?;
         Ok(Response::new(v1::RunIdentityResetResponse {
             receipt: Some(receipt(done.receipt)),
-            old_host_id: done.old_host_id,
-            host_id: done.host_id,
+            old_host_id: done.old_host_id.hyphenated(),
+            host_id: done.host_id.hyphenated(),
             fingerprint: done.fingerprint,
             witness: done.witness,
             ended: done

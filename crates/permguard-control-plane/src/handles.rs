@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use permguard_core::PlaneContext;
+use permguard_core::identifier::HostId;
 use permguard_core::keys::PublicSet;
 use permguard_host::composition::{
     AuditHandle, AuditSchema, DATA_ATTEST, Declaration, HeadStatementV1, ImportCheckpointV1,
@@ -135,7 +136,7 @@ pub(crate) fn member_names(
 
 /// This Host's `host_id`, the salt of the cursor keys this plane derives from its stores' roots
 /// (WP-3.3); `None` when no Host registered the plane.
-pub fn host_id(context: &PlaneContext<'_>) -> Option<[u8; 16]> {
+pub fn host_id(context: &PlaneContext<'_>) -> Option<HostId> {
     registration(context)?.host_id()
 }
 

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use permguard_core::fence::{FenceState, Fenced, FencedCall};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use serde::{Deserialize, Serialize};
 
 /// Where the fences of each coordinator are kept, under the mirrors' root.
@@ -90,19 +90,23 @@ pub fn boot() -> &'static str {
     })
 }
 
-fn path(root: &Path, authority: &str) -> PathBuf {
-    root.join(FENCES_DIRECTORY)
-        .join(format!("{authority}.json"))
+/// The file a coordinator's fences are kept in, `<host_id>.json`, its id in 32 hexadecimal digits.
+fn file(authority: HostId) -> String {
+    format!("{}.json", authority.hex())
+}
+
+fn path(root: &Path, authority: HostId) -> PathBuf {
+    root.join(FENCES_DIRECTORY).join(file(authority))
 }
 
 /// What is held of the coordinator `authority`, when anything readable is.
-pub fn read(root: &Path, authority: &str) -> Option<Held> {
+pub fn read(root: &Path, authority: HostId) -> Option<Held> {
     let bytes = std::fs::read(path(root, authority)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// Keeps `held` as what the coordinator `authority` last said, atomically and flushed.
-pub fn write(root: &Path, authority: &str, held: &Held) -> Result<(), String> {
+pub fn write(root: &Path, authority: HostId, held: &Held) -> Result<(), String> {
     let directory = root.join(FENCES_DIRECTORY);
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("creating the fences' directory: {error}"))?;
@@ -110,18 +114,14 @@ pub fn write(root: &Path, authority: &str, held: &Held) -> Result<(), String> {
         serde_json::to_vec(held).map_err(|error| format!("encoding the fences: {error}"))?;
     permguard_host::storage::Dir::open(&directory)
         .and_then(|dir| {
-            permguard_host::storage::write::replace_bytes(
-                &dir,
-                &format!("{authority}.json"),
-                &bytes,
-            )
+            permguard_host::storage::write::replace_bytes(&dir, &file(authority), &bytes)
         })
         .map_err(|error| format!("writing the fences: {error}"))
 }
 
 /// Forgets what is held of the coordinator `authority`: its zones are not served until a round
 /// confirms the fences again.
-pub fn forget(root: &Path, authority: &str) -> Result<(), String> {
+pub fn forget(root: &Path, authority: HostId) -> Result<(), String> {
     match std::fs::remove_file(path(root, authority)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -144,7 +144,7 @@ pub enum Unserved {
 /// served, `now` seconds since the epoch.
 pub fn serves(
     root: &Path,
-    authority: &str,
+    authority: HostId,
     tenant: Tenant,
     call: FencedCall,
     ack_timeout: Duration,
@@ -187,7 +187,7 @@ mod tests {
         root
     }
 
-    const AUTHORITY: &str = "0123456789abcdef0123456789abcdef";
+    const AUTHORITY: HostId = HostId::from_bytes([0x12; 16]);
     const TIMEOUT: Duration = Duration::from_secs(300);
 
     /// SEC-038, an absence: back from a restart, a plane serves none of a tenant's zones until a

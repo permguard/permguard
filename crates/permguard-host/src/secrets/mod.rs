@@ -35,12 +35,10 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use permguard_core::domains::{digest, kdf as purposes};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_core::{SecretRef, SecretStore};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN, MIN_ROOT_LEN};
-
-use crate::identity::record::uuid_text;
 
 pub mod files;
 pub mod sealed;
@@ -199,9 +197,9 @@ impl ZonePurpose {
 
     /// Whether `scope` is one this purpose takes in `zone`: the zone itself for pseudonyms, a
     /// ledger (any scope but the zone's own id) for input tags.
-    pub fn takes(self, zone: &[u8; 16], scope: &[u8; 16]) -> bool {
+    pub fn takes(self, zone: &ZoneId, scope: &Uuid) -> bool {
         match self {
-            Self::AuditPseudonym => scope == zone,
+            Self::AuditPseudonym => *scope == zone.uuid(),
             Self::DecisionCommitment => true,
         }
     }
@@ -378,20 +376,20 @@ pub fn resolve(
 /// Host. The authority of a Host-local key is the owner itself.
 pub struct HostLocal {
     root: Root,
-    owner: [u8; 16],
+    owner: HostId,
 }
 
 impl fmt::Debug for HostLocal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostLocal")
-            .field("owner", &uuid_text(&self.owner))
+            .field("owner", &self.owner.hyphenated())
             .field("version", &self.root.version)
             .finish_non_exhaustive()
     }
 }
 
 impl HostLocal {
-    pub fn new(root: Root, owner: [u8; 16]) -> Self {
+    pub fn new(root: Root, owner: HostId) -> Self {
         Self { root, owner }
     }
 
@@ -455,10 +453,10 @@ impl permguard_core::Pseudonymizer for HostPseudonymizer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ZoneTuple {
     pub tenant: Tenant,
-    pub authority: [u8; 16],
-    pub zone: [u8; 16],
+    pub authority: HostId,
+    pub zone: ZoneId,
     pub purpose: ZonePurpose,
-    pub scope: [u8; 16],
+    pub scope: Uuid,
     pub version: KeyVersion,
 }
 
@@ -467,10 +465,10 @@ impl ZoneTuple {
     /// `<authority>/<zone>/<purpose>/<scope>/<version>`.
     pub(crate) fn path(&self) -> Vec<String> {
         vec![
-            uuid_text(&self.authority),
-            uuid_text(&self.zone),
+            self.authority.hyphenated(),
+            self.zone.to_string(),
             self.purpose.as_str().to_owned(),
-            uuid_text(&self.scope),
+            self.scope.to_string(),
             self.version.to_string(),
         ]
     }
@@ -522,7 +520,7 @@ pub trait SpaceSecrets: Send + Sync {
     /// the space keeps secrets of.
     fn delivered(
         &self,
-        authority: &[u8; 16],
+        authority: &HostId,
         purpose: ZonePurpose,
         version: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError>;
@@ -543,14 +541,14 @@ pub trait SpaceSecrets: Send + Sync {
 #[derive(Clone)]
 pub struct Coordinator {
     secrets: Arc<dyn SpaceSecrets>,
-    authority: [u8; 16],
+    authority: HostId,
     version: KeyVersion,
 }
 
 impl fmt::Debug for Coordinator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Coordinator")
-            .field("authority", &uuid_text(&self.authority))
+            .field("authority", &self.authority.hyphenated())
             .field("version", &self.version)
             .finish_non_exhaustive()
     }
@@ -559,7 +557,7 @@ impl fmt::Debug for Coordinator {
 impl Coordinator {
     /// The coordinator over the roots `secrets` keeps, at `version`, with `authority` (this
     /// Host's `host_id`) as the authority of the zones it coordinates.
-    pub fn new(secrets: Arc<dyn SpaceSecrets>, authority: [u8; 16], version: KeyVersion) -> Self {
+    pub fn new(secrets: Arc<dyn SpaceSecrets>, authority: HostId, version: KeyVersion) -> Self {
         Self {
             secrets,
             authority,
@@ -567,7 +565,7 @@ impl Coordinator {
         }
     }
 
-    pub fn authority(&self) -> [u8; 16] {
+    pub fn authority(&self) -> HostId {
         self.authority
     }
 
@@ -595,8 +593,8 @@ impl Coordinator {
         &self,
         tenant: Tenant,
         purpose: ZonePurpose,
-        zone: &[u8; 16],
-        scope: &[u8; 16],
+        zone: &ZoneId,
+        scope: &Uuid,
     ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretsError> {
         if !purpose.takes(zone, scope) {
             return Err(SecretsError::Scope);
@@ -621,8 +619,8 @@ impl Coordinator {
         member: &ZoneKeys,
         tenant: Tenant,
         purpose: ZonePurpose,
-        zone: &[u8; 16],
-        scope: &[u8; 16],
+        zone: &ZoneId,
+        scope: &Uuid,
     ) -> Result<ZoneTuple, SecretsError> {
         let tuple = ZoneTuple {
             tenant,
@@ -704,7 +702,7 @@ impl ZoneKeys {
     /// decision path never does I/O.
     pub fn delivered(
         &self,
-        authority: &[u8; 16],
+        authority: &HostId,
         purpose: ZonePurpose,
         version: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError> {
@@ -712,25 +710,8 @@ impl ZoneKeys {
     }
 }
 
-/// A UUID's canonical text, read back.
-pub fn parse_uuid(text: &str) -> Option<[u8; 16]> {
-    let hex: String = text.chars().filter(|c| *c != '-').collect();
-    if text.len() != 36 || hex.len() != 32 || text != uuid_text(&decode_hex(&hex)?) {
-        return None;
-    }
-    decode_hex(&hex)
-}
-
-fn decode_hex(hex: &str) -> Option<[u8; 16]> {
-    let mut bytes = [0u8; 16];
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(bytes)
-}
-
 /// The keys of one purpose by `(tenant, zone, scope)`.
-type Keys = BTreeMap<(Tenant, [u8; 16], [u8; 16]), Zeroizing<[u8; KEY_LEN]>>;
+type Keys = BTreeMap<(Tenant, ZoneId, Uuid), Zeroizing<[u8; KEY_LEN]>>;
 
 /// Where a zone handle's keys come from.
 enum Source {
@@ -778,7 +759,7 @@ impl ZoneHandle {
     /// The keys of `purpose` delivered to a space by `authority` at `version`, read now.
     pub fn delivered(
         purpose: ZonePurpose,
-        authority: &[u8; 16],
+        authority: &HostId,
         version: KeyVersion,
         keys: &ZoneKeys,
     ) -> Result<Self, SecretsError> {
@@ -809,8 +790,8 @@ impl ZoneHandle {
     pub fn mac(
         &self,
         tenant: Tenant,
-        zone: &[u8; 16],
-        scope: &[u8; 16],
+        zone: &ZoneId,
+        scope: &Uuid,
         parts: &[&[u8]],
     ) -> Option<[u8; 32]> {
         if !self.purpose.takes(zone, scope) {
@@ -840,7 +821,7 @@ impl ZoneHandle {
     /// The fingerprint of the key of `(zone, scope)` of `tenant`: hex of the first 16 bytes of
     /// HMAC-SHA256 under it of `permguard.key-fingerprint.v1\n` alone, which names the key without
     /// revealing it (BUG-0344); `None` without the key.
-    pub fn fingerprint(&self, tenant: Tenant, zone: &[u8; 16], scope: &[u8; 16]) -> Option<String> {
+    pub fn fingerprint(&self, tenant: Tenant, zone: &ZoneId, scope: &Uuid) -> Option<String> {
         let tag = self.mac(tenant, zone, scope, &[digest::KEY_FINGERPRINT.as_bytes()])?;
         Some(hex(&tag[..16]))
     }
@@ -850,7 +831,7 @@ impl ZoneHandle {
     pub fn pseudonym(
         &self,
         tenant: Tenant,
-        zone: &[u8; 16],
+        zone: &ZoneId,
         identifier_type: &str,
         identifier: &str,
     ) -> Option<String> {
@@ -858,7 +839,7 @@ impl ZoneHandle {
         let tag = self.mac(
             tenant,
             zone,
-            zone,
+            &zone.uuid(),
             &[digest::AUDIT_PSEUDONYM.as_bytes(), &message],
         )?;
         Some(format!("{}:{}", self.version, hex(&tag[..16])))

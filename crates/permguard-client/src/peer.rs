@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use hyper_util::rt::TokioIo;
+use permguard_core::identifier::{HostId, Uuid};
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -320,7 +321,7 @@ pub struct PeerConnector {
     trust: Arc<AuthorityTrust>,
     declared_assurance: AssuranceProfile,
     /// Where each coordinator is reached besides the address its Control Plane names (WP-28.7).
-    endpoints: std::collections::BTreeMap<[u8; 16], Endpoints>,
+    endpoints: std::collections::BTreeMap<HostId, Endpoints>,
 }
 
 /// The endpoints of one coordinator, and the one a connection opened on last: where the next
@@ -607,7 +608,7 @@ impl PeerConnector {
                 exchange
                     .membership_id
                     .as_ref()
-                    .map(permguard_host::identity::record::uuid_text),
+                    .map(|membership_id| Uuid::from_bytes(*membership_id).to_string()),
                 None,
             )
             .await?;
@@ -660,9 +661,7 @@ impl PeerConnector {
             .opened(
                 &target,
                 Operation::Task,
-                Some(permguard_host::identity::record::uuid_text(
-                    &open.membership_id,
-                )),
+                Some(Uuid::from_bytes(open.membership_id).to_string()),
                 Some(open.task_id),
             )
             .await?;

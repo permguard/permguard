@@ -18,7 +18,7 @@ use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
 
 fn wire_zone(zone: permguard_core::Zone) -> v1::Zone {
     v1::Zone {
-        id: zone.id,
+        id: zone.id.to_string(),
         name: zone.name,
         tenant: zone.tenant.to_string(),
         created_at: zone.created_at,
@@ -55,8 +55,8 @@ fn expected(revision: u64) -> Result<u64, Refusal> {
 
 fn wire_ledger(ledger: permguard_core::Ledger) -> v1::Ledger {
     v1::Ledger {
-        id: ledger.id,
-        zone_id: ledger.zone_id,
+        id: ledger.id.to_string(),
+        zone_id: ledger.zone_id.to_string(),
         name: ledger.name,
         default_ref: ledger.default_ref,
         created_at: ledger.created_at,
@@ -66,9 +66,9 @@ fn wire_ledger(ledger: permguard_core::Ledger) -> v1::Ledger {
         state: ledger.state.as_str().to_owned(),
         provenance: ledger.provenance.map(|provenance| v1::LedgerProvenance {
             manifest_digest: provenance.manifest_digest,
-            source_host_id: provenance.source_host_id,
-            source_zone_id: provenance.source_zone_id,
-            source_ledger_id: provenance.source_ledger_id,
+            source_host_id: provenance.source_host_id.hex(),
+            source_zone_id: provenance.source_zone_id.to_string(),
+            source_ledger_id: provenance.source_ledger_id.to_string(),
             exported_at: provenance.exported_at,
             heads: provenance
                 .heads
@@ -90,7 +90,7 @@ fn wire_export(exported: exports::Exported) -> v1::ExportResponse {
     let manifest = exported.manifest;
     v1::ExportResponse {
         archive: exported.archive,
-        zone_id: manifest.zone_id,
+        zone_id: manifest.zone_id.to_string(),
         bundle_digest: manifest.bundle_digest.to_string(),
         bundle_bytes: manifest.bundle_bytes,
         exported_at: manifest.exported_at,
@@ -99,7 +99,7 @@ fn wire_export(exported: exports::Exported) -> v1::ExportResponse {
             .into_iter()
             .map(|ledger| v1::ExportedLedger {
                 refs: ledger.refs.len() as u64,
-                id: ledger.id,
+                id: ledger.id.to_string(),
                 name: ledger.name,
                 objects: ledger.objects,
                 statements: ledger.statements,
@@ -472,21 +472,21 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         Ok(Response::new(v1::ImportResponse {
             mode: imported.mode.to_owned(),
             manifest_digest: imported.manifest_digest,
-            source_host_id: imported.source_host_id,
-            source_zone_id: imported.source_zone_id,
+            source_host_id: imported.source_host_id.hex(),
+            source_zone_id: imported.source_zone_id.to_string(),
             archive: imported.archive.map(|record| v1::ArchiveRecord {
                 id: record.id,
                 name: record.name,
                 imported_at: record.imported_at,
                 manifest_digest: record.manifest_digest,
-                source_host_id: record.source_host_id,
-                source_zone_id: record.source_zone_id,
+                source_host_id: record.source_host_id.hex(),
+                source_zone_id: record.source_zone_id.to_string(),
                 source_zone_name: record.source_zone_name,
                 ledgers: record
                     .ledgers
                     .into_iter()
                     .map(|ledger| v1::ExportedLedger {
-                        id: ledger.id,
+                        id: ledger.id.to_string(),
                         name: ledger.name,
                         refs: ledger.refs,
                         objects: ledger.objects,
@@ -782,7 +782,7 @@ mod tests {
             for request_id in ["", "a\u{7}b"] {
                 let mut request = Request::new(v1::ImportRequest {
                     tenant: String::new(),
-                    zone: fixture.zone.id.clone(),
+                    zone: fixture.zone.id.clone().to_string(),
                     idempotency_key: request_id.to_owned(),
                     mode: mode.to_owned(),
                     name: "evidence".to_owned(),
@@ -979,7 +979,7 @@ mod tests {
         let refused = crate::served::Served(facade.clone())
             .get_zone(Request::new(v1::GetZoneRequest {
                 tenant: String::new(),
-                zone: billing.id.clone(),
+                zone: billing.id.clone().to_string(),
             }))
             .await
             .expect_err("F-21");
@@ -1014,7 +1014,7 @@ mod tests {
         // And cannot read people, nor tell it from a zone that is not there.
         let mut request = Request::new(v1::GetZoneRequest {
             tenant: String::new(),
-            zone: people.id.clone(),
+            zone: people.id.clone().to_string(),
         });
         request.extensions_mut().insert(Arc::clone(&billing_reader));
         let foreign = crate::served::Served(facade.clone())

@@ -14,6 +14,7 @@
 
 use std::sync::Mutex;
 
+use permguard_core::identifier::{HostId, Uuid, ZoneId};
 use permguard_objects::crypto::kdf;
 use permguard_objects::crypto::mac;
 use permguard_objects::crypto::random::{Entropy, EntropyUnavailable};
@@ -185,12 +186,12 @@ fn test_every_derivation_matches_the_independent_encoder() {
         let name = text(entry, "name");
         let version = entry["version"].as_u64().unwrap();
         let root = hex(text(entry, "root"));
-        let salt = id(text(entry, "salt_host_id"));
+        let salt = HostId::from_bytes(id(text(entry, "salt_host_id")));
         let (info, key) = match text(entry, "kind") {
             "host_local" => (
                 kdf::host_local_info(
                     text(entry, "purpose"),
-                    &id(text(entry, "authority_host_id")),
+                    &HostId::from_bytes(id(text(entry, "authority_host_id"))),
                     text(entry, "resource"),
                     version,
                 ),
@@ -198,28 +199,33 @@ fn test_every_derivation_matches_the_independent_encoder() {
                     &root,
                     &salt,
                     text(entry, "purpose"),
-                    &id(text(entry, "authority_host_id")),
+                    &HostId::from_bytes(id(text(entry, "authority_host_id"))),
                     text(entry, "resource"),
                     version,
                 ),
             ),
             "zone_root" => (
-                kdf::zone_root_info(&id(text(entry, "zone_id")), version),
-                kdf::derive_zone_root(&root, &salt, &id(text(entry, "zone_id")), version),
+                kdf::zone_root_info(&ZoneId::from_bytes(id(text(entry, "zone_id"))), version),
+                kdf::derive_zone_root(
+                    &root,
+                    &salt,
+                    &ZoneId::from_bytes(id(text(entry, "zone_id"))),
+                    version,
+                ),
             ),
             "zone_use" => (
                 kdf::zone_use_info(
                     text(entry, "purpose"),
-                    &id(text(entry, "zone_id")),
-                    &id(text(entry, "scope")),
+                    &ZoneId::from_bytes(id(text(entry, "zone_id"))),
+                    &Uuid::from_bytes(id(text(entry, "scope"))),
                     version,
                 ),
                 kdf::derive_distributed_key(
                     &root,
                     &salt,
                     text(entry, "purpose"),
-                    &id(text(entry, "zone_id")),
-                    &id(text(entry, "scope")),
+                    &ZoneId::from_bytes(id(text(entry, "zone_id"))),
+                    &Uuid::from_bytes(id(text(entry, "scope"))),
                     version,
                 ),
             ),
@@ -307,9 +313,9 @@ fn test_the_sealed_key_envelope_matches_the_independent_encoder() {
     let vectors = vectors();
     for entry in entries(&vectors, "sealed_key") {
         let name = text(entry, "name");
-        let host = id(text(entry, "host_id"));
+        let host = HostId::from_bytes(id(text(entry, "host_id")));
         let binding = Binding {
-            host_id: &host,
+            host_id: host,
             ring: text(entry, "ring"),
             kid: text(entry, "kid"),
             suite: Suite::from_name(text(entry, "suite")).unwrap(),

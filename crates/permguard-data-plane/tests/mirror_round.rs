@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::Metrics;
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_data_plane::mirrors::layout::{self, Mirror};
 use permguard_data_plane::mirrors::{round, source};
 
@@ -45,10 +46,13 @@ fn a_mirror_of_an_empty_ledger_is_not_a_failure() {
     // every freshly created ledger would page somebody.
     let mirror = Mirror {
         tenant: permguard_core::identifier::Tenant::Platform,
-        zone_id: "z-1".to_owned(),
-        ledger_id: "l-1".to_owned(),
+        zone_id: ZoneId::from_bytes([0xae; 16]),
+        ledger_id: LedgerId::from_bytes([0xc0; 16]),
     };
-    assert_eq!(mirror.label(), "platform/z-1/l-1");
+    assert_eq!(
+        mirror.label(),
+        "platform/aeaeaeae-aeae-aeae-aeae-aeaeaeaeaeae/c0c0c0c0-c0c0-c0c0-c0c0-c0c0c0c0c0c0"
+    );
 }
 
 fn over_tasks(root: &std::path::Path, held: tasks::Held) -> Arc<round::Context> {
@@ -101,7 +105,7 @@ async fn a_membership_task_is_mirrored_under_its_authority_over_its_session() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
+    let coordinator = HostId::from_bytes([0x11; 16]);
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
 
     let outcome = round::run(over_tasks(
@@ -127,10 +131,9 @@ async fn a_membership_task_is_mirrored_under_its_authority_over_its_session() {
 
     assert_eq!((outcome.unreachable, outcome.failed), (0, 0), "{outcome:?}");
     assert_eq!(outcome.contested, 0, "one coordinator is one source");
-    let authority = layout::authority_name(&coordinator);
     assert_eq!(
         outcome.coordinators,
-        vec![(round::source_key(&authority), true)],
+        vec![(round::source_key(coordinator), true)],
         "one source, required because one of its tasks is"
     );
     let held = layout::on_disk(&root).expect("the mirrors list");
@@ -144,15 +147,12 @@ async fn a_membership_task_is_mirrored_under_its_authority_over_its_session() {
         );
         let identity = permguard_data_plane::authz::store::identity_of(&mirror.path(&root))
             .expect("the identity is recorded");
-        assert_eq!(identity.authority.as_deref(), Some(authority.as_str()));
-        assert_eq!(identity.server, round::source_key(&authority));
+        assert_eq!(identity.authority, Some(coordinator));
+        assert_eq!(identity.server, round::source_key(coordinator));
     }
     let found = permguard_data_plane::authz::store::find(&root, "acme", "main-ledger")
         .expect("served by name");
-    assert_eq!(
-        found.identity.authority.as_deref(),
-        Some(authority.as_str())
-    );
+    assert_eq!(found.identity.authority, Some(coordinator));
 
     // Every read went over a session: the listings, then a negotiation per ledger.
     let asked = asked.lock().expect("the log").clone();
@@ -184,8 +184,8 @@ async fn a_coordinator_that_does_not_answer_costs_none_of_its_mirrors() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
-    let held = |silent: Vec<[u8; 16]>| tasks::Held {
+    let coordinator = HostId::from_bytes([0x11; 16]);
+    let held = |silent: Vec<HostId>| tasks::Held {
         tasks: vec![tasks::task(coordinator, 1, "mirror", true)],
         url: url.clone(),
         silent,
@@ -209,13 +209,13 @@ async fn a_coordinator_that_does_not_answer_costs_none_of_its_mirrors() {
     let reported = outcome
         .sources
         .iter()
-        .find(|source| source.url == round::source_key(&layout::authority_name(&coordinator)))
+        .find(|source| source.url == round::source_key(coordinator))
         .expect("the coordinator is reported");
     assert!(!reported.answered && !reported.succeeded());
 }
 
 /// One `policy.mirror` task of each of `coordinators`, answered from the control plane at `url`.
-fn held_from(url: &str, coordinators: &[[u8; 16]], silent: Vec<[u8; 16]>) -> tasks::Held {
+fn held_from(url: &str, coordinators: &[HostId], silent: Vec<HostId>) -> tasks::Held {
     tasks::Held {
         tasks: coordinators
             .iter()
@@ -245,7 +245,10 @@ async fn a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let (first, second) = ([0x11; 16], [0x22; 16]);
+    let (first, second) = (
+        HostId::from_bytes([0x11; 16]),
+        HostId::from_bytes([0x22; 16]),
+    );
 
     let outcome = round::run(over_tasks(
         &root,
@@ -255,8 +258,8 @@ async fn a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only() {
     let held = permguard_data_plane::authz::store::mirrors(&root);
     assert_eq!(held.len(), 1, "one mirror of the ids: {held:?}");
     assert_eq!(
-        held[0].identity.authority.as_deref(),
-        Some(layout::authority_name(&first).as_str()),
+        held[0].identity.authority,
+        Some(first),
         "from one coordinator"
     );
     assert_eq!(
@@ -264,9 +267,7 @@ async fn a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only() {
         "the other coordinator's listing of it fails"
     );
     assert_eq!(
-        outcome
-            .failed_by_server
-            .get(&round::source_key(&layout::authority_name(&second))),
+        outcome.failed_by_server.get(&round::source_key(second)),
         Some(&1)
     );
     assert_eq!(outcome.contested, 0, "nothing answers to the names twice");
@@ -285,7 +286,7 @@ async fn one_silent_coordinator_does_not_cost_another_its_mirrors() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let both = [[0x11; 16], [0x22; 16]];
+    let both = [[0x11; 16], [0x22; 16]].map(HostId::from_bytes);
 
     round::run(over_tasks(&root, held_from(&url, &both, Vec::new()))).await;
     let before = layout::on_disk(&root).expect("lists");
@@ -311,12 +312,12 @@ async fn a_second_round_is_idempotent() {
 
     let first = round::run(over_tasks(
         &root,
-        held_from(&url, &[[0x11; 16]], Vec::new()),
+        held_from(&url, &[HostId::from_bytes([0x11; 16])], Vec::new()),
     ))
     .await;
     let second = round::run(over_tasks(
         &root,
-        held_from(&url, &[[0x11; 16]], Vec::new()),
+        held_from(&url, &[HostId::from_bytes([0x11; 16])], Vec::new()),
     ))
     .await;
 
@@ -341,9 +342,9 @@ async fn a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it() {
             tenant: permguard_core::identifier::Tenant::Platform,
             task: None,
             authority: None,
-            zone_id: "zone-id".to_owned(),
+            zone_id: ZoneId::from_bytes([0xad; 16]),
             zone_name: "acme".to_owned(),
-            ledger_id: "ledger-id".to_owned(),
+            ledger_id: LedgerId::from_bytes([0xbe; 16]),
             ledger_name: "main-ledger".to_owned(),
             server: "http://127.0.0.1:6443".to_owned(),
         },
@@ -364,7 +365,11 @@ async fn a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it() {
 
     let outcome = round::run(over_tasks(
         &root,
-        held_from("http://127.0.0.1:1", &[[0x11; 16]], vec![[0x11; 16]]),
+        held_from(
+            "http://127.0.0.1:1",
+            &[HostId::from_bytes([0x11; 16])],
+            vec![HostId::from_bytes([0x11; 16])],
+        ),
     ))
     .await;
     assert_eq!((outcome.reaped, outcome.candidacy), (0, Vec::new()));
@@ -388,7 +393,7 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let selections = source::TaskSelections::compile(
         &[permguard_core::mirrors::MirrorTaskSelection {
-            membership: permguard_host::identity::record::uuid_text(&[1; 16]),
+            membership: Uuid::from_bytes([1; 16]).to_string(),
             task: "mirror".to_owned(),
             zones: vec!["acme".to_owned()],
             ledgers: vec!["main-ledger".to_owned()],
@@ -404,8 +409,8 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
         plane_id: String::new(),
         tasks: Some(Arc::new(tasks::Held {
             tasks: vec![
-                tasks::task([0x11; 16], 1, "mirror", true),
-                tasks::task([0x22; 16], 2, "elsewhere", true),
+                tasks::task(HostId::from_bytes([0x11; 16]), 1, "mirror", true),
+                tasks::task(HostId::from_bytes([0x22; 16]), 2, "elsewhere", true),
             ],
             url: url.clone(),
             silent: Vec::new(),
@@ -436,21 +441,15 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
     assert_eq!(
         outcome.coordinators,
         vec![
-            (
-                round::source_key(&layout::authority_name(&[0x11; 16])),
-                true
-            ),
-            (
-                round::source_key(&layout::authority_name(&[0x22; 16])),
-                true
-            ),
+            (round::source_key(HostId::from_bytes([0x11; 16])), true),
+            (round::source_key(HostId::from_bytes([0x22; 16])), true),
         ],
         "the task the file leaves out is not followed, and still counts for readiness: it is \
          required by its signed manifest"
     );
     assert_eq!(
         outcome.left_out,
-        vec![round::source_key(&layout::authority_name(&[0x22; 16]))],
+        vec![round::source_key(HostId::from_bytes([0x22; 16]))],
         "and the round says which coordinator is awaited for a task left out (BUG-0424)"
     );
     assert!(
@@ -502,8 +501,7 @@ async fn only_a_complete_listing_of_its_own_task_removes_a_task_mirror() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
-    let authority = layout::authority_name(&coordinator);
+    let coordinator = HostId::from_bytes([0x11; 16]);
     let task = || vec![tasks::task(coordinator, 1, "mirror", true)];
 
     round::run(over_tasks(&root, held_by(&url, task(), Vec::new(), false))).await;
@@ -519,7 +517,7 @@ async fn only_a_complete_listing_of_its_own_task_removes_a_task_mirror() {
     let reported = outcome
         .sources
         .iter()
-        .find(|source| source.url == round::source_key(&authority))
+        .find(|source| source.url == round::source_key(coordinator))
         .expect("reported");
     assert!(
         !reported.answered,
@@ -563,7 +561,7 @@ async fn only_a_complete_listing_of_its_own_task_removes_a_task_mirror() {
     let reported = outcome
         .sources
         .iter()
-        .find(|source| source.url == round::source_key(&authority))
+        .find(|source| source.url == round::source_key(coordinator))
         .expect("reported");
     assert!(reported.answered && reported.succeeded());
     assert_eq!(layout::on_disk(&root).expect("lists").len(), 1);
@@ -579,7 +577,7 @@ async fn only_a_complete_listing_of_its_own_task_removes_a_task_mirror() {
     }
     assert!(layout::on_disk(&root).expect("lists").is_empty());
     assert!(
-        !root.join(&authority).exists(),
+        !root.join(coordinator.hex()).exists(),
         "nothing of the authority is left"
     );
 }
@@ -594,7 +592,7 @@ async fn a_suspended_task_costs_none_of_its_mirrors_to_another_task_of_its_coord
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
+    let coordinator = HostId::from_bytes([0x11; 16]);
 
     // Membership 1's task lists `main-ledger`, membership 2's `staging`.
     round::run(over_tasks(
@@ -636,7 +634,7 @@ async fn a_whole_task_reaps_its_own_while_a_sibling_task_lists_in_part() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
+    let coordinator = HostId::from_bytes([0x11; 16]);
     let both = || {
         vec![
             tasks::task(coordinator, 1, "first", true),
@@ -683,7 +681,14 @@ async fn a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
     let hour = Duration::from_secs(3600);
 
     round::run(over_tasks_with_grace(
@@ -764,7 +769,12 @@ async fn a_stalled_ledger_is_abandoned_at_its_deadline_and_its_permit_stays_with
     let root = volume.join("mirrors");
     let mut held = held_by(
         &url,
-        vec![tasks::task([0x11; 16], 1, "mirror", true)],
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )],
         Vec::new(),
         false,
     );
@@ -807,7 +817,7 @@ async fn a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let coordinator = [0x11; 16];
+    let coordinator = HostId::from_bytes([0x11; 16]);
     let bound = Some(Duration::from_secs(3600));
     let task = || vec![tasks::task(coordinator, 1, "mirror", true)];
 
@@ -887,7 +897,12 @@ async fn a_task_whose_membership_pins_no_ring_is_not_mirrored() {
     let root = volume.join("mirrors");
     let mut held = held_by(
         &url,
-        vec![tasks::task([0x11; 16], 1, "mirror", true)],
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )],
         Vec::new(),
         false,
     );
@@ -915,7 +930,14 @@ async fn a_held_ledger_keeps_its_mirror() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
     round::run(over_tasks(&root, held_by(&url, task(), Vec::new(), false))).await;
     let staging = layout::on_disk(&root)
         .expect("lists")
@@ -1067,8 +1089,15 @@ async fn a_revoked_membership_stops_its_mirrors_at_once() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
-    let membership = permguard_host::identity::record::uuid_text(&[1; 16]);
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
+    let membership = Uuid::from_bytes([1; 16]).to_string();
 
     round::run(ending_round(
         &root,
@@ -1126,8 +1155,15 @@ async fn an_ignored_membership_stops_its_mirrors_at_once() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
-    let membership = permguard_host::identity::record::uuid_text(&[1; 16]);
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
+    let membership = Uuid::from_bytes([1; 16]).to_string();
 
     round::run(ending_round(
         &root,
@@ -1164,11 +1200,18 @@ async fn a_ledger_the_configuration_excludes_is_not_served_at_once() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
     let selecting = |task: &str, ledgers: &[&str]| {
         source::TaskSelections::compile(
             &[permguard_core::mirrors::MirrorTaskSelection {
-                membership: permguard_host::identity::record::uuid_text(&[1; 16]),
+                membership: Uuid::from_bytes([1; 16]).to_string(),
                 task: task.to_owned(),
                 zones: vec!["acme".to_owned()],
                 ledgers: ledgers.iter().map(|ledger| (*ledger).to_owned()).collect(),
@@ -1216,7 +1259,14 @@ async fn a_recreated_ledger_replaces_its_deleted_namesake_at_once() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
     round::run(ending_round(
         &root,
         Arc::new(held_by(&url, task(), Vec::new(), false)),
@@ -1236,16 +1286,20 @@ async fn a_recreated_ledger_replaces_its_deleted_namesake_at_once() {
     )
     .expect("the catalog client connects");
     let ledger = catalog
-        .list_ledgers(&before.zone_id, None, None)
+        .list_ledgers(&before.zone_id.to_string(), None, None)
         .expect("listed")
         .into_iter()
         .find(|ledger| ledger.name == "main-ledger")
         .expect("the ledger");
     catalog
-        .delete_ledger(&before.zone_id, &ledger.id, ledger.revision)
+        .delete_ledger(
+            &before.zone_id.to_string(),
+            &ledger.id.to_string(),
+            ledger.revision,
+        )
         .expect("deleted");
     catalog
-        .create_ledger(&before.zone_id, "main-ledger")
+        .create_ledger(&before.zone_id.to_string(), "main-ledger")
         .expect("recreated");
 
     let outcome = round::run(ending_round(
@@ -1272,7 +1326,14 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger", "staging"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
     let context = || {
         over_tasks_with_grace(
             &root,
@@ -1303,14 +1364,18 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
     )
     .expect("the catalog client connects");
     let revision = catalog
-        .list_ledgers(&deleted.zone_id, None, None)
+        .list_ledgers(&deleted.zone_id.to_string(), None, None)
         .expect("listed")
         .into_iter()
         .find(|ledger| ledger.id == deleted.ledger_id)
         .expect("the ledger")
         .revision;
     catalog
-        .delete_ledger(&deleted.zone_id, &deleted.ledger_id, revision)
+        .delete_ledger(
+            &deleted.zone_id.to_string(),
+            &deleted.ledger_id.to_string(),
+            revision,
+        )
         .expect("deleted");
 
     let outcome = round::run(context()).await;
@@ -1322,8 +1387,12 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
         "the deleted ledger is served by name no more"
     );
     assert!(
-        permguard_data_plane::authz::store::find(&root, &deleted.zone_id, &deleted.ledger_id)
-            .is_none(),
+        permguard_data_plane::authz::store::find(
+            &root,
+            &deleted.zone_id.to_string(),
+            &deleted.ledger_id.to_string()
+        )
+        .is_none(),
         "nor by id"
     );
 }
@@ -1342,7 +1411,14 @@ async fn a_ledger_no_round_mirrored_is_not_answered_empty() {
     // A ledger with no history on its coordinator.
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
-    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let task = || {
+        vec![tasks::task(
+            HostId::from_bytes([0x11; 16]),
+            1,
+            "mirror",
+            true,
+        )]
+    };
 
     // Listed, and its pull abandoned at the deadline: followed, not mirrored.
     let mut held = held_by(&url, task(), Vec::new(), false);

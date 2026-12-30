@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::read_hex;
 use permguard_core::{ApiError, Disclosure, ErrorClass, Metrics};
 use permguard_stream::Window;
 use serde::Serialize;
@@ -115,8 +116,8 @@ impl DecisionFacade {
     ) -> Result<Option<StreamSignersView>, ApiError> {
         let (Some(host), Some(producer), Some(run)) = (
             self.host.as_ref(),
-            read::unhex16(pdp_id),
-            read::unhex16(instance),
+            read::producer_of(pdp_id),
+            read_hex(instance),
         ) else {
             return Ok(None);
         };
@@ -248,8 +249,8 @@ impl DecisionFacade {
     ) -> Result<Option<(String, String)>, read::ReadError> {
         let (Some(host), Some(producer), Some(run)) = (
             self.host.as_ref(),
-            read::unhex16(pdp_id),
-            read::unhex16(instance),
+            read::producer_of(pdp_id),
+            read_hex(instance),
         ) else {
             return Ok(None);
         };

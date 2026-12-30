@@ -24,7 +24,7 @@
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
 use permguard_core::fence::FencedCall;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{Ledger, Refusal, Zone};
 use permguard_host::composition::Authorization;
 
@@ -65,12 +65,12 @@ pub fn plane_resource() -> Resource {
 }
 
 /// A zone of `tenant` on this Plane, in the native form.
-pub fn zone_resource(tenant: Tenant, zone_id: &str) -> Resource {
+pub fn zone_resource(tenant: Tenant, zone_id: ZoneId) -> Resource {
     Resource::zone(crate::PLANE, tenant, zone_id)
 }
 
 /// A ledger of a zone of `tenant` on this Plane, in the native form.
-pub fn ledger_resource(tenant: Tenant, zone_id: &str, ledger_id: &str) -> Resource {
+pub fn ledger_resource(tenant: Tenant, zone_id: ZoneId, ledger_id: LedgerId) -> Resource {
     Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id)
 }
 
@@ -129,7 +129,7 @@ pub(crate) fn reached_by<'a>(
 /// it by id.
 pub(crate) fn zone_in_its_tenant(
     catalog: &dyn Catalog,
-    zone: &Selector,
+    zone: &Selector<ZoneId>,
     reaches: &dyn Fn(Tenant) -> bool,
 ) -> Result<Zone, CatalogError> {
     let mut found: Option<Zone> = None;
@@ -182,7 +182,7 @@ impl Gate<'_> {
         self.authorization
             .may_act_under(actor, operation, &plane_resource())?;
         let (zone_id, named) = self.zone_id(actor, operation, zone)?;
-        let resource = zone_resource(zone.tenant, &zone_id);
+        let resource = zone_resource(zone.tenant, zone_id);
         match reach {
             Reach::Zone => self.authorization.authorize(actor, operation, &resource)?,
             Reach::Within => self
@@ -192,7 +192,7 @@ impl Gate<'_> {
         self.fenced(actor, operation, zone.tenant)?;
         match named {
             Some(found) => Ok(found),
-            None => self.read_zone(zone.tenant, &zone_id),
+            None => self.read_zone(zone.tenant, zone_id),
         }
     }
 
@@ -214,13 +214,13 @@ impl Gate<'_> {
             name @ Selector::Name(_) => {
                 // A ledger's name is resolved inside its zone, asked of a caller holding the
                 // operation somewhere in that zone.
-                let scope = zone_resource(zone.tenant, &zone_id);
+                let scope = zone_resource(zone.tenant, zone_id);
                 self.authorization.may_act_under(actor, operation, &scope)?;
                 match self
                     .catalog
-                    .get_ledger(zone.tenant, &Selector::Id(zone_id.clone()), &name)
+                    .get_ledger(zone.tenant, &Selector::Id(zone_id), &name)
                 {
-                    Ok(found) => (found.id.clone(), Some(found)),
+                    Ok(found) => (found.id, Some(found)),
                     Err(error @ CatalogError::NotFound { .. }) => {
                         self.authorization
                             .not_found_or_forbidden(actor, operation, &scope)?;
@@ -233,13 +233,13 @@ impl Gate<'_> {
         self.authorization.authorize(
             actor,
             operation,
-            &ledger_resource(zone.tenant, &zone_id, &ledger_id),
+            &ledger_resource(zone.tenant, zone_id, ledger_id),
         )?;
         self.fenced(actor, operation, zone.tenant)?;
         let unread = |error| -> Refusal { super::catalog_refusal(error) };
         let zone = match named_zone {
             Some(found) => found,
-            None => self.read_zone(zone.tenant, &zone_id)?,
+            None => self.read_zone(zone.tenant, zone_id)?,
         };
         let ledger = match named_ledger {
             Some(found) => found,
@@ -293,9 +293,9 @@ impl Gate<'_> {
 
     /// The zone of id `zone_id`, read once the call is authorized: one of another tenant than
     /// the call's is not found.
-    fn read_zone(&self, tenant: Tenant, zone_id: &str) -> Result<Zone, Refusal> {
+    fn read_zone(&self, tenant: Tenant, zone_id: ZoneId) -> Result<Zone, Refusal> {
         self.catalog
-            .get_zone(tenant, &Selector::Id(zone_id.to_owned()))
+            .get_zone(tenant, &Selector::Id(zone_id))
             .map_err(super::catalog_refusal)
     }
 
@@ -308,11 +308,11 @@ impl Gate<'_> {
         actor: &Actor,
         operation: &str,
         zone: ZoneRef<'_>,
-    ) -> Result<(String, Option<Zone>), Refusal> {
+    ) -> Result<(ZoneId, Option<Zone>), Refusal> {
         match Selector::parse(zone.zone) {
             Selector::Id(id) => Ok((id, None)),
             name @ Selector::Name(_) => match self.catalog.get_zone(zone.tenant, &name) {
-                Ok(found) => Ok((found.id.clone(), Some(found))),
+                Ok(found) => Ok((found.id, Some(found))),
                 Err(error @ CatalogError::NotFound { .. }) => {
                     self.authorization.authorize_native(
                         actor,
@@ -382,17 +382,19 @@ mod tests {
     /// zone, one spelling for a zone and one for a ledger.
     #[test]
     fn sec_048_a_call_names_its_zone_and_ledger_in_the_native_form() {
+        let zone = ZoneId::parse(ZONE).expect("a zone's id");
+        let ledger = LedgerId::parse(LEDGER).expect("a ledger's id");
         assert_eq!(
-            zone_resource(Tenant::Platform, ZONE).to_string(),
+            zone_resource(Tenant::Platform, zone).to_string(),
             format!("plane/control/tenant/platform/profile/native/zone/{ZONE}")
         );
         assert_eq!(
-            ledger_resource(Tenant::Platform, ZONE, LEDGER).to_string(),
+            ledger_resource(Tenant::Platform, zone, ledger).to_string(),
             format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
         );
         assert_eq!(
-            Resource::parse(&ledger_resource(Tenant::Platform, ZONE, LEDGER).to_string()),
-            Ok(ledger_resource(Tenant::Platform, ZONE, LEDGER))
+            Resource::parse(&ledger_resource(Tenant::Platform, zone, ledger).to_string()),
+            Ok(ledger_resource(Tenant::Platform, zone, ledger))
         );
     }
 
@@ -467,14 +469,14 @@ mod tests {
         let main = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(billing.id.clone()),
+                &Selector::Id(billing.id),
                 "main",
             )
             .expect("a ledger");
         let other = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(billing.id.clone()),
+                &Selector::Id(billing.id),
                 "other",
             )
             .expect("a ledger");
@@ -495,7 +497,7 @@ mod tests {
                 billing.id
             ),
         );
-        for named in ["billing", billing.id.as_str()] {
+        for named in ["billing", &billing.id.to_string()] {
             assert_eq!(
                 gate.zone(&on_zone, read, named, Reach::Zone)
                     .expect("its zone")
@@ -505,9 +507,9 @@ mod tests {
             let (zone, ledger) = gate
                 .ledger(&on_zone, read, named, "main")
                 .expect("its ledger");
-            assert_eq!((zone.id, ledger.id), (billing.id.clone(), main.id.clone()));
+            assert_eq!((zone.id, ledger.id), (billing.id, main.id));
         }
-        for named in ["people", people.id.as_str()] {
+        for named in ["people", &people.id.to_string()] {
             let refused = gate
                 .zone(&on_zone, read, named, Reach::Zone)
                 .expect_err("another zone");
@@ -532,7 +534,10 @@ mod tests {
             ),
             403
         );
-        assert!(gate.ledger(&on_ledger, read, "billing", &main.id).is_ok());
+        assert!(
+            gate.ledger(&on_ledger, read, "billing", &main.id.to_string())
+                .is_ok()
+        );
         assert_eq!(
             status(
                 gate.ledger(&on_ledger, read, "billing", "other")
@@ -542,7 +547,7 @@ mod tests {
         );
         assert_eq!(
             status(
-                gate.ledger(&on_ledger, read, "billing", &other.id)
+                gate.ledger(&on_ledger, read, "billing", &other.id.to_string())
                     .expect_err("another ledger, by id")
             ),
             403
@@ -600,12 +605,12 @@ mod tests {
             .create_zone("billing", Tenant::Platform)
             .expect("a zone");
         catalog
-            .create_ledger(Tenant::Platform, &Selector::Id(billing.id.clone()), "main")
+            .create_ledger(Tenant::Platform, &Selector::Id(billing.id), "main")
             .expect("a ledger");
         // Another tenant's zone of the same name: names are unique within a tenant only.
         let their_billing = catalog.create_zone("billing", theirs).expect("their zone");
         catalog
-            .create_ledger(theirs, &Selector::Id(their_billing.id.clone()), "main")
+            .create_ledger(theirs, &Selector::Id(their_billing.id), "main")
             .expect("their ledger");
         let authorization = Authorization::closed();
         let fences = Fences::open_for_tests();
@@ -630,7 +635,7 @@ mod tests {
             .ledger_in_its_tenant(
                 &everyone,
                 operations::CATALOG_READ,
-                &their_billing.id,
+                &their_billing.id.to_string(),
                 "main",
             )
             .expect("by id, in its tenant");
@@ -642,17 +647,19 @@ mod tests {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))
             .expect("made unreadable");
         let unreadable = std::fs::read_dir(&directory).is_err();
-        for zone in ["billing", billing.id.as_str()] {
+        for zone in ["billing", &billing.id.to_string()] {
             let (found, ledger) = gate
                 .ledger_in_its_tenant(&mine, operations::CATALOG_READ, zone, "main")
                 .expect("its own zone, another tenant's directory unread");
-            assert_eq!(
-                (found.id.as_str(), ledger.name.as_str()),
-                (billing.id.as_str(), "main")
-            );
+            assert_eq!((found.id, ledger.name.as_str()), (billing.id, "main"));
         }
         let (found, _) = gate
-            .ledger_in_its_tenant(&everyone, operations::CATALOG_READ, &billing.id, "main")
+            .ledger_in_its_tenant(
+                &everyone,
+                operations::CATALOG_READ,
+                &billing.id.to_string(),
+                "main",
+            )
             .expect("by id, the tenant that holds it answers");
         assert_eq!(found.tenant, Tenant::Platform);
         if unreadable {
@@ -661,7 +668,7 @@ mod tests {
                 gate.ledger_in_its_tenant(
                     &everyone,
                     operations::CATALOG_READ,
-                    &their_billing.id,
+                    &their_billing.id.to_string(),
                     "main"
                 )
                 .is_err()

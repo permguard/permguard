@@ -592,7 +592,10 @@ mod tests {
                 members: [(
                     "01a1dc5e77c8729483c24f91393b5c22".to_owned(),
                     permguard_client::decisions::MemberName {
-                        member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+                        member_id: permguard_core::identifier::HostId::parse_hyphenated(
+                            "01a1b9de-8738-736e-9fff-609509b3fcbb",
+                        )
+                        .expect("an id"),
                         name: "lab-a".to_owned(),
                     },
                 )]

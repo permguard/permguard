@@ -46,6 +46,7 @@
 //! |    20 | `result`            | bytes, a committed answer, optional       |
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -90,9 +91,9 @@ pub struct Session {
     /// what the session is bound to: a Permguard ID for a token's `sub`, but `cert:sha256:<hex>`
     /// for the Host's recovery certificate or `cli` offline, so a text and not a Permguard ID.
     pub principal: String,
-    pub authority_host_id: [u8; 16],
-    pub zone: String,
-    pub ledger: String,
+    pub authority_host_id: HostId,
+    pub zone: ZoneId,
+    pub ledger: LedgerId,
     pub r#ref: String,
     pub request_id: String,
     pub parameters: Digest,
@@ -146,9 +147,9 @@ impl Session {
                 }),
             ),
             (3, Value::Text(self.principal.clone())),
-            (4, Value::Bytes(self.authority_host_id.to_vec())),
-            (5, Value::Text(self.zone.clone())),
-            (6, Value::Text(self.ledger.clone())),
+            (4, Value::Bytes(self.authority_host_id.as_bytes().to_vec())),
+            (5, Value::Text(self.zone.to_string())),
+            (6, Value::Text(self.ledger.to_string())),
             (7, Value::Text(self.r#ref.clone())),
             (8, Value::Text(self.request_id.clone())),
             (9, Value::Text(self.parameters.to_string())),
@@ -286,9 +287,11 @@ impl Session {
                 _ => return Err(invalid("a session's direction is 1 or 2")),
             },
             principal: text(3)?,
-            authority_host_id: id(4)?,
-            zone: text(5)?,
-            ledger: text(6)?,
+            authority_host_id: HostId::from_bytes(id(4)?),
+            zone: ZoneId::parse(&text(5)?)
+                .ok_or_else(|| invalid("a session's zone is not a zone's id"))?,
+            ledger: LedgerId::parse(&text(6)?)
+                .ok_or_else(|| invalid("a session's ledger is not a ledger's id"))?,
             r#ref: text(7)?,
             request_id: text(8)?,
             parameters: digest(need(9)?)?,
@@ -506,9 +509,9 @@ mod tests {
             transfer_id: [id; 16],
             direction: Direction::Push,
             principal: principal.to_owned(),
-            authority_host_id: [1; 16],
-            zone: "zone".to_owned(),
-            ledger: "ledger".to_owned(),
+            authority_host_id: HostId::from_bytes([1; 16]),
+            zone: ZoneId::from_bytes([5; 16]),
+            ledger: LedgerId::from_bytes([6; 16]),
             r#ref: "main".to_owned(),
             request_id: request_id.to_owned(),
             parameters: Digest::compute(b"parameters"),
@@ -556,6 +559,17 @@ mod tests {
         map.push((Value::Int(21), Value::Int(1)));
         let unknown = cbor::encode(&Value::Map(map)).unwrap();
         assert!(Session::decode(&unknown).is_err());
+
+        // A zone or a ledger that is no id is a damaged record.
+        for at in [4, 5] {
+            let Value::Map(mut map) = cbor::decode_canonical(&session.encode().unwrap()).unwrap()
+            else {
+                unreachable!()
+            };
+            map[at].1 = Value::Text("zone-1".to_owned());
+            let named_by_none = cbor::encode(&Value::Map(map)).unwrap();
+            assert!(Session::decode(&named_by_none).is_err(), "label {}", at + 1);
+        }
 
         // Open with a closing time, or closed without one, is no state.
         let mut torn = push(7, "alice", "push-1");

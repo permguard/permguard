@@ -8,6 +8,7 @@
 //! canonical bytes, recomputed by every reader, and the next record carries it as `previous`.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -42,7 +43,7 @@ pub struct AuditRecord {
     pub seq: u64,
     pub operation_id: Option<[u8; 16]>,
     pub phase: Option<String>,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     /// The space that acted, by its plane id; absent for the Host's own space
     /// (`req1-iam-community.md` Host Space Capabilities: every record names the space).
@@ -128,7 +129,10 @@ impl AuditRecord {
             pairs.push((Value::Int(4), Value::Text(phase.clone())));
         }
         pairs.extend([
-            (Value::Int(5), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(5),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(6), Value::Bytes(self.boot_id.to_vec())),
             (Value::Int(7), Value::Text(self.component.clone())),
             (Value::Int(8), Value::Text(self.action.clone())),
@@ -208,7 +212,7 @@ impl AuditRecord {
             seq: map.uint(2)?,
             operation_id: map.optional_bytes(3)?.map(id16).transpose()?,
             phase: map.optional_text(4)?,
-            host_id: id16(map.bytes(5)?)?,
+            host_id: HostId::from_bytes(id16(map.bytes(5)?)?),
             boot_id: id16(map.bytes(6)?)?,
             plane_id: map.optional_bytes(20)?.map(id16).transpose()?,
             component: map.text(7)?,

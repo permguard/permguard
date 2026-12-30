@@ -27,6 +27,7 @@ use permguard_core::authz::Actor;
 use permguard_core::config::{
     SETTING_EVALUATION_CONCURRENCY, SETTING_EVALUATION_QUEUE, SETTING_MAX_BLOCKING,
 };
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_embedded_fixture::embed;
 
 #[allow(dead_code)]
@@ -118,8 +119,8 @@ async fn run(one_worker: bool) {
             &mirrors,
             "basics",
             manifest,
-            "01a1a166-5743-7014-b7bf-197ed0437363",
-            "01a1a166-5747-7d8c-a96a-6e17f5281a37",
+            ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+            LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
         );
         for (name, case) in examples::cases("basics") {
             let Some(wanted) = case.expect.decision.as_deref() else {

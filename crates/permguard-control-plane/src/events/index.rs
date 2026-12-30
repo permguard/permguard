@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
 use permguard_host::storage::Dir;
 use serde_json::Value;
@@ -89,15 +90,14 @@ impl EventIndex {
         else {
             return Err(format!("`{resource}` names no ledger"));
         };
-        for id in [zone_id, ledger_id] {
-            if !permguard_stream::is_portable_name(id) {
-                return Err(format!("`{id}` is not a name an index is kept under"));
-            }
-        }
+        let zone = ZoneId::parse(zone_id)
+            .ok_or_else(|| format!("`{zone_id}` is not a name an index is kept under"))?;
+        let ledger = LedgerId::parse(ledger_id)
+            .ok_or_else(|| format!("`{ledger_id}` is not a name an index is kept under"))?;
         Ok(
-            permguard_host::spaces::tenants::zone_directory(&self.data, *tenant, zone_id)
+            permguard_host::spaces::tenants::zone_directory(&self.data, *tenant, zone)
                 .join(DIRECTORY)
-                .join(ledger_id),
+                .join(ledger.to_string()),
         )
     }
 
@@ -168,7 +168,7 @@ impl EventIndex {
 
 /// The file `run`'s positions are kept in.
 fn file_name(run: &ConsumedRun) -> String {
-    format!("{}-{}{SUFFIX}", hex(&run.producer), hex(&run.run))
+    format!("{}-{}{SUFFIX}", run.producer.hex(), hex(&run.run))
 }
 
 /// The lines of `name` up to the first that does not read, which a crash tore: what follows it is

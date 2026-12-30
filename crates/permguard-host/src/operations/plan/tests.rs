@@ -23,7 +23,7 @@ fn receipt() -> PlanReceipt {
         expires: 1_800_000_600,
         nonce: [2; 16],
         approvals_required: 1,
-        host_id: [3; 16],
+        host_id: HostId::from_bytes([3; 16]),
         created_at: 1_800_000_000,
         issuer: Some("https://ap.acme.test:8443".to_owned()),
     }
@@ -57,7 +57,7 @@ fn an_approval_round_trips() {
         plan_digest: receipt().plan_digest,
         principal: "spiffe://acme/operators/second".to_owned(),
         approved_at: 1_800_000_100,
-        host_id: [3; 16],
+        host_id: HostId::from_bytes([3; 16]),
         issuer: Some("https://ap.acme.test:8443".to_owned()),
     };
     let bytes = approval.encode().expect("encodes");
@@ -130,7 +130,7 @@ fn a_receipt_signed_by_host_operations_verifies_with_its_published_keys() {
         plan_digest: receipt.plan_digest.clone(),
         principal: "spiffe://acme/operators/second".to_owned(),
         approved_at: 1_800_000_100,
-        host_id: [3; 16],
+        host_id: HostId::from_bytes([3; 16]),
         issuer: None,
     };
     let attested = ring.sign_approval(&approval).expect("signed");

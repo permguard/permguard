@@ -190,12 +190,9 @@ impl EventFacade {
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         };
-        let by_ids = [zone, ledger].iter().all(|text| {
-            matches!(
-                permguard_core::catalog::Selector::parse(text),
-                permguard_core::catalog::Selector::Id(_)
-            )
-        });
+        let by_ids = [zone, ledger]
+            .iter()
+            .all(|text| permguard_core::catalog::is_guid_shaped(text));
         let resolved = if by_ids {
             super::read::canonical(self.catalog.as_ref(), asked)
         } else {
@@ -261,7 +258,7 @@ impl EventFacade {
             for run in host.signers(&resource).map_err(unavailable)? {
                 let view = StreamSignersView {
                     producer_class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
-                    producer: permguard_core::encoding::hex(&run.producer),
+                    producer: run.producer.hex(),
                     instance: permguard_core::encoding::hex(&run.run),
                     acked: run.acked,
                     spans: Vec::new(),

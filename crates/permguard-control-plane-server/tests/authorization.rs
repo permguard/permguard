@@ -14,6 +14,7 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
 use permguard_core::authz::{Selector, operations};
 use permguard_core::config::SETTING_WORKING_DIR;
+use permguard_core::identifier::HostId;
 use permguard_core::{
     Catalog as _, Config, PeerIdentity, PlaneContext, ProductIdentity, ServerContext,
 };
@@ -120,7 +121,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &permguard_core::catalog::Selector::Id(zone.id.clone()),
+                &permguard_core::catalog::Selector::Id(zone.id),
                 "main",
             )
             .expect("a ledger");
@@ -154,7 +155,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
         .space("control", space)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
-        .host_id([0x11; 16])
+        .host_id(HostId::from_bytes([0x11; 16]))
         // Every ref update runs in a mutation transaction (WP-7.12).
         .mutations(ref_mutations)
         .authorization(Arc::new(Authorization::public_only(public)))
@@ -177,8 +178,8 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         );
     Deployment {
         router,
-        billing_zone: billing_zone.id,
-        people_zone: people_zone.id,
+        billing_zone: billing_zone.id.to_string(),
+        people_zone: people_zone.id.to_string(),
         authority,
         billing: Caller::Bearer(billing),
         billing_index,

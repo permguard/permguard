@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{PermguardId, Uuid};
 
 use super::host::{Coordinator, Registering, RegisteringKey, Registrant, RingKey, Space};
 use super::keys::CredentialKey;
@@ -26,7 +26,6 @@ use super::report::{self, KeyReport, KeyReports};
 use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::SigningCredential;
-use crate::identity::record::uuid_text;
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::mutation::{Mutations, Projection};
 use crate::session::Refusal;
@@ -233,10 +232,7 @@ fn two_hosts_register_their_own_spaces_at_one_coordinator() {
         );
         let registration = signed(&host, &space, body, &signers);
         register(&coordinator, &space, &registration, &live, NOW).expect("registered");
-        held.push((
-            host.identity.host_id_text(),
-            registration.digest().to_string(),
-        ));
+        held.push((host.identity.host_id(), registration.digest().to_string()));
     }
     let registry = coordinator.registrar.registry().expect("read");
     for (host_id, digest) in held {
@@ -790,7 +786,7 @@ fn a_new_host_key_for_a_known_host_is_refused() {
     let expected = registry.revision;
     registry
         .hosts
-        .get_mut(&host.identity.host_id_text())
+        .get_mut(&host.identity.host_id())
         .expect("enrolled")
         .host_key =
         "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned();
@@ -1049,7 +1045,7 @@ fn a_report_naming_another_workloads_key_is_refused() {
         report::verify(&KeyReport {
             host: PermguardId::parse(&format!(
                 "{ORG}/platform/host/{}",
-                stranger.identity.host_id_text()
+                stranger.identity.host_id().hyphenated()
             ))
             .expect("an identifier"),
             ..report(
@@ -1393,15 +1389,13 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     assert!(refused.is_empty(), "{refused:?}");
     let held = coordinator.registrar.registry().expect("read");
     assert_eq!(
-        held.spaces[&super::registrar::space_key(
-            &host.identity.host_id_text(),
-            &PlaneId::HOST.to_string()
-        )]
+        held.spaces
+            [&super::registrar::space_key(&host.identity.host_id(), &PlaneId::HOST.to_string())]
             .identifier,
         host.host_identifier()
     );
     let enrolled = inventory_plane.registrar.registry().expect("read");
-    assert!(enrolled.hosts.contains_key(&host.identity.host_id_text()));
+    assert!(enrolled.hosts.contains_key(&host.identity.host_id()));
     assert!(
         enrolled.spaces.is_empty(),
         "the Inventory Plane takes the enrollment alone"
@@ -1499,7 +1493,10 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         .expect("a registration");
     let held = &coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()];
     assert_eq!(held.digest, again);
-    assert_eq!(held.boot_id, uuid_text(&host.identity.boot_id()));
+    assert_eq!(
+        held.boot_id,
+        Uuid::from_bytes(host.identity.boot_id()).to_string()
+    );
     assert_eq!(
         (held.generation_kind.as_str(), held.generation),
         ("claim", claim)
@@ -1833,7 +1830,7 @@ fn a_registration_is_its_own_bytes_and_refuses_another_signer_set() {
     let mut twice = body;
     twice.keys.push(twice.keys[0].clone());
     assert!(Body::decode(&twice.encode().expect("encodes")).is_err());
-    let _ = uuid_text(&[0; 16]);
+    let _ = Uuid::from_bytes([0; 16]).to_string();
     let _ = std::fs::remove_dir_all(root);
 }
 

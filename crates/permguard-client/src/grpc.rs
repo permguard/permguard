@@ -24,6 +24,8 @@ use crate::v1 as proto;
 use permguard_core::catalog::{DEFAULT_REF, FIRST_REVISION, Ledger, LedgerState, Zone};
 #[cfg(feature = "catalog")]
 use permguard_core::identifier::Tenant;
+#[cfg(any(feature = "catalog", feature = "notp"))]
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 #[cfg(feature = "notp")]
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
@@ -1071,50 +1073,61 @@ fn fence_of(fence: Option<proto::Fence>) -> Result<crate::catalog::Fence, Catalo
         participants: fence
             .participants
             .into_iter()
-            .map(|participant| crate::catalog::FenceParticipant {
-                data_plane: participant.data_plane,
-                host_id: participant.host_id,
-                plane_id: participant.plane_id,
-                acknowledged_generation: participant.acknowledged_generation,
-                cleanup: participant.cleanup,
-                exclusion: participant
-                    .exclusion
-                    .map(|exclusion| crate::catalog::FenceExclusion {
-                        barrier: exclusion.barrier,
-                        stated_by: exclusion.stated_by,
-                        at: exclusion.at,
-                        approval: exclusion.approval.map(|approval| {
-                            crate::catalog::FenceExclusionApproval {
-                                plan_id: approval.plan_id,
-                                planned_by: approval.planned_by,
-                                approved_by: approval.approved_by,
-                                approved_at: approval.approved_at,
-                            }
-                        }),
+            .map(|participant| {
+                Ok(crate::catalog::FenceParticipant {
+                    data_plane: participant.data_plane,
+                    host_id: id_of(
+                        "a fence's participant",
+                        &participant.host_id,
+                        HostId::parse_hyphenated,
+                    )?,
+                    plane_id: participant.plane_id,
+                    acknowledged_generation: participant.acknowledged_generation,
+                    cleanup: participant.cleanup,
+                    exclusion: participant.exclusion.map(|exclusion| {
+                        crate::catalog::FenceExclusion {
+                            barrier: exclusion.barrier,
+                            stated_by: exclusion.stated_by,
+                            at: exclusion.at,
+                            approval: exclusion.approval.map(|approval| {
+                                crate::catalog::FenceExclusionApproval {
+                                    plan_id: approval.plan_id,
+                                    planned_by: approval.planned_by,
+                                    approved_by: approval.approved_by,
+                                    approved_at: approval.approved_at,
+                                }
+                            }),
+                        }
                     }),
+                })
             })
-            .collect(),
+            .collect::<Result<_, _>>()?,
         plans: fence
             .plans
             .into_iter()
-            .map(|plan| crate::catalog::FencePlan {
-                plan_id: plan.plan_id,
-                data_plane: plan.data_plane,
-                host_id: plan.host_id,
-                barrier: plan.barrier,
-                planned_by: plan.planned_by,
-                expires: plan.expires,
-                approvals_required: plan.approvals_required,
-                approvals: plan
-                    .approvals
-                    .into_iter()
-                    .map(|approval| crate::catalog::FencePlanApproval {
-                        principal: approval.principal,
-                        approved_at: approval.approved_at,
-                    })
-                    .collect(),
+            .map(|plan| {
+                Ok(crate::catalog::FencePlan {
+                    plan_id: plan.plan_id,
+                    data_plane: plan.data_plane,
+                    host_id: plan
+                        .host_id
+                        .map(|id| id_of("a fence plan's Host", &id, HostId::parse_hyphenated))
+                        .transpose()?,
+                    barrier: plan.barrier,
+                    planned_by: plan.planned_by,
+                    expires: plan.expires,
+                    approvals_required: plan.approvals_required,
+                    approvals: plan
+                        .approvals
+                        .into_iter()
+                        .map(|approval| crate::catalog::FencePlanApproval {
+                            principal: approval.principal,
+                            approved_at: approval.approved_at,
+                        })
+                        .collect(),
+                })
             })
-            .collect(),
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -1253,7 +1266,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
                 }),
             )
             .map_err(Self::failure)?;
-        Ok(Self::export(answer))
+        Self::export(answer)
     }
 
     fn get_fence(&self, tenant: &str) -> Result<crate::catalog::Fence, CatalogFailure> {
@@ -1361,28 +1374,9 @@ impl crate::catalog::Catalog for GrpcAdmin {
         Ok(crate::catalog::Imported {
             mode: answer.mode,
             manifest_digest: answer.manifest_digest,
-            source_host_id: answer.source_host_id,
-            source_zone_id: answer.source_zone_id,
-            archive: answer.archive.map(|record| crate::catalog::ArchiveRecord {
-                id: record.id,
-                name: record.name,
-                imported_at: record.imported_at,
-                manifest_digest: record.manifest_digest,
-                source_host_id: record.source_host_id,
-                source_zone_id: record.source_zone_id,
-                source_zone_name: record.source_zone_name,
-                ledgers: record
-                    .ledgers
-                    .into_iter()
-                    .map(|ledger| crate::catalog::ExportedLedger {
-                        id: ledger.id,
-                        name: ledger.name,
-                        refs: ledger.refs,
-                        objects: ledger.objects,
-                        statements: ledger.statements,
-                    })
-                    .collect(),
-            }),
+            source_host_id: source_host_of(&answer.source_host_id)?,
+            source_zone_id: source_zone_of(&answer.source_zone_id)?,
+            archive: answer.archive.map(archive_of).transpose()?,
             ledgers: answer
                 .ledgers
                 .into_iter()
@@ -1403,7 +1397,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
                 }),
             )
             .map_err(Self::failure)?;
-        Ok(Self::export(answer))
+        Self::export(answer)
     }
 }
 
@@ -1470,25 +1464,19 @@ impl GrpcAdmin {
         failure_of(status)
     }
 
-    fn export(answer: proto::ExportResponse) -> crate::catalog::Export {
-        crate::catalog::Export {
+    fn export(answer: proto::ExportResponse) -> Result<crate::catalog::Export, CatalogFailure> {
+        Ok(crate::catalog::Export {
             archive: answer.archive,
-            zone_id: answer.zone_id,
+            zone_id: id_of("the exported zone", &answer.zone_id, ZoneId::parse)?,
             bundle_digest: answer.bundle_digest,
             bundle_bytes: answer.bundle_bytes,
             exported_at: answer.exported_at,
             ledgers: answer
                 .ledgers
                 .into_iter()
-                .map(|ledger| crate::catalog::ExportedLedger {
-                    id: ledger.id,
-                    name: ledger.name,
-                    refs: ledger.refs,
-                    objects: ledger.objects,
-                    statements: ledger.statements,
-                })
-                .collect(),
-        }
+                .map(exported_ledger_of)
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     fn zone(answer: proto::ZoneResponse) -> Result<Zone, CatalogFailure> {
@@ -1675,7 +1663,7 @@ impl GrpcAdmin {
             .unwrap_or_default()
             .into_iter()
             .map(serving_member_of)
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(ServedLedger {
             ledger: Self::ledger(answer)?,
             serving_members,
@@ -1783,7 +1771,18 @@ impl GrpcAdmin {
     }
 }
 
-#[cfg(feature = "catalog")]
+#[cfg(any(feature = "catalog", feature = "notp", feature = "host"))]
+/// The id an answer names `what` by, in the spelling `read` reads: an answer that names it by
+/// anything else is not the one its call has, as over REST.
+pub(crate) fn id_of<T>(
+    what: &str,
+    text: &str,
+    read: fn(&str) -> Option<T>,
+) -> Result<T, CatalogFailure> {
+    read(text).ok_or_else(|| undecoded(format!("the answer names {what} by `{text}`, not its id")))
+}
+
+#[cfg(any(feature = "catalog", feature = "notp", feature = "host"))]
 /// An answer that is not the one its call has.
 fn undecoded(detail: impl Into<String>) -> CatalogFailure {
     CatalogFailure {
@@ -1817,7 +1816,7 @@ fn zone_of(zone: proto::Zone) -> Result<Zone, CatalogFailure> {
                 Tenant::form()
             ))
         })?,
-        id: zone.id,
+        id: id_of("a zone", &zone.id, ZoneId::parse)?,
         name: zone.name,
         created_at: zone.created_at,
         updated_at: zone.updated_at,
@@ -1846,23 +1845,29 @@ fn ledger_of(ledger: proto::Ledger) -> Result<Ledger, CatalogFailure> {
         } else {
             ledger.default_ref
         },
-        id: ledger.id,
-        zone_id: ledger.zone_id,
+        id: id_of("a ledger", &ledger.id, LedgerId::parse)?,
+        zone_id: id_of("a ledger's zone", &ledger.zone_id, ZoneId::parse)?,
         name: ledger.name,
         created_at: ledger.created_at,
         updated_at: ledger.updated_at,
         revision: revision_of(ledger.revision),
         operation: None,
-        provenance: ledger.provenance.map(provenance_of),
+        provenance: ledger.provenance.map(provenance_of).transpose()?,
         import_incomplete: ledger.import_incomplete,
     })
 }
 
 #[cfg(feature = "catalog")]
 /// A serving member as `GetLedger` carries it on gRPC (TC-5).
-fn serving_member_of(member: proto::ServingMember) -> crate::catalog::ServingMember {
-    crate::catalog::ServingMember {
-        host_id: member.host_id,
+fn serving_member_of(
+    member: proto::ServingMember,
+) -> Result<crate::catalog::ServingMember, CatalogFailure> {
+    Ok(crate::catalog::ServingMember {
+        host_id: id_of(
+            "a serving member",
+            &member.host_id,
+            HostId::parse_hyphenated,
+        )?,
         membership_id: member.membership_id,
         task_id: member.task_id,
         declared_assurance: member.declared_assurance,
@@ -1895,17 +1900,70 @@ fn serving_member_of(member: proto::ServingMember) -> crate::catalog::ServingMem
                 checkpoint_digest: progress.checkpoint_digest,
                 stale: progress.stale,
             }),
-    }
+    })
+}
+
+#[cfg(any(feature = "catalog", feature = "notp"))]
+/// The Host an archive was exported from.
+fn source_host_of(text: &str) -> Result<HostId, CatalogFailure> {
+    id_of("a source Host", text, HostId::parse_hex)
+}
+
+#[cfg(any(feature = "catalog", feature = "notp"))]
+/// The zone an archive was exported from.
+fn source_zone_of(text: &str) -> Result<ZoneId, CatalogFailure> {
+    id_of("a source zone", text, ZoneId::parse)
+}
+
+#[cfg(feature = "catalog")]
+/// An archive kept as foreign evidence, as gRPC carries it.
+fn archive_of(
+    record: proto::ArchiveRecord,
+) -> Result<crate::catalog::ArchiveRecord, CatalogFailure> {
+    Ok(crate::catalog::ArchiveRecord {
+        id: record.id,
+        name: record.name,
+        imported_at: record.imported_at,
+        manifest_digest: record.manifest_digest,
+        source_host_id: source_host_of(&record.source_host_id)?,
+        source_zone_id: source_zone_of(&record.source_zone_id)?,
+        source_zone_name: record.source_zone_name,
+        ledgers: record
+            .ledgers
+            .into_iter()
+            .map(exported_ledger_of)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+#[cfg(feature = "catalog")]
+/// One ledger an export holds, as gRPC carries it.
+fn exported_ledger_of(
+    ledger: proto::ExportedLedger,
+) -> Result<crate::catalog::ExportedLedger, CatalogFailure> {
+    Ok(crate::catalog::ExportedLedger {
+        id: id_of("an exported ledger", &ledger.id, LedgerId::parse)?,
+        name: ledger.name,
+        refs: ledger.refs,
+        objects: ledger.objects,
+        statements: ledger.statements,
+    })
 }
 
 #[cfg(any(feature = "catalog", feature = "notp"))]
 /// A re-homed ledger's provenance as the wire carries it (WP-7.10).
-fn provenance_of(provenance: proto::LedgerProvenance) -> permguard_core::Provenance {
-    permguard_core::Provenance {
+fn provenance_of(
+    provenance: proto::LedgerProvenance,
+) -> Result<permguard_core::Provenance, CatalogFailure> {
+    Ok(permguard_core::Provenance {
         manifest_digest: provenance.manifest_digest,
-        source_host_id: provenance.source_host_id,
-        source_zone_id: provenance.source_zone_id,
-        source_ledger_id: provenance.source_ledger_id,
+        source_host_id: source_host_of(&provenance.source_host_id)?,
+        source_zone_id: source_zone_of(&provenance.source_zone_id)?,
+        source_ledger_id: id_of(
+            "a ledger's source",
+            &provenance.source_ledger_id,
+            LedgerId::parse,
+        )?,
         exported_at: provenance.exported_at,
         heads: provenance
             .heads
@@ -1915,7 +1973,7 @@ fn provenance_of(provenance: proto::LedgerProvenance) -> permguard_core::Provena
                 head: named.head,
             })
             .collect(),
-    }
+    })
 }
 
 // ---- the git-like store, over gRPC --------------------------------------------------------------
@@ -1926,7 +1984,7 @@ fn provenance_of(provenance: proto::LedgerProvenance) -> permguard_core::Provena
 pub struct GrpcRemote {
     channel: GrpcChannel,
     /// The resolved (zone GUID, ledger GUID), set by `resolve` or pre-bound.
-    ids: RefCell<Option<(String, String)>>,
+    ids: RefCell<Option<(ZoneId, LedgerId)>>,
     /// The refs and heads a re-home imported, as the ledger `resolve` read names them
     /// (BUG-0185).
     imported: RefCell<Vec<permguard_core::ImportedHead>>,
@@ -2002,8 +2060,8 @@ impl GrpcRemote {
     }
 
     /// Pre-binds the resolved GUIDs, for workspaces that already carry them.
-    pub fn bind(&self, zone_id: &str, ledger_id: &str) {
-        *self.ids.borrow_mut() = Some((zone_id.to_owned(), ledger_id.to_owned()));
+    pub fn bind(&self, zone_id: ZoneId, ledger_id: LedgerId) {
+        *self.ids.borrow_mut() = Some((zone_id, ledger_id));
     }
 
     /// The discovery check `remote add` runs before remembering the remote.
@@ -2041,10 +2099,9 @@ impl GrpcRemote {
             .max_decoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
     }
 
-    fn bound(&self) -> Result<(String, String), String> {
+    fn bound(&self) -> Result<(ZoneId, LedgerId), String> {
         self.ids
             .borrow()
-            .clone()
             .ok_or_else(|| "the remote is not bound to a ledger yet".to_owned())
     }
 
@@ -2083,7 +2140,7 @@ fn transfer_id(bytes: &[u8]) -> Result<permguard_notp::TransferId, String> {
 
 #[cfg(feature = "notp")]
 impl Remote for GrpcRemote {
-    fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
+    fn resolve(&self, zone: &str, ledger: &str) -> Result<(ZoneId, LedgerId), String> {
         // The zone catalog over the same channel, same runtime: the ledger alone, its zone named
         // as given, as over REST (BUG-0485).
         let mut client =
@@ -2101,12 +2158,18 @@ impl Remote for GrpcRemote {
             .map_err(|status| self.refused(status))?
             .ledger
             .ok_or_else(|| "the answer carries no ledger".to_owned())?;
+        let named = |failure: CatalogFailure| failure.detail;
+        let zone_id = id_of("a ledger's zone", &ledger.zone_id, ZoneId::parse).map_err(named)?;
+        let ledger_id = id_of("a ledger", &ledger.id, LedgerId::parse).map_err(named)?;
         *self.imported.borrow_mut() = ledger
             .provenance
-            .map(|provenance| provenance_of(provenance).heads)
+            .map(provenance_of)
+            .transpose()
+            .map_err(named)?
+            .map(|provenance| provenance.heads)
             .unwrap_or_default();
-        self.bind(&ledger.zone_id, &ledger.id);
-        Ok((ledger.zone_id, ledger.id))
+        self.bind(zone_id, ledger_id);
+        Ok((zone_id, ledger_id))
     }
 
     fn imported_head(&self, r#ref: &str) -> Result<Option<String>, String> {
@@ -2148,8 +2211,8 @@ impl Remote for GrpcRemote {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();
         let request = proto::GetRefRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             r#ref: r#ref.to_owned(),
         };
         match self.channel.call("GetRef", client.get_ref(request)) {
@@ -2171,8 +2234,8 @@ impl Remote for GrpcRemote {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();
         let wire = proto::NegotiatePushRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             r#ref: request.r#ref.clone(),
             new_head: request.new_head.to_string(),
             expected_ref: request.expected_ref.as_ref().map(expected_ref),
@@ -2217,8 +2280,8 @@ impl Remote for GrpcRemote {
             None => (request.objects.clone(), String::new()),
         };
         let wire = proto::UploadObjectsRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             objects,
             compression,
             transfer_id: request.transfer_id.to_vec(),
@@ -2237,8 +2300,8 @@ impl Remote for GrpcRemote {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();
         let wire = proto::CommitPushRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             r#ref: request.r#ref.clone(),
             new_head: request.new_head.to_string(),
             expected_ref: request.expected_ref.as_ref().map(expected_ref),
@@ -2264,8 +2327,8 @@ impl Remote for GrpcRemote {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();
         let wire = proto::NegotiatePullRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             r#ref: request.r#ref.clone(),
             at: request
                 .at
@@ -2302,8 +2365,8 @@ impl Remote for GrpcRemote {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();
         let wire = proto::FetchObjectsRequest {
-            zone,
-            ledger,
+            zone: zone.to_string(),
+            ledger: ledger.to_string(),
             digests: request
                 .digests
                 .iter()

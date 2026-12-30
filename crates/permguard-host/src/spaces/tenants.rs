@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 
 /// Where every tenant's data is kept, below a Plane's data or secrets: `tenants/<tenant>/`.
 pub const TENANTS: &str = "tenants";
@@ -30,8 +30,10 @@ pub fn tenant_directory(root: &Path, tenant: Tenant) -> PathBuf {
 
 /// The directory of `tenant`'s zone `zone_id` below `root`: `tenants/<tenant>/zones/<zone>/`,
 /// where its ledgers, its archives and the indexes of what its Data Planes shipped are kept.
-pub fn zone_directory(root: &Path, tenant: Tenant, zone_id: &str) -> PathBuf {
-    tenant_directory(root, tenant).join(ZONES).join(zone_id)
+pub fn zone_directory(root: &Path, tenant: Tenant, zone_id: ZoneId) -> PathBuf {
+    tenant_directory(root, tenant)
+        .join(ZONES)
+        .join(zone_id.to_string())
 }
 
 /// The tenants that have a directory below `root`, each once, in their canonical order: a

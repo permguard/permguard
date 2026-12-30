@@ -16,7 +16,7 @@ use axum::routing::get;
 use tonic::service::RoutesBuilder;
 
 use permguard_audit_plane::{AuditPlane, COMPONENT, Composition, PLANE, Upkeep};
-use permguard_core::planes::discovery::{PlaneId, grpc_planes, plane_http_base};
+use permguard_core::planes::discovery::{PlaneName, grpc_planes, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_server::PlaneModule;
@@ -67,7 +67,7 @@ fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking 
 }
 
 fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneId::AUDIT).is_some()
+    plane_http_base(config, PlaneName::AUDIT).is_some()
         || config
             .setting(PlaneSettingKeys::AUDIT.grpc().addr)
             .is_some_and(|address| !address.trim().is_empty())
@@ -78,8 +78,8 @@ fn listening(config: &permguard_core::Config) -> bool {
 fn document_rest(config: &permguard_core::Config, plane: &AuditPlane) -> String {
     let grpc = grpc_planes(config)
         .iter()
-        .any(|(id, _)| *id == PlaneId::AUDIT.public_name());
-    let base = plane_http_base(config, PlaneId::AUDIT);
+        .any(|(id, _)| *id == PlaneName::AUDIT.public_name());
+    let base = plane_http_base(config, PlaneName::AUDIT);
     let mut document = serde_json::json!({
         "identifier": plane.identifier().to_string(),
         "transports": { "http": base.is_some(), "grpc": grpc },

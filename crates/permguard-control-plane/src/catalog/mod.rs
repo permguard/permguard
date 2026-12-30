@@ -201,9 +201,10 @@ mod tenants;
 pub mod zones;
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{LedgerId, Uuid, ZoneId};
 use std::sync::Arc;
 
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::catalog::{Catalog, CatalogError, CatalogId, Selector};
 use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics};
@@ -396,18 +397,18 @@ impl Change<'_> {
 /// or ledger name reaches the trail (after the review). The tenant is in every target, since a
 /// catalog reads a record only in its tenant.
 pub mod target {
-    use permguard_core::identifier::Tenant;
+    use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 
-    pub fn zone(tenant: Tenant, id: &str) -> String {
+    pub fn zone(tenant: Tenant, id: ZoneId) -> String {
         format!("zone/{tenant}/{id}")
     }
-    pub fn ledger(tenant: Tenant, zone_id: &str, id: &str) -> String {
+    pub fn ledger(tenant: Tenant, zone_id: ZoneId, id: LedgerId) -> String {
         format!("ledger/{tenant}/{zone_id}/{id}")
     }
     pub(crate) fn new_zone(tenant: Tenant) -> String {
         format!("zone-new/{tenant}")
     }
-    pub(crate) fn new_ledger(tenant: Tenant, zone_id: &str) -> String {
+    pub(crate) fn new_ledger(tenant: Tenant, zone_id: ZoneId) -> String {
         format!("ledger-new/{tenant}/{zone_id}")
     }
 }
@@ -415,6 +416,13 @@ pub mod target {
 /// The tenant a target names, when it is one.
 fn target_tenant(text: &str) -> Result<permguard_core::identifier::Tenant, CatalogError> {
     permguard_core::identifier::Tenant::parse(text).ok_or_else(|| unnamed(text))
+}
+
+/// The zone's or the ledger's id a target names, when it is one.
+fn target_id<I: CatalogId>(text: &str) -> Result<I, CatalogError> {
+    Uuid::parse(text)
+        .map(I::from_uuid)
+        .ok_or_else(|| unnamed(text))
 }
 
 /// A record a catalog mutation answers: its revision, the target that names it, and how to read
@@ -497,12 +505,12 @@ impl Record for permguard_core::Zone {
         Some(self)
     }
     fn target(&self, _tenant: permguard_core::identifier::Tenant) -> String {
-        target::zone(self.tenant, &self.id)
+        target::zone(self.tenant, self.id)
     }
     fn at(catalog: &dyn Catalog, at: &str) -> Result<Self, CatalogError> {
         match at.split('/').collect::<Vec<_>>().as_slice() {
             ["zone", tenant, id] => {
-                catalog.get_zone(target_tenant(tenant)?, &Selector::Id((*id).to_owned()))
+                catalog.get_zone(target_tenant(tenant)?, &Selector::Id(target_id(id)?))
             }
             _ => Err(unnamed(at)),
         }
@@ -514,14 +522,14 @@ impl Record for permguard_core::Ledger {
         self.revision
     }
     fn target(&self, tenant: permguard_core::identifier::Tenant) -> String {
-        target::ledger(tenant, &self.zone_id, &self.id)
+        target::ledger(tenant, self.zone_id, self.id)
     }
     fn at(catalog: &dyn Catalog, at: &str) -> Result<Self, CatalogError> {
         match at.split('/').collect::<Vec<_>>().as_slice() {
             ["ledger", tenant, zone, id] => catalog.get_ledger(
                 target_tenant(tenant)?,
-                &Selector::Id((*zone).to_owned()),
-                &Selector::Id((*id).to_owned()),
+                &Selector::Id(target_id(zone)?),
+                &Selector::Id(target_id(id)?),
             ),
             _ => Err(unnamed(at)),
         }
@@ -574,7 +582,10 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
                 ),
                 Err(CatalogError::NotFound { .. }) => self
                     .catalog
-                    .zone_tombstone(target_tenant(tenant).map_err(unread)?, id)
+                    .zone_tombstone(
+                        target_tenant(tenant).map_err(unread)?,
+                        target_id(id).map_err(unread)?,
+                    )
                     .map_err(unread)?
                     .and_then(|gone| {
                         written(gone.revision, gone.operation.as_deref(), target.to_owned())
@@ -618,7 +629,11 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
                     ),
                     Err(CatalogError::NotFound { .. }) => self
                         .catalog
-                        .ledger_tombstone(tenant, zone, id)
+                        .ledger_tombstone(
+                            tenant,
+                            target_id(zone).map_err(unread)?,
+                            target_id(id).map_err(unread)?,
+                        )
                         .map_err(unread)?
                         .and_then(|gone| {
                             written(gone.revision, gone.operation.as_deref(), target.to_owned())
@@ -629,10 +644,8 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
             // A zone that is gone holds no ledger the operation created: an answer, as above.
             ["ledger-new", tenant, zone] => {
                 let tenant = target_tenant(tenant).map_err(unread)?;
-                match self
-                    .catalog
-                    .list_ledgers(tenant, &Selector::Id((*zone).to_owned()))
-                {
+                let zone = target_id(zone).map_err(unread)?;
+                match self.catalog.list_ledgers(tenant, &Selector::Id(zone)) {
                     Ok(ledgers) => ledgers.into_iter().find_map(|ledger| {
                         written(
                             ledger.revision,
@@ -683,10 +696,13 @@ fn target_resource(
     target: &str,
 ) -> permguard_core::authz::Resource {
     match target.split('/').collect::<Vec<_>>().as_slice() {
-        ["zone", _, zone] => zone_resource(tenant, zone),
-        ["ledger", _, zone, ledger] => ledger_resource(tenant, zone, ledger),
-        _ => plane_resource(),
+        ["zone", _, zone] => ZoneId::parse(zone).map(|zone| zone_resource(tenant, zone)),
+        ["ledger", _, zone, ledger] => ZoneId::parse(zone)
+            .zip(LedgerId::parse(ledger))
+            .map(|(zone, ledger)| ledger_resource(tenant, zone, ledger)),
+        _ => None,
     }
+    .unwrap_or_else(plane_resource)
 }
 
 impl CatalogFacade {
@@ -718,7 +734,7 @@ impl CatalogFacade {
     ) -> Result<Ledger, Refusal> {
         let mut ledger = ledger.public();
         if let Some(ledgers) = &self.ledgers {
-            let store = ledgers.ledger(tenant, &ledger.zone_id, &ledger.id);
+            let store = ledgers.ledger(tenant, ledger.zone_id, ledger.id);
             ledger.import_incomplete =
                 imports::incomplete(store.as_ref(), &ledger).map_err(|error| {
                     ApiError::new(
@@ -928,7 +944,7 @@ impl CatalogFacade {
             ZoneChange::Renamed => ReplayedZone::Renamed(zone.clone()),
             ZoneChange::Deleted => ReplayedZone::Deleted(
                 self.catalog
-                    .zone_tombstone(zone.tenant, &zone.id)
+                    .zone_tombstone(zone.tenant, zone.id)
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "the zone deleted left no tombstone".to_owned())?,
             ),
@@ -1353,7 +1369,7 @@ mod recovery_tests {
         catalog
             .delete_zone(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
             )
             .expect("deleted");
         assert_eq!(

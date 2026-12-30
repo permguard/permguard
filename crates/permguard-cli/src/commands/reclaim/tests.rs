@@ -134,26 +134,23 @@ impl Cluster for FakeCluster {
 /// A coordinator pinning `pins` and acknowledging `(producer, run) → through`.
 #[derive(Default)]
 struct FakeCoordinator {
-    pins: BTreeMap<String, String>,
-    acks: BTreeMap<(String, String), u64>,
+    pins: BTreeMap<HostId, String>,
+    acks: BTreeMap<(HostId, String), u64>,
 }
 
 impl FakeCoordinator {
     /// The coordinator of the `shipped` fixture's Host, acknowledging its runs through `through`.
     fn of_shipped(through: u64) -> Self {
         let shipped = fixture("shipped");
-        let producer = shipped["host_id_hex"].as_str().unwrap().to_owned();
+        let producer = HostId::parse_hex(shipped["host_id_hex"].as_str().unwrap()).unwrap();
         Self {
             pins: BTreeMap::from([(
-                shipped["host_id"].as_str().unwrap().to_owned(),
+                HostId::parse_hyphenated(shipped["host_id"].as_str().unwrap()).unwrap(),
                 shipped["pin"].as_str().unwrap().to_owned(),
             )]),
             acks: BTreeMap::from([
                 (
-                    (
-                        producer.clone(),
-                        "0a0b0a0b0a0b0a0b0a0b0a0b0a0b0a0b".to_owned(),
-                    ),
+                    (producer, "0a0b0a0b0a0b0a0b0a0b0a0b0a0b0a0b".to_owned()),
                     through,
                 ),
                 ((producer, "0c0d0c0d0c0d0c0d0c0d0c0d0c0d0c0d".to_owned()), 7),
@@ -163,15 +160,15 @@ impl FakeCoordinator {
 }
 
 impl Coordinator for FakeCoordinator {
-    fn pin_of(&self, host_id: &str) -> Result<Option<String>, String> {
-        Ok(self.pins.get(host_id).cloned())
+    fn pin_of(&self, host_id: HostId) -> Result<Option<String>, String> {
+        Ok(self.pins.get(&host_id).cloned())
     }
     fn acknowledged(
         &self,
         plane: &str,
         stream_type: &str,
         resource: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<u64>, String> {
         assert_eq!((plane, stream_type), ("data", "decisions"));
@@ -179,10 +176,7 @@ impl Coordinator for FakeCoordinator {
             resource,
             "plane/data/tenant/platform/profile/native/zone/acme/ledger/main"
         );
-        Ok(self
-            .acks
-            .get(&(producer.to_owned(), run.to_owned()))
-            .copied())
+        Ok(self.acks.get(&(producer, run.to_owned())).copied())
     }
 }
 
@@ -230,7 +224,7 @@ fn a_claim_is_deleted_only_with_a_verified_receipt_and_the_coordinator_frontier(
         vec![(
             claim(1),
             Outcome::Reclaimed {
-                host_id: shipped["host_id"].as_str().unwrap().to_owned(),
+                host_id: HostId::parse_hyphenated(shipped["host_id"].as_str().unwrap()).unwrap(),
                 streams: 2,
             }
         )]

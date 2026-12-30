@@ -65,22 +65,22 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
     let (mut carried, mut objects, mut archived) = (0, 0, 0);
     for zone in &zones {
         for ledger in catalog
-            .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+            .list_ledgers(zone.tenant, &Selector::Id(zone.id))
             .map_err(said)?
         {
-            let from = files.file(zone.tenant, &zone.id, &ledger.id);
-            let to = ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
+            let from = files.file(zone.tenant, zone.id, ledger.id);
+            let to = ledgers.ledger(zone.tenant, zone.id, ledger.id);
             // The objects first: no ref names one the bucket lacks.
             objects += copy_objects(from.as_ref(), to.as_ref())
                 .with_context(|| format!("publishing the objects of the ledger {}", ledger.id))?;
             ledgers
-                .import(zone.tenant, &zone.id, &ledger.id, &from.export()?)
+                .import(zone.tenant, zone.id, ledger.id, &from.export()?)
                 .with_context(|| format!("importing the ledger {}", ledger.id))?;
             carried += 1;
         }
-        for (record, asked, archive) in archives.export(zone.tenant, &zone.id).map_err(said)? {
+        for (record, asked, archive) in archives.export(zone.tenant, zone.id).map_err(said)? {
             if kept
-                .keep(zone.tenant, &zone.id, &archive, &asked, &record)
+                .keep(zone.tenant, zone.id, &archive, &asked, &record)
                 .map_err(said)
                 .with_context(|| format!("importing the archive {}", record.id))?
                 != Keeping::Kept

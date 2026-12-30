@@ -34,6 +34,7 @@ use crate::config::{
     SETTING_MIRRORS_REAP_GRACE, SETTING_MIRRORS_REVOCATION_OBJECTIVE, SETTING_MIRRORS_STALE_AFTER,
     SETTING_MIRRORS_TIMEOUT,
 };
+use crate::identifier::HostId;
 
 /// A mirroring plane's synchronization loop, as the `dataPlane.sync` block of
 /// the configuration file declares it.
@@ -107,8 +108,8 @@ struct MirrorAliasSection {
 pub struct MirrorAlias {
     pub zone: String,
     pub ledger: String,
-    /// The coordinator Host, a lowercase dashed UUID.
-    pub authority: String,
+    /// The coordinator Host.
+    pub authority: HostId,
 }
 
 /// One `policy.mirror` task, as the file narrows it: by its membership and task ids, with
@@ -225,14 +226,26 @@ impl MirrorsSection {
             .collect()
     }
 
-    /// The aliases this plane assigns, as declared (WP-7.2d).
-    pub fn aliases(&self) -> Vec<MirrorAlias> {
+    /// The aliases this plane assigns (WP-7.2d), each checked for shape at startup: both names,
+    /// and the authority as a dashed UUID.
+    pub fn aliases(&self) -> Result<Vec<MirrorAlias>> {
         self.aliases
             .iter()
-            .map(|alias| MirrorAlias {
-                zone: alias.zone.trim().to_owned(),
-                ledger: alias.ledger.trim().to_owned(),
-                authority: alias.authority.trim().to_ascii_lowercase(),
+            .map(|alias| {
+                let (zone, ledger) = (alias.zone.trim(), alias.ledger.trim());
+                check_alias_names(zone, ledger)?;
+                let authority = alias.authority.trim().to_ascii_lowercase();
+                let Some(host) = HostId::parse_hyphenated(&authority) else {
+                    bail!(
+                        "the alias `{zone}/{ledger}` names the authority `{authority}`: write the \
+                         coordinator Host's id as a dashed UUID"
+                    );
+                };
+                Ok(MirrorAlias {
+                    zone: zone.to_owned(),
+                    ledger: ledger.to_owned(),
+                    authority: host,
+                })
             })
             .collect()
     }
@@ -301,24 +314,10 @@ pub fn check_server(url: &str, tls: &MirrorTls) -> Result<()> {
     Ok(())
 }
 
-/// Checks one alias for shape, at startup: both names, and the authority as a dashed UUID.
-pub fn check_alias(alias: &MirrorAlias) -> Result<()> {
-    if alias.zone.is_empty() || alias.ledger.is_empty() {
+/// Checks that an alias names both the zone and the ledger it assigns.
+pub fn check_alias_names(zone: &str, ledger: &str) -> Result<()> {
+    if zone.is_empty() || ledger.is_empty() {
         bail!("an alias names its zone and its ledger");
-    }
-    let dashed = alias.authority.len() == 36
-        && alias.authority.char_indices().all(|(at, held)| match at {
-            8 | 13 | 18 | 23 => held == '-',
-            _ => held.is_ascii_hexdigit() && !held.is_ascii_uppercase(),
-        });
-    if !dashed {
-        bail!(
-            "the alias `{}/{}` names the authority `{}`: write the coordinator Host's id as a \
-             dashed UUID",
-            alias.zone,
-            alias.ledger,
-            alias.authority
-        );
     }
 
     Ok(())
@@ -347,16 +346,16 @@ mod tests {
                 ),
             ]
         );
-        let aliases = section.aliases();
+        let aliases = section.aliases().expect("well shaped");
         assert_eq!(
             aliases,
             vec![MirrorAlias {
                 zone: "acme".into(),
                 ledger: "main".into(),
-                authority: "0a1b2c3d-0000-4000-8000-00000000000f".into(),
+                authority: HostId::parse_hyphenated("0a1b2c3d-0000-4000-8000-00000000000f")
+                    .expect("a Host's id"),
             }]
         );
-        check_alias(&aliases[0]).expect("well shaped");
         for (zone, ledger, authority, expected) in [
             (
                 "",
@@ -376,12 +375,7 @@ mod tests {
                 "0a1b2c3d00004000800000000000000f",
                 "dashed UUID",
             ),
-            (
-                "acme",
-                "main",
-                "0A1B2C3D-0000-4000-8000-00000000000F",
-                "dashed UUID",
-            ),
+            ("acme", "main", "0a1b2c3d", "dashed UUID"),
             (
                 "acme",
                 "main",
@@ -389,12 +383,11 @@ mod tests {
                 "dashed UUID",
             ),
         ] {
-            let error = check_alias(&MirrorAlias {
-                zone: zone.into(),
-                ledger: ledger.into(),
-                authority: authority.into(),
-            })
-            .expect_err(authority);
+            let section: MirrorsSection = serde_norway::from_str(&format!(
+                "aliases:\n  - zone: \"{zone}\"\n    ledger: \"{ledger}\"\n    authority: \"{authority}\"\n"
+            ))
+            .expect("the section parses");
+            let error = section.aliases().expect_err(authority);
             assert!(error.to_string().contains(expected), "{error}");
         }
         assert!(

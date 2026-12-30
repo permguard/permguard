@@ -8,6 +8,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_core::identifier::HostId;
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, ExpectedRef, GetRefResponse, NegotiatePullRequest,
     NegotiatePushRequest, NegotiatePushResponse, ObjectClaim,
@@ -73,7 +74,7 @@ fn the_head_statement_binds_the_authority_the_ref_digest_and_the_ring_set() {
         digest: digest(&v["ref_state"]["head_2"]),
         counter: h["counter"].as_u64().expect("a counter"),
         signed_at: h["signed_at"].as_i64().expect("a time"),
-        authority_host_id: hex(&h["authority_host_id"]).try_into().expect("16 bytes"),
+        authority_host_id: HostId::from_slice(&hex(&h["authority_host_id"])).expect("16 bytes"),
         ref_digest: digest(&v["ref_state"]["second_digest"]),
         ring_epoch: h["ring_epoch"].as_u64().expect("an epoch"),
         key_set_digest: digest(&h["key_set_digest"]),

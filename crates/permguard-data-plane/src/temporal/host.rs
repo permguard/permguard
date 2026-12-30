@@ -24,6 +24,7 @@
 //! opened again, so a durable record is never invisible and never recorded twice.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, read_hex};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -50,23 +51,12 @@ const READ_PAGE: usize = 1024;
 const SCAN_GAP: u64 = 64;
 
 /// Where a ledger's plane-side state lives below `root`, `planes/data/temporal`.
-pub fn directory(root: &Path, zone: &str, ledger: &str) -> PathBuf {
-    root.join(zone).join(ledger)
+pub fn directory(root: &Path, zone: ZoneId, ledger: LedgerId) -> PathBuf {
+    root.join(zone.to_string()).join(ledger.to_string())
 }
 
 fn io(error: impl std::fmt::Display) -> JournalError {
     JournalError::Io(error.to_string())
-}
-
-fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (at, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }
 
 /// The occurrence key: the source and the id, the source empty for a record that names none.
@@ -264,9 +254,9 @@ impl HostLedger {
     /// what the producer holds beyond what the plane recorded is caught up.
     pub fn open(
         producer: StreamProducer,
-        host_id: [u8; 16],
-        zone: &str,
-        ledger: &str,
+        host_id: HostId,
+        zone: ZoneId,
+        ledger: LedgerId,
         directory: PathBuf,
     ) -> Result<Self, JournalError> {
         // How the engine rewrites an event record it carries into the run the first membership
@@ -288,7 +278,7 @@ impl HostLedger {
                 ledger,
             ),
             producer,
-            host_id: hex(&host_id),
+            host_id: host_id.hex(),
             directory,
             runs,
             last: 0,
@@ -884,7 +874,7 @@ fn read_runs(directory: &Path) -> Result<Vec<([u8; 16], u64)>, JournalError> {
                 JournalError::Corrupt(format!("{RUNS_FILE}: `{line}` is not `<run> <base>`"))
             })?;
             Ok((
-                unhex16(run).ok_or_else(|| {
+                read_hex(run).ok_or_else(|| {
                     JournalError::Corrupt(format!("{RUNS_FILE}: `{run}` is not a run"))
                 })?,
                 base.parse()

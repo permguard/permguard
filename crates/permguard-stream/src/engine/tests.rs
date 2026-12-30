@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,7 +167,7 @@ impl Host {
             .join("1")
             .join("producer")
             .join(key.resource_component())
-            .join(hex(&self.identity.host_id()))
+            .join(self.identity.host_id().hex())
     }
 }
 
@@ -193,8 +194,8 @@ fn ledger(n: u8) -> Resource {
     Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        format!("ledger-{n}"),
+        ZoneId::from_bytes([0x0a; 16]),
+        LedgerId::from_bytes([n; 16]),
     )
 }
 
@@ -291,14 +292,16 @@ fn a_duplicate_identity_or_handler_is_refused() {
 /// shape or plane is refused, and paths hold its digest, never its text.
 #[test]
 fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
-    let key = descriptor().key(&ledger(1), [7; 16]).expect("a key");
+    let key = descriptor()
+        .key(&ledger(1), HostId::from_bytes([7; 16]))
+        .expect("a key");
     assert_eq!(key.plane, "data");
     assert_eq!(key.stream_type, "decisions");
     assert_eq!(
         key.resource,
-        "plane/data/tenant/platform/profile/native/zone/zone-a/ledger/ledger-1"
+        "plane/data/tenant/platform/profile/native/zone/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a/ledger/01010101-0101-0101-0101-010101010101"
     );
-    assert_eq!(key.producer_host_id, [7; 16]);
+    assert_eq!(key.producer_host_id, HostId::from_bytes([7; 16]));
     assert_eq!(key.resource_component().len(), 64);
     assert!(
         descriptor()
@@ -306,9 +309,9 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
                 &Resource::zone(
                     "data",
                     permguard_core::identifier::Tenant::Platform,
-                    "zone-a"
+                    permguard_core::identifier::ZoneId::from_bytes([0x0a; 16])
                 ),
-                [7; 16]
+                HostId::from_bytes([7; 16])
             )
             .is_err()
     );
@@ -318,10 +321,10 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
                 &Resource::ledger(
                     "control",
                     permguard_core::identifier::Tenant::Platform,
-                    "zone-a",
-                    "l"
+                    permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+                    permguard_core::identifier::LedgerId::from_bytes([0x0b; 16])
                 ),
-                [7; 16]
+                HostId::from_bytes([7; 16])
             )
             .is_err()
     );
@@ -342,7 +345,8 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     while let Some(path) = paths.pop() {
         let name = path.to_string_lossy().into_owned();
         assert!(
-            !name.contains("ledger-1") && !name.contains("zone-a"),
+            !name.contains("01010101-0101-0101-0101-010101010101")
+                && !name.contains("0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a"),
             "{name}"
         );
         if path.is_dir() {
@@ -1804,7 +1808,7 @@ fn a_producer_appends_and_a_consumer_reads_back_through_typed_handles() {
         .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     let receipt = producer.append(&ledger(1), &"a".to_owned()).expect("a");
-    let remote = [5; 16];
+    let remote = HostId::from_bytes([5; 16]);
     assert_eq!(
         consumer
             .admit(
@@ -2448,13 +2452,13 @@ fn a_sealed_batch_names_its_stream_run_range_and_commitments() {
     assert_eq!(envelope.stream_key, batch::KeyView::of(&key));
     assert_eq!(
         envelope.stream_key.producer_host_id,
-        permguard_host::identity::record::uuid_text(&host.identity.host_id())
+        host.identity.host_id()
     );
     assert_eq!(envelope.descriptor_version, 1);
     assert_eq!(envelope.run, hex(&run));
     assert_eq!(
         envelope.membership_id.as_deref(),
-        Some(permguard_host::identity::record::uuid_text(&[7; 16]).as_str())
+        Some(Uuid::from_bytes([7; 16]).to_string().as_str())
     );
     assert_eq!(envelope.epoch, Some(3));
     assert_eq!(
@@ -3108,7 +3112,7 @@ impl permguard_host::composition::MemberKeys for Registered {
         }
     }
 
-    fn identity(&self, _host_id: &[u8; 16]) -> Result<permguard_host::identity::Verified, String> {
+    fn identity(&self, _host_id: &HostId) -> Result<permguard_host::identity::Verified, String> {
         Err("no Host enrolled".to_owned())
     }
 
@@ -3257,7 +3261,7 @@ fn forge_with(
         descriptor_version: 1,
         stream_key: batch::KeyView::of(&key),
         run: hex(&run),
-        membership_id: Some(permguard_host::identity::record::uuid_text(&MEMBERSHIP)),
+        membership_id: Some(Uuid::from_bytes(MEMBERSHIP).to_string()),
         epoch: Some(epoch),
         first_seq,
         last_seq: first_seq + records.len() as u64 - 1,
@@ -3293,7 +3297,7 @@ fn consumer_run_dir(host: &Host, member: &Host, run: &[u8; 16]) -> PathBuf {
         .join("1")
         .join("consumer")
         .join(key.consumer_component())
-        .join(hex(&member.identity.host_id()))
+        .join(member.identity.host_id().hex())
         .join(hex(run))
 }
 
@@ -3799,7 +3803,7 @@ fn an_unverifiable_batch_stores_nothing() {
     );
     // Another resource than the task's.
     let shipping = Shipping {
-        resource: "plane/data/tenant/platform/profile/native/zone/zone-a/ledger/ledger-9",
+        resource: "plane/data/tenant/platform/profile/native/zone/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a/ledger/09090909-0909-0909-0909-090909090909",
         ..shipping
     };
     assert_eq!(
@@ -5053,7 +5057,7 @@ fn the_consumer_answers_its_runs_records_and_batches() {
     );
     assert_eq!(
         consumer
-            .locate(platform, &[7; 16], &second_run)
+            .locate(platform, &HostId::from_bytes([7; 16]), &second_run)
             .expect("read"),
         None,
         "the run of another producer"
@@ -6273,7 +6277,7 @@ fn a_producer_pass_deletes_more_than_one_step_of_acknowledged_batches() {
 fn a_consumer_pass_deletes_more_than_one_step_past_its_retention() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(60)
         }
     }
@@ -6355,7 +6359,7 @@ fn a_consumer_answers_the_batches_covering_a_page_at_once() {
 fn a_consumer_deletes_what_its_retention_passed() {
     struct Source(Option<u64>);
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             self.0
         }
     }
@@ -6415,7 +6419,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
                 .expect("a key")
                 .consumer_component(),
         )
-        .join(hex(&host.identity.host_id()))
+        .join(host.identity.host_id().hex())
         .join(hex(&run))
         .join("records");
     assert!(!records.join("seg-00000000000000000000.pgj").exists());
@@ -6589,7 +6593,7 @@ fn a_pass_stopped_after_its_anchor_or_its_base_is_finished() {
 fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -6633,7 +6637,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
                 .expect("a key")
                 .consumer_component(),
         )
-        .join(hex(&host.identity.host_id()))
+        .join(host.identity.host_id().hex())
         .join(hex(&run));
     let anchor = anchor_in(&run_dir);
     assert_eq!(
@@ -6819,7 +6823,7 @@ fn a_pre_anchor_mark_is_anchored_and_the_journal_is_caught_up() {
 fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -6850,7 +6854,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
                 .expect("a key")
                 .consumer_component(),
         )
-        .join(hex(&host.identity.host_id()))
+        .join(host.identity.host_id().hex())
         .join(hex(&run));
     // The second batch's records and file, without its admission: a crash between them.
     let (mut journal, _) = permguard_host::storage::journal::Journal::open(
@@ -6899,7 +6903,7 @@ fn run_dir_of(host: &Host, run: [u8; 16]) -> PathBuf {
                 .expect("a key")
                 .consumer_component(),
         )
-        .join(hex(&host.identity.host_id()))
+        .join(host.identity.host_id().hex())
         .join(hex(&run))
 }
 
@@ -6929,7 +6933,7 @@ fn a_run_never_pruned_reads_without_a_gap() {
 fn a_replay_signed_by_another_key_is_gone() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -6983,7 +6987,7 @@ fn the_operations_api_reads_what_the_engine_holds() {
     use permguard_host::api::streams::StreamReads as _;
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -7002,7 +7006,7 @@ fn the_operations_api_reads_what_the_engine_holds() {
         .with(Arc::clone(&producer) as Arc<dyn super::reads::Inspect>)
         .with(Arc::clone(&consumer) as Arc<dyn super::reads::Inspect>);
     let resource = ledger(1).to_string();
-    let me = hex(&host.identity.host_id());
+    let me = host.identity.host_id();
 
     let list = reads.list().expect("listed");
     assert_eq!(
@@ -7038,12 +7042,8 @@ fn the_operations_api_reads_what_the_engine_holds() {
     assert_eq!(frontier.consumer.len(), 1);
     let consumed = &frontier.consumer[0];
     assert_eq!(
-        (
-            consumed.producer.as_str(),
-            consumed.acked,
-            consumed.oldest_retained
-        ),
-        (me.as_str(), 6, 7)
+        (consumed.producer, consumed.acked, consumed.oldest_retained),
+        (me, 6, 7)
     );
 
     // Everything went: a page from the start is empty and states the gap and its anchor.
@@ -7105,7 +7105,7 @@ fn the_operations_api_reads_what_the_engine_holds() {
             "data",
             "decisions",
             &resource,
-            Some((&[9; 16], &run)),
+            Some((&HostId::from_bytes([9; 16]), &run)),
             1,
             10,
         )
@@ -7329,7 +7329,7 @@ fn a_frontier_read_writes_nothing_and_answers_a_forked_stream() {
 fn an_altered_record_fails_the_offline_check() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -7353,9 +7353,11 @@ fn an_altered_record_fails_the_offline_check() {
     )
     .expect("the keys");
     let descriptors = [descriptor()];
+    // Under the name it has on the volume, which says whose stream it is.
     let copy = |from: &Path, tag: &str| -> PathBuf {
         let to = scratch(tag);
         let _ = std::fs::remove_dir_all(&to);
+        let to = to.join(from.file_name().expect("a name"));
         copy_tree(from, &to);
         to
     };
@@ -7442,6 +7444,53 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// A producer's directory is named by its producer, so a name that is another's, in either case, is
+/// a finding. A copy may be kept under a name of its own, which says nothing of a producer.
+#[test]
+fn a_copy_named_by_another_producer_is_a_finding_and_a_name_of_its_own_is_not() {
+    let host = Host::new("verify-named");
+    let consumer = host
+        .streams()
+        .register_consumer(SPACE, descriptor(), Text)
+        .expect("registered");
+    let producer = small_sealer(&host, descriptor());
+    acknowledged(&producer, &consumer, &host, 6);
+    let keys = super::verify::Keys::from_document(
+        &host.attest.export_document().expect("the ring exports"),
+        DATA_ATTEST,
+    )
+    .expect("the keys");
+    let producer_dir = host.producer_dir(&ledger(1));
+    let findings = |tag: &str, name: &str| {
+        let copy = scratch(tag).join(name);
+        copy_tree(&producer_dir, &copy);
+        super::verify::verify_directory(&copy, &keys, &[descriptor()])
+            .expect("checked")
+            .findings
+    };
+    let own = host.identity.host_id();
+    let none: Vec<String> = Vec::new();
+    for (tag, name) in [
+        ("named-own", own.hex()),
+        ("named-own-upper", own.hex().to_uppercase()),
+        ("named-copy", "a-copy".to_owned()),
+    ] {
+        assert_eq!(findings(tag, &name), none, "{name}");
+    }
+    let another = HostId::from_bytes([0xab; 16]);
+    for (tag, name) in [
+        ("named-another", another.hex()),
+        ("named-another-upper", another.hex().to_uppercase()),
+    ] {
+        let found = findings(tag, &name);
+        assert!(
+            matches!(&found[..], [one] if one.contains(&another.hex())
+                && one.contains(&own.hyphenated())),
+            "{name}: {found:?}"
+        );
+    }
+}
+
 /// WP-5.7c, after the review: what an attacker holding the copy can do and the check finds — a
 /// journal record altered with its frame's checksum recomputed, a run's batches deleted, a batch
 /// in the middle deleted, the journal's tail cut, another run's batches dropped in, a consumer's
@@ -7450,7 +7499,7 @@ fn copy_tree(from: &Path, to: &Path) {
 fn the_offline_check_finds_each_alteration() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -7606,7 +7655,7 @@ fn the_offline_check_finds_each_alteration() {
 fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -7654,7 +7703,8 @@ fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
             .expect("a name")
             .to_string_lossy()
             .into_owned();
-        let copy = scratch(&format!("views-{name}")).join("producer");
+        let copy = scratch(&format!("views-{name}"))
+            .join(producer_dir.file_name().expect("the producer's name"));
         copy_tree(&producer_dir, &copy);
         let file = copy.join(&view);
         let mut bytes = std::fs::read(&file).expect("the view");
@@ -7750,7 +7800,8 @@ fn a_batch_signed_after_its_keys_compromise_fails_the_check() {
     assert!(!check(&producer_dir, &keys).sound());
 
     // A later batch signed before the compromise chains over the earlier ones: they stand.
-    let altered = scratch("compromised-chained").join("producer");
+    let altered =
+        scratch("compromised-chained").join(producer_dir.file_name().expect("the producer's name"));
     copy_tree(&producer_dir, &altered);
     let earlier = resign(
         &host,
@@ -7786,7 +7837,7 @@ fn a_batch_signed_after_its_keys_compromise_fails_the_check() {
 fn the_offline_check_refuses_well_signed_lies() {
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(1)
         }
     }
@@ -8215,7 +8266,7 @@ fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
 
     struct Source;
     impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
             Some(0)
         }
     }
@@ -9602,9 +9653,10 @@ fn a_stream_a_retired_identity_left_is_stated_and_listed() {
 
     let producer = host.sealer();
     let retired = producer.retired_streams().expect("read");
+    let retired = retired.whole().expect("each named by its producer");
     assert_eq!(retired.len(), 1, "{retired:?}");
     assert_eq!(retired[0].resource, ledger(1).to_string());
-    assert_eq!(retired[0].producer, retired_id);
+    assert_eq!(retired[0].producer, HostId::from_bytes(retired_id));
     assert_eq!(retired[0].records, 3);
     assert_eq!(
         retired[0].stream,
@@ -9618,6 +9670,31 @@ fn a_stream_a_retired_identity_left_is_stated_and_listed() {
         "{view:?}"
     );
     assert!(moved.join("STATE").exists(), "left as it was");
+
+    // A directory named by no producer is one stream nobody can say the producer of: the listing
+    // names it by its path, for the drain that must refuse, and the retired one beside it is
+    // still stated and listed.
+    let stray = dir.with_file_name("a-host");
+    std::fs::create_dir(&stray).expect("made");
+    let component = dir
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .expect("the resource's directory");
+    let listed = producer.retired_streams().expect("read");
+    assert_eq!(listed.misnamed(), [format!("{component}/a-host")]);
+    let unnamed = producer.unnamed_producers().expect("read");
+    assert_eq!(
+        unnamed,
+        [format!(
+            "producer {}/{} version 1: {component}/a-host",
+            descriptor().plane,
+            descriptor().stream_type
+        )]
+    );
+    assert_eq!(producer.view().expect("listed"), view);
+    assert_eq!(StreamShipping::retired(&producer).expect("stated").len(), 1);
+    assert!(stray.exists(), "left as it is");
 }
 
 /// BUG-0128: a run whose prefix the coordinator deleted is started past its beginning, where its
@@ -10149,7 +10226,9 @@ fn an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays() {
 /// canonical text, `profile/native` included, kept only inside its digest.
 #[test]
 fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
-    let key = descriptor().key(&ledger(1), [1; 16]).expect("a key");
+    let key = descriptor()
+        .key(&ledger(1), HostId::from_bytes([1; 16]))
+        .expect("a key");
     assert!(
         key.resource.contains("/profile/native/"),
         "{}",
@@ -10164,10 +10243,12 @@ fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
     let other = Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::parse("2000000000000099").expect("a tenant"),
-        "zone-a",
-        "ledger-1",
+        ZoneId::from_bytes([0x0a; 16]),
+        LedgerId::from_bytes([1; 16]),
     );
-    let other = descriptor().key(&other, [1; 16]).expect("a key");
+    let other = descriptor()
+        .key(&other, HostId::from_bytes([1; 16]))
+        .expect("a key");
     assert!(
         other
             .consumer_component()

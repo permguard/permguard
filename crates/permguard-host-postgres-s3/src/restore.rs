@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use permguard_core::identifier::Uuid;
 
 use permguard_core::security::SecuritySeq;
 use permguard_host::identity::record::Boot;
@@ -116,8 +117,8 @@ impl Fence {
                 .key
                 .split('/')
                 .next()
-                .and_then(permguard_host::secrets::parse_uuid)
-                .map(PlaneId::from_bytes);
+                .and_then(Uuid::parse)
+                .map(|space| PlaneId::from_bytes(*space.as_bytes()));
             if space.is_some_and(|space| space != PlaneId::HOST) {
                 connected
                     .bucket

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_host::secrets::sealed::{Sealed, Sealer};
 use permguard_host::secrets::{KeyVersion, SecretsError, SpaceSecrets, ZonePurpose, ZoneTuple};
 use permguard_host::spaces::PlaneId;
@@ -89,10 +89,10 @@ impl PostgresSpaceSecrets {
             "{}/{}/{}/{}/{}/{}/v{}",
             self.plane_id,
             tuple.tenant,
-            hex(&tuple.authority),
-            hex(&tuple.zone),
+            tuple.authority.hex(),
+            hex(tuple.zone.as_bytes()),
             tuple.purpose.as_str(),
-            hex(&tuple.scope),
+            hex(tuple.scope.as_bytes()),
             tuple.version.get()
         )
     }
@@ -189,10 +189,10 @@ impl PostgresSpaceSecrets {
             &[
                 &self.plane(),
                 &tuple.tenant.to_string(),
-                &tuple.authority.as_slice(),
-                &tuple.zone.as_slice(),
+                &tuple.authority.as_bytes().as_slice(),
+                &tuple.zone.as_bytes().as_slice(),
                 &tuple.purpose.as_str(),
-                &tuple.scope.as_slice(),
+                &tuple.scope.as_bytes().as_slice(),
                 &version(tuple.version.get())?,
             ],
         )?
@@ -234,10 +234,10 @@ impl PostgresSpaceSecrets {
             &[
                 &self.plane(),
                 &tuple.tenant.to_string(),
-                &tuple.authority.as_slice(),
-                &tuple.zone.as_slice(),
+                &tuple.authority.as_bytes().as_slice(),
+                &tuple.zone.as_bytes().as_slice(),
                 &tuple.purpose.as_str(),
-                &tuple.scope.as_slice(),
+                &tuple.scope.as_bytes().as_slice(),
                 &version(tuple.version.get())?,
                 &sealed.kek_ref,
                 &version(sealed.kek_version)?,
@@ -300,7 +300,7 @@ impl SpaceSecrets for PostgresSpaceSecrets {
 
     fn delivered(
         &self,
-        authority: &[u8; 16],
+        authority: &HostId,
         purpose: ZonePurpose,
         at: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError> {
@@ -313,7 +313,7 @@ impl SpaceSecrets for PostgresSpaceSecrets {
                      ORDER BY tenant, zone, scope",
                     &[
                         &self.plane(),
-                        &authority.as_slice(),
+                        &authority.as_bytes().as_slice(),
                         &purpose.as_str(),
                         &i64::try_from(at.get()).unwrap_or(i64::MAX),
                     ],
@@ -331,9 +331,9 @@ impl SpaceSecrets for PostgresSpaceSecrets {
                     tenant: Tenant::parse(&tenant)
                         .ok_or_else(|| storage(format!("`{tenant}` held is no tenant")))?,
                     authority: *authority,
-                    zone: id(1)?,
+                    zone: ZoneId::from_bytes(id(1)?),
                     purpose,
-                    scope: id(2)?,
+                    scope: Uuid::from_bytes(id(2)?),
                     version: at,
                 })
             })

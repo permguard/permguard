@@ -191,6 +191,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+    use permguard_core::identifier::HostId;
 
     /// When each message of the task left, from the test's start, and what each is answered.
     #[derive(Default)]
@@ -284,7 +285,7 @@ mod tests {
         MirrorTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
-            coordinator: [0x11; 16],
+            coordinator: HostId::from_bytes([0x11; 16]),
             revision: 1,
             resource: "plane/control".into(),
             required: true,

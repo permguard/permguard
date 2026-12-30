@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::operations;
 use permguard_core::config::SETTING_WORKING_DIR;
+use permguard_core::identifier::HostId;
 use permguard_core::{Catalog as _, Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_host::authz::PrincipalMapper;
 use permguard_host::authz::dpop::{thumbprint, token_hash};
@@ -183,7 +184,7 @@ fn serve_as(
         .volume(&held)
         .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
         .space("control", space)
-        .host_id([0x11; 16])
+        .host_id(HostId::from_bytes([0x11; 16]))
         .mutations(mutations)
         .authorization(Arc::new(Authorization::closed()))
         .build()

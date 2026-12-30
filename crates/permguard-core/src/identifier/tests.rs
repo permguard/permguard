@@ -119,7 +119,10 @@ fn a_reference_reads_its_plane_tenant_zone_ledger_and_ref() {
     let by_id = reference(&format!(
         "{P}/data-plane/billing-dp-01/tenants/{ACCOUNT}/profile/native/zones/{UUID}"
     ));
-    assert_eq!(by_id.zone(), Some(&Selector::Id(UUID.to_owned())));
+    assert_eq!(
+        by_id.zone(),
+        Some(&Selector::Id(ZoneId::parse(UUID).expect("a zone's id")))
+    );
     assert_eq!(by_id.ledger(), None);
 
     for (text, kind, named) in [

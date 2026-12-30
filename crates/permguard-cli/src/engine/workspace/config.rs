@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use serde::{Deserialize, Serialize};
 
 use permguard_client::Store;
@@ -55,11 +56,59 @@ pub struct LedgerConfig {
     pub zone: String,
     pub ledger: String,
     /// The resolved GUIDs, recorded at checkout — what signed head
-    /// statements are verified against.
-    #[serde(default, rename = "zone-id")]
-    pub zone_id: String,
-    #[serde(default, rename = "ledger-id")]
-    pub ledger_id: String,
+    /// statements are verified against. An empty text in the file is a binding whose ids were
+    /// never resolved.
+    #[serde(default, rename = "zone-id", with = "resolved")]
+    pub zone_id: Option<ZoneId>,
+    #[serde(default, rename = "ledger-id", with = "resolved")]
+    pub ledger_id: Option<LedgerId>,
+}
+
+impl LedgerConfig {
+    /// The ids of the zone and of the ledger, when the checkout recorded both.
+    pub fn ids(&self) -> Option<(ZoneId, LedgerId)> {
+        self.zone_id.zip(self.ledger_id)
+    }
+
+    /// [`Self::ids`], refused when they were never recorded: what a ref signs is checked against
+    /// them, and no statement verifies against nothing.
+    pub fn recorded_ids(&self) -> Result<(ZoneId, LedgerId), String> {
+        self.ids().ok_or_else(|| {
+            format!(
+                "the workspace records no ids for the ledger `{}/{}` it tracks: check it out again",
+                self.zone, self.ledger
+            )
+        })
+    }
+}
+
+/// An id as the workspace's file writes it: its text, or an empty one while it is not resolved.
+mod resolved {
+    use permguard_core::catalog::CatalogId;
+    use permguard_core::identifier::Uuid;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub fn serialize<I: std::fmt::Display, S: Serializer>(
+        id: &Option<I>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => serializer.collect_str(id),
+            None => serializer.serialize_str(""),
+        }
+    }
+
+    pub fn deserialize<'de, I: CatalogId, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<I>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        Uuid::parse(&text)
+            .map(|id| Some(I::from_uuid(id)))
+            .ok_or_else(|| serde::de::Error::custom(format!("`{text}` is not an id")))
+    }
 }
 
 /// The whole file.
@@ -157,4 +206,49 @@ pub fn write_checkpoint(
     checkpoint: &Checkpoint,
 ) -> Result<(), String> {
     permguard_client::checkpoint::write(store, &ref_path(r#ref), checkpoint)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const RESOLVED: &str = "remote = \"origin\"\ntenant = \"platform\"\nzone = \"acme\"\n\
+        ledger = \"main\"\nzone-id = \"01a318dd-b820-7000-8000-000000000001\"\n\
+        ledger-id = \"01a318dd-b820-7000-8000-000000000002\"\n";
+
+    /// The ids of a binding are read as ids and written as the text they were read from.
+    #[test]
+    fn a_binding_keeps_its_ids_as_the_file_wrote_them() {
+        let binding: LedgerConfig = toml::from_str(RESOLVED).expect("parses");
+        assert!(binding.ids().is_some());
+        assert_eq!(binding.recorded_ids().ok(), binding.ids());
+        assert_eq!(toml::to_string(&binding).expect("written"), RESOLVED);
+    }
+
+    /// A binding whose ids were never resolved keeps its empty texts, and is no ground to check a
+    /// signature on.
+    #[test]
+    fn a_binding_never_resolved_stays_so() {
+        let text = RESOLVED
+            .replace("01a318dd-b820-7000-8000-000000000001", "")
+            .replace("01a318dd-b820-7000-8000-000000000002", "");
+        let binding: LedgerConfig = toml::from_str(&text).expect("parses");
+        assert_eq!(binding.ids(), None);
+        let refused = binding.recorded_ids().expect_err("nothing recorded");
+        assert!(refused.contains("`acme/main`"), "{refused}");
+        assert_eq!(toml::to_string(&binding).expect("written"), text);
+    }
+
+    /// An id edited into something else does not parse: it names no zone to check against.
+    #[test]
+    fn a_binding_whose_id_is_no_id_does_not_parse() {
+        let text = RESOLVED.replace("01a318dd-b820-7000-8000-000000000001", "acme");
+        let refused = toml::from_str::<LedgerConfig>(&text).expect_err("no id");
+        assert!(
+            refused.to_string().contains("`acme` is not an id"),
+            "{refused}"
+        );
+    }
 }

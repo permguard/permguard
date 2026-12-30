@@ -21,7 +21,7 @@ use std::sync::Arc;
 use permguard_core::audit::Fact;
 use permguard_core::catalog::{Catalog, ReplayedZone, TenantTombstone, Tombstone, Write, Zone};
 use permguard_core::fence::FenceState;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 use permguard_host::composition::MutationHandle;
 use permguard_host::operations::mutation::Applying;
@@ -96,13 +96,13 @@ pub fn record(
         Mutation::Zone(ReplayedZone::Created(zone) | ReplayedZone::Renamed(zone)) => (
             ZONES,
             zone.tenant,
-            crate::catalog::target::zone(zone.tenant, &zone.id),
+            crate::catalog::target::zone(zone.tenant, zone.id),
             encode(&zone.clone().public())?,
         ),
         Mutation::Zone(ReplayedZone::Deleted(tombstone)) => (
             ZONES,
             tombstone.tenant,
-            crate::catalog::target::zone(tombstone.tenant, &tombstone.id),
+            crate::catalog::target::zone(tombstone.tenant, ZoneId::from_uuid(tombstone.id)),
             encode(&Tombstone {
                 operation: None,
                 ..tombstone.clone()
@@ -165,12 +165,9 @@ fn after<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T, St
     serde_json::from_str(text).map_err(|error| format!("the {what} recorded: {error}"))
 }
 
-/// A zone the Control Plane could have written: of `platform` or an Account ID, which the tenant's
-/// type already holds, by a valid name and an id it mints.
-fn check_zone(id: &str, name: &str) -> Result<(), String> {
-    if !permguard_core::catalog::is_guid_shaped(id) {
-        return Err(format!("`{id}` is no zone id"));
-    }
+/// A zone the Control Plane could have written: of `platform` or an Account ID and by an id it
+/// mints, which the record's types already hold, and by a valid name.
+fn check_zone(name: &str) -> Result<(), String> {
     permguard_core::catalog::validate_name(name).map_err(|error| error.to_string())
 }
 
@@ -179,7 +176,7 @@ fn decode_zone(record: &[u8]) -> Result<Mutation, String> {
     let change = match read.change.as_str() {
         CREATED | RENAMED => {
             let zone: Zone = after(&read.after, "zone")?;
-            check_zone(&zone.id, &zone.name)?;
+            check_zone(&zone.name)?;
             if read.change == CREATED {
                 ReplayedZone::Created(zone)
             } else {
@@ -188,7 +185,7 @@ fn decode_zone(record: &[u8]) -> Result<Mutation, String> {
         }
         DELETED => {
             let tombstone: Tombstone = after(&read.after, "tombstone")?;
-            check_zone(&tombstone.id, &tombstone.name)?;
+            check_zone(&tombstone.name)?;
             if tombstone.zone_id.is_some() {
                 return Err("a zone's tombstone names no zone it is in".to_owned());
             }
@@ -320,7 +317,7 @@ fn merge(held: &mut FenceRecord, fence: &Fence) -> bool {
             Some(participant) => {
                 let merged = Participant {
                     data_plane: participant.data_plane.clone(),
-                    host_id: participant.host_id.clone(),
+                    host_id: participant.host_id,
                     plane_id: participant.plane_id.clone(),
                     acknowledged: participant.acknowledged.max(recorded.acknowledged),
                     cleaned: participant.cleaned || recorded.cleaned,

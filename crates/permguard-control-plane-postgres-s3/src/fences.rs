@@ -29,7 +29,7 @@ use permguard_control_plane::fences::{
     Failed, FenceHold, FenceRecord, FenceStore, Refused, Round, Updated,
 };
 use permguard_core::catalog::{CatalogError, WriteFence};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Unit};
 
@@ -188,13 +188,13 @@ impl FenceStore for PostgresFences {
         }
     }
 
-    fn round(&self, host_id: &str, plane_id: &str) -> Result<Option<Round>, String> {
+    fn round(&self, host_id: HostId, plane_id: &str) -> Result<Option<Round>, String> {
         self.database
             .transaction(|unit| {
                 unit.query_opt(
                     "SELECT record FROM permguard_fence_rounds
                      WHERE plane_id = $1 AND host_id = $2 AND replica = $3",
-                    &[&self.space(), &host_id, &plane_id],
+                    &[&self.space(), &host_id.hyphenated(), &plane_id],
                 )?
                 .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
                 .transpose()
@@ -211,7 +211,7 @@ impl FenceStore for PostgresFences {
                     "INSERT INTO permguard_fence_rounds (plane_id, host_id, replica, record)
                      VALUES ($1, $2, $3, $4)
                      ON CONFLICT (plane_id, host_id, replica) DO UPDATE SET record = EXCLUDED.record",
-                    &[&self.space(), &round.host_id, &round.plane_id, &text],
+                    &[&self.space(), &round.host_id.hyphenated(), &round.plane_id, &text],
                 )?;
                 Ok(())
             })

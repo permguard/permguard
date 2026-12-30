@@ -32,6 +32,7 @@ pub mod postgres;
 pub mod suite;
 
 use anyhow::Result;
+use permguard_core::identifier::HostId;
 use permguard_stream::CursorKey;
 
 pub use files::{
@@ -73,7 +74,7 @@ struct Keys {
     lifetime: std::time::Duration,
     issuing: zeroize::Zeroizing<Vec<u8>>,
     previous: Option<zeroize::Zeroizing<Vec<u8>>>,
-    host_id: [u8; 16],
+    host_id: HostId,
     api: String,
     derived: std::sync::Mutex<std::collections::BTreeMap<String, CursorKey>>,
 }
@@ -153,7 +154,7 @@ impl CursorKeys {
 impl CursorKeys {
     /// The cursor keys of `api` on `host_id` from `root` already in hand, with no previous root:
     /// for a composition that holds its root elsewhere, and for tests.
-    pub fn from_root(root: &[u8], host_id: [u8; 16], api: &str) -> Result<Self> {
+    pub fn from_root(root: &[u8], host_id: HostId, api: &str) -> Result<Self> {
         if root.len() < permguard_stream::cursor::MIN_KEY_BYTES {
             anyhow::bail!(
                 "a cursor root is at least {} bytes",
@@ -175,7 +176,7 @@ impl CursorKeys {
 
 impl CursorKeys {
     /// The cursor keys of `api` on `host_id`, from the root `roots` keeps.
-    pub fn open(roots: &dyn CursorRoots, host_id: [u8; 16], api: &str) -> Result<Self> {
+    pub fn open(roots: &dyn CursorRoots, host_id: HostId, api: &str) -> Result<Self> {
         let Roots { issuing, previous } = roots.roots()?;
         Ok(Self {
             inner: std::sync::Arc::new(Keys {
@@ -216,7 +217,7 @@ mod tests {
 
     /// The key of the tests' resource, `acme/main`, under `api`.
     fn key(dir: &Path, what: &str) -> CursorKey {
-        load(dir, HOST, "api")
+        load(dir, HostId::from_bytes(HOST), "api")
             .expect(what)
             .for_resource("acme/main")
             .expect(what)
@@ -294,7 +295,8 @@ mod tests {
         let dir = scratch("short");
         fs::write(dir.join(KEY_FILE), b"short").expect("written");
 
-        let refused = load(&dir, HOST, "api").expect_err("a short key is a searchable key");
+        let refused = load(&dir, HostId::from_bytes(HOST), "api")
+            .expect_err("a short key is a searchable key");
         assert!(refused.to_string().contains("at least"), "{refused}");
     }
 
@@ -319,7 +321,7 @@ mod tests {
         let dir = scratch("swapped");
         key(&dir, "a key is created");
         fs::write(dir.join(KEY_FILE), [7u8; KEY_BYTES]).expect("swapped");
-        let refused = load(&dir, HOST, "api").expect_err("refused");
+        let refused = load(&dir, HostId::from_bytes(HOST), "api").expect_err("refused");
         assert!(format!("{refused:#}").contains("in silence"), "{refused:#}");
     }
 
@@ -327,7 +329,7 @@ mod tests {
     #[test]
     fn the_cursor_key_is_derived_per_api_resource_and_host() {
         let dir = scratch("derived");
-        let decisions = load(&dir, HOST, "decisions")
+        let decisions = load(&dir, HostId::from_bytes(HOST), "decisions")
             .expect("the keys")
             .for_resource("acme/main")
             .expect("a key");
@@ -335,13 +337,13 @@ mod tests {
             .seal(&decisions)
             .expect("it seals");
         for other in [
-            load(&dir, HOST, "events")
+            load(&dir, HostId::from_bytes(HOST), "events")
                 .expect("the keys")
                 .for_resource("acme/main"),
-            load(&dir, HOST, "decisions")
+            load(&dir, HostId::from_bytes(HOST), "decisions")
                 .expect("the keys")
                 .for_resource("acme/other"),
-            load(&dir, [2; 16], "decisions")
+            load(&dir, HostId::from_bytes([2; 16]), "decisions")
                 .expect("the keys")
                 .for_resource("acme/main"),
         ] {
@@ -360,9 +362,9 @@ mod tests {
         // Exactly the blueprint's derivation of `<api>/<resource>`.
         let expected = permguard_objects::crypto::kdf::derive_host_local(
             &root,
-            &HOST,
+            &HostId::from_bytes(HOST),
             permguard_core::domains::kdf::STREAM_CURSOR,
-            &HOST,
+            &HostId::from_bytes(HOST),
             "decisions/acme/main",
             1,
         )
@@ -374,7 +376,7 @@ mod tests {
     /// WP-5.5: the lifetime the keys are given is the one a cursor sealed under them carries.
     #[test]
     fn a_cursor_lives_as_long_as_its_keys_say() {
-        let keys = CursorKeys::from_root(&[7; 32], HOST, "decisions")
+        let keys = CursorKeys::from_root(&[7; 32], HostId::from_bytes(HOST), "decisions")
             .expect("the keys")
             .with_lifetime(std::time::Duration::from_secs(10));
         assert_eq!(keys.lifetime(), std::time::Duration::from_secs(10));

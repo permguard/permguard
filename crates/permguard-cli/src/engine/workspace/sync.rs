@@ -75,18 +75,13 @@ pub struct PullOutcome {
 /// another ledger, is another one (TD-3: two ledgers named alike in two zones, given one commit in
 /// one second, collided on one id and the second push was refused as a reused request).
 fn push_request_id(ledger: &config::LedgerConfig, r#ref: &str, new_head: &Digest) -> String {
-    let named = |id: &str, name: &str| {
-        if id.is_empty() {
-            name.to_owned()
-        } else {
-            id.to_owned()
-        }
-    };
+    let zone = ledger.zone_id.map(|id| id.to_string());
+    let tracked = ledger.ledger_id.map(|id| id.to_string());
     Digest::compute(
         format!(
             "{zone}/{ledger}\n{ref}\n{new_head}",
-            zone = named(&ledger.zone_id, &ledger.zone),
-            ledger = named(&ledger.ledger_id, &ledger.ledger),
+            zone = zone.as_deref().unwrap_or(&ledger.zone),
+            ledger = tracked.as_deref().unwrap_or(&ledger.ledger),
             ref = r#ref
         )
         .as_bytes(),
@@ -125,6 +120,7 @@ impl Workspace<'_> {
             });
         }
 
+        let (zone_id, ledger_id) = ledger.recorded_ids().map_err(err)?;
         // The commit: client-determined fields only.
         let expected_old = match &checkpoint {
             Some(checkpoint) => Some(
@@ -254,8 +250,8 @@ impl Workspace<'_> {
         let statement = verify::verify_statement(
             &jwks,
             &committed.statement,
-            &ledger.zone_id,
-            &ledger.ledger_id,
+            zone_id,
+            ledger_id,
             &r#ref,
             config::read_checkpoint(self.store, &r#ref)
                 .map_err(err)?
@@ -333,12 +329,13 @@ impl Workspace<'_> {
             .get_ref(r#ref)
             .map_err(err)?
             .ok_or_else(|| err(format!("the ref `{ref}` is gone from the server", ref = r#ref)))?;
+        let (zone_id, ledger_id) = ledger.recorded_ids().map_err(err)?;
         let jwks = remote.keyring().map_err(err)?;
         let statement = verify::verify_statement(
             &jwks,
             &answer.statement,
-            &ledger.zone_id,
-            &ledger.ledger_id,
+            zone_id,
+            ledger_id,
             r#ref,
             Some(held),
         )
@@ -368,9 +365,10 @@ impl Workspace<'_> {
             .map_err(err)?
             .unwrap_or_else(|| super::DEFAULT_REF.to_owned());
 
+        let (zone_id, ledger_id) = ledger.recorded_ids().map_err(err)?;
         let tracked = pull::TrackedRef {
-            zone_id: ledger.zone_id.clone(),
-            ledger_id: ledger.ledger_id.clone(),
+            zone_id,
+            ledger_id,
             r#ref: r#ref.clone(),
         };
         let previous_counter = config::read_checkpoint(self.store, &r#ref)
@@ -440,12 +438,12 @@ impl Workspace<'_> {
         // success — a publication that never happened. A checkpoint belongs to the ledger it was
         // taken from, and goes when the binding does.
         let rebound = config.ledger.as_ref().is_some_and(|held| {
-            if held.zone_id.is_empty() || held.ledger_id.is_empty() {
-                // A binding written before the ids were recorded: the names are all there is.
-                held.tenant != tenant || held.zone != zone || held.ledger != ledger
-            } else {
-                held.tenant != tenant || held.zone_id != zone_id || held.ledger_id != ledger_id
-            }
+            held.tenant != tenant
+                || match held.ids() {
+                    Some(ids) => ids != (zone_id, ledger_id),
+                    // A binding written before the ids were recorded: the names are all there is.
+                    None => held.zone != zone || held.ledger != ledger,
+                }
         });
         // A workspace without a manifest holds nothing the tracked ledger materialised — a clone
         // before its first pull, or the empty tree a checkout of an empty ledger leaves — so there
@@ -501,8 +499,8 @@ impl Workspace<'_> {
             tenant: tenant.to_owned(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
-            zone_id,
-            ledger_id,
+            zone_id: Some(zone_id),
+            ledger_id: Some(ledger_id),
         });
         self.save_config(&config)?;
         config::write_head(self.store, r#ref).map_err(err)?;
@@ -609,9 +607,10 @@ impl Workspace<'_> {
             .ledger
             .as_ref()
             .ok_or_else(|| err("no tracked ledger: run `permguard checkout` first"))?;
+        let (zone_id, ledger_id) = ledger.recorded_ids().map_err(err)?;
         let tracked = pull::TrackedRef {
-            zone_id: ledger.zone_id.clone(),
-            ledger_id: ledger.ledger_id.clone(),
+            zone_id,
+            ledger_id,
             r#ref: r#ref.to_owned(),
         };
         let fetched = pull::fetch_imported(
@@ -714,12 +713,13 @@ impl Workspace<'_> {
         let Some(answer) = remote.get_ref(&r#ref).map_err(err)? else {
             return Err(err(missing_ref_or_ledger(remote, ledger, &r#ref)));
         };
+        let (zone_id, ledger_id) = ledger.recorded_ids().map_err(err)?;
         let jwks = remote.keyring().map_err(err)?;
         let statement = verify::verify_statement(
             &jwks,
             &answer.statement,
-            &ledger.zone_id,
-            &ledger.ledger_id,
+            zone_id,
+            ledger_id,
             &r#ref,
             checkpoint.as_ref(),
         )
@@ -1273,20 +1273,24 @@ fn missing_ref_or_ledger(
     r#ref: &str,
 ) -> String {
     let tracked = format!("{}/{}", ledger.zone, ledger.ledger);
+    let id = ledger
+        .ledger_id
+        .map(|id| id.to_string())
+        .unwrap_or_default();
     match remote.resolve(&ledger.zone, &ledger.ledger) {
-        Ok((_, found)) if ledger.ledger_id.is_empty() || found == ledger.ledger_id => {
+        Ok((_, found)) if ledger.ledger_id.is_none_or(|id| id == found) => {
             format!("the remote has no ref `{ref}` on `{tracked}`", ref = r#ref)
         }
         Ok((_, found)) => format!(
             "the ledger this workspace tracks (`{tracked}`, id {}) no longer exists on the \
              remote: `{tracked}` now names another ledger (id {found}). Check out the ledger to \
              work on",
-            ledger.ledger_id
+            id
         ),
         Err(answer) => format!(
             "the ledger this workspace tracks (`{tracked}`, id {}) does not exist on the remote \
              ({answer}): it was deleted or renamed. Check out the ledger to work on",
-            ledger.ledger_id
+            id
         ),
     }
 }
@@ -1898,6 +1902,7 @@ pub(crate) fn refuse_unportable<'p>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     /// BUG-0427: on Windows a file named after a device, alone or with an extension and in any
     /// case, is refused naming it, as the ledger's content and not the command line's; a plain
@@ -1933,14 +1938,23 @@ mod tests {
             .expect("plain names");
     }
 
+    /// An id made of the first bytes of `text`.
+    fn bytes_of(text: &str) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (byte, letter) in bytes.iter_mut().zip(text.bytes()) {
+            *byte = letter;
+        }
+        bytes
+    }
+
     fn tracked(zone: &str, ledger: &str) -> config::LedgerConfig {
         config::LedgerConfig {
             remote: "origin".to_owned(),
             tenant: "platform".to_owned(),
             zone: zone.to_owned(),
             ledger: "main".to_owned(),
-            zone_id: format!("{zone}-id"),
-            ledger_id: ledger.to_owned(),
+            zone_id: Some(ZoneId::from_bytes(bytes_of(zone))),
+            ledger_id: Some(LedgerId::from_bytes(bytes_of(ledger))),
         }
     }
 
@@ -1963,8 +1977,8 @@ mod tests {
         );
         // Before checkout resolved the ids, the names stand for them.
         let unresolved = config::LedgerConfig {
-            zone_id: String::new(),
-            ledger_id: String::new(),
+            zone_id: None,
+            ledger_id: None,
             ..tracked("acme", "l1")
         };
         assert_ne!(

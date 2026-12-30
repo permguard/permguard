@@ -16,6 +16,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
@@ -74,7 +75,7 @@ pub struct Opener<'a> {
     /// Where the rings are kept.
     pub home: Box<dyn Home + 'a>,
     /// The Host whose rings these are: what a sealed key is bound to.
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// Each ring's provider, from its custody (WP-3.2).
     pub custodian: Arc<super::custody::Custodian>,
     pub time: Arc<TimeGuard>,
@@ -346,7 +347,7 @@ mod custody_tests {
                 volume,
                 time: Arc::clone(&time),
             }),
-            host_id: [4; 16],
+            host_id: HostId::from_bytes([4; 16]),
             custodian: Arc::new(custodian),
             time,
             binder: None,
@@ -518,7 +519,7 @@ mod custody_tests {
         let custodied = custodian
             .plan(
                 DATA_ATTEST,
-                [4; 16],
+                HostId::from_bytes([4; 16]),
                 Arc::new(crate::keys::slots::files::FileSlots::new(private)),
                 stored,
                 Suite::Ed25519Sha256V1,

@@ -48,7 +48,7 @@ pub fn ledgers(catalog: &dyn Catalog, stores: &dyn Ledgers) -> Result<usize, Str
     let mut verified = 0;
     let mut failed = Vec::new();
     for zone in &zones {
-        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
+        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id)) {
             Ok(ledgers) => ledgers,
             Err(error) => {
                 failed.push(format!(
@@ -59,7 +59,7 @@ pub fn ledgers(catalog: &dyn Catalog, stores: &dyn Ledgers) -> Result<usize, Str
             }
         };
         for ledger in &ledgers {
-            let store = stores.ledger(zone.tenant, &zone.id, &ledger.id);
+            let store = stores.ledger(zone.tenant, zone.id, ledger.id);
             match store
                 .verify_at_load()
                 .map_err(|error| error.to_string())
@@ -260,6 +260,7 @@ mod tests {
 
     use super::*;
     use crate::store::FileLedgers;
+    use permguard_core::identifier::HostId;
     use permguard_core::lifecycle::{Kind, Phase};
     use std::path::{Path, PathBuf};
 
@@ -282,7 +283,7 @@ mod tests {
         let ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "policies",
             )
             .expect("a ledger");
@@ -291,9 +292,9 @@ mod tests {
             .join("tenants")
             .join("platform")
             .join("zones")
-            .join(&zone.id)
+            .join(zone.id.to_string())
             .join("ledgers")
-            .join(&ledger.id);
+            .join(ledger.id.to_string());
         (Arc::new(catalog), directory)
     }
 
@@ -408,7 +409,7 @@ mod tests {
                 digest: head.clone(),
                 counter,
                 signed_at: 0,
-                authority_host_id: [0x11; 16],
+                authority_host_id: HostId::from_bytes([0x11; 16]),
                 ref_digest: head.clone(),
                 ring_epoch: 0,
                 key_set_digest: head.clone(),

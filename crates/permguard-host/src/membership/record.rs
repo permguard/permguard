@@ -48,12 +48,12 @@ use std::str::FromStr;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Selector;
 use permguard_core::domains::digest;
-use permguard_core::identifier::{PermguardId, PermguardIdPrefix};
+use permguard_core::identifier::{HostId, PermguardId, PermguardIdPrefix, Uuid};
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
-use crate::identity::record::{Labelled, RecordError, encode, is_uuid_v7, uint};
+use crate::identity::record::{Labelled, RecordError, encode, uint};
 
 /// The most bytes one record takes: a manifest with its tasks, a journal entry with its ring
 /// statements.
@@ -302,7 +302,7 @@ impl fmt::Display for Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpaceRef {
     pub identifier: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub plane_id: [u8; 16],
     pub epoch: u64,
     pub fingerprint: String,
@@ -319,7 +319,10 @@ impl SpaceRef {
 
     fn value(&self) -> Result<Value, RecordError> {
         Ok(Value::Map(vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), uint(self.epoch)?),
             (Value::Int(3), Value::Text(self.fingerprint.clone())),
             (Value::Int(4), Value::Text(self.identifier.to_string())),
@@ -329,14 +332,14 @@ impl SpaceRef {
 
     fn read(value: Value) -> Result<Self, RecordError> {
         let mut map = Labelled::from_value(value, "a space reference")?;
-        let host_id = map.id(1)?;
+        let host_id = HostId::from_bytes(map.id(1)?);
         let epoch = map.uint(2)?;
         let fingerprint = map.text(3)?;
         let identifier = PermguardId::parse(&map.text(4)?)
             .map_err(|error| RecordError(format!("a space reference's identifier: {error}")))?;
         let plane_id = map.id(5)?;
         map.finish()?;
-        if !is_uuid_v7(&host_id) || epoch == 0 {
+        if !host_id.uuid().is_v7() || epoch == 0 {
             return Err(RecordError(
                 "a space reference names a UUIDv7 Host and an epoch from 1".to_owned(),
             ));
@@ -787,7 +790,7 @@ fn read_groups(values: Vec<Value>) -> Result<Vec<String>, RecordError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRecord {
     /// A UUIDv7 the coordinator made at the Host's first approval, bound to its `host_id` for life.
-    pub member_id: [u8; 16],
+    pub member_id: HostId,
     /// Unique among the coordinator's active members.
     pub name: String,
     /// Decided by the coordinator only, sorted, each once.
@@ -797,7 +800,10 @@ pub struct MemberRecord {
 impl MemberRecord {
     pub(crate) fn value(&self) -> Result<Value, RecordError> {
         Ok(Value::Map(vec![
-            (Value::Int(1), Value::Bytes(self.member_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.member_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Text(self.name.clone())),
             (Value::Int(3), groups_value(&self.groups)),
         ]))
@@ -806,12 +812,12 @@ impl MemberRecord {
     pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
         let mut map = Labelled::from_value(value, "a member record")?;
         let record = Self {
-            member_id: map.id(1)?,
+            member_id: HostId::from_bytes(map.id(1)?),
             name: member_name(map.text(2)?)?,
             groups: read_groups(map.array(3)?)?,
         };
         map.finish()?;
-        if !is_uuid_v7(&record.member_id) {
+        if !record.member_id.uuid().is_v7() {
             return Err(RecordError("a member id is a UUIDv7".to_owned()));
         }
         Ok(record)
@@ -823,10 +829,10 @@ impl MemberRecord {
     /// A record for tests: `dp-test`, in no group.
     pub(crate) fn test() -> Self {
         Self {
-            member_id: [
+            member_id: HostId::from_bytes([
                 0x01, 0x9a, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x6d,
-            ],
+            ]),
             name: "dp-test".to_owned(),
             groups: Vec::new(),
         }
@@ -1036,7 +1042,7 @@ impl Manifest {
                 .transpose()?,
         };
         map.finish()?;
-        if !is_uuid_v7(&manifest.membership_id) || manifest.epoch == 0 {
+        if !Uuid::from_bytes(manifest.membership_id).is_v7() || manifest.epoch == 0 {
             return Err(RecordError(
                 "a manifest names a UUIDv7 membership and an epoch from 1".to_owned(),
             ));
@@ -2359,8 +2365,8 @@ pub struct Lease {
     pub membership_id: [u8; 16],
     pub task_id: String,
     pub epoch: u64,
-    pub coordinator: [u8; 16],
-    pub member: [u8; 16],
+    pub coordinator: HostId,
+    pub member: HostId,
     /// The coordinating Control Plane's space, and the member's, beside their Hosts.
     pub coordinator_plane_id: [u8; 16],
     pub member_plane_id: [u8; 16],
@@ -2382,8 +2388,11 @@ impl Lease {
             (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
             (Value::Int(2), Value::Text(self.task_id.clone())),
             (Value::Int(3), uint(self.epoch)?),
-            (Value::Int(4), Value::Bytes(self.coordinator.to_vec())),
-            (Value::Int(5), Value::Bytes(self.member.to_vec())),
+            (
+                Value::Int(4),
+                Value::Bytes(self.coordinator.as_bytes().to_vec()),
+            ),
+            (Value::Int(5), Value::Bytes(self.member.as_bytes().to_vec())),
             (
                 Value::Int(6),
                 Value::Bytes(self.coordinator_boot_id.to_vec()),
@@ -2414,8 +2423,8 @@ impl Lease {
             membership_id: map.id(1)?,
             task_id: task_id(map.text(2)?)?,
             epoch: map.uint(3)?,
-            coordinator: map.id(4)?,
-            member: map.id(5)?,
+            coordinator: HostId::from_bytes(map.id(4)?),
+            member: HostId::from_bytes(map.id(5)?),
             coordinator_boot_id: map.id(6)?,
             member_boot_id: map.id(7)?,
             selector: selector(&map.text(8)?)?,

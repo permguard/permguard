@@ -20,7 +20,7 @@
 //! credential and of each key it registers, and no other.
 
 use permguard_core::domains::protected;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_objects::cbor::Value;
 use permguard_objects::cose::{Sign, Sign1};
 use permguard_objects::crypto::suite::Suite;
@@ -244,7 +244,7 @@ impl EarlierEpoch {
 pub struct Body {
     /// The workload: the token's `sub`.
     pub identifier: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The Host identity's key, by the fingerprint of its first epoch: what a pin names.
     pub host_key: String,
     /// The space; the Host's own space is the nil plane id.
@@ -270,7 +270,10 @@ impl Body {
         let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
             (Value::Int(2), Value::Text(self.identifier.to_string())),
-            (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(3),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(4), Value::Text(self.host_key.clone())),
             (Value::Int(5), Value::Bytes(self.plane_id.to_vec())),
             (Value::Int(6), Value::Bytes(self.boot_id.to_vec())),
@@ -320,7 +323,7 @@ impl Body {
         let identifier = map.text(2)?;
         let identifier = PermguardId::parse(&identifier)
             .map_err(|why| RecordError(format!("a registration's identifier: {why}")))?;
-        let host_id = map.id(3)?;
+        let host_id = HostId::from_bytes(map.id(3)?);
         let host_key = map.text(4)?;
         let plane_id = map.id(5)?;
         let boot_id = map.id(6)?;
@@ -588,7 +591,7 @@ impl Registration {
 /// The body of a Host's enrollment at a coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrollmentBody {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The Host's published identity: its signed document, every succession, and its first key.
     pub document: Vec<u8>,
     pub successions: Vec<Vec<u8>>,
@@ -602,7 +605,10 @@ impl EnrollmentBody {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
             (Value::Int(1), uint(VERSION)?),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), Value::Bytes(self.document.clone())),
             (
                 Value::Int(4),
@@ -624,7 +630,7 @@ impl EnrollmentBody {
             )));
         }
         let body = Self {
-            host_id: map.id(2)?,
+            host_id: HostId::from_bytes(map.id(2)?),
             document: map.bytes(3)?,
             successions: map.byte_strings(4)?,
             first_public_key: map.bytes(5)?,

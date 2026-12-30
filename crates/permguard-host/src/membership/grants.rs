@@ -22,10 +22,10 @@ use std::collections::BTreeSet;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Principal;
+use permguard_core::identifier::Uuid;
 
 use super::record::{Approval, EnrollRequest, Grant, Joined, Kind, Pending, Role, Status};
 use super::{Coordinator, Enrolling, MembershipError, State, Store, check_tasks, fresh_id, rank};
-use crate::identity::record::uuid_text;
 use crate::operations::mutation::Applying;
 
 /// A grant's own status: what its suspension, resumption or revocation left. An expiry is read at
@@ -135,7 +135,7 @@ fn lineage<'a>(state: &'a State, id: &[u8; 16]) -> Result<Vec<&'a HeldGrant>, Me
     let mut next = Some(*id);
     while let Some(at) = next {
         let held = state.grants.get(&at).ok_or_else(|| {
-            MembershipError::GrantUnknown(format!("no grant `{}`", uuid_text(&at)))
+            MembershipError::GrantUnknown(format!("no grant `{}`", Uuid::from_bytes(at)))
         })?;
         if chain.len() > super::record::MAX_DEPTH as usize {
             return Err(MembershipError::Storage(
@@ -193,7 +193,7 @@ fn standing(state: &State, id: &[u8; 16], now: u64) -> Result<Standing, Membersh
         if !held.serves(now) {
             return Err(MembershipError::GrantUnstanding(format!(
                 "the grant `{}` above the membership is {}",
-                uuid_text(&held.grant.grant_id),
+                Uuid::from_bytes(held.grant.grant_id),
                 held.shown(now)
             )));
         }
@@ -233,7 +233,7 @@ fn check_instances(
         if !known && instances.len() as u64 >= limit {
             return Err(outside(format!(
                 "the grant `{}` admits at most {limit} instances",
-                uuid_text(&held.grant.grant_id)
+                Uuid::from_bytes(held.grant.grant_id)
             )));
         }
     }
@@ -366,7 +366,7 @@ impl Store {
             if distance as u64 + 2 > held.grant.max_depth {
                 return Err(outside(format!(
                     "the grant `{}` allows {} level(s) of grants from it",
-                    uuid_text(&held.grant.grant_id),
+                    Uuid::from_bytes(held.grant.grant_id),
                     held.grant.max_depth
                 )));
             }
@@ -448,7 +448,7 @@ impl Store {
     ) -> Result<(u64, u64), MembershipError> {
         let state = self.read();
         let held = state.grants.get(id).ok_or_else(|| {
-            MembershipError::GrantUnknown(format!("no grant `{}`", uuid_text(id)))
+            MembershipError::GrantUnknown(format!("no grant `{}`", Uuid::from_bytes(*id)))
         })?;
         if let Some(expected) = expected_revision
             && expected != held.revision
@@ -461,7 +461,7 @@ impl Store {
         if held.status == GrantStatus::Revoked || held.expired(now) {
             return Err(MembershipError::GrantTerminal(format!(
                 "the grant `{}` is {}",
-                uuid_text(id),
+                Uuid::from_bytes(*id),
                 held.shown(now)
             )));
         }
@@ -473,7 +473,7 @@ impl Store {
         if !allowed {
             return Err(MembershipError::Invalid(format!(
                 "the grant `{}` is {}",
-                uuid_text(id),
+                Uuid::from_bytes(*id),
                 held.shown(now)
             )));
         }
@@ -634,7 +634,7 @@ impl Store {
                     tracing::warn!(
                         event.name = "host.membership.grant_not_taken",
                         component = "host",
-                        grant = %uuid_text(grant_id),
+                        grant = %Uuid::from_bytes(*grant_id),
                         member = %enrolling.member.identifier,
                         reason = %error,
                         "a grant admits the joining space and makes no membership of it"

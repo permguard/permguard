@@ -237,6 +237,16 @@ fn kept_audiences(first: &Path) -> Vec<String> {
     audiences
 }
 
+/// A Host's id no Host has, and what is not one, with the code each Plane's read of a Host refuses
+/// it with: its one spelling is a UUID in lower case, with hyphens.
+const UNKNOWN_HOSTS: &[(&str, &str)] = &[
+    ("0198f2aa-0000-7000-8000-000000000099", "not_found"),
+    ("0198F2AA-0000-7000-8000-000000000099", "invalid_argument"),
+    ("0198f2aa000070008000000000000099", "invalid_argument"),
+    ("0198f2aa-0000-7000-8000-00000000009g", "invalid_argument"),
+    ("host-1", "invalid_argument"),
+];
+
 /// The state the Audit Plane, over REST through the CLI, gives the Host `host_id`.
 fn audit_state(cli: &Cli, host_id: &str) -> String {
     let answered = cli.run(&["audit", "hosts", host_id]);
@@ -517,6 +527,21 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         )
         .expect("a Host over gRPC");
     assert_eq!(host.state, "live");
+    // A Host nobody knows is not found; what is not a Host's id is refused as the argument it is,
+    // on both protocols.
+    for (named, code) in UNKNOWN_HOSTS {
+        let refused = cli.run(&["audit", "hosts", named]);
+        assert_eq!(refused.code, *code, "{named}: {}", refused.said);
+        let refused = channel
+            .run(
+                "GetHost",
+                client.get_host(audit_pb::GetHostRequest {
+                    host_id: (*named).to_owned(),
+                }),
+            )
+            .expect_err(named);
+        assert_eq!(code_of(&refused), *code, "{named}: {refused:?}");
+    }
     let developer_channel = grpc(&first, ports, "developer", &audit_url, AUDIT_PLANE);
     let mut developer =
         audit_pb::audit_service_client::AuditServiceClient::new(developer_channel.channel());
@@ -578,6 +603,19 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         vec![PAYMENTS.to_owned()],
         "what the second Host reported"
     );
+    for (named, code) in UNKNOWN_HOSTS {
+        let refused = cli.run(&["inventory", "host", named]);
+        assert_eq!(refused.code, *code, "{named}: {}", refused.said);
+        let refused = channel
+            .run(
+                "GetHost",
+                client.get_host(inventory_pb::GetHostRequest {
+                    host_id: (*named).to_owned(),
+                }),
+            )
+            .expect_err(named);
+        assert_eq!(code_of(&refused), *code, "{named}: {refused:?}");
+    }
     channel
         .run(
             "GetPartition",

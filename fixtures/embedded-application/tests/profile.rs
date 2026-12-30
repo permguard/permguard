@@ -113,6 +113,7 @@ async fn test_an_event_history_is_refused_in_a_build_without_dogwood() {
 ))]
 mod one_language {
     use permguard_core::authz::Actor;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     use super::*;
 
@@ -155,8 +156,8 @@ mod one_language {
             &composed::mirrors(config.working_dir()),
             "basics",
             examples::manifest_narrowed_to("basics", LANGUAGE),
-            ZONE_ID,
-            LEDGER_ID,
+            ZoneId::parse(ZONE_ID).expect("a zone's id"),
+            LedgerId::parse(LEDGER_ID).expect("a ledger's id"),
         );
         let streams = Arc::new(Recording::default());
 
@@ -220,6 +221,7 @@ async fn test_a_build_with_dogwood_alone_decides_the_temporal_example_in_order()
     use permguard_core::config::{
         SETTING_EVENTS_ALLOWED_LATENESS, SETTING_EVENTS_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD,
     };
+    use permguard_core::identifier::{LedgerId, ZoneId};
     use permguard_data_plane::embedded::SubmitRequest;
 
     const EXAMPLE: &str = "dogwood-session-access";
@@ -238,8 +240,14 @@ async fn test_a_build_with_dogwood_alone_decides_the_temporal_example_in_order()
         &composed::mirrors(config.working_dir()),
         EXAMPLE,
         examples::manifest(EXAMPLE),
-        ("01a3185c-5000-7000-8000-000000000a01", "acme"),
-        ("01a3185c-5000-7000-8000-000000000b01", "agent-governance"),
+        (
+            ZoneId::parse("01a3185c-5000-7000-8000-000000000a01").expect("a zone's id"),
+            "acme",
+        ),
+        (
+            LedgerId::parse("01a3185c-5000-7000-8000-000000000b01").expect("a ledger's id"),
+            "agent-governance",
+        ),
     );
 
     let runtime = embed(capabilities(config, Arc::new(Recording::default())))
@@ -284,14 +292,15 @@ async fn test_a_build_with_dogwood_alone_decides_the_temporal_example_in_order()
 #[tokio::test]
 async fn test_a_build_with_every_language_decides_the_example_as_published() {
     use permguard_core::authz::Actor;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     let working = scratch("every-language");
     let config = config(&working, &[]);
     examples::provision_as(
         &composed::mirrors(config.working_dir()),
         "basics",
-        "01a1a166-5743-7014-b7bf-197ed0437363",
-        "01a1a166-5747-7d8c-a96a-6e17f5281a37",
+        ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+        LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
     );
 
     let runtime = embed(capabilities(config, Arc::new(Recording::default())))
@@ -327,6 +336,7 @@ async fn test_a_build_with_every_language_decides_the_example_as_published() {
 #[tokio::test]
 async fn test_an_engine_the_application_registers_decides_as_the_feature_would() {
     use permguard_core::authz::Actor;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     let working = scratch("registered");
     let config = config(&working, &[]);
@@ -343,8 +353,8 @@ async fn test_an_engine_the_application_registers_decides_as_the_feature_would()
         &mirrors,
         "basics",
         examples::manifest_narrowed_to("basics", "cedar"),
-        "01a1a166-5743-7014-b7bf-197ed0437363",
-        "01a1a166-5747-7d8c-a96a-6e17f5281a37",
+        ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+        LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
     );
     let (mut permitted, mut denied) = (0, 0);
     for (name, case) in examples::cases("basics") {

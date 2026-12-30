@@ -16,7 +16,7 @@
 //! An entry is the one after the last by the table's key: of the transitions that arrive
 //! together, on any instance, one row is written and the others learn the ring moved.
 
-use permguard_host::identity::record::uuid_text;
+use permguard_core::identifier::HostId;
 use permguard_host::keys::ring::RingError;
 use permguard_host::keys::ring::store::{Exported, Records, RingStore};
 use permguard_host::operations::mutation::Applying;
@@ -315,8 +315,8 @@ impl RingStore for PostgresRing {
         })
     }
 
-    fn retire(&self, _applying: &Applying<'_>, old_host_id: &[u8; 16]) -> Result<(), RingError> {
-        let host_id = uuid_text(old_host_id);
+    fn retire(&self, _applying: &Applying<'_>, old_host_id: &HostId) -> Result<(), RingError> {
+        let host_id = old_host_id.hyphenated();
         self.unit(|unit| {
             unit.execute(
                 "DELETE FROM permguard_ring_evidence WHERE ring = $1 AND host_id = $2",

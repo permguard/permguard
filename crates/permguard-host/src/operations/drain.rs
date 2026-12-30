@@ -19,6 +19,7 @@
 //! Neither alone authorizes deleting evidence, and an incomplete drain issues no receipt at all.
 
 use permguard_core::domains::protected;
+use permguard_core::identifier::HostId;
 use permguard_core::keys::Sign as _;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::cose::Sign1;
@@ -52,7 +53,7 @@ pub struct DrainedStream {
 /// The receipt's payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainReceipt {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub volume_id: [u8; 16],
     /// The claim generation the draining process held.
     pub generation: u64,
@@ -92,7 +93,10 @@ impl DrainReceipt {
             .collect::<Result<Vec<_>, String>>()?;
         cbor::encode(&Value::Map(vec![
             (Value::Int(1), Value::Int(VERSION)),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), Value::Bytes(self.volume_id.to_vec())),
             (
                 Value::Int(4),
@@ -123,7 +127,7 @@ impl DrainReceipt {
         if take_uint(&mut held, 1, "the receipt's version")? != VERSION as u64 {
             return Err(format!("{WHAT} of another version"));
         }
-        let host_id = take_bytes::<16>(&mut held, 2, "the host id")?;
+        let host_id = HostId::from_bytes(take_bytes::<16>(&mut held, 2, "the host id")?);
         let volume_id = take_bytes::<16>(&mut held, 3, "the volume id")?;
         let generation = take_uint(&mut held, 4, "the claim generation")?;
         let drained_at = take_uint(&mut held, 5, "the drain's time")?;

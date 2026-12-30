@@ -39,7 +39,7 @@ use permguard_core::authz::{Actor, Resource, operations};
 use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::{Barrier, FenceState, Fenced, FencedCall};
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, host_id};
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::{ApiError, ErrorClass, Refusal, Subject, codes};
 use permguard_host::api::plans::{
@@ -104,7 +104,8 @@ pub struct HeldPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Participant {
     pub data_plane: String,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
     /// The highest generation it acknowledged in a round of its own session.
     pub acknowledged: u64,
@@ -163,7 +164,8 @@ impl Approval {
 /// reported in it: what an `expired` barrier reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Round {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
     pub data_plane: String,
     pub at: u64,
@@ -415,7 +417,7 @@ pub trait FenceStore: Send + Sync {
     ) -> Result<Updated, Failed>;
 
     /// The last round of the replica `(host_id, plane_id)`, when it ran one.
-    fn round(&self, host_id: &str, plane_id: &str) -> Result<Option<Round>, String>;
+    fn round(&self, host_id: HostId, plane_id: &str) -> Result<Option<Round>, String>;
 
     /// Keeps `round` as its replica's last.
     fn record_round(&self, round: &Round) -> Result<(), String>;
@@ -663,7 +665,9 @@ impl Fences {
                         participant.overdue = generation;
                         noted.push(format!(
                             "{} {}/{}",
-                            participant.data_plane, participant.host_id, participant.plane_id
+                            participant.data_plane,
+                            participant.host_id.hyphenated(),
+                            participant.plane_id
                         ));
                     }
                 }
@@ -734,7 +738,9 @@ impl Fences {
     }
 
     /// `ExcludeDataPlane`: under `deleting`, the replica of `data_plane` on `host_id`, or every
-    /// pending one of it, excluded on its own `barrier`; no membership is revoked.
+    /// pending one of it, excluded on its own `barrier`; no membership is revoked. `host_id` is
+    /// the caller's word, which a plan binds as it was given: one that is no Host's names no
+    /// replica.
     #[allow(clippy::too_many_arguments)]
     pub fn exclude(
         &self,
@@ -801,13 +807,14 @@ impl Fences {
         let mut rounds = Vec::new();
         for participant in &record.participants {
             rounds.push((
-                participant.host_id.clone(),
+                participant.host_id,
                 participant.plane_id.clone(),
                 self.store
-                    .round(&participant.host_id, &participant.plane_id)
+                    .round(participant.host_id, &participant.plane_id)
                     .map_err(unavailable)?,
             ));
         }
+        let named_host = host_id.map(HostId::parse_hyphenated);
         let skew = self.max_clock_skew.as_secs();
         let mut request = asked.clone();
         request["plan"] = serde_json::json!(plan_id);
@@ -862,7 +869,7 @@ impl Fences {
                 let mut excluded = 0;
                 for participant in &mut record.participants {
                     let named = participant.data_plane == data_plane
-                        && host_id.is_none_or(|host| host == participant.host_id);
+                        && named_host.is_none_or(|host| host == Some(participant.host_id));
                     if !named || participant.cleaned || participant.exclusion.is_some() {
                         continue;
                     }
@@ -877,7 +884,8 @@ impl Fences {
                             return Err(Refused::Unmet(format!(
                                 "the replica {}/{} reported no `expire_after` in its last mirror \
                              round: it is excluded only as `stopped`",
-                                participant.host_id, participant.plane_id
+                                participant.host_id.hyphenated(),
+                                participant.plane_id
                             )));
                         };
                         let last = round.map_or(0, |round| round.at);
@@ -887,7 +895,7 @@ impl Fences {
                                 "the replica {}/{} ran its last mirror round at {}: its mirrors \
                              expire after {expire_after}s, and with `time.max_clock_skew` the \
                              barrier holds only after {}",
-                                participant.host_id,
+                                participant.host_id.hyphenated(),
                                 participant.plane_id,
                                 permguard_core::time::to_rfc3339(
                                     i64::try_from(last).unwrap_or(i64::MAX)
@@ -1139,12 +1147,12 @@ impl Fences {
     /// `expire_after` it reported, and the fences of those tenants are answered.
     pub fn round(
         &self,
-        host_id: &str,
+        host_id: HostId,
         report: &Report,
         tenants: &BTreeSet<Tenant>,
     ) -> Result<Vec<Fenced>, String> {
         self.store.record_round(&Round {
-            host_id: host_id.to_owned(),
+            host_id,
             plane_id: report.plane_id.clone(),
             data_plane: report.data_plane.clone(),
             at: permguard_core::time::unix_now(),
@@ -1171,7 +1179,7 @@ impl Fences {
                             changed = true;
                             record.participants.push(Participant {
                                 data_plane: report.data_plane.clone(),
-                                host_id: host_id.to_owned(),
+                                host_id,
                                 plane_id: report.plane_id.clone(),
                                 acknowledged: 0,
                                 cleaned: false,

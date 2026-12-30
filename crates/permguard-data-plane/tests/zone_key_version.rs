@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use permguard_data_plane::decisions::{
     ZONE_KEYS_FILE, check_zone_key_version, witnessed_tenants, zone_keys_path,
 };
@@ -34,7 +34,7 @@ fn tags(root: u8, version: u64) -> ZoneHandle {
         Coordinator::of_root(
             Root::from_material(&[root; 32], KeyVersion::new(version).expect("a version"))
                 .expect("a root"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
         ),
     )
 }
@@ -129,7 +129,7 @@ fn tags_of(root: u8, version: u64, host: [u8; 16]) -> ZoneHandle {
         Coordinator::of_root(
             Root::from_material(&[root; 32], KeyVersion::new(version).expect("a version"))
                 .expect("a root"),
-            host,
+            HostId::from_bytes(host),
         ),
     )
 }
@@ -139,27 +139,24 @@ fn tags_of(root: u8, version: u64, host: [u8; 16]) -> ZoneHandle {
 /// reset, another key under the version is still refused.
 #[test]
 fn after_an_identity_reset_the_new_host_witnesses_its_own_key_under_the_same_version() {
-    let scope = |host: &str, reset: bool| HostScope {
-        host_id: host.to_owned(),
+    let new_host = HostId::from_bytes([2; 16]);
+    let scope = |reset: bool| HostScope {
+        host_id: new_host,
         reset,
     };
     // Written before witnesses named a Host: the old Host's, by version alone.
     let at = laid_out("reset-legacy");
     check(&at, &tags_of(7, 1, [1; 16]), None).expect("witnessed");
-    check(
-        &at,
-        &tags_of(7, 1, [2; 16]),
-        Some(&scope("new-host", false)),
-    )
-    .expect_err("another key under v1, and no reset to explain it");
-    check(&at, &tags_of(7, 1, [2; 16]), Some(&scope("new-host", true)))
+    check(&at, &tags_of(7, 1, [2; 16]), Some(&scope(false)))
+        .expect_err("another key under v1, and no reset to explain it");
+    check(&at, &tags_of(7, 1, [2; 16]), Some(&scope(true)))
         .expect("after a reset the new Host's v1 is its own key");
-    check(&at, &tags_of(7, 1, [2; 16]), Some(&scope("new-host", true))).expect("and starts again");
-    check(&at, &tags_of(8, 1, [2; 16]), Some(&scope("new-host", true)))
+    check(&at, &tags_of(7, 1, [2; 16]), Some(&scope(true))).expect("and starts again");
+    check(&at, &tags_of(8, 1, [2; 16]), Some(&scope(true)))
         .expect_err("a reset explains nothing for the new Host's own label");
     let text = std::fs::read_to_string(witness(&at)).expect("the witness");
     assert!(
-        text.contains("v1@retired\t") && text.contains("v1@new-host\t"),
+        text.contains("v1@retired\t") && text.contains(&format!("v1@{}\t", new_host.hyphenated())),
         "{text}"
     );
 }

@@ -289,12 +289,11 @@ impl Snapshot {
     /// The Host the identity the database holds names.
     fn host_id(&self) -> String {
         let (_, shared) = self.backend();
-        permguard_host::identity::record::uuid_text(
-            &permguard_host::identity::provisioned_in(shared.identity.as_ref(), &shared.home)
-                .expect("read")
-                .expect("provisioned")
-                .host_id,
-        )
+        permguard_host::identity::provisioned_in(shared.identity.as_ref(), &shared.home)
+            .expect("read")
+            .expect("provisioned")
+            .host_id
+            .hyphenated()
     }
 
     /// The registry the database holds now.

@@ -115,7 +115,14 @@ impl HostApi {
 /// required subscription acknowledges — a stream no task ships, a run recorded before any
 /// membership fenced one, a subscription not required — refuses the receipt, because the volume
 /// would be its only copy. Only a run without records, or one whose prefix is gone, owes nothing.
+/// A producer's directory whose name is no id refuses it too: what it holds is in no frontier.
 fn drained_streams(reads: &dyn super::streams::StreamReads) -> Result<Vec<DrainedStream>, String> {
+    if let Some(path) = reads.unnamed_producers()?.first() {
+        return Err(format!(
+            "the volume keeps `{path}`, named by no producer's id: whether it holds records nobody \
+             else has cannot be told, and no receipt is issued"
+        ));
+    }
     let mut drained = Vec::new();
     for view in reads.list()? {
         if view.role != "producer" {

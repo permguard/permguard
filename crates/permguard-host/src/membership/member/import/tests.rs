@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::HostId;
 
 use super::*;
 use crate::composition::Payload as _;
@@ -57,7 +58,7 @@ struct Served {
     /// The origin's `data.attest` keys the checkpoint names.
     keys: Vec<Vec<u8>>,
     /// Another coordinator or ledger the checkpoint names, when set.
-    coordinator: Option<[u8; 16]>,
+    coordinator: Option<HostId>,
     resource: Option<String>,
     /// An origin the answer names beyond the checkpoint's set, when set.
     unsigned: Option<Origin>,
@@ -70,7 +71,7 @@ struct Served {
 /// The coordinator's `events.import`, as the Control Plane serves it, over `served`.
 struct Provider {
     control: Arc<Ring>,
-    coordinator: [u8; 16],
+    coordinator: HostId,
     served: Arc<Mutex<Served>>,
 }
 
@@ -80,7 +81,7 @@ impl TaskHandler for Provider {
         match Request::decode(body).expect("a request") {
             Request::Origins => {
                 served.checkpoints += 1;
-                let named: Vec<([u8; 16], [u8; 16])> = served
+                let named: Vec<(HostId, [u8; 16])> = served
                     .origins
                     .iter()
                     .map(|origin| (origin.host_id, origin.membership_id))
@@ -143,7 +144,7 @@ impl TaskHandler for Provider {
 }
 
 /// One ingest: the origin's membership, epoch, host and pin count, and the body.
-type Ingested = ([u8; 16], u64, [u8; 16], usize, Vec<u8>);
+type Ingested = ([u8; 16], u64, HostId, usize, Vec<u8>);
 
 /// The member's consumer: what it holds per run, and what each body ingests as.
 #[derive(Default)]
@@ -159,7 +160,7 @@ struct Engine {
 }
 
 impl StreamImport for Engine {
-    fn held(&self, resource: &Resource, _: &[u8; 16], run: &[u8; 16]) -> Result<u64, String> {
+    fn held(&self, resource: &Resource, _: &HostId, run: &[u8; 16]) -> Result<u64, String> {
         assert_eq!(resource.to_string(), LEDGER);
         assert_eq!(*run, RUN);
         Ok(*self.held.lock().expect("lock"))
@@ -213,7 +214,7 @@ impl StreamImport for Engine {
     fn start_run(
         &self,
         _: &Resource,
-        _: &[u8; 16],
+        _: &HostId,
         run: &[u8; 16],
         first_seq: u64,
         previous_head: &str,
@@ -611,7 +612,7 @@ async fn an_answer_the_checkpoint_does_not_sign_is_refused_whole() {
     let cases: Vec<(&str, Tamper)> = vec![
         (
             "coordinator",
-            Box::new(|served| served.coordinator = Some([0xC1; 16])),
+            Box::new(|served| served.coordinator = Some(HostId::from_bytes([0xC1; 16]))),
         ),
         (
             "ledger",
@@ -809,7 +810,7 @@ async fn a_ledger_two_memberships_import_or_full_of_gaps_is_not_imported() {
         verified_at: 1,
         gaps: (1..=MAX_GAPS as u64)
             .map(|from| Gap {
-                origin: [1; 16],
+                origin: HostId::from_bytes([1; 16]),
                 run: [1; 16],
                 from,
                 through: None,

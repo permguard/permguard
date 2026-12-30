@@ -6,6 +6,7 @@
 //! business (`.permguard/refs` for a workspace, the volume for a data
 //! plane); this module owns only its shape and its durability.
 
+use permguard_core::identifier::{HostId, host_id};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
@@ -22,8 +23,12 @@ pub struct Checkpoint {
     /// The Host whose head statement vouched for this state, a lowercase hyphenated UUID
     /// (WP-6.6b): what a signed decision response names as the policy's authority. Absent in a
     /// checkpoint written before it; such a mirror signs no response until its next pull.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority_host_id: Option<String>,
+    #[serde(
+        default,
+        with = "host_id::hyphenated::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub authority_host_id: Option<HostId>,
     /// The ref the statement signed, as the tracked ref names it (WP-6.6b).
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,

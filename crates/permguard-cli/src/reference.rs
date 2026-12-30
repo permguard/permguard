@@ -17,7 +17,6 @@
 
 use std::collections::BTreeMap;
 
-use permguard_core::catalog::Selector;
 use permguard_core::identifier::{self, Kind, PermguardId, Reference, Tenant};
 
 use crate::engine::workspace::config::{LedgerConfig, RemoteConfig};
@@ -91,11 +90,7 @@ fn of(remote: Option<&str>, text: &str) -> Result<Named, String> {
     let (Some(zone), Some(ledger)) = (reference.zone(), reference.ledger()) else {
         return Err(format!("`{text}` names no ledger: {FORMS}"));
     };
-    let written = |selector: &Selector| match selector {
-        Selector::Id(id) => id.clone(),
-        Selector::Name(name) => name.clone(),
-    };
-    let (zone, ledger) = (written(zone), written(ledger));
+    let (zone, ledger) = (zone.to_string(), ledger.to_string());
     let read = reference
         .or_ref(DEFAULT_REF)
         .ok_or_else(|| format!("`{text}` names no ledger: {FORMS}"))?;

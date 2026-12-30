@@ -8,6 +8,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::identifier::{HostId, Uuid, ZoneId};
 use permguard_host::api::members::{
     AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, ManagementAnswer,
     MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
@@ -16,6 +17,8 @@ use permguard_host::api::members::{
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
+use crate::failure::Failure;
+use crate::grpc::id_of;
 use crate::host_v1 as proto;
 
 /// Bytes as the views spell them.
@@ -99,15 +102,15 @@ pub(crate) fn scope_out(scope: &NarrowView) -> proto::MembershipScope {
     }
 }
 
-fn space_in(space: Option<proto::MembershipSpace>) -> SpaceView {
+fn space_in(space: Option<proto::MembershipSpace>) -> Result<SpaceView, Failure> {
     let space = space.unwrap_or_default();
-    SpaceView {
+    Ok(SpaceView {
         identifier: space.identifier,
         plane_id: space.plane_id,
-        host_id: space.host_id,
+        host_id: id_of("a space's Host", &space.host_id, HostId::parse_hyphenated)?,
         epoch: space.epoch,
         fingerprint: space.fingerprint,
-    }
+    })
 }
 
 pub(crate) fn lease_out(policy: &LeasePolicyView) -> proto::LeasePolicy {
@@ -152,16 +155,16 @@ fn assurance_in(binding: proto::AssuranceBinding) -> AssuranceView {
     }
 }
 
-pub(crate) fn member_in(member: proto::Member) -> MemberView {
-    MemberView {
+pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
+    Ok(MemberView {
         membership_id: member.membership_id,
         grant_id: member.grant_id,
         role: member.role,
         status: member.status,
         epoch: member.epoch,
         revision: member.revision,
-        coordinator: space_in(member.coordinator),
-        member: space_in(member.member),
+        coordinator: space_in(member.coordinator)?,
+        member: space_in(member.member)?,
         selector: member.selector,
         tasks: member.tasks.into_iter().map(task_in).collect(),
         member_assurance: member.member_assurance,
@@ -184,7 +187,11 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
                 .collect(),
         }),
         held_epoch: member.held_epoch,
-        member_id: member.member_id,
+        member_id: member
+            .member_id
+            .as_deref()
+            .map(|id| id_of("a member", id, HostId::parse_hyphenated))
+            .transpose()?,
         name: member.name,
         groups: member.groups,
         kind: member.kind,
@@ -216,64 +223,84 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
         task_progress: member
             .task_progress
             .into_iter()
-            .map(|task| TaskObservedView {
-                task_id: task.task_id,
-                last_session_at: task.last_session_at,
-                member_reported: task.member_reported.map(|report| MemberReportedView {
-                    report_seq: report.report_seq,
-                    manifest_epoch: report.manifest_epoch,
-                    member_boot_id: report.member_boot_id,
-                    reported_at: report.reported_at,
-                    received_at: report.received_at,
-                    resources: report
-                        .resources
-                        .into_iter()
-                        .map(|resource| ProgressResourceView {
-                            resource: resource.resource,
-                            state: resource.state,
-                            frontier: resource.frontier,
-                            checkpoint_digest: resource.checkpoint_digest,
-                            verified_at: resource.verified_at,
-                            reason: resource.reason,
-                        })
-                        .collect(),
-                }),
-                stale: task.stale,
-                zone_receipts: task
-                    .zone_receipts
-                    .into_iter()
-                    .map(|receipt| ZoneReceiptView {
-                        behind: receipt.behind,
-                        resource: receipt.resource,
-                        manifest_epoch: receipt.manifest_epoch,
-                        confirmed_at: receipt.confirmed_at,
-                        transcript_digest: receipt.transcript_digest,
-                        keys: receipt
-                            .keys
+            .map(|task| {
+                Ok(TaskObservedView {
+                    task_id: task.task_id,
+                    last_session_at: task.last_session_at,
+                    member_reported: task.member_reported.map(|report| MemberReportedView {
+                        report_seq: report.report_seq,
+                        manifest_epoch: report.manifest_epoch,
+                        member_boot_id: report.member_boot_id,
+                        reported_at: report.reported_at,
+                        received_at: report.received_at,
+                        resources: report
+                            .resources
                             .into_iter()
-                            .map(|key| ZoneTupleView {
-                                purpose: key.purpose,
-                                zone_id: key.zone_id,
-                                scope: key.scope,
-                                version: key.version,
+                            .map(|resource| ProgressResourceView {
+                                resource: resource.resource,
+                                state: resource.state,
+                                frontier: resource.frontier,
+                                checkpoint_digest: resource.checkpoint_digest,
+                                verified_at: resource.verified_at,
+                                reason: resource.reason,
                             })
                             .collect(),
-                    })
-                    .collect(),
+                    }),
+                    stale: task.stale,
+                    zone_receipts: task
+                        .zone_receipts
+                        .into_iter()
+                        .map(|receipt| {
+                            Ok(ZoneReceiptView {
+                                behind: receipt.behind,
+                                resource: receipt.resource,
+                                manifest_epoch: receipt.manifest_epoch,
+                                confirmed_at: receipt.confirmed_at,
+                                transcript_digest: receipt.transcript_digest,
+                                keys: receipt
+                                    .keys
+                                    .into_iter()
+                                    .map(|key| {
+                                        Ok(ZoneTupleView {
+                                            purpose: key.purpose,
+                                            zone_id: id_of(
+                                                "a zone key's zone",
+                                                &key.zone_id,
+                                                ZoneId::parse,
+                                            )?,
+                                            scope: id_of(
+                                                "a zone key's scope",
+                                                &key.scope,
+                                                Uuid::parse,
+                                            )?,
+                                            version: key.version,
+                                        })
+                                    })
+                                    .collect::<Result<_, Failure>>()?,
+                            })
+                        })
+                        .collect::<Result<_, Failure>>()?,
+                })
             })
-            .collect(),
-    }
+            .collect::<Result<_, Failure>>()?,
+    })
 }
 
 /// What every transition answers.
 /// A `control` membership a replace or a release ended, as the facade answers it.
-pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::members::ControlEnded {
-    permguard_host::api::members::ControlEnded {
+pub(crate) fn ended_in(
+    ended: proto::ControlEnded,
+) -> Result<permguard_host::api::members::ControlEnded, Failure> {
+    Ok(permguard_host::api::members::ControlEnded {
         membership_id: ended.membership_id,
-        coordinator: ended.coordinator,
+        coordinator: id_of(
+            "a coordinator",
+            &ended.coordinator,
+            HostId::parse_hyphenated,
+        )?,
         status: ended.status,
         answer: answer_in(ended.answer),
-    }
+    })
 }
 
 /// How far a change went, as every management change answers it.

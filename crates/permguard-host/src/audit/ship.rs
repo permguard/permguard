@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::authz::Resource;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::cbor::Value;
@@ -121,7 +121,7 @@ pub struct Batch {
     pub audit_plane: Option<PermguardId>,
     /// `<class>:<resource>`.
     pub trail: String,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The space that wrote the trail; absent for the Host's own.
     pub plane_id: Option<[u8; 16]>,
     /// The tenant the trail is filed under: the one its resource names, `platform` for `host` and
@@ -179,7 +179,10 @@ impl Batch {
                 ),
             ),
             (Value::Int(3), Value::Text(self.trail.clone())),
-            (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(4),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
         ];
         if let Some(plane_id) = self.plane_id {
             pairs.push((Value::Int(5), Value::Bytes(plane_id.to_vec())));
@@ -218,7 +221,7 @@ impl Batch {
                 Some(audit_plane(&named, "an audit.ship batch")?)
             },
             trail: map.text(3)?,
-            host_id: map.id(4)?,
+            host_id: HostId::from_bytes(map.id(4)?),
             plane_id: map.optional_id(5)?,
             tenant: map.text(6)?,
             zone: map.optional_text(7)?,
@@ -306,7 +309,7 @@ pub struct TrailHead {
 pub struct Heartbeat {
     /// The Audit Plane it is sent to, which refuses one naming another.
     pub audit_plane: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     /// The claim generation on a volume, the lease generation on a shared Host.
     pub generation: crate::membership::registration::record::Generation,
@@ -392,7 +395,10 @@ impl Heartbeat {
         let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
             (Value::Int(2), Value::Text(self.audit_plane.to_string())),
-            (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(3),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(4), Value::Bytes(self.boot_id.to_vec())),
             generation,
             (Value::Int(7), Value::Array(trails)),
@@ -432,7 +438,7 @@ impl Heartbeat {
             )));
         }
         let audit_plane = audit_plane(&map.text(2)?, "an audit.ship heartbeat")?;
-        let host_id = map.id(3)?;
+        let host_id = HostId::from_bytes(map.id(3)?);
         let boot_id = map.id(4)?;
         let generation = match (map.optional_uint(5)?, map.optional_uint(6)?) {
             (Some(value), None) => Generation::Claim(value),
@@ -514,7 +520,7 @@ impl Heartbeat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatAck {
     pub audit_plane: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     /// The Audit Plane's clock, seconds.
     pub received_at: u64,
     /// Each trail the heartbeat states, in its order, with the last record kept here.
@@ -544,7 +550,10 @@ impl HeartbeatAck {
         }
         let mut pairs = vec![
             (Value::Int(1), Value::Text(self.audit_plane.to_string())),
-            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(2),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(3), uint(self.received_at)?),
         ];
         if !self.kept.is_empty() {
@@ -578,7 +587,7 @@ impl HeartbeatAck {
         )?;
         let mut map = Labelled::read(bytes, "an audit.ship heartbeat acknowledgement")?;
         let audit_plane = audit_plane(&map.text(1)?, "an audit.ship heartbeat acknowledgement")?;
-        let host_id = map.id(2)?;
+        let host_id = HostId::from_bytes(map.id(2)?);
         let received_at = map.uint(3)?;
         let entries = map.optional_array(4)?.unwrap_or_default();
         map.finish()?;
@@ -918,7 +927,7 @@ fn unread(trail: &str, error: &str) {
 pub struct Shipping {
     engine: Arc<Engine>,
     shipped: Arc<dyn ShippedStore>,
-    host_id: [u8; 16],
+    host_id: HostId,
     /// Where the first record not acknowledged of each trail is.
     marks: Marks,
     /// The lowest `security_seq` of each trail's backlog.
@@ -937,7 +946,7 @@ pub struct Shipping {
 }
 
 impl Shipping {
-    pub fn new(engine: Arc<Engine>, shipped: Arc<dyn ShippedStore>, host_id: [u8; 16]) -> Self {
+    pub fn new(engine: Arc<Engine>, shipped: Arc<dyn ShippedStore>, host_id: HostId) -> Self {
         Self {
             engine,
             shipped,

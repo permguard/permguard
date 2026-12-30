@@ -265,8 +265,8 @@ fn apply_store(payload: &mut Value, target: &target::Target) -> Result<(), Failu
     if let Some((zone_id, ledger_id)) = &target.ids
         && store.is_some()
     {
-        payload["zone"] = Value::String(zone_id.clone());
-        payload["ledger"] = Value::String(ledger_id.clone());
+        payload["zone"] = Value::String(zone_id.to_string());
+        payload["ledger"] = Value::String(ledger_id.to_string());
     }
     Ok(())
 }
@@ -292,6 +292,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     /// The globals a flag-built request needs: only `-w`, and only to resolve `-f`, which these
     /// cases do not use.
@@ -472,14 +473,17 @@ mod tests {
             tenant: permguard_core::identifier::Tenant::Platform,
             zone: Some("wsz".to_owned()),
             ledger: Some("ren1".to_owned()),
-            ids: Some(("zone-guid".to_owned(), "ledger-guid".to_owned())),
+            ids: Some((
+                ZoneId::from_bytes([0xb1; 16]),
+                LedgerId::from_bytes([0xc3; 16]),
+            )),
             origin: "workspace",
         };
         apply_store(&mut payload, &workspace)
             .map_err(|failure| failure.message)
             .expect("the store is named");
-        assert_eq!(payload["zone"], "zone-guid");
-        assert_eq!(payload["ledger"], "ledger-guid");
+        assert_eq!(payload["zone"], "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1");
+        assert_eq!(payload["ledger"], "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
     }
 
     #[test]

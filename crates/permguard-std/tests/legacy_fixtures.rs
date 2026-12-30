@@ -128,7 +128,7 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
     assert!(
         tenant
             .join("zones")
-            .join(&zones[0].id)
+            .join(zones[0].id.to_string())
             .join("ledgers.json")
             .exists()
     );

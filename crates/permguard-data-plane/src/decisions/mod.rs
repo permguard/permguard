@@ -40,6 +40,7 @@ pub use service::DecisionService;
 use std::sync::Arc;
 
 use permguard_core::PlaneContext;
+use permguard_core::identifier::{Uuid, ZoneId};
 
 /// What the decision path records a decision with (WP-6.1).
 pub trait DecisionRecorder: Send + Sync {
@@ -115,8 +116,8 @@ pub fn check_zone_key_version(
     let witness = keys
         .mac(
             tenant,
-            &[0; 16],
-            &[0; 16],
+            &ZoneId::from_bytes([0; 16]),
+            &Uuid::from_bytes([0; 16]),
             &[permguard_core::domains::digest::SECRET_WITNESS.as_bytes()],
         )
         .map_or_else(

@@ -84,7 +84,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     let root = scratch("reset");
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
     sealing(&mut api, &volume);
-    let old = api.identity.as_deref().expect("an identity").host_id_text();
+    let old = api.identity.as_deref().expect("an identity").host_id();
 
     // What this Host coordinates: one active membership, one pending; and one it is a member of.
     let active = Host::new("reset-active");
@@ -108,7 +108,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     let waiting = Host::new("reset-pending");
     let (pending_id, _) = enrolled(&api, &waiting, "enrol-2").await;
     let coordinator = Host::new("reset-coordinator");
-    let member_id = uuid_text(&joined(&api, &coordinator));
+    let member_id = Uuid::from_bytes(joined(&api, &coordinator)).to_string();
 
     let planned = api
         .plan_identity_reset(&admin(), plan("plan-1", "normal"))
@@ -144,7 +144,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     );
     let message = refused.error().expect("an error").to_string();
     assert!(
-        message.contains(&coordinator.identity.host_id_text()),
+        message.contains(&coordinator.identity.host_id().hyphenated()),
         "{message}"
     );
     assert!(!api.identity.as_deref().expect("an identity").is_retired());
@@ -183,7 +183,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     assert_eq!(done.orphaned[0].membership_id, member_id);
     assert_eq!(
         done.orphaned[0].coordinator.host_id,
-        coordinator.identity.host_id_text()
+        coordinator.identity.host_id()
     );
     let ended: Vec<(&str, &str)> = done
         .ended
@@ -274,7 +274,7 @@ async fn under_dual_control_a_reset_runs_once_another_operator_approved_it() {
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
     sealing(&mut api, &volume);
     api.assurance.profile = "regulated".to_owned();
-    let old = api.identity.as_deref().expect("an identity").host_id_text();
+    let old = api.identity.as_deref().expect("an identity").host_id();
 
     let planned = api
         .plan_identity_reset(&admin(), plan("plan-1", "emergency"))
@@ -649,7 +649,7 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
     let root = scratch("member-orphan");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let coordinator = Host::new("member-orphan-c");
-    let id = uuid_text(&joined(&api, &coordinator));
+    let id = Uuid::from_bytes(joined(&api, &coordinator)).to_string();
     let planned = api
         .plan_member_revoke(
             &admin(),

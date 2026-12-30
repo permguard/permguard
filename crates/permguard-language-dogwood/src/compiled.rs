@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use cedar_policy::{Entities, EntityUid, Schema};
 use dogwood_language::Authorizer;
+use permguard_core::identifier::ZoneId;
 use permguard_language_core::value::Value;
 
 use permguard_language_core::artifact::Artifacts;
@@ -151,7 +152,8 @@ impl permguard_language_core::warm::Evict for Shelf {
 /// Where this partition's warm histories are charged.
 struct Warm {
     budget: Arc<permguard_language_core::warm::Budget>,
-    zone: String,
+    /// None until the plane binds it.
+    zone: Option<ZoneId>,
     owner: u64,
 }
 
@@ -301,12 +303,16 @@ impl CompiledDogwood {
                 permguard_language_core::warm::Budget::new(
                     permguard_language_core::warm::Limits::default(),
                 ),
-                "",
+                None,
             )
         })
     }
 
-    fn bound(&self, budget: Arc<permguard_language_core::warm::Budget>, zone: &str) -> Warm {
+    fn bound(
+        &self,
+        budget: Arc<permguard_language_core::warm::Budget>,
+        zone: Option<ZoneId>,
+    ) -> Warm {
         let evictor: std::sync::Weak<dyn permguard_language_core::warm::Evict> =
             Arc::downgrade(&self.histories)
                 as std::sync::Weak<dyn permguard_language_core::warm::Evict>;
@@ -314,7 +320,7 @@ impl CompiledDogwood {
 
         Warm {
             budget,
-            zone: zone.to_owned(),
+            zone,
             owner,
         }
     }
@@ -339,7 +345,7 @@ impl CompiledDogwood {
         let warm = self.warm();
         let victims = warm.budget.charge(
             warm.owner,
-            &warm.zone,
+            warm.zone,
             history,
             engine.bytes.load(std::sync::atomic::Ordering::Relaxed),
         );
@@ -602,7 +608,7 @@ impl permguard_language_core::remembering::Temporal for CompiledDogwood {
         )
     }
 
-    fn bind_warm(&self, budget: &Arc<permguard_language_core::warm::Budget>, zone: &str) {
+    fn bind_warm(&self, budget: &Arc<permguard_language_core::warm::Budget>, zone: ZoneId) {
         // The first binding wins: the plane binds a partition before it hands it any work, and
         // one used unbound keeps the budget of its own it started with. A compiled partition
         // belongs to one ledger and so to one zone: a later call naming another zone is a no-op
@@ -614,7 +620,7 @@ impl permguard_language_core::remembering::Temporal for CompiledDogwood {
         {
             return;
         }
-        let bound = self.bound(Arc::clone(budget), zone);
+        let bound = self.bound(Arc::clone(budget), Some(zone));
         if let Err(bound) = self.warm.set(bound) {
             budget.release(bound.owner);
         }
@@ -1083,6 +1089,8 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     /// Upstream's own example: policy, action schema, and the event schema that is its default.
+    /// The zone a test's plane binds a partition to.
+    const ACME: ZoneId = ZoneId::from_bytes([0xac; 16]);
     const POLICY: &str =
         include_str!("../../permguard-languages/tests/fixtures/dogwood/read-login-not-logout.dw");
     const ACTION_SCHEMA: &str = include_str!(
@@ -1145,8 +1153,8 @@ mod tests {
 
     /// One occurrence of upstream's trace, in Permguard's own event contract.
     fn occurrence(at: i64, action: &str, kind: &str, user: &str, fields: Json) -> Occurrence {
-        let instant = permguard_canonical::time::render_epoch_seconds(at)
-            .expect("the trace's timepoints are instants");
+        let instant =
+            permguard_core::time::to_canonical(at).expect("the trace's timepoints are instants");
         let body: super::super::occurrence::OccurrenceBody = serde_json::from_value(json!({
             "event_id": format!("{action}-{kind}-{at}"),
             "kind": kind,
@@ -1164,8 +1172,8 @@ mod tests {
 
     /// One occurrence of upstream's trace as version 2: one canonical field map (TL-5c).
     fn occurrence_v2(at: i64, action: &str, kind: &str, user: &str, fields: Json) -> Occurrence {
-        let instant = permguard_canonical::time::render_epoch_seconds(at)
-            .expect("the trace's timepoints are instants");
+        let instant =
+            permguard_core::time::to_canonical(at).expect("the trace's timepoints are instants");
         let body: super::super::occurrence::OccurrenceBodyV2 = serde_json::from_value(json!({
             "event_id": format!("{action}-{kind}-{at}"),
             "kind": kind,
@@ -2325,7 +2333,7 @@ when { Run::Away(context.input.document).ok == true };
                 zone: u64::MAX,
                 partition: engine * 3 + engine / 2,
             });
-        temporal.bind_warm(&budget, "acme");
+        temporal.bind_warm(&budget, ACME);
 
         let login_of = |user: &str| {
             occurrence(
@@ -2393,13 +2401,13 @@ when { Run::Away(context.input.document).ok == true };
         let budget = permguard_language_core::warm::Budget::new(
             permguard_language_core::warm::Limits::default(),
         );
-        temporal.bind_warm(&budget, "acme");
+        temporal.bind_warm(&budget, ACME);
         // A second binding is a no-op: the first wins.
         temporal.bind_warm(
             &permguard_language_core::warm::Budget::new(
                 permguard_language_core::warm::Limits::default(),
             ),
-            "other",
+            ZoneId::from_bytes([0x07; 16]),
         );
 
         let login = occurrence(
@@ -2413,7 +2421,7 @@ when { Run::Away(context.input.document).ok == true };
         let key = history(&checked);
         temporal.apply(&key, &login, &checked);
 
-        let (host, zone, _) = budget.held("acme", 1);
+        let (host, zone, _) = budget.held(ACME, 1);
         let expected = 2 * compiled.footprint() as u64 + super::event_bytes(&login);
         assert_eq!(host, expected, "its set and its one event");
         assert_eq!(zone, expected, "charged under the zone the plane named");
@@ -2423,13 +2431,13 @@ when { Run::Away(context.input.document).ok == true };
             .rebuild(&key, &[login.clone(), login.clone()], None)
             .expect("it rebuilds");
         assert_eq!(
-            budget.held("acme", 1).0,
+            budget.held(ACME, 1).0,
             2 * compiled.footprint() as u64 + 2 * super::event_bytes(&login)
         );
 
         // Dropped by the cache, the partition holds nothing.
         drop(compiled);
-        assert_eq!(budget.held("acme", 1), (0, 0, 0));
+        assert_eq!(budget.held(ACME, 1), (0, 0, 0));
     }
 
     /// After the review: a history evicted between its replay and the occurrence answers `E`

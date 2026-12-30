@@ -261,6 +261,7 @@ mod tests {
     use permguard_core::config::{
         Layers, SETTING_ASSURANCE_PROFILE, SETTING_KEYS_CUSTODY, SETTING_KEYS_TOKENS_CUSTODY,
     };
+    use permguard_core::identifier::HostId;
     use permguard_host::storage::volume::Volume;
 
     fn config(settings: &[(&str, &str)]) -> Config {
@@ -294,7 +295,7 @@ mod tests {
                 volume: &volume,
                 time: Arc::clone(&time),
             }),
-            host_id: [7; 16],
+            host_id: HostId::from_bytes([7; 16]),
             custodian: Arc::new(permguard_host::keys::custody::Custodian::development()),
             time,
             binder: None,

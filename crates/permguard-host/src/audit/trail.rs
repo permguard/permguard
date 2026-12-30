@@ -27,6 +27,7 @@
 //! a retention keeps every day.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::time::Duration;
 
@@ -470,7 +471,7 @@ impl Trail {
         &mut self,
         before: &str,
         signer: &dyn CheckpointSigner,
-        host_id: [u8; 16],
+        host_id: HostId,
         now: u64,
     ) -> Result<Vec<String>, String> {
         let mut written = Vec::new();
@@ -499,7 +500,7 @@ impl Trail {
         &mut self,
         today: &str,
         signer: &dyn CheckpointSigner,
-        host_id: [u8; 16],
+        host_id: HostId,
         now: u64,
     ) -> Result<Vec<String>, String> {
         let mut written = self.seal_before(today, signer, host_id, now)?;
@@ -525,7 +526,7 @@ impl Trail {
         &mut self,
         today: &str,
         signer: &dyn CheckpointSigner,
-        host_id: [u8; 16],
+        host_id: HostId,
         now: u64,
     ) -> Result<Vec<String>, String> {
         let written = self.checkpoint_now(today, signer, host_id, now)?;
@@ -573,7 +574,7 @@ impl Trail {
         day: &str,
         seal: bool,
         signer: &dyn CheckpointSigner,
-        host_id: [u8; 16],
+        host_id: HostId,
         now: u64,
     ) -> Result<Option<String>, String> {
         let mut records = DayRecords::of(self.store.as_ref(), day);

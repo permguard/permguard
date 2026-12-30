@@ -307,7 +307,7 @@ mod tests {
     use permguard_audit_plane::{AuditPlane, Settings};
     use permguard_core::Refusal;
     use permguard_core::authz::{Resource, Selector};
-    use permguard_core::identifier::Tenant;
+    use permguard_core::identifier::{HostId, Tenant};
     use permguard_host::authz::{Authorization, PublicGrant};
     use permguard_host::blocking::{Blocking, Store as Pool};
     use permguard_host::membership::registration::testing::registrar_on;
@@ -343,7 +343,7 @@ mod tests {
             not_asked()
         }
 
-        fn host_trails(&self, _host_id: &[u8; 16]) -> Result<Vec<Trail>, StoreError> {
+        fn host_trails(&self, _host_id: &HostId) -> Result<Vec<Trail>, StoreError> {
             not_asked()
         }
 
@@ -387,42 +387,42 @@ mod tests {
             not_asked()
         }
 
-        fn quarantine_usage(&self, _host_id: &[u8; 16]) -> Result<(u64, u64), StoreError> {
+        fn quarantine_usage(&self, _host_id: &HostId) -> Result<(u64, u64), StoreError> {
             not_asked()
         }
 
-        fn quarantined(&self, _host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError> {
+        fn quarantined(&self, _host_id: &HostId) -> Result<Vec<Quarantined>, StoreError> {
             not_asked()
         }
 
         fn expire_quarantine(
             &self,
             _before: u64,
-            _held: &dyn Fn(&[u8; 16], &str) -> bool,
+            _held: &dyn Fn(&HostId, &str) -> bool,
         ) -> Result<u64, StoreError> {
             not_asked()
         }
 
-        fn contact(&self, _host_id: &[u8; 16], _at: u64) -> Result<(), StoreError> {
+        fn contact(&self, _host_id: &HostId, _at: u64) -> Result<(), StoreError> {
             not_asked()
         }
 
         fn contacts(
             &self,
-            _after: Option<&[u8; 16]>,
+            _after: Option<&HostId>,
             _limit: usize,
-        ) -> Result<Vec<([u8; 16], u64)>, StoreError> {
+        ) -> Result<Vec<(HostId, u64)>, StoreError> {
             std::thread::sleep(self.0);
             Ok(Vec::new())
         }
 
-        fn contact_of(&self, _host_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+        fn contact_of(&self, _host_id: &HostId) -> Result<Option<u64>, StoreError> {
             not_asked()
         }
 
         fn registered(
             &self,
-            _host_id: &[u8; 16],
+            _host_id: &HostId,
             _plane_id: Option<&[u8; 16]>,
         ) -> Result<Option<Registered>, StoreError> {
             not_asked()
@@ -454,7 +454,7 @@ mod tests {
 
         fn close_sessions(
             &self,
-            _host_id: &[u8; 16],
+            _host_id: &HostId,
             _boot_id: &[u8; 16],
         ) -> Result<usize, StoreError> {
             not_asked()
@@ -468,7 +468,7 @@ mod tests {
             not_asked()
         }
 
-        fn stated(&self, _host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+        fn stated(&self, _host_id: &HostId) -> Result<Option<Stated>, StoreError> {
             not_asked()
         }
     }

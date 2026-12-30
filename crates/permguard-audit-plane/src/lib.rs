@@ -59,12 +59,12 @@ pub use plane::{AuditPlane, AuditStores, Composition, Settings};
 pub use standing::Standing;
 pub use upkeep::Upkeep;
 
-use permguard_core::planes::discovery::PlaneId;
+use permguard_core::planes::discovery::PlaneName;
 
 /// The id `runtime.planes` selects it by.
-pub const PLANE: &str = PlaneId::AUDIT.as_str();
+pub const PLANE: &str = PlaneName::AUDIT.as_str();
 /// Its name in logs and metrics.
-pub const COMPONENT: &str = PlaneId::AUDIT.public_name();
+pub const COMPONENT: &str = PlaneName::AUDIT.public_name();
 
 /// The refusal of a store that did not answer: nothing is known of the call.
 pub(crate) fn unavailable(error: impl std::fmt::Display) -> permguard_core::Refusal {

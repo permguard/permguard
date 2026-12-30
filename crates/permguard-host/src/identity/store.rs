@@ -22,6 +22,7 @@
 //! | ------------------------- | ---------------- |
 //! | [`files`](super::files), default | `host/identity/` |
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 
 use super::IdentityError;
@@ -41,8 +42,8 @@ pub struct HeldEpoch {
 /// An identity a reset retired, as its evidence is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retired {
-    /// The retired `host_id`, as text.
-    pub host_id: String,
+    /// The retired `host_id`.
+    pub host_id: HostId,
     /// The record of the reset that retired it; `None` when the evidence was kept and the record
     /// was not written yet.
     pub reset: Option<Vec<u8>>,
@@ -71,9 +72,9 @@ pub struct Records {
     pub current: Public,
     /// The record of the last start.
     pub start: Option<Vec<u8>>,
-    /// The identities a reset retired: the `host_id`, as text, the record of the reset and the
+    /// The identities a reset retired: the `host_id`, the record of the reset and the
     /// evidence kept.
-    pub retired: Vec<(String, Vec<u8>, Public)>,
+    pub retired: Vec<(HostId, Vec<u8>, Public)>,
 }
 
 /// The store of the Host identity's records: the only way the Host reads and writes them
@@ -159,7 +160,7 @@ pub trait IdentityStore: Send + Sync {
     fn mark_resetting(
         &self,
         applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<(), IdentityError>;
 
     /// Clears the mark of a reset under way; nothing when none is.
@@ -172,7 +173,7 @@ pub trait IdentityStore: Send + Sync {
     fn retire(
         &self,
         applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         reset: &[u8],
     ) -> Result<(), IdentityError>;
 

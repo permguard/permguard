@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use std::sync::Arc;
 
 use permguard_host::composition::StreamAppender;
@@ -26,8 +27,7 @@ fn scratch(tag: &str) -> PathBuf {
 const HOST: [u8; 16] = [0xab; 16];
 
 fn occurrence(id: u64, source: &str) -> Record {
-    let at = permguard_events::index::render_epoch_seconds(1_700_000_000 + id as i64)
-        .expect("an instant");
+    let at = permguard_core::time::to_canonical(1_700_000_000 + id as i64).expect("an instant");
     let event = json!({"event_id": format!("e-{id}"), "kind": "response", "action": "Read"});
     Record {
         v: 1,
@@ -63,9 +63,9 @@ fn occurrence(id: u64, source: &str) -> Record {
 fn open(fake: &Arc<Fake>, directory: &Path) -> HostLedger {
     HostLedger::open(
         StreamProducer::over(Arc::clone(fake) as Arc<dyn StreamAppender>),
-        HOST,
-        "zone-id",
-        "ledger-id",
+        HostId::from_bytes(HOST),
+        ZoneId::from_bytes([0xad; 16]),
+        LedgerId::from_bytes([0xbe; 16]),
         directory.to_path_buf(),
     )
     .expect("opened")
@@ -338,9 +338,9 @@ fn an_entry_naming_another_position_than_its_durable_record_refuses_the_ledger()
     .expect("removed");
     let refused = HostLedger::open(
         StreamProducer::over(Arc::clone(&fake) as Arc<dyn StreamAppender>),
-        HOST,
-        "zone-id",
-        "ledger-id",
+        HostId::from_bytes(HOST),
+        ZoneId::from_bytes([0xad; 16]),
+        LedgerId::from_bytes([0xbe; 16]),
         directory.clone(),
     )
     .err()

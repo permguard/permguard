@@ -31,6 +31,7 @@
 //! leaves what the next delivery of the batch finds and completes.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, Uuid, read_hex};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -56,7 +57,8 @@ pub mod suite;
 use store::{RunFiles, RunStore, Runs};
 
 /// Everything `runs` holds, read as the consumer reads it: what an import carries to another
-/// backend at rest (iteration 03, WP-27.6). Every run is opened in turn, as one hold.
+/// backend at rest (iteration 03, WP-27.6). Every run is opened in turn, as one hold. A producer
+/// named by no id refuses it: an export that left one out would lose its runs unsaid.
 pub fn export(runs: &dyn Runs) -> Result<store::Exported, StreamError> {
     let mut exported = store::Exported::default();
     for component in runs.components()? {
@@ -65,17 +67,21 @@ pub fn export(runs: &dyn Runs) -> Result<store::Exported, StreamError> {
                 .resource_views
                 .push((component.clone(), import::IMPORT.to_owned(), bytes));
         }
-        for producer in runs.producers(&component)? {
-            if let Some(bytes) = runs.producer_view(&component, &producer, FORKED)? {
+        for producer in runs
+            .producers(&component)?
+            .whole()
+            .map_err(StreamError::Corruption)?
+        {
+            if let Some(bytes) = runs.producer_view(&component, producer, FORKED)? {
                 exported.producer_views.push((
                     component.clone(),
-                    producer.clone(),
+                    producer,
                     FORKED.to_owned(),
                     bytes,
                 ));
             }
-            for run in runs.runs(&component, &producer)? {
-                let Some(held) = runs.open(&component, &producer, &run, false)? else {
+            for run in runs.runs(&component, producer)? {
+                let Some(held) = runs.open(&component, producer, &run, false)? else {
                     continue;
                 };
                 let mut views = Vec::new();
@@ -100,7 +106,7 @@ pub fn export(runs: &dyn Runs) -> Result<store::Exported, StreamError> {
                     views,
                     shelves,
                     component: component.clone(),
-                    producer: producer.clone(),
+                    producer,
                     run,
                 });
             }
@@ -294,7 +300,7 @@ impl Held {
 }
 
 /// A run held open: `(resource component, producer, run)`.
-type RunAt = (String, [u8; 16], [u8; 16]);
+type RunAt = (String, HostId, [u8; 16]);
 
 /// The typed consumer handle of one descriptor.
 pub struct Consumer<C> {
@@ -454,8 +460,8 @@ impl<C: RecordCodec> Consumer<C> {
     /// The directory of `key`'s producer, beside its runs; `None` when absent and not `create`.
     /// Where `key`'s runs are kept: its resource's component and its producer, as the store
     /// names them.
-    fn place_of(key: &StreamKey) -> (String, String) {
-        (key.consumer_component(), hex(&key.producer_host_id))
+    fn place_of(key: &StreamKey) -> (String, HostId) {
+        (key.consumer_component(), key.producer_host_id)
     }
 
     /// `key`'s run `run_id`, read without opening its journal; `None` when absent.
@@ -465,7 +471,7 @@ impl<C: RecordCodec> Consumer<C> {
         run_id: &[u8; 16],
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError> {
         let (component, producer) = Self::place_of(key);
-        self.runs.peek(&component, &producer, &hex(run_id))
+        self.runs.peek(&component, producer, &hex(run_id))
     }
 
     /// Opens `key`'s run `run_id`: the head re-derived from its records, the authority; `None`
@@ -479,7 +485,7 @@ impl<C: RecordCodec> Consumer<C> {
         let (component, producer) = Self::place_of(key);
         let Some(store) = self
             .runs
-            .open(&component, &producer, &hex(&run_id), create)?
+            .open(&component, producer, &hex(&run_id), create)?
         else {
             return Ok(None);
         };
@@ -636,7 +642,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub fn admit(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
         run_id: [u8; 16],
         first_seq: u64,
         records: &[Vec<u8>],
@@ -768,7 +774,7 @@ impl<C: RecordCodec> Consumer<C> {
         let (Ok(kid), Ok(claimed)) = (batch.kid(), batch.envelope_unverified()) else {
             return unverifiable();
         };
-        let Some(run) = unhex16(&claimed.run) else {
+        let Some(run) = read_hex(&claimed.run) else {
             return unverifiable();
         };
         let stream = stream_name(&key, &run);
@@ -807,7 +813,7 @@ impl<C: RecordCodec> Consumer<C> {
         // Host's own pins, and never reachable by a peer, as the nil membership is never minted.
         // Any other batch names the membership it ships under.
         if shipping.membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
-            let membership = permguard_host::identity::record::uuid_text(&shipping.membership_id);
+            let membership = Uuid::from_bytes(shipping.membership_id).to_string();
             if envelope.membership_id.as_deref() != Some(membership.as_str()) {
                 return unverifiable();
             }
@@ -1046,7 +1052,7 @@ impl<C: RecordCodec> Consumer<C> {
     fn mark(&self, key: &StreamKey) -> Result<Option<ForkMark>, StreamError> {
         let (component, producer) = Self::place_of(key);
         self.runs
-            .producer_view(&component, &producer, FORKED)?
+            .producer_view(&component, producer, FORKED)?
             .map(|bytes| ForkMark::decode(&bytes))
             .transpose()
     }
@@ -1062,12 +1068,12 @@ impl<C: RecordCodec> Consumer<C> {
         let (component, producer) = Self::place_of(key);
         if self
             .runs
-            .producer_view(&component, &producer, FORKED)?
+            .producer_view(&component, producer, FORKED)?
             .is_none()
         {
             self.runs.replace_producer_view(
                 &component,
-                &producer,
+                producer,
                 FORKED,
                 &ForkMark { run, at_seq }.encode()?,
             )?;
@@ -1086,7 +1092,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub fn forked(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
     ) -> Result<Option<ForkMark>, StreamError> {
         self.mark(&self.descriptor.key(resource, producer)?)
     }
@@ -1096,7 +1102,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub fn acked(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
         run_id: [u8; 16],
     ) -> Result<u64, StreamError> {
         let key = self.descriptor.key(resource, producer)?;
@@ -1109,7 +1115,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub fn spans(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
         run_id: [u8; 16],
     ) -> Result<Spans, StreamError> {
         let key = self.descriptor.key(resource, producer)?;
@@ -1129,7 +1135,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub fn read(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
         run_id: [u8; 16],
         from_seq: u64,
         limit: usize,
@@ -1154,7 +1160,7 @@ impl<C: RecordCodec> Consumer<C> {
     pub(super) fn read_raw(
         &self,
         resource: &Resource,
-        producer: [u8; 16],
+        producer: HostId,
         run_id: [u8; 16],
         from_seq: u64,
         limit: usize,
@@ -1188,17 +1194,6 @@ impl<C: RecordCodec> Consumer<C> {
     }
 }
 
-fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..32)
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect();
-    bytes?.try_into().ok()
-}
-
 impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
     fn name(&self) -> String {
         format!(
@@ -1209,6 +1204,7 @@ impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
 
     fn plan(&self, now: u64) -> Result<Vec<super::retention::Pruned>, StreamError> {
         self.runs()?
+            .warn_and_go_on(&super::retention::Prunable::name(self))
             .into_iter()
             .map(|(key, run)| self.prune_run(&key, run, now, None))
             .collect()
@@ -1222,9 +1218,13 @@ impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
         let Some(_held) = self.lease.take() else {
             return Ok(None);
         };
-        // One run that fails does not stop the others, nor their records (after the review).
+        // One run that fails does not stop the others, nor their records (after the review); nor
+        // does a name that is no id, said and left as it is.
         let mut pruned = Vec::new();
-        for (key, run) in self.runs()? {
+        let runs = self
+            .runs()?
+            .warn_and_go_on(&super::retention::Prunable::name(self));
+        for (key, run) in runs {
             // Step after bounded step, as a producer's, until one deletes less than the bound
             // (BUG-0412).
             loop {
@@ -1267,7 +1267,7 @@ impl Runs for Reopened {
     fn open(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
         create: bool,
     ) -> Result<Option<Box<dyn RunStore>>, StreamError> {
@@ -1277,7 +1277,7 @@ impl Runs for Reopened {
     fn peek(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError> {
         self.0.peek(component, producer, run)
@@ -1286,7 +1286,7 @@ impl Runs for Reopened {
     fn producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
     ) -> Result<Option<Vec<u8>>, StreamError> {
         self.0.producer_view(component, producer, name)
@@ -1295,7 +1295,7 @@ impl Runs for Reopened {
     fn replace_producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError> {
@@ -1324,19 +1324,22 @@ impl Runs for Reopened {
         self.0.components_of(tenant)
     }
 
-    fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
+    fn producers(
+        &self,
+        component: &str,
+    ) -> Result<permguard_host::listed::Listed<HostId>, StreamError> {
         self.0.producers(component)
     }
 
-    fn runs(&self, component: &str, producer: &str) -> Result<Vec<String>, StreamError> {
+    fn runs(&self, component: &str, producer: HostId) -> Result<Vec<String>, StreamError> {
         self.0.runs(component, producer)
     }
 
-    fn release_reserve(&self, component: &str, producer: &str) -> Result<(), StreamError> {
+    fn release_reserve(&self, component: &str, producer: HostId) -> Result<(), StreamError> {
         self.0.release_reserve(component, producer)
     }
 
-    fn keep_reserve(&self, component: &str, producer: &str) {
+    fn keep_reserve(&self, component: &str, producer: HostId) {
         self.0.keep_reserve(component, producer);
     }
 

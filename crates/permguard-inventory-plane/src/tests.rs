@@ -13,7 +13,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
-use permguard_core::identifier::{PermguardId, TenantType};
+use permguard_core::identifier::{HostId, PermguardId, TenantType, ZoneId};
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_core::{Refusal, codes};
 use permguard_host::authz::access_tokens::TokenStanding;
@@ -44,16 +44,18 @@ use crate::{Inventory, Liveness, Standing};
 /// The partition's region `eu-west-1`, and the tenant every Plane and Host of it runs under.
 const PARTITION: &str = "permguard://acme.com/global/eu-west-1/platform";
 const HOST: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-const HOST_ID: [u8; 16] = [
+const HOST_ID: HostId = HostId::from_bytes([
     0x01, 0xa2, 0x64, 0x37, 0x4a, 0xf8, 0x7c, 0xdf, 0xa8, 0x62, 0x9e, 0xf8, 0xd5, 0x8f, 0x9a, 0xbf,
-];
+]);
 /// A second Host.
 const OTHER: &str = "7d14c0e2-0000-7000-8000-0000000041b8";
-const OTHER_ID: [u8; 16] = [
+const OTHER_ID: HostId = HostId::from_bytes([
     0x7d, 0x14, 0xc0, 0xe2, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0x41, 0xb8,
-];
+]);
 const BOOT: [u8; 16] = [0xb1; 16];
-const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+const ZONE: ZoneId = ZoneId::from_bytes([
+    0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x10,
+]);
 const REPORTS: &[&str] = &["hosts.enroll", "members.join", "inventory.report"];
 const LIVENESS: Liveness = Liveness {
     report_interval: Duration::from_secs(60),
@@ -124,9 +126,9 @@ fn enrolled() -> std::path::PathBuf {
     let coordinator = scratch("coordinator").path().to_path_buf();
     drop(registrar_on(&coordinator, SPACE));
     let mut registry = Registry::default();
-    for host in [HOST, OTHER] {
+    for (host, host_id) in [(HOST, HOST_ID), (OTHER, OTHER_ID)] {
         registry.hosts.insert(
-            host.to_owned(),
+            host_id,
             EnrolledHost {
                 identifier: PermguardId::parse(&format!("{PARTITION}/host/{host}"))
                     .expect("an identifier"),
@@ -312,6 +314,12 @@ impl Bench {
     }
 }
 
+/// Every Host `bench` keeps.
+fn held(bench: &Bench) -> Vec<crate::hosts::Kept> {
+    let every = bench.hosts.all().expect("read").whole();
+    every.expect("each under its host_id")
+}
+
 /// What the Inventory Plane acts as when it learns the revocations.
 fn initiator() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::of_subject(
@@ -329,7 +337,7 @@ fn space(path: &str, plane: u8, with: Option<&str>, decisions: u64) -> SpaceRepo
         state: "ready".to_owned(),
         tenants: vec![TenantServed {
             tenant: "platform".to_owned(),
-            zones: vec![ZONE.to_owned()],
+            zones: vec![ZONE],
             usage: Usage {
                 bytes: 1024,
                 decisions,
@@ -398,7 +406,7 @@ fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing() {
         .partition(&bench.reader(), None)
         .expect_err("refused");
     assert_eq!(refused.code(), codes::iam::INFRASTRUCTURE_MISMATCH);
-    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    assert!(held(&bench).is_empty(), "nothing kept");
 
     let unread = Bench {
         platform: Arc::new(HeldPlatform::in_memory(id("platform-plane"))),
@@ -479,7 +487,7 @@ fn sec_047_a_report_is_checked_against_its_token_at_commit() {
         .report(&host, &billing(1, 10))
         .expect_err("refused at commit");
     assert_eq!(refused.code(), codes::common::UNAUTHENTICATED);
-    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    assert!(held(&bench).is_empty(), "nothing kept");
     bench
         .at(now, now)
         .report(&host, &billing(1, 10))
@@ -499,7 +507,7 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
         .expect_err("refused");
     assert_eq!(refused.code(), codes::common::FORBIDDEN);
     let mut other = report(4, BOOT, 1, vec![]);
-    other.host_id = [0x7d; 16];
+    other.host_id = HostId::from_bytes([0x7d; 16]);
     assert_eq!(
         inventory
             .report(&bench.host(), &other.encode().expect("encoded"))
@@ -520,7 +528,7 @@ fn sec_047_a_report_is_the_hosts_its_token_names() {
     );
     let reader = bench.reader();
     assert!(inventory.report(&reader, &billing(1, 10)).is_err());
-    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    assert!(held(&bench).is_empty(), "nothing kept");
     // One identifier in two spaces of one Host is no report a Host sends.
     let twice = report(
         4,
@@ -670,7 +678,7 @@ fn reports_are_ordered_by_generation_boot_and_sequence_and_taken_once() {
     inventory.report(&host, &next).expect("taken");
     let held = inventory.host(&bench.reader(), HOST).expect("read");
     assert_eq!(held.report.claim_generation, Some(5));
-    let kept = bench.hosts.get(HOST).expect("read").expect("kept");
+    let kept = bench.hosts.get(HOST_ID).expect("read").expect("kept");
     assert_eq!(
         kept.history.len(),
         3,
@@ -781,6 +789,46 @@ fn a_hosts_endpoints_last_contact_and_liveness_are_kept() {
     );
 }
 
+/// A Host kept under a name that is no `host_id` is one Host out of the views and the metrics, never
+/// all of them: the others are read and measured, and what is under that name stays.
+#[test]
+fn a_name_that_is_no_host_id_hides_no_other_host() {
+    let mut bench = Bench::new("inventory-plane/default", "inventory-plane/default");
+    let data = scratch("misnamed");
+    bench.hosts = Arc::new(FileHosts::new(&data).expect("the Hosts"));
+    let inventory = bench.inventory();
+    inventory
+        .report(&bench.host(), &billing(1, 10))
+        .expect("taken");
+    let reader = bench.reader();
+    let partition = inventory.partition(&reader, None).expect("read");
+    let tenant = inventory.tenant(&reader, "").expect("read");
+    assert!(!tenant.spaces.is_empty());
+
+    let stray = data
+        .path()
+        .join(crate::hosts::files::DIRECTORY)
+        .join("a-host");
+    std::fs::create_dir(&stray).expect("made");
+    assert_eq!(
+        bench.hosts.all().expect("read").misnamed(),
+        ["hosts/a-host"]
+    );
+    assert_eq!(inventory.partition(&reader, None).expect("read"), partition);
+    assert_eq!(inventory.tenant(&reader, "").expect("read"), tenant);
+    let gauges = Arc::new(Gauges::default());
+    inventory
+        .measure(&permguard_core::Metrics::new(
+            Arc::clone(&gauges) as Arc<dyn permguard_core::Recorder>
+        ))
+        .expect("measured");
+    assert_eq!(
+        gauges.get(crate::inventory::HOSTS.name(), "live"),
+        Some(1.0)
+    );
+    assert!(stray.exists(), "left as it is");
+}
+
 /// The partition by region and cluster, read from the memberships each space reports; an
 /// identifier whose spaces report two Control Planes is flagged `cluster_split`; a tenant's
 /// usage is the differences of its counters between reports, summed across boots.
@@ -834,7 +882,9 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     let dp = tenant
         .spaces
         .iter()
-        .find(|space| space.plane_id == crate::views::uuid(&[2; 16]))
+        .find(|space| {
+            space.plane_id == permguard_core::identifier::Uuid::from_bytes([2; 16]).to_string()
+        })
         .expect("the Data Plane");
     assert_eq!(
         dp.usage.decisions, 30,
@@ -846,7 +896,7 @@ fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
     );
     assert_eq!(tenant.total.decisions, 30);
     assert_eq!(tenant.spaces.len(), 3);
-    assert_eq!(dp.zones, vec![ZONE.to_owned()]);
+    assert_eq!(dp.zones, vec![ZONE]);
     // `platform` when the read names no tenant; an Account ID no space serves, nothing; a tenant
     // of before, refused before anything is read.
     assert_eq!(inventory.tenant(&reader, "").expect("read"), tenant);
@@ -977,7 +1027,7 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
 fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub() {
     let bench = Bench::new("inventory-plane/default", "inventory-plane/default");
     let host = TestHost::new(scratch("enrolling").path().to_path_buf());
-    let host_id = host.identity.host_id_text();
+    let host_id = host.identity.host_id().hyphenated();
     let actor = bench.host_of(&host_id);
     let sent = Report {
         host: host.host_identifier().to_string(),
@@ -1037,7 +1087,7 @@ fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_su
 
 /// A Host enrolled at `inventory` with its own token, `host`'s, and the report it sends.
 fn enrolled_host(inventory: &Inventory, bench: &Bench, host: &TestHost) -> (Actor, Vec<u8>) {
-    let actor = bench.host_of(&host.identity.host_id_text());
+    let actor = bench.host_of(&host.identity.host_id().hyphenated());
     let challenge = inventory.challenge(&actor).expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, permguard_core::time::unix_now())
         .expect("signed");
@@ -1075,7 +1125,7 @@ fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and
         hosts: vec![
             PermguardId::parse(&format!(
                 "permguard://elsewhere.com/global/eu-west-1/platform/host/{}",
-                host.identity.host_id_text()
+                host.identity.host_id().hyphenated()
             ))
             .expect("parses"),
             id(&format!("host/{OTHER}")),
@@ -1162,7 +1212,7 @@ fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_n
             .code(),
         codes::common::UNAVAILABLE
     );
-    let actor = bench.host_of(&host.identity.host_id_text());
+    let actor = bench.host_of(&host.identity.host_id().hyphenated());
     let challenge = unread.challenge(&actor).expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
     assert_eq!(
@@ -1172,7 +1222,7 @@ fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_n
             .code(),
         codes::common::UNAVAILABLE
     );
-    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    assert!(held(&bench).is_empty(), "nothing kept");
     unread
         .learn(&Revoked::default(), &initiator())
         .expect("read");
@@ -1255,10 +1305,7 @@ fn the_inventory_planes_reports_hold_with_the_backup_barrier() {
             .code(),
         codes::common::UNAVAILABLE
     );
-    assert!(
-        bench.hosts.all().expect("read").is_empty(),
-        "nothing written"
-    );
+    assert!(held(&bench).is_empty(), "nothing written");
     barrier.release();
     inventory
         .report(&bench.host(), &billing(1, 10))
@@ -1312,7 +1359,7 @@ fn sec_047_no_enrollment_commits_past_the_expiry_of_its_token() {
     inventory
         .learn(&Revoked::default(), &initiator())
         .expect("read");
-    let actor = bench.host_of(&host.identity.host_id_text());
+    let actor = bench.host_of(&host.identity.host_id().hyphenated());
     let challenge = inventory.challenge(&actor).expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
     *late

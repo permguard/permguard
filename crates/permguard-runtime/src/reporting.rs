@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Selector;
 use permguard_core::codes;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId, ZoneId};
 use permguard_core::lifecycle::Lifecycle;
 use permguard_core::metrics::labels::OUTCOME;
 use permguard_core::metrics::{Metric, Metrics};
@@ -62,7 +62,7 @@ pub struct Space {
 pub struct Reporting {
     /// `…/host/<host_id>`.
     pub host: PermguardId,
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub boot_id: [u8; 16],
     /// The Host's Peer API `public_url`; `None` without one.
     pub peer: Option<String>,
@@ -89,7 +89,7 @@ impl Reporting {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: PermguardId,
-        host_id: [u8; 16],
+        host_id: HostId,
         boot_id: [u8; 16],
         peer: Option<String>,
         spaces: Vec<Space>,
@@ -206,7 +206,7 @@ impl Reporting {
             }),
             None => BTreeMap::new(),
         };
-        let mut zones: BTreeMap<String, BTreeSet<String>> = held
+        let mut zones: BTreeMap<String, BTreeSet<ZoneId>> = held
             .iter()
             .filter(|(_, tenant)| kind == Kind::DataPlane || !tenant.zones.is_empty())
             .map(|(tenant, held)| (tenant.clone(), held.zones.clone()))
@@ -377,7 +377,7 @@ mod tests {
                 inventory_plane:
                     "permguard://cluster.local/global/local-region/platform/inventory-plane/default"
                         .to_owned(),
-                host_id: [1; 16],
+                host_id: HostId::from_bytes([1; 16]),
                 sequence,
                 digest,
                 received_at: 0,
@@ -438,7 +438,9 @@ mod tests {
     }
 
     const CONTROL: PlaneId = PlaneId::from_bytes([0x0c; 16]);
-    const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+    const ZONE: ZoneId = ZoneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x10,
+    ]);
 
     /// What a Control Plane says its space holds: the zone `ZONE` of `application`, 100 bytes, and
     /// a tenant whose zones are all deleted, which a Control Plane no longer serves.
@@ -452,7 +454,7 @@ mod tests {
                 (
                     "platform".to_owned(),
                     permguard_host::inventory::TenantHeld {
-                        zones: BTreeSet::from([ZONE.to_owned()]),
+                        zones: BTreeSet::from([ZONE]),
                         bytes: 100,
                     },
                 ),
@@ -473,7 +475,7 @@ mod tests {
                 "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             )
             .expect("an identifier"),
-            [1; 16],
+            HostId::from_bytes([1; 16]),
             [0xb1; 16],
             Some("https://host.example:5445".to_owned()),
             vec![Space {
@@ -551,7 +553,7 @@ mod tests {
         assert_eq!(space.endpoint.as_deref(), Some("https://cp.example:6443"));
         assert_eq!(space.tenants.len(), 1);
         assert_eq!(space.tenants[0].tenant, "platform");
-        assert_eq!(space.tenants[0].zones, vec![ZONE.to_owned()]);
+        assert_eq!(space.tenants[0].zones, vec![ZONE]);
         assert_eq!(space.tenants[0].usage.bytes, 100);
         assert_eq!(space.tenants[0].usage.decisions, 0);
         assert_eq!(changed.spaces[0].tenants[0].usage.decisions, 1);

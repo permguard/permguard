@@ -14,6 +14,7 @@
 
 use zeroize::Zeroizing;
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::seal::{DEK_LEN, Dek};
 
@@ -38,7 +39,7 @@ pub struct Opened {
 /// What seals the secrets of one Host.
 pub struct Sealer {
     keks: Keks,
-    host_id: [u8; 16],
+    host_id: HostId,
 }
 
 impl std::fmt::Debug for Sealer {
@@ -51,12 +52,12 @@ impl std::fmt::Debug for Sealer {
 
 impl Sealer {
     /// What seals the secrets of `host_id` under `keks`.
-    pub fn new(keks: Keks, host_id: [u8; 16]) -> Self {
+    pub fn new(keks: Keks, host_id: HostId) -> Self {
         Self { keks, host_id }
     }
 
     /// The Host the secrets are sealed for.
-    pub fn host_id(&self) -> &[u8; 16] {
+    pub fn host_id(&self) -> &HostId {
         &self.host_id
     }
 
@@ -78,7 +79,10 @@ impl Sealer {
                 text(permguard_core::domains::format::SEALED_SECRET_V1),
             ),
             (text("v"), Value::Int(1)),
-            (text("host_id"), Value::Bytes(self.host_id.to_vec())),
+            (
+                text("host_id"),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (text("purpose"), text(purpose)),
             (text("name"), text(name)),
             (text("kek_ref"), text(kek_ref)),
@@ -183,7 +187,7 @@ mod tests {
                 current: kek(current.0, current.1),
                 previous: previous.map(|(byte, version)| kek(byte, version)),
             },
-            [host; 16],
+            HostId::from_bytes([host; 16]),
         )
     }
 
@@ -207,7 +211,7 @@ mod tests {
         assert!(sealer.open("stream.cursor", "events", &sealed).is_err());
         assert!(sealer.open("zone.key", "decisions", &sealed).is_err());
         assert!(
-            super::Sealer::new(sealer.keks.clone(), [8; 16])
+            super::Sealer::new(sealer.keks.clone(), HostId::from_bytes([8; 16]))
                 .open("stream.cursor", "decisions", &sealed)
                 .is_err()
         );

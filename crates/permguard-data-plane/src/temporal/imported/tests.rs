@@ -6,21 +6,24 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, LedgerId};
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
 use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap};
 use serde_json::json;
 
 use super::*;
 
-const ZONE: &str = "zone-1";
-const LEDGER: &str = "ledger-1";
-const OWN: [u8; 16] = [9; 16];
-const ORIGIN: [u8; 16] = [1; 16];
+const ZONE: ZoneId = ZoneId::from_bytes([0x71; 16]);
+const LEDGER: LedgerId = LedgerId::from_bytes([0x72; 16]);
+/// A ledger whose runs cannot all be named, ordered before [`LEDGER`].
+const DAMAGED: LedgerId = LedgerId::from_bytes([0x01; 16]);
+const OWN: HostId = HostId::from_bytes([9; 16]);
+const ORIGIN: HostId = HostId::from_bytes([1; 16]);
 const RUN: [u8; 16] = [7; 16];
 const EVENT_TYPE: &str = permguard_core::domains::event::DOGWOOD_V1;
 
 /// An imported record of `producer`'s run `run` at `seq`, occurred at `at` (epoch seconds).
-fn record(producer: [u8; 16], run: [u8; 16], seq: u64, at: i64, event_id: &str) -> Value {
+fn record(producer: HostId, run: [u8; 16], seq: u64, at: i64, event_id: &str) -> Value {
     json!({
         "v": 1,
         "seq": seq,
@@ -35,13 +38,23 @@ fn record(producer: [u8; 16], run: [u8; 16], seq: u64, at: i64, event_id: &str) 
         "stream": {
             "producer": {
                 "class": permguard_events::PRODUCER_CLASS_DATA_PLANE,
-                "id": hex(&producer),
+                "id": producer.hex(),
                 "instance": hex(&run),
             },
             "zone": ZONE,
             "ledger": LEDGER,
         },
     })
+}
+
+/// The resource of the ledger `ledger` of [`ZONE`].
+fn ledger(ledger: LedgerId) -> Resource {
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Platform,
+        ZONE,
+        ledger,
+    )
 }
 
 /// One run the fake consumer holds.
@@ -57,10 +70,17 @@ struct Consumer {
     state: Mutex<Option<State>>,
     floor: Mutex<Option<Arc<dyn StreamFloor>>>,
     reads: Mutex<usize>,
+    /// Whether it also holds [`DAMAGED`], and a run under a name that is no producer's.
+    damaged: Mutex<bool>,
+    /// Whether it also holds a ledger that is named by no ids.
+    unnamed: Mutex<bool>,
 }
 
 impl StreamConsumerReads for Consumer {
     fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String> {
+        if *self.damaged.lock().unwrap() && resource == &ledger(DAMAGED) {
+            return Err("a run named by no id".to_owned());
+        }
         assert_eq!(
             resource,
             &Resource::ledger(
@@ -82,7 +102,7 @@ impl StreamConsumerReads for Consumer {
     fn locate(
         &self,
         _: permguard_core::identifier::Tenant,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
     ) -> Result<Option<Resource>, String> {
         Ok(None)
@@ -91,7 +111,7 @@ impl StreamConsumerReads for Consumer {
     fn records(
         &self,
         _: &Resource,
-        producer: &[u8; 16],
+        producer: &HostId,
         run: &[u8; 16],
         from: u64,
         limit: usize,
@@ -120,7 +140,7 @@ impl StreamConsumerReads for Consumer {
     fn batch(
         &self,
         _: &Resource,
-        _: &[u8; 16],
+        _: &HostId,
         _: &[u8; 16],
         _: u64,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -136,17 +156,25 @@ impl StreamConsumerReads for Consumer {
         Ok(())
     }
 
-    fn resources(&self) -> Result<Vec<Resource>, String> {
-        Ok(vec![Resource::ledger(
-            "data",
-            permguard_core::identifier::Tenant::Platform,
-            ZONE,
-            LEDGER,
-        )])
+    fn resources(&self) -> Result<permguard_host::listed::Listed<Resource>, String> {
+        let mut listed = permguard_host::listed::Listed::from(vec![ledger(LEDGER)]);
+        if *self.unnamed.lock().unwrap() {
+            listed.push(Resource::Ledger {
+                plane: "data".to_owned(),
+                tenant: permguard_core::identifier::Tenant::Platform,
+                zone_id: "a-zone".to_owned(),
+                ledger_id: "a-ledger".to_owned(),
+            });
+        }
+        if *self.damaged.lock().unwrap() {
+            listed.push(ledger(DAMAGED));
+            listed.misname("tenants/platform/c0ffee/a-host".to_owned());
+        }
+        Ok(listed)
     }
 }
 
-fn held(producer: [u8; 16], run: [u8; 16], times: &[i64]) -> Held {
+fn held(producer: HostId, run: [u8; 16], times: &[i64]) -> Held {
     Held {
         run: ConsumedRun {
             producer,
@@ -163,7 +191,7 @@ fn held(producer: [u8; 16], run: [u8; 16], times: &[i64]) -> Held {
                     run,
                     at as u64 + 1,
                     *time,
-                    &format!("e-{}-{}", producer[0], at + 1),
+                    &format!("e-{}-{}", producer.as_bytes()[0], at + 1),
                 )
             })
             .collect(),
@@ -304,6 +332,60 @@ fn what_the_consumer_pruned_leaves_the_index_and_the_floor_follows_the_horizon()
     assert_eq!(floor.retention_safe(&resource, &RUN), Some(4));
 }
 
+/// A ledger that holds a run named by no id is refused its floor, and says so; the floors of the
+/// others are measured all the same, so the consumer still deletes what they no longer read.
+#[test]
+fn a_ledger_that_cannot_be_measured_keeps_no_other_from_its_floor() {
+    let consumer = Arc::new(Consumer::default());
+    consumer
+        .runs
+        .lock()
+        .unwrap()
+        .push(held(ORIGIN, RUN, &[100, 200, 300, 400]));
+    *consumer.damaged.lock().unwrap() = true;
+    let imported = imported("floor-damaged", &consumer);
+
+    let refused = imported
+        .refresh_floors(250)
+        .expect_err("one ledger is not measured");
+    assert!(refused.to_string().contains("named by no id"), "{refused}");
+    let floor = consumer.floor.lock().unwrap().clone().expect("registered");
+    assert_eq!(
+        floor.retention_safe(&ledger(LEDGER).to_string(), &RUN),
+        Some(2),
+        "the other ledger's floor"
+    );
+    assert_eq!(
+        floor.retention_safe(&ledger(DAMAGED).to_string(), &RUN),
+        None,
+        "nothing of the damaged one may go"
+    );
+}
+
+/// The same for a ledger that is named by no ids: it is told, and the others get their floors.
+#[test]
+fn a_ledger_named_by_no_ids_keeps_no_other_from_its_floor() {
+    let consumer = Arc::new(Consumer::default());
+    consumer
+        .runs
+        .lock()
+        .unwrap()
+        .push(held(ORIGIN, RUN, &[100, 200, 300, 400]));
+    *consumer.unnamed.lock().unwrap() = true;
+    let imported = imported("floor-unnamed", &consumer);
+
+    let refused = imported
+        .refresh_floors(250)
+        .expect_err("one ledger is not measured");
+    assert!(refused.to_string().contains("a-zone"), "{refused}");
+    let floor = consumer.floor.lock().unwrap().clone().expect("registered");
+    assert_eq!(
+        floor.retention_safe(&ledger(LEDGER).to_string(), &RUN),
+        Some(2),
+        "the other ledger's floor"
+    );
+}
+
 #[test]
 fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
     let consumer = Arc::new(Consumer::default());
@@ -317,7 +399,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
     assert!(none.state.is_none() && none.checkpoint.is_none() && none.behind.is_empty());
 
     let checkpoint = Checkpoint {
-        coordinator: [2; 16],
+        coordinator: HostId::from_bytes([2; 16]),
         resource: Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
@@ -421,7 +503,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
     let consumer = Arc::new(Consumer::default());
     consumer.runs.lock().unwrap().extend([
         held(ORIGIN, RUN, &[100, 200]),
-        held(SUSPENDED, ITS_RUN, &[150, 250]),
+        held(HostId::from_bytes(SUSPENDED), ITS_RUN, &[150, 250]),
     ]);
     let imported = imported("left-out", &consumer);
     // Before any checkpoint is verified, nothing tells the origins apart.
@@ -433,7 +515,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
     );
 
     let checkpoint = Checkpoint {
-        coordinator: [2; 16],
+        coordinator: HostId::from_bytes([2; 16]),
         resource: Resource::ledger(
             "data",
             permguard_core::identifier::Tenant::Platform,
@@ -484,7 +566,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
         .collect();
     assert_eq!(
         origins,
-        [hex(&ORIGIN)],
+        [hex(ORIGIN.as_bytes())],
         "the suspended origin left the frontier"
     );
     assert_eq!(
@@ -505,13 +587,13 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
 #[test]
 fn one_logical_occurrence_applies_once_and_a_conflicting_one_is_quarantined() {
     let a = record(ORIGIN, RUN, 1, 100, "dup");
-    let mut b = record([2; 16], [5; 16], 1, 100, "dup");
+    let mut b = record(HostId::from_bytes([2; 16]), [5; 16], 1, 100, "dup");
     // The same occurrence, recorded by another plane: one applies.
     let (kept, quarantined) = deduplicated(vec![b.clone(), a.clone()], &Default::default());
     assert_eq!((kept.len(), quarantined), (1, 0));
     assert_eq!(
         kept[0]["stream"]["producer"]["id"],
-        hex(&ORIGIN),
+        hex(ORIGIN.as_bytes()),
         "the first in order"
     );
     // Another source's identifier is another occurrence.
@@ -531,7 +613,7 @@ fn one_logical_occurrence_applies_once_and_a_conflicting_one_is_quarantined() {
 fn an_identity_nobody_vouched_for_never_collapses_another_origins_occurrence() {
     for source in [Some("anonymous"), None] {
         let mut a = record(ORIGIN, RUN, 1, 100, "same");
-        let mut b = record([2; 16], [5; 16], 1, 100, "same");
+        let mut b = record(HostId::from_bytes([2; 16]), [5; 16], 1, 100, "same");
         b["occurrence_digest"] = json!("sha256:other");
         for held in [&mut a, &mut b] {
             match source {
@@ -609,10 +691,10 @@ fn a_damaged_or_ahead_index_is_rebuilt_and_a_vanished_run_forgotten() {
     );
     let index = first
         .root
-        .join(ZONE)
-        .join(LEDGER)
+        .join(ZONE.to_string())
+        .join(LEDGER.to_string())
         .join("imported")
-        .join(hex(&ORIGIN))
+        .join(hex(ORIGIN.as_bytes()))
         .join(hex(&RUN))
         .join("INDEX");
     std::fs::write(&index, b"not an index\n").expect("damaged");
@@ -655,7 +737,7 @@ fn a_damaged_or_ahead_index_is_rebuilt_and_a_vanished_run_forgotten() {
 #[test]
 fn the_logical_index_holds_a_conflict_beyond_the_window_and_is_rebuilt_when_damaged() {
     let consumer = Arc::new(Consumer::default());
-    let mut other = held([2; 16], [5; 16], &[100]);
+    let mut other = held(HostId::from_bytes([2; 16]), [5; 16], &[100]);
     other.records[0]["event_id"] = json!("dup");
     other.records[0]["occurrence_digest"] = json!("sha256:other");
     let mut first = held(ORIGIN, RUN, &[100, 300]);
@@ -733,8 +815,8 @@ struct Journal(Mutex<Vec<(u64, Value)>>);
 impl Local for Journal {
     fn copy(
         &self,
-        _: &str,
-        _: &str,
+        _: ZoneId,
+        _: LedgerId,
         source: &str,
         event_id: &str,
     ) -> Result<Option<Value>, JournalError> {
@@ -750,8 +832,8 @@ impl Local for Journal {
 
     fn after(
         &self,
-        _: &str,
-        _: &str,
+        _: ZoneId,
+        _: LedgerId,
         after: u64,
         limit: usize,
     ) -> Result<Vec<(u64, Value)>, JournalError> {
@@ -817,7 +899,10 @@ fn the_local_half_finds_this_planes_copy_whichever_arrives_first() {
             .map(|entry| entry.positions.iter().map(|at| at.0.clone()).collect())
             .unwrap_or_default()
     };
-    assert_eq!(origins(&reader, "early"), [hex(&ORIGIN), hex(&OWN)]);
+    assert_eq!(
+        origins(&reader, "early"),
+        [hex(ORIGIN.as_bytes()), hex(OWN.as_bytes())]
+    );
     assert!(
         origins(&reader, "solo").is_empty(),
         "what no other origin holds needs no entry"
@@ -832,7 +917,10 @@ fn the_local_half_finds_this_planes_copy_whichever_arrives_first() {
         [key("early")].into(),
         "equal bytes are one occurrence"
     );
-    assert_eq!(origins(&reader, "late"), [hex(&ORIGIN), hex(&OWN)]);
+    assert_eq!(
+        origins(&reader, "late"),
+        [hex(ORIGIN.as_bytes()), hex(OWN.as_bytes())]
+    );
 
     // Lost, the index is rebuilt from the consumer and this plane's journal both.
     let file = super::super::host::directory(&reader.root, ZONE, LEDGER)
@@ -844,8 +932,14 @@ fn the_local_half_finds_this_planes_copy_whichever_arrives_first() {
         reopened.conflicting(ZONE, LEDGER).expect("rebuilt"),
         [key("early")].into()
     );
-    assert_eq!(origins(&reopened, "early"), [hex(&ORIGIN), hex(&OWN)]);
-    assert_eq!(origins(&reopened, "late"), [hex(&ORIGIN), hex(&OWN)]);
+    assert_eq!(
+        origins(&reopened, "early"),
+        [hex(ORIGIN.as_bytes()), hex(OWN.as_bytes())]
+    );
+    assert_eq!(
+        origins(&reopened, "late"),
+        [hex(ORIGIN.as_bytes()), hex(OWN.as_bytes())]
+    );
     // The floor refresh saves the local mark: a restart reads nothing of the journal again.
     reopened.refresh_floors(0).expect("measured");
     let (index, loaded) = super::super::logical::Logical::open(&super::super::host::directory(
@@ -875,7 +969,7 @@ fn a_run_indexed_past_what_the_logical_index_saved_is_read_again() {
         .join(super::super::logical::FILE);
     let before = std::fs::read(&file).expect("written");
 
-    let mut other = held([2; 16], [5; 16], &[100]);
+    let mut other = held(HostId::from_bytes([2; 16]), [5; 16], &[100]);
     other.records[0]["event_id"] = json!("dup");
     other.records[0]["occurrence_digest"] = json!("sha256:other");
     consumer.runs.lock().unwrap().push(other);
@@ -948,7 +1042,7 @@ fn a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing()
             permguard_core::domains::protected::EVENT_IMPORT_CHECKPOINT,
             b"k",
             Checkpoint {
-                coordinator: [2; 16],
+                coordinator: HostId::from_bytes([2; 16]),
                 resource: resource.to_owned(),
                 revision: [3; 32],
                 origins: Vec::new(),
@@ -971,7 +1065,7 @@ fn a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing()
                 "data",
                 permguard_core::identifier::Tenant::Platform,
                 ZONE,
-                "elsewhere",
+                LedgerId::from_bytes([0xbf; 16]),
             )
             .to_string(),
         ),
@@ -999,7 +1093,7 @@ fn a_window_bound_by_a_frontier_reads_exactly_what_it_cites() {
     let consumer = Arc::new(Consumer::default());
     consumer.runs.lock().unwrap().extend([
         held(ORIGIN, RUN, &[100, 200, 300]),
-        held([2; 16], [5; 16], &[150]),
+        held(HostId::from_bytes([2; 16]), [5; 16], &[150]),
         held(OWN, [3; 16], &[120]),
     ]);
     let imported = imported("window-bound", &consumer);

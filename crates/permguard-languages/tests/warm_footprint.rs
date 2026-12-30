@@ -20,6 +20,9 @@ use permguard_languages::evaluate::StoredPolicy;
 use permguard_languages::temporal::Temporal;
 use serde_json::{Value as Json, json};
 
+const ACME: permguard_core::identifier::ZoneId =
+    permguard_core::identifier::ZoneId::from_bytes([0xac; 16]);
+
 /// The system allocator, counting the bytes currently allocated.
 struct Counting;
 
@@ -103,7 +106,7 @@ fn login(at: i64, user: &str, server: &str) -> permguard_languages::Occurrence {
         "resource": "Drupe::Gateway::\"gw1\"",
         "logged": fields,
         "request_context": {"input": fields["input"]},
-        "occurred_at": permguard_canonical::time::render_epoch_seconds(at).expect("an instant"),
+        "occurred_at": permguard_core::time::to_canonical(at).expect("an instant"),
     }))
     .expect("the body parses");
     body.read().expect("well formed")
@@ -118,7 +121,7 @@ fn measured(
     count: i64,
     server: &str,
 ) -> (i64, isize) {
-    let charged_before = budget.held("acme", 1).0 as i64;
+    let charged_before = budget.held(ACME, 1).0 as i64;
     let events: Vec<_> = (0..count).map(|at| login(at, user, server)).collect();
     let checked: Vec<_> = events
         .iter()
@@ -133,7 +136,7 @@ fn measured(
     let after = LIVE.load(Ordering::SeqCst);
 
     (
-        budget.held("acme", 1).0 as i64 - charged_before,
+        budget.held(ACME, 1).0 as i64 - charged_before,
         after - before,
     )
 }
@@ -158,7 +161,7 @@ fn test_a_warm_history_is_charged_at_least_what_its_engine_retains() {
         zone: u64::MAX,
         partition: u64::MAX,
     });
-    temporal.bind_warm(&budget, "acme");
+    temporal.bind_warm(&budget, ACME);
 
     // Whatever the engine builds once per process is not charged to a history.
     measured(temporal, &budget, "warm-up", 50, "s1");

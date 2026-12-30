@@ -7,6 +7,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::domains::{digest, protected};
+use permguard_core::identifier::{HostId, Uuid};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_stream::engine::run::statement_digest;
@@ -62,7 +63,7 @@ fn the_run_statements_are_the_bytes_the_independent_generator_computed() {
     assert_eq!(payload, hex(&v["genesis"]["payload"]));
     let genesis = RunStatement::decode(&payload).expect("decodes");
     assert_eq!(genesis.key.resource, v["resource"].as_str().expect("text"));
-    assert_eq!(genesis.key.producer_host_id, producer);
+    assert_eq!(genesis.key.producer_host_id, HostId::from_bytes(producer));
     assert_eq!(genesis.run_id, id(&v["genesis"]["run_id"]));
     assert_eq!(genesis.producer_boot_id, id(&v["producer_boot_id"]));
     assert_eq!(
@@ -191,7 +192,7 @@ fn the_sealed_batch_is_the_bytes_the_independent_generator_computed() {
         "decisions",
         1,
         v["resource"].as_str().expect("a resource"),
-        id(&v["producer_host_id"]),
+        HostId::from_bytes(id(&v["producer_host_id"])),
     )
     .expect("a key");
     let membership = id(&v["membership_id"]);
@@ -205,7 +206,7 @@ fn the_sealed_batch_is_the_bytes_the_independent_generator_computed() {
             descriptor_version: 1,
             stream_key: KeyView::of(&key),
             run: run_hex.clone(),
-            membership_id: Some(permguard_host::identity::record::uuid_text(&membership)),
+            membership_id: Some(Uuid::from_bytes(membership).to_string()),
             epoch: Some(4),
             first_seq: first,
             last_seq: first + batch.len() as u64 - 1,

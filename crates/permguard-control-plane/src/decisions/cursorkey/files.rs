@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
+use permguard_core::identifier::HostId;
 
 use super::{CursorKeys, CursorRoots, Roots};
 
@@ -166,7 +167,7 @@ impl CursorRoots for FileCursorRoots {
 }
 
 /// The cursor keys of `api` on this Host, from the store's witnessed root.
-pub fn load(directory: &Path, host_id: [u8; 16], api: &str) -> Result<CursorKeys> {
+pub fn load(directory: &Path, host_id: HostId, api: &str) -> Result<CursorKeys> {
     CursorKeys::open(&FileCursorRoots::new(directory), host_id, api)
 }
 

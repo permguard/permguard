@@ -53,13 +53,13 @@ pub async fn create<'z>(
     }
     // Creating in a zone is writing the zone.
     let resolved = facade.resolve_zone(actor, operations::CATALOG_WRITE, zone)?;
-    let zone_id = Selector::Id(resolved.id.clone());
+    let zone_id = Selector::Id(resolved.id);
     facade
         .mutate(
             actor,
             super::LEDGER_CREATE,
             change,
-            super::target::new_ledger(resolved.tenant, &resolved.id),
+            super::target::new_ledger(resolved.tenant, resolved.id),
             |write| {
                 facade
                     .catalog
@@ -81,13 +81,13 @@ pub(crate) async fn create_rehomed(
     provenance: &permguard_core::Provenance,
     change: super::Change<'_>,
 ) -> Result<Ledger, Refusal> {
-    let zone_id = Selector::Id(zone.id.clone());
+    let zone_id = Selector::Id(zone.id);
     facade
         .mutate(
             actor,
             super::LEDGER_CREATE,
             change,
-            super::target::new_ledger(zone.tenant, &zone.id),
+            super::target::new_ledger(zone.tenant, zone.id),
             |write| {
                 facade.catalog.create_ledger_with(
                     zone.tenant,
@@ -115,7 +115,7 @@ pub fn list<'z>(
     let resolved = facade.resolve_zone_for_children(actor, operations::CATALOG_READ, zone)?;
     let ledgers: Vec<Ledger> = facade
         .catalog
-        .list_ledgers(resolved.tenant, &Selector::Id(resolved.id.clone()))
+        .list_ledgers(resolved.tenant, &Selector::Id(resolved.id))
         .map_err(super::catalog_refusal)?
         .into_iter()
         .filter(|ledger| {
@@ -123,7 +123,7 @@ pub fn list<'z>(
                 .authorize(
                     actor,
                     operations::CATALOG_READ,
-                    &ledger_resource(resolved.tenant, &resolved.id, &ledger.id),
+                    &ledger_resource(resolved.tenant, resolved.id, ledger.id),
                 )
                 .is_ok()
         })
@@ -151,7 +151,7 @@ pub fn get_served<'z>(
         .host
         .as_ref()
         .map(|host| {
-            host.serving_members(&super::ledger_resource(zone.tenant, &zone.id, &ledger.id))
+            host.serving_members(&super::ledger_resource(zone.tenant, zone.id, ledger.id))
                 .into_iter()
                 .map(super::serving::ServingMember::from)
                 .collect()
@@ -195,16 +195,13 @@ pub async fn rename<'z>(
     if resolved.name == name && resolved.revision == expected_revision {
         return Ok(Ledger::public(resolved));
     }
-    let (zone_id, id) = (
-        Selector::Id(zone.id.clone()),
-        Selector::Id(resolved.id.clone()),
-    );
+    let (zone_id, id) = (Selector::Id(zone.id), Selector::Id(resolved.id));
     facade
         .mutate(
             actor,
             super::LEDGER_RENAME,
             change,
-            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, zone.id, resolved.id),
             |write| {
                 facade.catalog.rename_ledger_with(
                     zone.tenant,
@@ -250,16 +247,13 @@ pub async fn delete<'z>(
     // Deleting a ledger is a step of a tenant's deletion, which a fence `deleting` serves.
     let (zone, resolved) =
         facade.resolve_ledger_for_deletion(actor, operations::CATALOG_WRITE, zone, ledger)?;
-    let (zone_id, id) = (
-        Selector::Id(zone.id.clone()),
-        Selector::Id(resolved.id.clone()),
-    );
+    let (zone_id, id) = (Selector::Id(zone.id), Selector::Id(resolved.id));
     facade
         .mutate(
             actor,
             super::LEDGER_DELETE,
             change,
-            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, zone.id, resolved.id),
             |write| {
                 facade.catalog.delete_ledger_with(
                     zone.tenant,
@@ -354,16 +348,13 @@ async fn set_state(
     if resolved.state == state && resolved.revision == expected_revision {
         return Ok(Ledger::public(resolved));
     }
-    let (zone_id, id) = (
-        Selector::Id(zone.id.clone()),
-        Selector::Id(resolved.id.clone()),
-    );
+    let (zone_id, id) = (Selector::Id(zone.id), Selector::Id(resolved.id));
     facade
         .mutate(
             actor,
             mutation,
             change,
-            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, zone.id, resolved.id),
             |write| {
                 facade.catalog.set_ledger_state_with(
                     zone.tenant,

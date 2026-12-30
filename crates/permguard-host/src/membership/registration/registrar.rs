@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Principal;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid, host_id};
 use permguard_core::security::SecuritySeq;
 use permguard_core::{AccessDenial, ErrorClass, codes};
 use permguard_objects::crypto::suite::Suite;
@@ -42,7 +42,6 @@ use super::keys::CredentialKey;
 use super::record::{Enrollment, Generation, Registration};
 use super::report::{KeyReport, ReportedRegistration};
 use crate::composition::MutationHandle;
-use crate::identity::record::uuid_text;
 use crate::operations::journal::{Initiator, OperationId};
 use crate::operations::mutation::{
     Applied, Begin, Domain, Failure, MutationError, Observed, Outcome,
@@ -110,7 +109,8 @@ pub struct EnrolledHost {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldRegistration {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub identifier: PermguardId,
     pub boot_id: String,
     /// `claim` or `lease`, and its value.
@@ -146,7 +146,8 @@ impl HeldRegistration {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyHolder {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
     pub purpose: String,
     /// The suite's raw public key, base64url.
@@ -165,8 +166,8 @@ pub struct Registry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
     /// By `host_id`.
-    #[serde(default)]
-    pub hosts: BTreeMap<String, EnrolledHost>,
+    #[serde(default, with = "host_id::hyphenated::keys")]
+    pub hosts: BTreeMap<HostId, EnrolledHost>,
     /// By `plane_id`, a Host's own space by [`space_key`].
     #[serde(default)]
     pub spaces: BTreeMap<String, HeldRegistration>,
@@ -197,8 +198,8 @@ impl Registry {
     /// revoked: its Host revoked, or the credential key it names. A space holding none answers
     /// `false`. The Host is named because every Host registers its own space under the nil plane
     /// id, held under [`space_key`].
-    pub fn revoked(&self, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Result<bool, String> {
-        let key = space_key(&uuid_text(host_id), &uuid_text(plane_id));
+    pub fn revoked(&self, host_id: &HostId, plane_id: &[u8; 16]) -> Result<bool, String> {
+        let key = space_key(host_id, &Uuid::from_bytes(*plane_id).to_string());
         match self.spaces.get(&key) {
             Some(held) => self.held_revoked(held),
             None => Ok(false),
@@ -236,7 +237,8 @@ pub struct Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProvedCredential {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub registration: String,
     pub credential: serde_json::Value,
 }
@@ -311,7 +313,8 @@ pub struct Registered {
 #[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Enrolled {
-        host_id: String,
+        #[serde(with = "host_id::hyphenated")]
+        host_id: HostId,
         host: EnrolledHost,
     },
     Registered {
@@ -319,7 +322,8 @@ pub enum Change {
         held: HeldRegistration,
     },
     HostRevoked {
-        host_id: String,
+        #[serde(with = "host_id::hyphenated")]
+        host_id: HostId,
         at: u64,
     },
     KeyRevoked {
@@ -327,16 +331,17 @@ pub enum Change {
         at: u64,
     },
     Reported {
-        host_id: String,
+        #[serde(with = "host_id::hyphenated")]
+        host_id: HostId,
     },
 }
 
 /// The key a space's registration is held under in a registry: its plane id; a Host's own space,
 /// which every Host registers under the nil plane id, under that Host's id and `/host`, so two
 /// Hosts' own spaces never take each other's place.
-pub fn space_key(host_id: &str, plane_id: &str) -> String {
-    if plane_id == uuid_text(PlaneId::HOST.as_bytes()) {
-        format!("{host_id}/host")
+pub fn space_key(host_id: &HostId, plane_id: &str) -> String {
+    if plane_id == Uuid::from_bytes(*PlaneId::HOST.as_bytes()).to_string() {
+        format!("{}/host", host_id.hyphenated())
     } else {
         plane_id.to_owned()
     }
@@ -366,7 +371,7 @@ impl Change {
                     registry.keys.insert(
                         key.digest(),
                         KeyHolder {
-                            host_id: held.host_id.clone(),
+                            host_id: held.host_id,
                             plane_id: plane_id.clone(),
                             purpose: key.purpose.clone(),
                             public: URL_SAFE_NO_PAD.encode(&key.public),
@@ -377,7 +382,7 @@ impl Change {
                 registry.credentials.insert(
                     registration.body().credential_key.clone(),
                     ProvedCredential {
-                        host_id: held.host_id.clone(),
+                        host_id: held.host_id,
                         registration: held.registration.clone(),
                         credential: held.credential.clone(),
                     },
@@ -390,7 +395,7 @@ impl Change {
                 let host = registry
                     .hosts
                     .get_mut(&host_id)
-                    .ok_or_else(|| format!("the Host {host_id} is not enrolled"))?;
+                    .ok_or_else(|| format!("the Host {} is not enrolled", host_id.hyphenated()))?;
                 host.revoked_at.get_or_insert(at);
             }
             Self::KeyRevoked { thumbprint, at } => {
@@ -481,7 +486,7 @@ fn registered_space<'r>(
     }
     let held = registry
         .spaces
-        .get(&uuid_text(plane_id))
+        .get(&Uuid::from_bytes(*plane_id).to_string())
         .ok_or_else(|| forbidden("the space holds no registration here"))?;
     if registry.held_revoked(held).map_err(unavailable)? {
         return Err(forbidden(
@@ -492,9 +497,9 @@ fn registered_space<'r>(
 }
 
 /// A space's identifier as the Host names it: `…/host/<host_id>`, of the host's own kind.
-fn host_of(identifier: &PermguardId) -> Option<String> {
+fn host_of(identifier: &PermguardId) -> Option<HostId> {
     (identifier.kind() == Kind::Host)
-        .then(|| identifier.name().map(ToString::to_string))
+        .then(|| HostId::parse_hyphenated(identifier.name()?.as_str()))
         .flatten()
 }
 
@@ -671,8 +676,8 @@ impl Registrar {
     pub fn enroll(&self, caller: Caller<'_>, enrollment: &[u8], now: u64) -> Result<u64, Refusal> {
         let subject = caller.subject()?.clone();
         let enrollment = Enrollment::decode(enrollment).map_err(|error| invalid(error.0))?;
-        let host_id = uuid_text(&enrollment.body().host_id);
-        if host_of(&subject).as_deref() != Some(host_id.as_str()) {
+        let host_id = enrollment.body().host_id;
+        if host_of(&subject) != Some(host_id) {
             return Err(forbidden(
                 "a Host enrolls itself, with its own token: the token's `sub` is not the Host the \
                  enrollment names",
@@ -716,15 +721,12 @@ impl Registrar {
             }
             Ok(())
         };
-        let change = Change::Enrolled {
-            host_id: host_id.clone(),
-            host,
-        };
+        let change = Change::Enrolled { host_id, host };
         self.change(
             caller.principal,
             ENROLL,
             AUDIT_ENROLLED,
-            format!("host/{host_id}"),
+            format!("host/{}", host_id.hyphenated()),
             Some(&challenge),
             check,
             change,
@@ -778,8 +780,8 @@ impl Registrar {
             .ok_or_else(|| forbidden("a registration's call proves a credential key"))?;
         let registration = Registration::decode(registration).map_err(|error| invalid(error.0))?;
         let body = registration.body().clone();
-        let plane_id = uuid_text(&body.plane_id);
-        let host_id = uuid_text(&body.host_id);
+        let plane_id = Uuid::from_bytes(body.plane_id).to_string();
+        let host_id = body.host_id;
         let key = space_key(&host_id, &plane_id);
         let digest = registration.digest().to_string();
         if body.identifier != subject {
@@ -813,9 +815,9 @@ impl Registrar {
             }
         }
         let held = HeldRegistration {
-            host_id: host_id.clone(),
+            host_id,
             identifier: body.identifier.clone(),
-            boot_id: uuid_text(&body.boot_id),
+            boot_id: Uuid::from_bytes(body.boot_id).to_string(),
             generation_kind: match body.generation {
                 Generation::Claim(_) => "claim",
                 Generation::Lease(_) => "lease",
@@ -924,12 +926,11 @@ impl Registrar {
     pub fn revoke_host(
         &self,
         initiator: &Principal,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         now: u64,
     ) -> Result<(), Refusal> {
-        let host_id = uuid_text(host_id);
         let check = |registry: &Registry| -> Result<(), Refusal> {
-            match registry.hosts.get(&host_id) {
+            match registry.hosts.get(host_id) {
                 None => Err(refusal(
                     codes::common::NOT_FOUND,
                     "the Host is not enrolled here",
@@ -942,14 +943,14 @@ impl Registrar {
             }
         };
         let change = Change::HostRevoked {
-            host_id: host_id.clone(),
+            host_id: *host_id,
             at: now,
         };
         self.change(
             initiator,
             REVOKE_HOST,
             AUDIT_HOST_REVOKED,
-            format!("host/{host_id}"),
+            format!("host/{}", host_id.hyphenated()),
             None,
             check,
             change,
@@ -1004,7 +1005,7 @@ impl Registrar {
     }
 
     /// The keys of every revoked Host not yet acknowledged by the Authority Plane, by `host_id`.
-    pub fn pending_reports(&self) -> Result<Vec<(String, KeyReport)>, Refusal> {
+    pub fn pending_reports(&self) -> Result<Vec<(HostId, KeyReport)>, Refusal> {
         let registry = self.registry()?;
         registry
             .hosts
@@ -1021,7 +1022,7 @@ impl Registrar {
                     })
                     .collect();
                 Ok((
-                    host_id.clone(),
+                    *host_id,
                     KeyReport {
                         host: host.identifier.clone(),
                         enrollment: host.enrollment.clone(),
@@ -1033,10 +1034,9 @@ impl Registrar {
     }
 
     /// The Authority Plane acknowledged the report of `host_id`'s keys.
-    pub fn reported(&self, initiator: &Principal, host_id: &str) -> Result<(), Refusal> {
-        let host = host_id.to_owned();
+    pub fn reported(&self, initiator: &Principal, host_id: &HostId) -> Result<(), Refusal> {
         let check = |registry: &Registry| -> Result<(), Refusal> {
-            match registry.hosts.get(&host) {
+            match registry.hosts.get(host_id) {
                 Some(held) if held.revoked_at.is_some() => Ok(()),
                 _ => Err(refusal(
                     codes::common::NOT_FOUND,
@@ -1048,12 +1048,10 @@ impl Registrar {
             initiator,
             REPORTED,
             AUDIT_REPORTED,
-            format!("host/{host_id}"),
+            format!("host/{}", host_id.hyphenated()),
             None,
             check,
-            Change::Reported {
-                host_id: host_id.to_owned(),
-            },
+            Change::Reported { host_id: *host_id },
         )
         .map(|_| ())
     }
@@ -1078,7 +1076,7 @@ impl Registrar {
             .keys
             .get(&Digest::compute(public).to_string())
             .filter(|holder| {
-                holder.plane_id == uuid_text(plane_id)
+                holder.plane_id == Uuid::from_bytes(*plane_id).to_string()
                     && holder.host_id == held.host_id
                     && holder.purpose == purpose
             })
@@ -1101,12 +1099,12 @@ impl Registrar {
     /// enrolled here, or revoked.
     pub fn enrolled_identity(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<crate::identity::Verified, Refusal> {
         let registry = self.registry()?;
         let host = registry
             .hosts
-            .get(&uuid_text(host_id))
+            .get(host_id)
             .ok_or_else(|| forbidden("the Host is not enrolled here"))?;
         if host.revoked_at.is_some() {
             return Err(forbidden("the Host is revoked"));
@@ -1130,7 +1128,7 @@ impl Registrar {
         let Ok(held) = registered_space(&registry, plane_id) else {
             return Ok(Vec::new());
         };
-        let space = uuid_text(plane_id);
+        let space = Uuid::from_bytes(*plane_id).to_string();
         registry
             .keys
             .values()
@@ -1314,7 +1312,7 @@ fn generation_follows(
             "the registration's generation is of another kind than the one held",
         ));
     }
-    if uuid_text(boot_id) == held.boot_id {
+    if Uuid::from_bytes(*boot_id).to_string() == held.boot_id {
         return if generation.value() >= held_generation.value() {
             Ok(())
         } else {
@@ -1323,11 +1321,11 @@ fn generation_follows(
             ))
         };
     }
-    let held_boot = crate::secrets::parse_uuid(&held.boot_id)
+    let held_boot = Uuid::parse(&held.boot_id)
         .ok_or_else(|| unavailable("a registration held names a boot id that does not read"))?;
-    let plane_id = crate::secrets::parse_uuid(&held.registration_plane_id()?)
+    let plane_id = PlaneId::parse(&held.registration_plane_id()?)
         .ok_or_else(|| unavailable("a registration held names a plane id that does not read"))?;
-    if sessions.live(&plane_id, &held_boot) {
+    if sessions.live(plane_id.as_bytes(), held_boot.as_bytes()) {
         return Err(refusal(
             codes::iam::REGISTRATION_CLONE,
             "another boot of this space has a live session here: two copies of one volume run \
@@ -1353,7 +1351,7 @@ impl HeldRegistration {
     fn registration_plane_id(&self) -> Result<String, Refusal> {
         let registration = Registration::decode(&self.bytes().map_err(unavailable)?)
             .map_err(|error| unavailable(error.0))?;
-        Ok(uuid_text(&registration.body().plane_id))
+        Ok(Uuid::from_bytes(registration.body().plane_id).to_string())
     }
 }
 

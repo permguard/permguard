@@ -26,14 +26,14 @@ use permguard_core::{PlaneContext, Subject};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::{AuditHandle, Jws, Registration, Signer};
 use permguard_server::plane::{
-    ActorOf, PlaneId, PlaneKeys, plane_configuration, plane_discovery_routes,
+    ActorOf, PlaneKeys, PlaneName, plane_configuration, plane_discovery_routes,
 };
 
 use crate::evidence::{FixtureAudit, RECEIPT_ISSUED, RING, ReceiptV1};
 use crate::settings::FixtureSettings;
 
 /// The Plane as discovery and logs name it.
-pub const PLANE_ID: PlaneId = PlaneId::new(crate::PLANE, crate::COMPONENT);
+pub const PLANE_ID: PlaneName = PlaneName::new(crate::PLANE, crate::COMPONENT);
 
 /// What the routes answer from: read once, when the Host composes the Plane.
 #[derive(Clone)]

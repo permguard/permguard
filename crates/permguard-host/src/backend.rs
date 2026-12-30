@@ -32,6 +32,7 @@
 use std::sync::Arc;
 
 use permguard_core::catalog::Catalog;
+use permguard_core::identifier::HostId;
 
 use crate::api::replay::ReplayStore;
 use crate::audit::store::Trails;
@@ -174,10 +175,13 @@ impl Shared {
             std::time::Duration::from_secs(30),
         ));
         let revision = crate::audit::config_revision(std::iter::empty());
-        // The Host the records are of: the identity's, once one is provisioned.
+        // The Host the records are of: the identity's, once one is provisioned, and until then
+        // the deployment's id in its place.
         let host = crate::identity::provisioned_in(self.identity.as_ref(), &self.home)
             .map_err(|error| error.to_string())?
-            .map_or(self.home, |provisioned| provisioned.host_id);
+            .map_or(HostId::from_bytes(self.home), |provisioned| {
+                provisioned.host_id
+            });
         let stamp =
             crate::audit::Stamp::draw(host, build, revision).map_err(|error| error.to_string())?;
         Ok((self.mutations)(self.offline_audit(stamp, time)?))

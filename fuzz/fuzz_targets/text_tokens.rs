@@ -12,9 +12,10 @@ use permguard_core::trust::{HostTrust, parse_namespace};
 use permguard_core::authz;
 use permguard_core::catalog::Selector;
 use permguard_core::identifier::{
-    AccountId, Expected, Kind, Name, ObjectKind, Org, Partition, PermguardId, PermguardIdPrefix,
-    Reference, Segment, Tenant, Uuid,
+    self, AccountId, Expected, HostId, Kind, LedgerId, Name, ObjectKind, Org, Partition, PermguardId,
+    PermguardIdPrefix, Reference, Segment, Tenant, Uuid, ZoneId,
 };
+use permguard_host::spaces::PlaneId;
 use permguard_objects::Digest;
 use permguard_objects::manifest::HistoryScope;
 use permguard_objects::semver::{Constraint, Version};
@@ -23,9 +24,10 @@ use permguard_stream::name::StreamPosition;
 // Every short text token a request can carry: a digest, a version or a range, a history scope,
 // a stream position, a zone or ledger selector, a resource, a selector or an assignment, a
 // Permguard ID, its SPIFFE ID, a prefix, a reference, a name and each part of an identifier, a
+// Host's id in its two spellings, a run's in hexadecimal, the id of a zone, a ledger or a space, a
 // tenant, a fence's state and an exclusion's barrier, an identity's identifier or prefix, an
-// Identity Source's state, an infrastructure source's kind, the error class an answer names,
-// and a Host's trust and namespace.
+// Identity Source's state, an infrastructure source's kind, the error class an answer names, and a
+// Host's trust and namespace.
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -35,7 +37,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = Constraint::parse(text);
     let _ = HistoryScope::parse(text);
     let _ = StreamPosition::parse(text);
-    let _ = Selector::parse(text);
+    let _: Selector<ZoneId> = Selector::parse(text);
+    let _: Selector<LedgerId> = Selector::parse(text);
     let _ = authz::Resource::parse(text);
     let _ = authz::Selector::parse(text);
     let _ = authz::Assignment::parse(text, &catalog().permissions);
@@ -56,6 +59,12 @@ fuzz_target!(|data: &[u8]| {
     let _ = Partition::parse(text);
     let _ = Segment::parse(text);
     let _ = Uuid::parse(text);
+    let _ = HostId::parse_hyphenated(text);
+    let _ = HostId::parse_hex(text);
+    let _ = identifier::read_hex(text);
+    let _ = ZoneId::parse(text);
+    let _ = LedgerId::parse(text);
+    let _ = PlaneId::parse(text);
     let _ = permguard_core::fence::FenceState::parse(text);
     let _ = permguard_core::fence::Barrier::parse(text);
     let _ = permguard_authority_plane::subject::Subject::parse(text);

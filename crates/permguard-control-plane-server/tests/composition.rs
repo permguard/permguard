@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
 use permguard_host::composition::{
@@ -178,7 +179,7 @@ fn a_clock_anomaly_stops_the_control_planes_head_statements() {
         digest: Digest::compute(b"commit"),
         counter: 1,
         signed_at: START,
-        authority_host_id: [0x11; 16],
+        authority_host_id: HostId::from_bytes([0x11; 16]),
         ref_digest: Digest::compute(b"ref state"),
         ring_epoch: 0,
         key_set_digest: Digest::compute(b"key set"),
@@ -324,8 +325,8 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     let ledger = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "z",
-        "l",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     control
         .signer::<ImportCheckpointV1>()

@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::authz::{Resource, Selector};
+use permguard_core::identifier::HostId;
 
 use crate::composition::{
     MemberKeys, MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, StreamShipping,
@@ -73,7 +74,7 @@ pub fn is_local(task: &MirrorTask) -> bool {
 /// The membership tasks, when this Host holds any, and the local task of its own Control Plane.
 pub struct LocalMirrors {
     members: Option<Arc<dyn MirrorTasks>>,
-    host_id: [u8; 16],
+    host_id: HostId,
     handler: Arc<dyn TaskHandler>,
     control_attest: Arc<Ring>,
 }
@@ -84,7 +85,7 @@ impl LocalMirrors {
     /// `members`' tasks.
     pub fn new(
         members: Option<Arc<dyn MirrorTasks>>,
-        host_id: [u8; 16],
+        host_id: HostId,
         handler: Arc<dyn TaskHandler>,
         control_attest: Arc<Ring>,
     ) -> Self {
@@ -205,7 +206,7 @@ fn no_membership(task: &MirrorTask) -> MirrorRefusal {
 /// A session of the local task: each message handed to the Control Plane's handler in-process,
 /// under the task's context.
 struct LocalSession {
-    host_id: [u8; 16],
+    host_id: HostId,
     handler: Arc<dyn TaskHandler>,
     ring: Option<VerifiedRing>,
     calls: u64,
@@ -286,7 +287,7 @@ impl MemberKeys for LocalKeys {
         }
     }
 
-    fn identity(&self, _host_id: &[u8; 16]) -> Result<crate::identity::Verified, String> {
+    fn identity(&self, _host_id: &HostId) -> Result<crate::identity::Verified, String> {
         Err("a local task has no member Host to verify".to_owned())
     }
 
@@ -308,7 +309,7 @@ pub struct LocalShipping {
     engine: Arc<dyn StreamShipping>,
     decisions: Arc<dyn TaskHandler>,
     events: Arc<dyn TaskHandler>,
-    host_id: [u8; 16],
+    host_id: HostId,
     data_attest: Arc<Ring>,
     calls: AtomicU64,
     /// Held by a pass: two never ship the same stream at once.
@@ -327,7 +328,7 @@ impl LocalShipping {
         engine: Arc<dyn StreamShipping>,
         decisions: Arc<dyn TaskHandler>,
         events: Arc<dyn TaskHandler>,
-        host_id: [u8; 16],
+        host_id: HostId,
         data_attest: Arc<Ring>,
     ) -> Self {
         Self {
@@ -658,7 +659,7 @@ mod tests {
         let membership = MirrorTask {
             membership_id: [7; 16],
             task_id: "policy-mirror".to_owned(),
-            coordinator: [9; 16],
+            coordinator: HostId::from_bytes([9; 16]),
             revision: 3,
             resource: "plane/control/tenant/platform/profile/native/zone/acme/*".to_owned(),
             required: false,
@@ -699,7 +700,7 @@ mod tests {
         let forged = MirrorTask {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
-            coordinator: [9; 16],
+            coordinator: HostId::from_bytes([9; 16]),
             revision: 1,
             resource: "plane/control".to_owned(),
             required: true,
@@ -976,6 +977,9 @@ mod tests {
         }
         assert!(keys.check(&space, CONTROL_ATTEST, &[7; 32]).is_err());
         assert!(keys.check(&[9; 16], CONTROL_ATTEST, &published[0]).is_err());
-        assert!(keys.identity(&[1; 16]).is_err(), "no member Host");
+        assert!(
+            keys.identity(&HostId::from_bytes([1; 16])).is_err(),
+            "no member Host"
+        );
     }
 }

@@ -23,11 +23,9 @@ use serde::Serialize;
 
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::codes;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid};
 use permguard_core::time::to_rfc3339;
 use permguard_core::{ErrorClass, Refusal};
-use permguard_host::identity::record::uuid_text;
-use permguard_host::secrets::parse_uuid;
 
 use crate::plane::{AuditPlane, READ, liveness};
 use crate::store::{Position, Query, Reach, Reason};
@@ -54,8 +52,8 @@ impl TrailView {
     fn of(trail: &Trail) -> Self {
         Self {
             digest: trail.digest(),
-            host_id: uuid_text(&trail.key.host_id),
-            plane_id: trail.key.plane_id.as_ref().map(uuid_text),
+            host_id: trail.key.host_id.hyphenated(),
+            plane_id: trail.key.plane_id.map(plane_text),
             class: trail.key.class().to_owned(),
             resource: trail.key.resource().to_owned(),
             last_seq: trail.last_seq,
@@ -101,8 +99,8 @@ impl RecordView {
         Self {
             trail: trail.digest(),
             seq: record.seq,
-            host_id: uuid_text(&trail.key.host_id),
-            plane_id: trail.key.plane_id.as_ref().map(uuid_text),
+            host_id: trail.key.host_id.hyphenated(),
+            plane_id: trail.key.plane_id.map(plane_text),
             tenant: trail.tenant.to_string(),
             zone: trail.zone.clone(),
             at: to_rfc3339(i64::try_from(record.at).unwrap_or(i64::MAX)),
@@ -286,8 +284,20 @@ fn trail_digest(text: &str) -> Result<&str, Refusal> {
     Ok(text)
 }
 
-pub(crate) fn host_id_of(text: &str) -> Result<[u8; 16], Refusal> {
-    parse_uuid(text).ok_or_else(|| invalid(format!("`{text}` is not a Host's id")))
+pub(crate) fn host_id_of(text: &str) -> Result<HostId, Refusal> {
+    HostId::parse_hyphenated(text).ok_or_else(|| invalid(format!("`{text}` is not a Host's id")))
+}
+
+/// The id of the space a caller names, refused in the words a Host's is.
+pub(crate) fn space_id_of(text: &str) -> Result<[u8; 16], Refusal> {
+    Uuid::parse(text)
+        .map(|id| *id.as_bytes())
+        .ok_or_else(|| invalid(format!("`{text}` is not a Host's id")))
+}
+
+/// A space's id as a view names it.
+fn plane_text(plane_id: [u8; 16]) -> String {
+    Uuid::from_bytes(plane_id).to_string()
 }
 
 fn time_range(from: Option<u64>, to: Option<u64>) -> Result<(), Refusal> {
@@ -482,7 +492,7 @@ impl AuditPlane {
         };
         let query = Query {
             host_id: args.host_id.as_deref().map(host_id_of).transpose()?,
-            plane_id: args.space.as_deref().map(host_id_of).transpose()?,
+            plane_id: args.space.as_deref().map(space_id_of).transpose()?,
             zone: args.zone.clone(),
             class,
             from: args.from,
@@ -540,7 +550,7 @@ impl AuditPlane {
     /// The Host `host_id` as the reads of Hosts show it.
     fn host_view(
         &self,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         last_contact: u64,
         now: u64,
     ) -> Result<HostView, Refusal> {
@@ -593,7 +603,7 @@ impl AuditPlane {
         let behind = self.behind(host_id, &trails)?;
         let audit_rollback = self.rolled_back(host_id)?;
         Ok(HostView {
-            host_id: uuid_text(host_id),
+            host_id: host_id.hyphenated(),
             state: liveness(self.settings(), last_contact, now).to_owned(),
             last_contact: to_rfc3339(i64::try_from(last_contact).unwrap_or(i64::MAX)),
             trails: trails.iter().map(TrailView::of).collect(),
@@ -606,7 +616,7 @@ impl AuditPlane {
 
     /// The trails `host_id`'s last heartbeat reported this Audit Plane keeping less of than it
     /// acknowledged.
-    fn rolled_back(&self, host_id: &[u8; 16]) -> Result<Vec<RollbackView>, Refusal> {
+    fn rolled_back(&self, host_id: &HostId) -> Result<Vec<RollbackView>, Refusal> {
         let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
             return Ok(Vec::new());
         };
@@ -622,7 +632,7 @@ impl AuditPlane {
                 };
                 RollbackView {
                     trail: key.digest(),
-                    plane_id: rolled.plane_id.as_ref().map(uuid_text),
+                    plane_id: rolled.plane_id.map(plane_text),
                     class: key.class().to_owned(),
                     resource: key.resource().to_owned(),
                     acknowledged: rolled.acknowledged,
@@ -635,7 +645,7 @@ impl AuditPlane {
 
     /// The trails of `host_id` its last heartbeat states beyond `trails`, what this Audit Plane
     /// keeps of it: a last record past the last kept, or a last checkpoint not the last kept.
-    fn behind(&self, host_id: &[u8; 16], trails: &[Trail]) -> Result<Vec<BehindView>, Refusal> {
+    fn behind(&self, host_id: &HostId, trails: &[Trail]) -> Result<Vec<BehindView>, Refusal> {
         let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
             return Ok(Vec::new());
         };
@@ -661,7 +671,7 @@ impl AuditPlane {
             }
             behind.push(BehindView {
                 trail: digest,
-                plane_id: head.plane_id.as_ref().map(uuid_text),
+                plane_id: head.plane_id.map(plane_text),
                 class: key.class().to_owned(),
                 resource: key.resource().to_owned(),
                 host_last_seq: head.last_seq,
@@ -696,7 +706,7 @@ impl AuditPlane {
             contacts.truncate(size);
             contacts
                 .last()
-                .map(|(host_id, _)| uuid_text(host_id))
+                .map(|(host_id, _)| host_id.hyphenated())
                 .unwrap_or_default()
         } else {
             String::new()
@@ -726,7 +736,7 @@ impl AuditPlane {
             Some(at) => self.host_view(&host_id, at, self.now()),
             None => Err(not_found(format!(
                 "no Host {} ships here",
-                uuid_text(&host_id)
+                host_id.hyphenated()
             ))),
         }
     }

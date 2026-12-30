@@ -10,14 +10,16 @@ use std::sync::Arc;
 
 use crate::testing::events::*;
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use serde_json::json;
 
 struct NamesOne;
 
 impl crate::members::NamesMembers for NamesOne {
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<crate::members::MemberName> {
-        (*host_id == [1; 16]).then(|| crate::members::MemberName {
-            member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+    fn member_named(&self, host_id: &HostId) -> Option<crate::members::MemberName> {
+        (*host_id == HostId::from_bytes([1; 16])).then(|| crate::members::MemberName {
+            member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                .expect("a host's id"),
             name: "lab-a".to_owned(),
         })
     }
@@ -77,8 +79,8 @@ async fn the_members_a_page_names_are_the_same_over_rest_and_grpc() {
     );
 
     let mut request = tonic::Request::new(crate::v1::ListRecordsRequest {
-        zone: ZONE.to_owned(),
-        ledger: LEDGER.to_owned(),
+        zone: ZONE.to_string(),
+        ledger: LEDGER.to_string(),
         ..Default::default()
     });
     request.extensions_mut().insert(actor);

@@ -21,6 +21,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{HostId, Uuid, host_id};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -29,7 +30,6 @@ use permguard_core::{ErrorClass, codes};
 use super::members::{SpaceView, refusal_of};
 use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{rfc3339, unreachable_reconciliation};
-use crate::identity::record::uuid_text;
 use crate::identity::reset::{AUDIT_RESET, AUDIT_RESET_PLANNED, RESET_PLAN, RESET_RUN};
 use crate::identity::{self, IdentityError};
 use crate::membership::reset::{self as settle, Step};
@@ -102,7 +102,7 @@ impl ResetMembership {
             crate::membership::record::Role::Member => &held.request.coordinator,
         };
         Self {
-            membership_id: uuid_text(id),
+            membership_id: Uuid::from_bytes(*id).to_string(),
             role: held.role.as_str().to_owned(),
             status: held.status.as_str().to_owned(),
             peer: peer.into(),
@@ -157,7 +157,7 @@ pub struct ResetEnded {
 impl ResetEnded {
     fn of(held: &Held) -> Self {
         Self {
-            membership_id: uuid_text(&held.request.membership_id),
+            membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
             role: held.role.as_str().to_owned(),
             status: held.status.as_str().to_owned(),
             epoch: held.epoch(),
@@ -181,8 +181,10 @@ pub struct ResetOrphaned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityResetDone {
     pub receipt: Receipt,
-    pub old_host_id: String,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub old_host_id: HostId,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     /// The new identity's first fingerprint: what peers pin.
     pub fingerprint: String,
     /// The new identity's external witness, for `host.identity.witness`.
@@ -245,7 +247,7 @@ impl HostApi {
             idempotency: plan.idempotency.clone(),
             expected_revision: None,
         };
-        let target = Some(format!("reset:{}", identity.host_id_text()));
+        let target = Some(format!("reset:{}", identity.host_id().hyphenated()));
         self.transact(
             identity::DOMAIN,
             &admitted.principal,
@@ -267,7 +269,7 @@ impl HostApi {
                             kind: crate::operations::plan::IDENTITY_RESET,
                             internal: RESET,
                             stored_target: held,
-                            target: identity.host_id_text(),
+                            target: identity.host_id().hyphenated(),
                             revision,
                             parameters: &[
                                 ("mode", mode.as_str()),
@@ -407,7 +409,7 @@ impl HostApi {
                     tracing::warn!(
                         event.name = "host.identity_reset_unacknowledged",
                         component = super::COMPONENT,
-                        membership_id = %uuid_text(id),
+                        membership_id = %Uuid::from_bytes(*id),
                         error = %error,
                         "a coordinator did not acknowledge the revocation a reset asked for"
                     );
@@ -421,8 +423,8 @@ impl HostApi {
                 .map(|(id, held)| {
                     format!(
                         "{} (membership {}, {})",
-                        uuid_text(&held.request.coordinator.host_id),
-                        uuid_text(id),
+                        held.request.coordinator.host_id.hyphenated(),
+                        Uuid::from_bytes(*id),
                         held.request
                             .coordinator_address
                             .as_deref()
@@ -466,7 +468,7 @@ impl HostApi {
         let orphaned: Vec<ResetOrphaned> = orphaned
             .iter()
             .map(|held| ResetOrphaned {
-                membership_id: uuid_text(&held.request.membership_id),
+                membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
                 coordinator: (&held.request.coordinator).into(),
                 address: held.request.coordinator_address.clone(),
             })
@@ -477,7 +479,7 @@ impl HostApi {
 
         // The identity itself, last: retired here, its evidence kept, the next provisioned.
         fences_hold(&sides)?;
-        let old = identity.host_id_text();
+        let old = identity.host_id();
         let suite = identity.suite();
         let done = self.transact(
             identity::DOMAIN,
@@ -486,7 +488,7 @@ impl HostApi {
             AUDIT_RESET,
             &mutation,
             &run,
-            Some(format!("reset:{old}")),
+            Some(format!("reset:{}", old.hyphenated())),
             || Ok(()),
             |applying| {
                 // A security mutation of the Host's space (Restore and clone).
@@ -522,14 +524,13 @@ impl HostApi {
                         "a reset plan could not be marked consumed; the identity is reset"
                     );
                 }
-                let host_id = uuid_text(&reset.host_id);
                 Ok(Applied {
                     revision: 1,
-                    target: Some(format!("host:{host_id}")),
+                    target: Some(format!("host:{}", reset.host_id.hyphenated())),
                     value: IdentityResetDone {
                         receipt: self.receipt(applying.operation_id(), 1),
-                        old_host_id: old.clone(),
-                        host_id,
+                        old_host_id: old,
+                        host_id: reset.host_id,
                         fingerprint: reset.fingerprint,
                         witness: reset.witness,
                         ended: ended.clone(),
@@ -548,8 +549,8 @@ impl HostApi {
         tracing::warn!(
             event.name = "host.identity_reset",
             component = super::COMPONENT,
-            old_host_id = %done.old_host_id,
-            host_id = %done.host_id,
+            old_host_id = %done.old_host_id.hyphenated(),
+            host_id = %done.host_id.hyphenated(),
             orphaned = done.orphaned.len(),
             "the Host identity was reset; the process signs nothing more and needs a restart"
         );

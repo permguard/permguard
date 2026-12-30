@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-canonical"
-description = "The canonical primitives independent protocols share: RFC 8785 canonical JSON, the Merkle tree over a batch and the temporal protocol's instant. No storage, no stream."
+description = "The canonical primitives independent protocols share: RFC 8785 canonical JSON and the Merkle tree over a batch. No storage, no stream."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

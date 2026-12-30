@@ -208,7 +208,7 @@ impl Logical {
         );
         let entry = self.entries.entry(key).or_insert_with(|| Entry {
             history: text(record, &["history_key", "digest"]),
-            occurred_at: permguard_events::index::epoch_seconds(&text(record, &["occurred_at"]))
+            occurred_at: permguard_core::time::from_canonical(&text(record, &["occurred_at"]))
                 .unwrap_or_default(),
             digest: digest.clone(),
             positions: BTreeSet::new(),
@@ -330,7 +330,7 @@ mod tests {
         let entry = index.get(&key).expect("indexed");
         assert!(entry.conflicted());
         assert_eq!(entry.positions.len(), 3, "provenance is never dropped");
-        let instant = permguard_events::index::epoch_seconds(at).expect("an instant");
+        let instant = permguard_core::time::from_canonical(at).expect("an instant");
         assert_eq!(index.quarantined("sha256:h", instant, instant).len(), 1);
         assert!(
             index
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(reread.local_through(), 7, "the mark never moves back");
 
         reread.forget_older(
-            permguard_events::index::epoch_seconds("2026-10-10T00:00:00Z").expect("an instant"),
+            permguard_core::time::from_canonical("2026-10-10T00:00:00Z").expect("an instant"),
         );
         reread.save().expect("written");
         let (reread, _) = Logical::open(&directory);

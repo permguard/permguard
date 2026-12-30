@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use permguard_core::catalog::{ReplayedZone, Selector, TenantTombstone, Tombstone};
 use permguard_core::fence::{Barrier, FenceState};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, ZoneId};
 use permguard_core::security::{Gap, MutationRegistry};
 use permguard_std::catalog::FileCatalog;
 
@@ -35,7 +35,8 @@ fn replica(plane: u8, acknowledged: u64) -> Participant {
     Participant {
         data_plane: "permguard://cluster.local/global/local-region/platform/data-plane/dp"
             .to_owned(),
-        host_id: "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+        host_id: HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf")
+            .expect("a host's id"),
         plane_id: format!("0198f2aa-0000-7000-8000-0000000000{plane:02x}"),
         acknowledged,
         cleaned: false,
@@ -63,10 +64,10 @@ fn sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_w
         .expect("held by the snapshot");
     let ledger = state
         .catalog
-        .create_ledger(tenant(), &Selector::Id(zone.id.clone()), "main")
+        .create_ledger(tenant(), &Selector::Id(zone.id), "main")
         .expect("held by the snapshot");
     let deleted = Mutation::Zone(ReplayedZone::Deleted(Tombstone {
-        id: zone.id.clone(),
+        id: zone.id.uuid(),
         zone_id: None,
         name: zone.name.clone(),
         deleted_at: zone.created_at + 10,
@@ -79,19 +80,19 @@ fn sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_w
         assert!(
             state
                 .catalog
-                .get_zone(tenant(), &Selector::Id(zone.id.clone()))
+                .get_zone(tenant(), &Selector::Id(zone.id))
                 .is_err()
         );
         let buried = state
             .catalog
-            .ledger_tombstone(tenant(), &zone.id, &ledger.id)
+            .ledger_tombstone(tenant(), zone.id, ledger.id)
             .expect("read")
             .expect("the ledger went with its zone");
         assert_eq!(buried.deleted_at, zone.created_at + 10);
         assert!(
             state
                 .catalog
-                .zone_tombstone(tenant(), &zone.id)
+                .zone_tombstone(tenant(), zone.id)
                 .expect("read")
                 .is_some()
         );
@@ -99,7 +100,7 @@ fn sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_w
     // A zone created after the snapshot comes back empty, under its own id; one whose name another
     // zone holds is refused, never merged into it.
     let created = permguard_core::catalog::Zone {
-        id: "0198f2aa-0000-7000-8000-0000000000c1".to_owned(),
+        id: ZoneId::parse("0198f2aa-0000-7000-8000-0000000000c1").expect("a zone's id"),
         name: "billing".to_owned(),
         tenant: tenant(),
         created_at: 5,
@@ -117,19 +118,16 @@ fn sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_w
         .catalog
         .get_zone(tenant(), &Selector::Name("billing".to_owned()))
         .expect("held");
-    assert_eq!(
-        (held.id.as_str(), held.created_at),
-        (created.id.as_str(), 5)
-    );
+    assert_eq!((held.id, held.created_at), (created.id, 5));
     assert!(
         state
             .catalog
-            .list_ledgers(tenant(), &Selector::Id(created.id.clone()))
+            .list_ledgers(tenant(), &Selector::Id(created.id))
             .expect("listed")
             .is_empty()
     );
     let clash = permguard_core::catalog::Zone {
-        id: "0198f2aa-0000-7000-8000-0000000000c2".to_owned(),
+        id: ZoneId::parse("0198f2aa-0000-7000-8000-0000000000c2").expect("a zone's id"),
         ..created
     };
     assert!(
@@ -259,7 +257,7 @@ fn sec_027_a_record_the_control_plane_never_writes_is_a_gap() {
         Err(Gap::Undecodable { .. })
     ));
     let platform = permguard_core::catalog::Zone {
-        id: "billing".to_owned(),
+        id: ZoneId::from_bytes([0xa9; 16]),
         name: "billing".to_owned(),
         tenant: Tenant::Platform,
         created_at: 1,
@@ -268,7 +266,10 @@ fn sec_027_a_record_the_control_plane_never_writes_is_a_gap() {
         operation: None,
     };
     let text = serde_json::to_string(&platform).expect("encoded");
-    assert!(decoded(super::ZONES, "created", &text).is_err());
+    assert!(decoded(super::ZONES, "created", &text).is_ok());
+    let never_minted = text.replace(&platform.id.to_string(), "billing");
+    assert_ne!(never_minted, text);
+    assert!(decoded(super::ZONES, "created", &never_minted).is_err());
     assert!(decoded(super::ZONES, "archived", &text).is_err());
     assert!(
         decoded(

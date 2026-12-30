@@ -8,6 +8,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::Jwk;
+use permguard_core::identifier::HostId;
 use permguard_core::keys::{KeyId, Sign, Signature};
 use permguard_stream::engine::batch::{Envelope, KeyView, SealedBatch, digest_string};
 use ring::signature::KeyPair as _;
@@ -67,7 +68,7 @@ pub fn sealed(
     key: &Key,
     typ: &str,
     domain: &str,
-    producer: &str,
+    producer: HostId,
     run: &str,
     first_seq: u64,
     records: &[Vec<u8>],
@@ -85,7 +86,7 @@ pub fn sealed(
             resource: format!(
                 "plane/data/tenant/platform/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}"
             ),
-            producer_host_id: producer.to_owned(),
+            producer_host_id: producer,
         },
         run: run.to_owned(),
         membership_id: None,

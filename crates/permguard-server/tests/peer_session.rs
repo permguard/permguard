@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::{Health, PeerSessionsReport, codes};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
@@ -495,7 +496,7 @@ async fn side_with(
     )
     .expect("a space");
     let data = Space::new(
-        PlaneId::from_bytes(host.identity.host_id()),
+        PlaneId::from_bytes(*host.identity.host_id().as_bytes()),
         members::data_plane(stem),
     )
     .expect("a space");
@@ -1416,7 +1417,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
             .then(|| {
                 format!(
                     "{} {}",
-                    coordinator.host.identity.host_id_text(),
+                    coordinator.host.identity.host_id().hyphenated(),
                     endpoints.join(" ")
                 )
                 .parse()
@@ -1535,7 +1536,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         (pending.status.as_str(), pending.role.as_str()),
         ("pending", "coordinator")
     );
-    assert_eq!(pending.member.host_id, member.host.identity.host_id_text());
+    assert_eq!(pending.member.host_id, member.host.identity.host_id());
 
     // A join made again answers the membership held under the grant.
     let again = join_under(&coordinator, &member, &grant).await;
@@ -1553,7 +1554,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     // own, never the first's.
     let other = join_under(&coordinator, &stranger, &grant).await;
     assert_ne!(other.membership_id, id);
-    assert_eq!(other.member.host_id, stranger.host.identity.host_id_text());
+    assert_eq!(other.member.host_id, stranger.host.identity.host_id());
 
     // Pending on the member until the coordinator decides.
     let synced = member
@@ -1737,7 +1738,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         b"echo:x"
     );
 
-    let old = member.host.identity.host_id_text();
+    let old = member.host.identity.host_id();
     let planned = member
         .api
         .plan_identity_reset(
@@ -1781,7 +1782,12 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .expect("the spaces")
         .flatten()
         .filter_map(|space| {
-            std::fs::read_dir(space.path().join(format!("keys/retired/{old}"))).ok()
+            std::fs::read_dir(
+                space
+                    .path()
+                    .join(format!("keys/retired/{}", old.hyphenated())),
+            )
+            .ok()
         })
         .flatten()
         .flatten()
@@ -1824,7 +1830,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         Some(&coordinator),
     )
     .await;
-    assert_eq!(member.host.identity.host_id_text(), done.host_id);
+    assert_eq!(member.host.identity.host_id(), done.host_id);
     assert_eq!(member.host.identity.first_fingerprint(), done.fingerprint);
     let held = member
         .api
@@ -2374,7 +2380,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
     assert_eq!(done.orphaned[0].membership_id, id);
     assert_eq!(
         done.orphaned[0].coordinator.host_id,
-        coordinator.host.identity.host_id_text()
+        coordinator.host.identity.host_id()
     );
     assert_eq!(done.orphaned[0].address.as_deref(), Some(address.as_str()));
     assert_eq!(
@@ -2476,12 +2482,17 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         .map(|(id, _)| id)
         .next()
         .expect("one membership");
+    let zone = permguard_core::authz::Resource::zone(
+        "data",
+        permguard_core::identifier::Tenant::Platform,
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+    );
     let mut task = acting
         .open_task(
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/tenant/platform/profile/native/zone/z1",
+            &zone.to_string(),
             Vec::new(),
         )
         .await
@@ -2540,7 +2551,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/tenant/platform/profile/native/zone/z1",
+            &zone.to_string(),
             Vec::new(),
         )
         .await
@@ -2554,14 +2565,10 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         head: "head-2".to_owned(),
         counter: 2,
     };
-    coordinator.tasks.hub.publish(
-        TaskType::DecisionsShip,
-        &permguard_core::authz::Resource::parse(
-            "plane/data/tenant/platform/profile/native/zone/z1",
-        )
-        .expect("a resource"),
-        &hint,
-    );
+    coordinator
+        .tasks
+        .hub
+        .publish(TaskType::DecisionsShip, &zone, &hint);
     let event = watching.next_event().await.expect("pushed");
     assert_eq!(event.hints, vec![hint]);
     let quiet = watching.next_event().await.expect("a heartbeat");
@@ -2845,8 +2852,8 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
@@ -2988,8 +2995,8 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     producer
@@ -3151,8 +3158,8 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
@@ -3332,8 +3339,8 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
@@ -3514,8 +3521,8 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
@@ -3582,7 +3589,11 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
         started.elapsed() >= Duration::from_secs(5),
         "the whole deadline was given to the drain"
     );
-    assert!(format!("{refused:?}").contains("ledger-1"), "{refused:?}");
+    assert!(
+        format!("{refused:?}")
+            .contains(&permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]).to_string()),
+        "{refused:?}"
+    );
     unchanged(&member);
 
     // Abandoned: the old membership is ended here alone, the records stay, the new one joined.
@@ -3597,10 +3608,7 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
     assert_eq!(replaced.ended.len(), 1);
     assert_eq!(replaced.ended[0].membership_id, id);
     assert_eq!(replaced.ended[0].status, "orphaned");
-    assert_eq!(
-        replaced.ended[0].coordinator,
-        old.host.identity.host_id_text()
-    );
+    assert_eq!(replaced.ended[0].coordinator, old.host.identity.host_id());
     assert_eq!(replaced.abandoned.len(), 1);
     assert_eq!(replaced.abandoned[0].tail, 10);
     assert_eq!(replaced.abandoned[0].acknowledged_through, 0);
@@ -3695,8 +3703,8 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     let resource = permguard_core::authz::Resource::ledger(
         "data",
         permguard_core::identifier::Tenant::Platform,
-        "zone-a",
-        "ledger-1",
+        permguard_core::identifier::ZoneId::from_bytes([0x0a; 16]),
+        permguard_core::identifier::LedgerId::from_bytes([0x0b; 16]),
     );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
@@ -4529,7 +4537,12 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         "permguard://cluster.local/global/local-region/platform/data-plane/local",
     )
     .expect("the Data Plane's space");
-    examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);
+    examples::provision_as(
+        &mirrors,
+        "basics",
+        ZoneId::parse(ZONE_ID).expect("a zone's id"),
+        LedgerId::parse(LEDGER_ID).expect("a ledger's id"),
+    );
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let application = async {

@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 
 use super::record::{self, Init};
@@ -101,15 +102,16 @@ impl FileIdentity {
     }
 
     /// The directory of the retired `host_id`'s evidence, when it exists.
-    fn evidence(&self, host_id: &str) -> Result<Option<Dir>, StorageError> {
+    fn evidence(&self, host_id: HostId) -> Result<Option<Dir>, StorageError> {
+        let host_id = host_id.hyphenated();
         if !self.dir.subdirs()?.iter().any(|name| name == RETIRED) {
             return Ok(None);
         }
         let retired = self.dir.subdir(RETIRED, false)?;
-        if !retired.subdirs()?.iter().any(|name| name == host_id) {
+        if !retired.subdirs()?.contains(&host_id) {
             return Ok(None);
         }
-        Ok(Some(retired.subdir(host_id, false)?))
+        Ok(Some(retired.subdir(&host_id, false)?))
     }
 }
 
@@ -171,7 +173,7 @@ impl FileIdentity {
         }
         let mut retired = Vec::new();
         for held in self.retired()? {
-            let evidence = self.evidence(&held.host_id)?.ok_or_else(unsettled)?;
+            let evidence = self.evidence(held.host_id)?.ok_or_else(unsettled)?;
             let reset = held.reset.ok_or_else(unsettled)?;
             retired.push((held.host_id, reset, public_records(&evidence, None)?));
         }
@@ -296,9 +298,9 @@ impl IdentityStore for FileIdentity {
     fn mark_resetting(
         &self,
         _applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
     ) -> Result<(), IdentityError> {
-        write::replace_bytes(&self.dir, RESETTING, host_id)?;
+        write::replace_bytes(&self.dir, RESETTING, host_id.as_bytes())?;
         crash::point("identity.reset_marked");
         Ok(())
     }
@@ -313,13 +315,13 @@ impl IdentityStore for FileIdentity {
     fn retire(
         &self,
         _applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         reset: &[u8],
     ) -> Result<(), IdentityError> {
         let retired = self
             .dir
             .subdir(RETIRED, true)?
-            .subdir(&record::uuid_text(host_id), true)?;
+            .subdir(&host_id.hyphenated(), true)?;
         for name in [INIT, DOCUMENT, SUCCESSION] {
             if let Some(bytes) = self.dir.read(name)? {
                 write::replace_bytes(&retired, name, &bytes)?;
@@ -342,8 +344,11 @@ impl IdentityStore for FileIdentity {
             return Ok(Vec::new());
         }
         let mut found = Vec::new();
-        for host_id in self.dir.subdir(RETIRED, false)?.subdirs()? {
-            let Some(evidence) = self.evidence(&host_id)? else {
+        for name in self.dir.subdir(RETIRED, false)?.subdirs()? {
+            let host_id = HostId::parse_hyphenated(&name).ok_or_else(|| {
+                IdentityError::Corrupt(format!("{RETIRED}/{name} is not a host_id's evidence"))
+            })?;
+            let Some(evidence) = self.evidence(host_id)? else {
                 continue;
             };
             found.push(Retired {
@@ -389,7 +394,7 @@ pub fn witness_of(volume: &Volume) -> Result<Option<String>, IdentityError> {
 
 /// The `host_id` the provisioning record names, when the identity is provisioned: what the
 /// provider of its keys binds them to before the identity opens (WP-3.2).
-pub fn host_id_of(volume: &Volume) -> Result<Option<[u8; 16]>, IdentityError> {
+pub fn host_id_of(volume: &Volume) -> Result<Option<HostId>, IdentityError> {
     let Some(bytes) = directories(volume)?.0.read(INIT)? else {
         return Ok(None);
     };
@@ -434,7 +439,7 @@ impl Identity {
     /// provider binds every key to its Host (WP-3.2).
     pub fn provision_with(
         volume: &Volume,
-        provider: impl FnOnce(&[u8; 16]) -> Result<Arc<dyn KeyProvider>, IdentityError>,
+        provider: impl FnOnce(&HostId) -> Result<Arc<dyn KeyProvider>, IdentityError>,
         suite: Suite,
         now: u64,
         now_millis: u64,
@@ -457,7 +462,7 @@ impl Identity {
 
 /// The identity a reset under way on `volume` retires, when one is: the start refuses until it
 /// is completed.
-pub fn marked(volume: &Volume) -> Result<Option<[u8; 16]>, IdentityError> {
+pub fn marked(volume: &Volume) -> Result<Option<HostId>, IdentityError> {
     // Read alone: a start that refuses writes nothing.
     directories(volume)?
         .0

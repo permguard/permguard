@@ -12,6 +12,7 @@
 //! `jwk` is the RFC 7517 JSON of the public key as it is published, written on `prepublished`
 //! only; `reason` and `compromised_at` on `revoked` only. Every map is closed and canonical.
 
+use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 
@@ -302,7 +303,7 @@ impl View {
 /// The payload of a ring binding: the identity key vouches for one published set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
-    pub host_id: [u8; 16],
+    pub host_id: HostId,
     pub ring: String,
     pub epoch: u64,
     pub key_set_digest: [u8; 32],
@@ -314,7 +315,10 @@ pub struct Binding {
 impl Binding {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
+            (
+                Value::Int(1),
+                Value::Bytes(self.host_id.as_bytes().to_vec()),
+            ),
             (Value::Int(2), Value::Text(self.ring.clone())),
             (Value::Int(3), uint(self.epoch)?),
             (Value::Int(4), Value::Bytes(self.key_set_digest.to_vec())),
@@ -332,7 +336,7 @@ impl Binding {
         }
         let mut map = Labelled::read(bytes, "a ring binding")?;
         let binding = Self {
-            host_id: map.id(1)?,
+            host_id: HostId::from_bytes(map.id(1)?),
             ring: map.text(2)?,
             epoch: map.uint(3)?,
             key_set_digest: map.fixed(4)?,
@@ -461,7 +465,7 @@ mod tests {
         );
 
         let binding = Binding {
-            host_id: [1; 16],
+            host_id: HostId::from_bytes([1; 16]),
             ring: "data.attest".to_owned(),
             epoch: 3,
             key_set_digest: [9; 32],

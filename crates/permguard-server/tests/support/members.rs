@@ -25,7 +25,7 @@ use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Rene
 use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
-use permguard_core::identifier::{Kind, PermguardId};
+use permguard_core::identifier::{Kind, PermguardId, Uuid};
 use permguard_host::api::HostApi;
 use permguard_host::authz::testing::{TestAuthority, identity_source};
 use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
@@ -63,8 +63,11 @@ pub fn data_plane(stem: &str) -> PermguardId {
 
 /// The Host of `identity`.
 pub fn host_identifier(identity: &Identity) -> PermguardId {
-    PermguardId::parse(&format!("{PARTITION}/host/{}", identity.host_id_text()))
-        .expect("an identifier")
+    PermguardId::parse(&format!(
+        "{PARTITION}/host/{}",
+        identity.host_id().hyphenated()
+    ))
+    .expect("an identifier")
 }
 
 /// A workload's credential, as its files hold it.
@@ -427,9 +430,7 @@ pub fn register(
         .registry()
         .expect("the registry reads")
         .hosts
-        .get(&permguard_host::identity::record::uuid_text(
-            &identity.host_id(),
-        ))
+        .get(&identity.host_id())
         .map(|host| host.epoch);
     if enrolled.is_none_or(|epoch| epoch < identity.epoch()) {
         permguard_host::session::testing::enroll(registrations, identity, now);
@@ -439,13 +440,12 @@ pub fn register(
         .registry()
         .expect("the registry reads")
         .spaces
-        .get(&permguard_host::identity::record::uuid_text(
-            space.plane_id().as_bytes(),
-        ))
+        .get(&space.plane_id().to_string())
         .cloned();
-    if held.as_ref().is_some_and(|held| {
-        held.boot_id == permguard_host::identity::record::uuid_text(&identity.boot_id())
-    }) {
+    if held
+        .as_ref()
+        .is_some_and(|held| held.boot_id == Uuid::from_bytes(identity.boot_id()).to_string())
+    {
         return Ok(());
     }
     let data = permguard_host::membership::registration::host::RingKey(

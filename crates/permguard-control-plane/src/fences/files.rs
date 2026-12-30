@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use permguard_core::catalog::{CatalogError, WriteFence};
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 
 use super::{FenceHold, FenceRecord, FenceStore, Round, Updated};
 
@@ -71,8 +71,8 @@ fn write<T: serde::Serialize>(directory: &Path, name: &str, value: &T) -> Result
         .map_err(|error| format!("writing {}/{name}: {error}", directory.display()))
 }
 
-fn round_name(host_id: &str, plane_id: &str) -> String {
-    format!("{host_id}.{plane_id}.json")
+fn round_name(host_id: HostId, plane_id: &str) -> String {
+    format!("{}.{plane_id}.json", host_id.hyphenated())
 }
 
 impl FenceStore for FileFences {
@@ -137,7 +137,7 @@ impl FenceStore for FileFences {
         Ok(Updated { record, changed })
     }
 
-    fn round(&self, host_id: &str, plane_id: &str) -> Result<Option<Round>, String> {
+    fn round(&self, host_id: HostId, plane_id: &str) -> Result<Option<Round>, String> {
         read(&self.rounds().join(round_name(host_id, plane_id)))
     }
 
@@ -145,7 +145,7 @@ impl FenceStore for FileFences {
         let _held = self.held();
         write(
             &self.rounds(),
-            &round_name(&round.host_id, &round.plane_id),
+            &round_name(round.host_id, &round.plane_id),
             round,
         )
     }
@@ -246,6 +246,34 @@ mod tests {
             updated >= committed,
             "the fence's change committed only after the write that held it"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A round kept under a `host_id` that is none is refused as a record that does not read.
+    #[test]
+    fn a_round_of_no_host_does_not_read() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-fences-no-host-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = super::FileFences::new(&root);
+        let host = permguard_core::identifier::HostId::from_bytes([1; 16]);
+        let round = super::Round {
+            host_id: host,
+            plane_id: "p1".to_owned(),
+            data_plane: "dp-1".to_owned(),
+            at: 10,
+            expire_after: None,
+        };
+        store.record_round(&round).expect("kept");
+        assert_eq!(store.round(host, "p1").expect("read"), Some(round));
+        let kept = store.rounds().join(super::round_name(host, "p1"));
+        let text = std::fs::read_to_string(&kept).expect("the record");
+        std::fs::write(&kept, text.replace(&host.hyphenated(), "h1")).expect("written");
+        let refused = store.round(host, "p1").expect_err("no Host's id");
+        assert!(refused.contains("`h1` is not a Host's id"), "{refused}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

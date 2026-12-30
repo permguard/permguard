@@ -18,8 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
-use permguard_core::identifier::Tenant;
-use permguard_host::identity::record::uuid_text;
+use permguard_core::identifier::{HostId, Tenant, Uuid, host_id};
 
 /// What the digest naming a trail is taken over, before its key.
 pub const DIGEST_DOMAIN: &str = permguard_core::domains::digest::AUDIT_PLANE_TRAIL;
@@ -40,7 +39,8 @@ pub const CLASSES: [&str; 3] = ["security", "operations", "access"];
 /// Which trail: the Host that shipped it, the space that wrote it, and its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TrailKey {
-    pub host_id: [u8; 16],
+    #[serde(with = "host_id::bytes")]
+    pub host_id: HostId,
     /// The space that wrote it; `None` for the Host's own trail.
     pub plane_id: Option<[u8; 16]>,
     /// `<class>:<resource>`, as every record and seal of it names it.
@@ -53,7 +53,7 @@ impl TrailKey {
     /// the zone its resource names: the tenant is [`Resource::filed_under`], `platform` for `host`
     /// and `plane/<plane>`, which name none (D-007).
     pub fn parse(
-        host_id: [u8; 16],
+        host_id: HostId,
         plane_id: Option<[u8; 16]>,
         name: &str,
     ) -> Result<(Self, Tenant, Option<String>), String> {
@@ -83,10 +83,10 @@ impl TrailKey {
     pub fn digest(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(DIGEST_DOMAIN.as_bytes());
-        hasher.update(uuid_text(&self.host_id).as_bytes());
+        hasher.update(self.host_id.hyphenated().as_bytes());
         hasher.update(b"\n");
         match &self.plane_id {
-            Some(plane_id) => hasher.update(uuid_text(plane_id).as_bytes()),
+            Some(plane_id) => hasher.update(Uuid::from_bytes(*plane_id).to_string().as_bytes()),
             None => hasher.update(b"host"),
         }
         hasher.update(b"\n");

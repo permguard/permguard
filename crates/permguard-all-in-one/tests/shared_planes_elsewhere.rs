@@ -31,7 +31,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use permguard_audit_plane::store::Store as _;
-use permguard_core::identifier::Kind;
+use permguard_core::identifier::{HostId, Kind};
 use permguard_inventory_plane::hosts::HostStore as _;
 
 #[path = "support/identities.rs"]
@@ -323,7 +323,7 @@ fn attach_permissions(dir: &Path, ports: Ports) {
 }
 
 /// What the Inventory Plane on `dir` keeps of `host_id`, as JSON.
-fn kept_report(dir: &Path, host_id: &str) -> Option<serde_json::Value> {
+fn kept_report(dir: &Path, host_id: HostId) -> Option<serde_json::Value> {
     let space = permguard_host::spaces::space_at(dir, Kind::InventoryPlane).ok()??;
     let data = permguard_host::spaces::state_dir(dir, &space).ok()?;
     let hosts = permguard_inventory_plane::hosts::files::FileHosts::new(&data).ok()?;
@@ -332,7 +332,7 @@ fn kept_report(dir: &Path, host_id: &str) -> Option<serde_json::Value> {
 }
 
 /// The Audit Plane on `dir`: the last contact of `host_id`, and whether it keeps a trail of it.
-fn audit_contact(dir: &Path, host_id: &[u8; 16]) -> Option<(u64, bool)> {
+fn audit_contact(dir: &Path, host_id: &HostId) -> Option<(u64, bool)> {
     let space = permguard_host::spaces::space_at(dir, Kind::AuditPlane).ok()??;
     let data = permguard_host::spaces::state_dir(dir, &space).ok()?;
     let store = permguard_audit_plane::store::files::FileStore::open(
@@ -403,13 +403,13 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
 
     let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id_text = host.name().expect("a Host's name").as_str().to_owned();
-    let host_id = permguard_host::secrets::parse_uuid(&host_id_text).expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     let dirs = [&platform_dir as &Path, &shared_dir, &control_dir];
 
     // 1 to 3: registered, shipped, heard and reported, on the shared Planes' Peer API.
     let first = wait_for(&dirs, "the Host's report at the Inventory Plane", || {
-        kept_report(&shared_dir, &host_id_text)
+        kept_report(&shared_dir, host_id)
     });
     let report = &first["report"];
     assert_eq!(report["host"], host.to_string(), "{first}");
@@ -448,7 +448,7 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     let sequence = first["sequence"].as_u64().expect("a sequence");
     let boot = first["boot_id"].clone();
     wait_for(&dirs, "a later report or heartbeat", || {
-        kept_report(&shared_dir, &host_id_text).filter(|kept| {
+        kept_report(&shared_dir, host_id).filter(|kept| {
             kept["sequence"].as_u64() > Some(sequence + 1) && kept["boot_id"] == boot
         })
     });
@@ -459,7 +459,7 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
         &dirs,
         "the report saying the Platform Plane unreachable",
         || {
-            kept_report(&shared_dir, &host_id_text)
+            kept_report(&shared_dir, host_id)
                 .filter(|kept| !kept["report"]["platform"]["unreachable"].is_null())
         },
     );
@@ -471,14 +471,13 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     );
     let sequence = unreachable["sequence"].as_u64().expect("a sequence");
     wait_for(&dirs, "a report with the Platform Plane stopped", || {
-        kept_report(&shared_dir, &host_id_text)
-            .filter(|kept| kept["sequence"].as_u64() > Some(sequence))
+        kept_report(&shared_dir, host_id).filter(|kept| kept["sequence"].as_u64() > Some(sequence))
     });
     // Restarted, it starts with the record it holds and works again: a new boot reports.
     drop(control);
     let _control = start(&control_dir, true);
     wait_for(&dirs, "a report of the restarted Host", || {
-        kept_report(&shared_dir, &host_id_text).filter(|kept| kept["boot_id"] != boot)
+        kept_report(&shared_dir, host_id).filter(|kept| kept["boot_id"] != boot)
     });
 }
 
@@ -550,8 +549,8 @@ fn a_stop_is_not_held_by_an_audit_plane_that_never_answers() {
     let mut control = start(&control_dir, true);
     let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
         .expect("the Host's credential");
-    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
-        .expect("a host_id");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
     let dirs = [&platform_dir as &Path, &shared_dir, &control_dir];
     wait_for(&dirs, "the Host's trails at the Audit Plane", || {
         audit_contact(&shared_dir, &host_id).filter(|(_, trails)| *trails)

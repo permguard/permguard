@@ -31,9 +31,8 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
-use permguard_core::identifier::{PermguardId, Tenant};
+use permguard_core::identifier::{PermguardId, Tenant, Uuid};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::spaces::PlaneId;
@@ -434,10 +433,11 @@ impl TokenStore for PostgresTokens {
                 .map(|row| id(row.get(0), "a list's id"))
                 .collect::<Result<Vec<_>, _>>()?;
             let list_id = if open.len() < OPEN_LISTS {
-                let list_id = uuid_v7(
+                let list_id = *Uuid::v7(
                     now.saturating_mul(1000),
                     random().map_err(Failure::Refused)?,
-                );
+                )
+                .as_bytes();
                 let revision: i64 = unit
                     .query_one(
                         "SELECT revision FROM permguard_authority_revisions
@@ -472,10 +472,11 @@ impl TokenStore for PostgresTokens {
                     ],
                 )?
                 .get(0);
-            let jti = uuid_v7(
+            let jti = *Uuid::v7(
                 now.saturating_mul(1000),
                 random().map_err(Failure::Refused)?,
-            );
+            )
+            .as_bytes();
             let token = IssuedToken::of(
                 draft.clone(),
                 jti,
@@ -547,7 +548,7 @@ impl TokenStore for PostgresTokens {
                         &[
                             &applying.operation_id().as_bytes().as_slice(),
                             &revision,
-                            &uuid_text(&token.jti),
+                            &Uuid::from_bytes(token.jti).to_string(),
                             &plane,
                         ],
                     )?;

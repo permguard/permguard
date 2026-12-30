@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use permguard_core::Metrics;
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_mirror::FsStore;
 use permguard_mirror::pull::TrackedRef;
 
@@ -261,7 +262,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                         .selections
                         .follows_task(&task.membership_id, &task.task_id)
             })
-            .map(|task| (source_key(&layout::authority_name(&task.coordinator)), true))
+            .map(|task| (source_key(task.coordinator), true))
             .collect();
         let followed = held
             .into_iter()
@@ -278,7 +279,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
             let key = coordinator.key();
             // The round's start, before its first request: what its mirrors' age counts from.
             let round_started = std::time::SystemTime::now();
-            let report = super::fenced::report(&context, &coordinator.authority);
+            let report = super::fenced::report(&context, coordinator.authority);
             match listed(
                 tasks.as_ref(),
                 &coordinator,
@@ -299,7 +300,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                 }) => {
                     super::fenced::confirmed(
                         &context.root,
-                        &coordinator.authority,
+                        coordinator.authority,
                         fences,
                         round_started,
                     );
@@ -609,7 +610,7 @@ pub struct Via {
     pub session: super::task::Shared,
     pub max_body_bytes: u64,
     pub ring: permguard_host::composition::VerifiedRing,
-    pub coordinator: [u8; 16],
+    pub coordinator: HostId,
     /// The task's revision: the epoch of the manifest it was read from (WP-7.2c).
     pub revision: u64,
 }
@@ -625,7 +626,7 @@ impl std::fmt::Debug for Via {
 /// The `policy.mirror` tasks of one coordinator: one source, however many tasks and sessions
 /// reach it (F-16).
 pub(super) struct Coordinator {
-    pub(super) authority: String,
+    pub(super) authority: HostId,
     pub(super) tasks: Vec<permguard_host::composition::MirrorTask>,
     pub(super) required: bool,
 }
@@ -633,27 +634,26 @@ pub(super) struct Coordinator {
 impl Coordinator {
     /// The source key its mirrors are attributed to, in their identity and in the outcome.
     pub(super) fn key(&self) -> String {
-        source_key(&self.authority)
+        source_key(self.authority)
     }
 }
 
 /// The source key of the mirrors an authority serves.
-pub fn source_key(authority: &str) -> String {
-    format!("host:{authority}")
+pub fn source_key(authority: HostId) -> String {
+    format!("host:{}", authority.hex())
 }
 
 /// `tasks`, grouped by coordinator, in a stable order.
 pub(super) fn by_coordinator(
     tasks: Vec<permguard_host::composition::MirrorTask>,
 ) -> Vec<Coordinator> {
-    let mut grouped: std::collections::BTreeMap<String, Coordinator> =
+    let mut grouped: std::collections::BTreeMap<HostId, Coordinator> =
         std::collections::BTreeMap::new();
     for task in tasks {
-        let authority = layout::authority_name(&task.coordinator);
         let held = grouped
-            .entry(authority.clone())
+            .entry(task.coordinator)
             .or_insert_with(|| Coordinator {
-                authority,
+                authority: task.coordinator,
                 tasks: Vec::new(),
                 required: false,
             });
@@ -727,7 +727,7 @@ async fn listed(
                 .unwrap_or_default()
                 .into_iter()
                 .map(|ids| Deleted {
-                    authority: coordinator.authority.clone(),
+                    authority: coordinator.authority,
                     zone_id: ids.zone_id,
                     ledger_id: ids.ledger_id,
                 }),
@@ -748,8 +748,8 @@ async fn listed(
                 round_started,
                 mirror: Mirror {
                     tenant: ledger.tenant,
-                    zone_id: ledger.zone_id.clone(),
-                    ledger_id: ledger.ledger_id.clone(),
+                    zone_id: ledger.zone_id,
+                    ledger_id: ledger.ledger_id,
                 },
                 server: coordinator.key(),
                 identity: Identity {
@@ -758,7 +758,7 @@ async fn listed(
                     ledger_id: ledger.ledger_id,
                     ledger_name: ledger.ledger_name,
                     server: coordinator.key(),
-                    authority: Some(coordinator.authority.clone()),
+                    authority: Some(coordinator.authority),
                     task: Some(label.clone()),
                     tenant: ledger.tenant,
                 },
@@ -798,9 +798,9 @@ struct Listed {
 /// A ledger a coordinator said it deleted (BUG-0192): its ids, and that coordinator.
 #[derive(Debug, Clone)]
 struct Deleted {
-    authority: String,
-    zone_id: String,
-    ledger_id: String,
+    authority: HostId,
+    zone_id: ZoneId,
+    ledger_id: LedgerId,
 }
 
 /// The ledgers each task mirrors on this Host, by the task's label, from the mirrors' identity
@@ -827,11 +827,7 @@ fn mirrored_by_task(
 
 /// How a task names the mirrors it listed: `<membership-id>/<task-id>`.
 pub fn task_label(task: &permguard_host::composition::MirrorTask) -> String {
-    format!(
-        "{}/{}",
-        permguard_host::identity::record::uuid_text(&task.membership_id),
-        task.task_id
-    )
+    format!("{}/{}", Uuid::from_bytes(task.membership_id), task.task_id)
 }
 
 /// Marks every mirror a task of `lapsed` listed as lapsed, and clears the mark of every other
@@ -843,12 +839,7 @@ pub(crate) fn mark_lapsed(
     for mirror in permguard_mirror::held::mirrors(root) {
         let lapse = mirror.identity.task.as_deref().and_then(|label| {
             lapsed.iter().find(|task| {
-                label
-                    == format!(
-                        "{}/{}",
-                        permguard_host::identity::record::uuid_text(&task.membership_id),
-                        task.task_id
-                    )
+                label == format!("{}/{}", Uuid::from_bytes(task.membership_id), task.task_id)
             })
         });
         let Some(task) = lapse else {
@@ -893,8 +884,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
     let path = mirror.path(&context.root);
     let mirror_path = path.clone();
     let tracked = TrackedRef {
-        zone_id: mirror.zone_id.clone(),
-        ledger_id: mirror.ledger_id.clone(),
+        zone_id: mirror.zone_id,
+        ledger_id: mirror.ledger_id,
         r#ref: "main".to_owned(),
     };
 
@@ -984,8 +975,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         let remote = super::task::TaskRemote::new(
             session,
             runtime,
-            &tracked.zone_id,
-            &tracked.ledger_id,
+            tracked.zone_id,
+            tracked.ledger_id,
             max_body_bytes,
             &ring,
         );
@@ -1000,8 +991,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         let state = super::state::MirrorState {
             revision,
             authority: verified.authority_host_id,
-            zone: tracked.zone_id.clone(),
-            ledger: tracked.ledger_id.clone(),
+            zone: tracked.zone_id,
+            ledger: tracked.ledger_id,
             reference: verified.reference.clone(),
             head: verified.head.clone(),
             counter: verified.counter,
@@ -1368,7 +1359,7 @@ fn ended_by(context: &Context, known: &Known<'_>, identity: &Identity) -> Option
         return Some("not_followed");
     }
     if known.deleted.iter().any(|gone| {
-        identity.authority.as_deref() == Some(gone.authority.as_str())
+        identity.authority == Some(gone.authority)
             && gone.zone_id == identity.zone_id
             && gone.ledger_id == identity.ledger_id
     }) {
@@ -1577,7 +1568,7 @@ fn held_by_a_hold(context: &Context, mirror: &Mirror, now: u64) -> bool {
     let held = match &context.holds {
         Holds::None => Ok(false),
         Holds::Store(store) => store
-            .keeps(&mirror.zone_id, &mirror.ledger_id, now)
+            .keeps(mirror.zone_id, mirror.ledger_id, now)
             .map_err(|error| error.to_string()),
         Holds::Unavailable => Err("this plane was handed no hold store".to_owned()),
     };
@@ -1671,7 +1662,7 @@ fn holdings(context: &Context) {
     let mut total_bytes = 0u64;
     for mirror in &present {
         total_bytes += layout::size_of(&context.root, mirror);
-        zones.insert(mirror.zone_id.clone());
+        zones.insert(mirror.zone_id);
     }
     context
         .metrics

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::host::{AtCoordinator, Registered, RegisteredStore, SpaceRegistered};
 use super::registrar::{EnrolledHost, RegistrationStore, Registry};
 use crate::spaces::PlaneId;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{HostId, PermguardId};
 
 const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
 const OTHER: PlaneId = PlaneId::from_bytes([0x52; 16]);
@@ -28,7 +28,7 @@ const OTHER: PlaneId = PlaneId::from_bytes([0x52; 16]);
 fn registry(revision: u64, challenge: &str) -> Registry {
     let mut hosts = BTreeMap::new();
     hosts.insert(
-        "01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+        HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a Host's id"),
         EnrolledHost {
             identifier: PermguardId::parse(
                 "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",

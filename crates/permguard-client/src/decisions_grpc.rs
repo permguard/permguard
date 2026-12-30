@@ -170,16 +170,9 @@ impl DecisionReader for GrpcSink {
                 members: answer
                     .members
                     .into_iter()
-                    .map(|member| {
-                        (
-                            member.host_id,
-                            crate::decisions::MemberName {
-                                member_id: member.member_id,
-                                name: member.name,
-                            },
-                        )
-                    })
-                    .collect(),
+                    .map(crate::decisions::MemberName::from_wire)
+                    .collect::<Result<_, _>>()
+                    .map_err(ReadError::Unavailable)?,
                 records: parse_all("record", &answer.records)?,
                 next: answer.next,
                 more: answer.more,

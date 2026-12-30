@@ -48,6 +48,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::metrics::labels;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, Subject, ready};
 use tokio::sync::watch;
@@ -76,7 +77,8 @@ impl permguard_host::inventory::Holdings for Mirrored {
                 .map(|read| {
                     read.filter_map(Result::ok)
                         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        // A name that is no zone's id is no mirror's, as where they are listed.
+                        .filter_map(|entry| ZoneId::parse(entry.file_name().to_str()?))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -696,13 +698,16 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
                 "`{resource}` names no ledger this Data Plane mirrors"
             )));
         };
-        let mirror = layout::Mirror {
-            tenant: *tenant,
-            zone_id: zone_id.clone(),
-            ledger_id: ledger_id.clone(),
-        };
-        // Held: mirrored under the tenant the resource names, its identity written by a round.
-        let Some(identity) = permguard_mirror::held::identity_of(&mirror.path(&self.root))
+        // Held: mirrored under the tenant the resource names, its identity written by a round. A
+        // resource names both by text: one that is no id is one no round mirrored.
+        let Some(identity) = ZoneId::parse(zone_id)
+            .zip(LedgerId::parse(ledger_id))
+            .map(|(zone_id, ledger_id)| layout::Mirror {
+                tenant: *tenant,
+                zone_id,
+                ledger_id,
+            })
+            .and_then(|mirror| permguard_mirror::held::identity_of(&mirror.path(&self.root)))
             .filter(|identity| identity.tenant == *tenant)
         else {
             return Err(Self::not_held(format!(
@@ -711,7 +716,6 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
         };
         let fence = identity
             .authority
-            .as_deref()
             .and_then(|authority| permguard_mirror::fences::read(&self.root, authority))
             .and_then(|held| {
                 held.fences
@@ -736,6 +740,7 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::{HostId, LedgerId, Uuid};
 
     /// Inventory Plane, Tenants and Usage: a Data Plane's space holds, of each tenant, the zones
     /// it mirrors under `tenants/<tenant>/zones/` and the bytes its `tenants/<tenant>/` holds,
@@ -763,7 +768,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
             held["platform"].zones,
-            std::collections::BTreeSet::from([zone.to_owned()])
+            std::collections::BTreeSet::from([ZoneId::parse(zone).expect("a zone's id")])
         );
         assert_eq!(held["platform"].bytes, 42);
         assert!(held[other].zones.is_empty());
@@ -822,26 +827,25 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let tenant = Tenant::parse("2000000000000170").expect("a tenant");
-        let (zone, ledger) = (
-            "0198f2aa-0000-7000-8000-000000000010",
-            "0198f2aa-0000-7000-8000-000000000020",
-        );
-        let authority = "0123456789abcdef0123456789abcdef";
+        let zone = ZoneId::parse("0198f2aa-0000-7000-8000-000000000010").expect("a zone's id");
+        let ledger =
+            LedgerId::parse("0198f2aa-0000-7000-8000-000000000020").expect("a ledger's id");
+        let authority = HostId::parse_hex("0123456789abcdef0123456789abcdef").expect("a host's id");
         let mirror = layout::Mirror {
             tenant,
-            zone_id: zone.to_owned(),
-            ledger_id: ledger.to_owned(),
+            zone_id: zone,
+            ledger_id: ledger,
         };
         std::fs::create_dir_all(mirror.path(&root)).expect("the mirror");
         permguard_mirror::held::record(
             &mirror.path(&root),
             &permguard_mirror::held::Identity {
-                zone_id: zone.to_owned(),
+                zone_id: zone,
                 zone_name: "payroll".to_owned(),
-                ledger_id: ledger.to_owned(),
+                ledger_id: ledger,
                 ledger_name: "main".to_owned(),
                 server: "local".to_owned(),
-                authority: Some(authority.to_owned()),
+                authority: Some(authority),
                 task: None,
                 tenant,
             },
@@ -853,7 +857,12 @@ mod tests {
         assert_eq!(code(&held), Ok(()));
         // Another ledger, another tenant naming the same ids, a zone alone: none mirrored.
         for other in [
-            Resource::ledger("data", tenant, zone, "0198f2aa-0000-7000-8000-000000000021"),
+            Resource::ledger(
+                "data",
+                tenant,
+                zone,
+                LedgerId::parse("0198f2aa-0000-7000-8000-000000000021").expect("a ledger's id"),
+            ),
             Resource::ledger("data", Tenant::Platform, zone, ledger),
             Resource::zone("data", tenant, zone),
         ] {
@@ -1151,7 +1160,7 @@ mod tests {
                 permguard_host::secrets::KeyVersion::new(1).expect("v1"),
             )
             .expect("a root"),
-            [9; 16],
+            HostId::from_bytes([9; 16]),
         );
         for tenant in [deleted, Tenant::Platform] {
             coordinator
@@ -1159,8 +1168,8 @@ mod tests {
                     &keys,
                     tenant,
                     permguard_host::secrets::ZonePurpose::AuditPseudonym,
-                    &[3; 16],
-                    &[3; 16],
+                    &ZoneId::from_bytes([3; 16]),
+                    &Uuid::from_bytes([3; 16]),
                 )
                 .expect("delivered");
             for held in held_by(tenant) {

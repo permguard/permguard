@@ -364,7 +364,7 @@ pub fn line_named(
         commit: text(&["commit"]),
         member: members
             .get(&text(&["stream", "producer", "id"]))
-            .map(|member| member.member_id.clone())
+            .map(|member| member.member_id.hyphenated())
             .unwrap_or_default(),
         member_name: members
             .get(&text(&["stream", "producer", "id"]))

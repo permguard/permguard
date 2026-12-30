@@ -21,6 +21,7 @@
 
 use std::path::PathBuf;
 
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::{BuildSettings, ProductIdentity};
 use permguard_embedded::{Actor, Embedded};
 
@@ -140,14 +141,16 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     // The mirrors live in the Data Plane's space: recorded before the Host's first start.
     let (_, mirrors) = permguard_host::spaces::testing::registered(&volume, DATA_PLANE)
         .expect("the Data Plane's space");
-    examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);
+    let zone_id = ZoneId::parse(ZONE_ID).expect("a zone's id");
+    let id_of = |text: &str| LedgerId::parse(text).expect("a ledger's id");
+    examples::provision_as(&mirrors, "basics", zone_id, id_of(LEDGER_ID));
     // The same example again, as a ledger the configuration grants nobody.
     examples::provision_named(
         &mirrors,
         "basics",
         examples::manifest("basics"),
-        (ZONE_ID, examples::ZONE),
-        (CLOSED_LEDGER_ID, "closed"),
+        (zone_id, examples::ZONE),
+        (id_of(CLOSED_LEDGER_ID), "closed"),
     );
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

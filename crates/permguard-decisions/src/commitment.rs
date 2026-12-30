@@ -30,6 +30,7 @@
 //! and the reason the key version travels in the stream's marker.
 
 use hmac::{Hmac, KeyInit, Mac};
+use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use serde_json::Value;
 use sha2::Sha256;
 
@@ -50,10 +51,9 @@ pub struct Commitment {
     version: String,
 }
 
-/// The tenant, and the zone and the ledger a tag is taken in as their 16 UUID bytes: the key is
-/// the ledger's, derived under its tenant's zone root (WP-3.3; `req1-iam-community.md` Tenants on
-/// the volume).
-pub type Scope = (permguard_core::identifier::Tenant, [u8; 16], [u8; 16]);
+/// The tenant, and the zone and the ledger a tag is taken in: the key is the ledger's, derived
+/// under its tenant's zone root (WP-3.3; `req1-iam-community.md` Tenants on the volume).
+pub type Scope = (Tenant, ZoneId, LedgerId);
 
 /// HMAC-SHA256 under the commitment key of a scope, over its arguments in order.
 type MacFn = std::sync::Arc<dyn Fn(Option<&Scope>, &[&[u8]]) -> Option<[u8; 32]> + Send + Sync>;
@@ -235,8 +235,8 @@ mod tests {
     #[test]
     fn test_a_scoped_scheme_tags_per_scope_and_never_without_one() {
         let scheme = Commitment::with_scoped_mac("v1", |(_, zone, ledger), parts| {
-            let mut key = zone.to_vec();
-            key.extend_from_slice(ledger);
+            let mut key = zone.as_bytes().to_vec();
+            key.extend_from_slice(ledger.as_bytes());
             let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).ok()?;
             for part in parts {
                 mac.update(part);
@@ -245,10 +245,24 @@ mod tests {
         });
         let value = json!("HR");
         let one = scheme
-            .commit_in(Some(&(Tenant::Platform, [1; 16], [2; 16])), &value)
+            .commit_in(
+                Some(&(
+                    Tenant::Platform,
+                    ZoneId::from_bytes([1; 16]),
+                    LedgerId::from_bytes([2; 16]),
+                )),
+                &value,
+            )
             .expect("it commits");
         let other = scheme
-            .commit_in(Some(&(Tenant::Platform, [1; 16], [3; 16])), &value)
+            .commit_in(
+                Some(&(
+                    Tenant::Platform,
+                    ZoneId::from_bytes([1; 16]),
+                    LedgerId::from_bytes([3; 16]),
+                )),
+                &value,
+            )
             .expect("it commits");
         assert_ne!(one, other, "another ledger, another key");
         assert!(one.starts_with("hmac-sha256:v1:") && !one.ends_with("unavailable"));

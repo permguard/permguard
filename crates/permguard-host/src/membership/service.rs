@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
+use permguard_core::identifier::Uuid;
 
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending, Status,
@@ -28,7 +29,6 @@ use super::{
     APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN,
     ENROLL, Enrolling, MembershipError, Offered, REVOKE_PEER, Store,
 };
-use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
 use crate::keys::registry::Registry;
 use crate::operations::journal::Initiator;
@@ -187,14 +187,14 @@ impl Coordinating {
                         action: AUDIT_ENROLLED,
                         initiator: Initiator::of(&session.principal),
                         request: None,
-                        target: Some(uuid_text(&made[0].membership_id)),
+                        target: Some(Uuid::from_bytes(made[0].membership_id).to_string()),
                     },
                     |applying| {
                         standing(session)?;
                         self.store.enroll(applying, &made, now).map_err(failure)?;
                         Ok(Applied {
                             revision: 1,
-                            target: Some(uuid_text(&made[0].membership_id)),
+                            target: Some(Uuid::from_bytes(made[0].membership_id).to_string()),
                             value: (),
                         })
                     },
@@ -260,7 +260,7 @@ impl Coordinating {
                 action: AUDIT_APPROVED,
                 initiator: Initiator::of(&session.principal),
                 request: None,
-                target: Some(uuid_text(&id)),
+                target: Some(Uuid::from_bytes(id).to_string()),
             },
             |applying| {
                 standing(session)?;
@@ -282,7 +282,7 @@ impl Coordinating {
                     .map_err(failure)?;
                 Ok(Applied {
                     revision: 2,
-                    target: Some(uuid_text(&id)),
+                    target: Some(Uuid::from_bytes(id).to_string()),
                     value: (),
                 })
             },
@@ -294,7 +294,7 @@ impl Coordinating {
                 tracing::info!(
                     event.name = "host.membership.approval_awaited",
                     component = "host",
-                    membership = %uuid_text(&id),
+                    membership = %Uuid::from_bytes(id),
                     reason = %error,
                     "a join inside an automatic grant waits for an operator's approval"
                 );
@@ -307,7 +307,9 @@ impl Coordinating {
         let request = MembershipRequest::decode(bytes)
             .map_err(|error| of(MembershipError::Invalid(error.0)))?;
         // The session named the membership; the request may not name another.
-        if session.membership_id.as_deref() != Some(uuid_text(&request.membership_id).as_str()) {
+        if session.membership_id.as_deref()
+            != Some(Uuid::from_bytes(request.membership_id).to_string().as_str())
+        {
             return Err(refusal(
                 codes::host::MEMBERSHIP_UNKNOWN,
                 "the request names another membership than the session",
@@ -347,7 +349,7 @@ impl Coordinating {
                             action: AUDIT_REVOKED,
                             initiator: Initiator::of(&session.principal),
                             request: None,
-                            target: Some(uuid_text(&id)),
+                            target: Some(Uuid::from_bytes(id).to_string()),
                         },
                         |applying| {
                             standing(session)?;
@@ -362,7 +364,7 @@ impl Coordinating {
                                     .store
                                     .membership(&id)
                                     .map_or(0, |held| held.revision),
-                                target: Some(uuid_text(&id)),
+                                target: Some(Uuid::from_bytes(id).to_string()),
                                 value: (),
                             })
                         },
@@ -401,7 +403,7 @@ impl Service for Coordinating {
             .store
             .memberships()
             .into_iter()
-            .find(|(id, _)| uuid_text(id) == named)
+            .find(|(id, _)| Uuid::from_bytes(*id).to_string() == named)
         else {
             return Ok(());
         };
@@ -481,7 +483,7 @@ impl Coordinating {
         id: &[u8; 16],
         mut apply: impl FnMut(&crate::operations::mutation::Applying<'_>) -> Result<(), MembershipError>,
     ) -> Result<(), MembershipError> {
-        let target = uuid_text(id);
+        let target = Uuid::from_bytes(*id).to_string();
         let outcome = self
             .mutations
             .run(

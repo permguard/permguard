@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use permguard_core::authz::Resource;
 use permguard_core::codes;
+use permguard_core::identifier::HostId;
 use permguard_host::composition::{ImportCheckpointV1, Signer, StreamConsumer};
 use permguard_host::membership::import::{
     Checkpoint, CheckpointOrigin, CheckpointRun, MAX_CHECKPOINT_RUNS, MAX_ORIGINS, OriginSet,
@@ -40,7 +41,7 @@ pub struct Import {
     pub origins: Arc<OriginsOf>,
     pub signer: Signer<ImportCheckpointV1>,
     /// This coordinator's `host_id`.
-    pub coordinator: [u8; 16],
+    pub coordinator: HostId,
     /// The keys the members of this plane's space registered here: what each origin's batches
     /// verify under, signed into the checkpoint (Key registration).
     pub keys: Arc<dyn permguard_host::composition::MemberKeys>,
@@ -190,7 +191,7 @@ impl Import {
         &self,
         resource: &Resource,
         context: &TaskContext,
-        host_id: [u8; 16],
+        host_id: HostId,
         run: [u8; 16],
         seq: u64,
     ) -> Result<Vec<u8>, Refusal> {

@@ -37,12 +37,12 @@ pub struct DiscoveredPlane {
 /// document about the wrong process. A plane is now found among the planes the server registered
 /// ([`Config::plane`]), and an id nobody registered is `None`, never another plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PlaneId {
+pub struct PlaneName {
     id: &'static str,
     public_name: &'static str,
 }
 
-impl PlaneId {
+impl PlaneName {
     /// The Control Plane.
     pub const CONTROL: Self = Self::new("control", "control-plane");
     /// The Data Plane.
@@ -75,18 +75,18 @@ impl PlaneId {
 /// A plane this process registered: who it is, and where its listeners read their addresses from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneDescriptor {
-    id: PlaneId,
+    id: PlaneName,
     addresses: PlaneAddresses,
 }
 
 impl PlaneDescriptor {
     /// The plane `id`, listening where `addresses` say.
-    pub const fn new(id: PlaneId, addresses: PlaneAddresses) -> Self {
+    pub const fn new(id: PlaneName, addresses: PlaneAddresses) -> Self {
         Self { id, addresses }
     }
 
     /// Which plane.
-    pub const fn id(&self) -> PlaneId {
+    pub const fn id(&self) -> PlaneName {
         self.id
     }
 
@@ -99,9 +99,12 @@ impl PlaneDescriptor {
     /// what a [`Config`] built outside a server answers about.
     pub fn first_party() -> Vec<Self> {
         vec![
-            Self::new(PlaneId::AUTHORITY, PlaneSettingKeys::AUTHORITY.addresses()),
-            Self::new(PlaneId::CONTROL, PlaneSettingKeys::CONTROL.addresses()),
-            Self::new(PlaneId::DATA, PlaneSettingKeys::DATA.addresses()),
+            Self::new(
+                PlaneName::AUTHORITY,
+                PlaneSettingKeys::AUTHORITY.addresses(),
+            ),
+            Self::new(PlaneName::CONTROL, PlaneSettingKeys::CONTROL.addresses()),
+            Self::new(PlaneName::DATA, PlaneSettingKeys::DATA.addresses()),
         ]
     }
 }
@@ -296,7 +299,7 @@ pub fn operations_api_base(config: &Config) -> Option<String> {
 /// The HTTP base URL (`scheme://addr`) one plane answers on, when it is
 /// loaded and has an HTTP address — for a plane module composing its own
 /// configuration document.
-pub fn plane_http_base(config: &Config, plane: PlaneId) -> Option<String> {
+pub fn plane_http_base(config: &Config, plane: PlaneName) -> Option<String> {
     discovered_planes(config)
         .into_iter()
         .find(|held| held.id == plane.public_name())

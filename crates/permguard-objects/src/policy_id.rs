@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use permguard_core::identifier::Uuid;
 use sha2::{Digest as _, Sha256};
 
 /// The domain-separation prefix of rule 3: 22 ASCII bytes, no separator.
@@ -41,18 +42,7 @@ pub fn derive_policy_id(authored_bytes: &[u8]) -> String {
     uuid.copy_from_slice(&digest[..16]);
     uuid[6] = (uuid[6] & 0x0f) | 0x80;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
-    render_uuid(&uuid)
-}
-
-fn render_uuid(bytes: &[u8; 16]) -> String {
-    let mut out = String::with_capacity(36);
-    for (i, byte) in bytes.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            out.push('-');
-        }
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
+    Uuid::from_bytes(uuid).to_string()
 }
 
 /// The outcome of the cascade for one entry.

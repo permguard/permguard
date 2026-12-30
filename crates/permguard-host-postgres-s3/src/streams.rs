@@ -23,13 +23,17 @@
 //! row first and from the bucket after: a row never names bytes the bucket lacks, and bytes no
 //! row names are read by nothing.
 
+use permguard_core::identifier::HostId;
+use permguard_host::listed::Listed;
 use permguard_host::spaces::PlaneId;
 use permguard_host::storage::StorageError;
 use permguard_host::storage::journal::Frame;
 use permguard_postgres::{Database, Hold, Row, ToSql};
 use permguard_s3::{Bucket, Put};
 use permguard_stream::engine::StreamError;
-use permguard_stream::engine::consumer::store::{Exported, RunFiles, RunStore, Runs, TENANTS};
+use permguard_stream::engine::consumer::store::{
+    Exported, RunFiles, RunStore, Runs, TENANTS, producers_named,
+};
 
 /// The most bytes a batch or a statement read back may hold.
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -160,7 +164,7 @@ impl PostgresRuns {
         &self,
         connection: Connection,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<PostgresRun, StreamError> {
         Ok(PostgresRun {
@@ -170,7 +174,7 @@ impl PostgresRuns {
             tenant: tenant_in(component)?,
             consumer: self.consumer.clone(),
             component: component.to_owned(),
-            producer: producer.to_owned(),
+            producer: producer.hex(),
             run: run.to_owned(),
             first: 0,
             next: 0,
@@ -256,7 +260,7 @@ impl PostgresRuns {
             let held = self.run(
                 Connection::Pool(self.database.clone()),
                 &run.component,
-                &run.producer,
+                run.producer,
                 &run.run,
             )?;
             for (shelf, name, bytes) in &run.shelves {
@@ -285,7 +289,7 @@ impl PostgresRuns {
                     tenant_in(component).map_err(permguard_postgres::Failure::Refused)
                 };
                 for run in &exported.runs {
-                    let at = [&run.component, &run.producer, &run.run];
+                    let at = [&run.component, &run.producer.hex(), &run.run];
                     let tenant = tenant(&run.component)?;
                     unit.execute(
                         "INSERT INTO permguard_stream_runs
@@ -358,16 +362,15 @@ impl PostgresRuns {
                         )?;
                     }
                 }
-                let empty = String::new();
                 let views = exported
                     .producer_views
                     .iter()
-                    .map(|(component, producer, name, bytes)| (component, producer, name, bytes))
+                    .map(|(component, producer, name, bytes)| (component, producer.hex(), name, bytes))
                     .chain(
                         exported
                             .resource_views
                             .iter()
-                            .map(|(component, name, bytes)| (component, &empty, name, bytes)),
+                            .map(|(component, name, bytes)| (component, String::new(), name, bytes)),
                     );
                 for (component, producer, name, bytes) in views {
                     let tenant = tenant(component)?;
@@ -380,7 +383,7 @@ impl PostgresRuns {
                             &tenant,
                             &self.consumer,
                             component,
-                            producer,
+                            &producer,
                             name,
                             bytes,
                         ],
@@ -400,10 +403,11 @@ impl Runs for PostgresRuns {
     fn open(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
         create: bool,
     ) -> Result<Option<Box<dyn RunStore>>, StreamError> {
+        let row = producer.hex();
         // A component that names no tenant holds no run, and none is made under it.
         let tenant = match (filed_under(component), create) {
             (Some(tenant), _) => tenant,
@@ -413,7 +417,7 @@ impl Runs for PostgresRuns {
         let hold = self
             .database
             .hold(&format!(
-                "stream-run/{}/{}/{component}/{producer}/{run}",
+                "stream-run/{}/{}/{component}/{row}/{run}",
                 self.space, self.consumer
             ))
             .map_err(|error| failed("holding a run", error))?;
@@ -428,7 +432,7 @@ impl Runs for PostgresRuns {
                     &tenant,
                     &self.consumer,
                     &component,
-                    &producer,
+                    &row,
                     &run,
                 ],
             )?;
@@ -444,7 +448,7 @@ impl Runs for PostgresRuns {
                     &tenant,
                     &self.consumer,
                     &component,
-                    &producer,
+                    &row,
                     &run,
                 ],
             )?
@@ -460,12 +464,13 @@ impl Runs for PostgresRuns {
     fn peek(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         run: &str,
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError> {
         let Some(tenant) = filed_under(component) else {
             return Ok(None);
         };
+        let row = producer.hex();
         let exists = !self
             .list(
                 "SELECT run FROM permguard_stream_runs
@@ -475,7 +480,7 @@ impl Runs for PostgresRuns {
                     &tenant,
                     &self.consumer,
                     &component,
-                    &producer,
+                    &row,
                     &run,
                 ],
             )?
@@ -494,20 +499,20 @@ impl Runs for PostgresRuns {
     fn producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
     ) -> Result<Option<Vec<u8>>, StreamError> {
-        self.view_at(component, producer, name)
+        self.view_at(component, &producer.hex(), name)
     }
 
     fn replace_producer_view(
         &self,
         component: &str,
-        producer: &str,
+        producer: HostId,
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError> {
-        self.replace_view_at(component, producer, name, bytes)
+        self.replace_view_at(component, &producer.hex(), name, bytes)
     }
 
     fn resource_view(&self, component: &str, name: &str) -> Result<Option<Vec<u8>>, StreamError> {
@@ -539,18 +544,19 @@ impl Runs for PostgresRuns {
         )
     }
 
-    fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
+    fn producers(&self, component: &str) -> Result<Listed<HostId>, StreamError> {
         let Some(tenant) = filed_under(component) else {
-            return Ok(Vec::new());
+            return Ok(Listed::default());
         };
-        self.list(
+        let names = self.list(
             "SELECT DISTINCT producer FROM permguard_stream_runs
              WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 ORDER BY producer",
             &[&self.space(), &tenant, &self.consumer, &component],
-        )
+        )?;
+        Ok(producers_named(component, names))
     }
 
-    fn runs(&self, component: &str, producer: &str) -> Result<Vec<String>, StreamError> {
+    fn runs(&self, component: &str, producer: HostId) -> Result<Vec<String>, StreamError> {
         let Some(tenant) = filed_under(component) else {
             return Ok(Vec::new());
         };
@@ -562,17 +568,17 @@ impl Runs for PostgresRuns {
                 &tenant,
                 &self.consumer,
                 &component,
-                &producer,
+                &producer.hex(),
             ],
         )
     }
 
     /// The database keeps no room aside: a write it cannot make is refused, whole.
-    fn release_reserve(&self, _component: &str, _producer: &str) -> Result<(), StreamError> {
+    fn release_reserve(&self, _component: &str, _producer: HostId) -> Result<(), StreamError> {
         Ok(())
     }
 
-    fn keep_reserve(&self, _component: &str, _producer: &str) {}
+    fn keep_reserve(&self, _component: &str, _producer: HostId) {}
 
     /// The tenant's rows of this space first, in one unit: once they are gone no row names the
     /// bytes, which are unlinked from the bucket after, as a run's files are.
@@ -618,6 +624,7 @@ struct PostgresRun {
     tenant: String,
     consumer: String,
     component: String,
+    /// The producer as its rows and keys name it: its `host_id` in hex.
     producer: String,
     run: String,
     first: u64,

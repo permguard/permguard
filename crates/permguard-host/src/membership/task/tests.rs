@@ -937,7 +937,7 @@ pub(crate) fn session_holding(
         registration: Some(member),
         declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
         operation: crate::session::record::Operation::Task,
-        membership_id: Some(crate::identity::record::uuid_text(id)),
+        membership_id: Some(Uuid::from_bytes(*id).to_string()),
         task: Some(task.to_owned()),
         token,
         stands: Arc::new(|| Ok(())),
@@ -1371,7 +1371,7 @@ async fn an_upgraded_member_of_two_coordinators_runs_the_tasks_of_the_oldest_alo
         .expect_err("ignored");
     assert!(
         matches!(&refused, MembershipError::MembershipConflict(why)
-            if why.contains(&crate::identity::record::uuid_text(&ignored))),
+            if why.contains(&Uuid::from_bytes(ignored).to_string())),
         "{refused}"
     );
     assert!(
@@ -2983,9 +2983,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
     let registry = registrations.registrar().registry().expect("read");
     let held = registry
         .spaces
-        .get(&crate::identity::record::uuid_text(
-            m.host.data_space().plane_id().as_bytes(),
-        ))
+        .get(&m.host.data_space().plane_id().to_string())
         .cloned()
         .expect("the registration held");
     let (credential, key) = copy.credential("data");

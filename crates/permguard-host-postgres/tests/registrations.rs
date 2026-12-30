@@ -16,9 +16,8 @@ use std::time::Duration;
 
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::PermguardId;
+use permguard_core::identifier::{PermguardId, Uuid};
 use permguard_host::composition::MutationHandle;
-use permguard_host::identity::record::uuid_text;
 use permguard_host::jobs::SingleJobs as _;
 use permguard_host::membership::registration::host::{
     Coordinator, RegisteredStore, Registering, Registrant, RingKey, Space,
@@ -186,7 +185,7 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
             .spaces
             .get(&space.plane_id.to_string())
             .map(|held| held.boot_id.clone()),
-        Some(permguard_host::identity::record::uuid_text(&[0xb2; 16])),
+        Some(Uuid::from_bytes([0xb2; 16]).to_string()),
         "the other instance reads the registration the first held"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -616,7 +615,10 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     let held =
         coordinator.registry().expect("the registry").spaces[&space.plane_id.to_string()].clone();
     assert_eq!(held.digest, again);
-    assert_eq!(held.boot_id, uuid_text(&host.identity.boot_id()));
+    assert_eq!(
+        held.boot_id,
+        Uuid::from_bytes(host.identity.boot_id()).to_string()
+    );
     assert_eq!(
         (held.generation_kind.as_str(), held.generation),
         ("lease", lease)

@@ -51,7 +51,7 @@ impl Stored {
 fn provider(dir: &Dir, host: [u8; 16], keks: Keks, stored: &Stored) -> SealedFileKeyProvider {
     SealedFileKeyProvider::new(
         Arc::new(FileSlots::new(Dir::open(dir.path()).expect("opens"))),
-        host,
+        HostId::from_bytes(host),
         RING,
         keks,
         stored.reader(),
@@ -271,7 +271,7 @@ fn the_plaintext_of_an_unsealed_key_is_a_zeroizing_buffer() {
         &thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, &public).expect("tp"),
     );
     let binding = Binding {
-        host_id: &HOST,
+        host_id: HostId::from_bytes(HOST),
         ring: RING,
         kid: &kid,
         suite: Suite::Ed25519Sha256V1,
@@ -295,7 +295,7 @@ fn a_remote_custody_over_key_files_is_refused_and_names_them() {
         let refused = Custodian::new(move |_| custody, Ok(None))
             .plan(
                 "host.identity",
-                HOST,
+                HostId::from_bytes(HOST),
                 Arc::new(FileSlots::new(Dir::open(dir.path()).expect("opens"))),
                 Stored::default().reader(),
                 Suite::Ed25519Sha256V1,

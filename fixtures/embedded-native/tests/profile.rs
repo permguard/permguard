@@ -26,7 +26,8 @@ mod examples;
 const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
 const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 /// The Data Plane the configuration runs, attested as.
-const DATA_PLANE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/default";
+const DATA_PLANE: &str =
+    "permguard://cluster.local/global/local-region/platform/data-plane/default";
 
 /// A configuration file and the volume it names: the server's contract, with no listener asked
 /// for, one public grant, the Host's and the Data Plane's credential, the Platform Plane it reads
@@ -126,6 +127,7 @@ async fn with_no_language_the_start_is_refused() {
 #[cfg(feature = "cedar")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_data_plane_decides_over_a_host_with_no_listener_and_stops_in_order() {
+    use permguard_core::identifier::{LedgerId, ZoneId};
     use permguard_native_fixture::Actor;
 
     let (file, volume) = fixture("decides", "", "");
@@ -139,8 +141,8 @@ async fn the_data_plane_decides_over_a_host_with_no_listener_and_stops_in_order(
         &mirrors,
         "basics",
         examples::manifest_narrowed_to("basics", "cedar"),
-        ZONE_ID,
-        LEDGER_ID,
+        ZoneId::parse(ZONE_ID).expect("a zone's id"),
+        LedgerId::parse(LEDGER_ID).expect("a ledger's id"),
     );
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

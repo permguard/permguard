@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use permguard_client::host::Operations;
 use permguard_core::codes;
+use permguard_core::identifier::Uuid;
 use permguard_host::api::audit::{AuditCheckpointQuery, AuditExportQuery, AuditQuery};
 use permguard_host::api::keys::{KeyBundleQuery, PlanKeyRevoke, RotateRing, RunKeyRevoke};
 use permguard_host::api::plans::ApprovePlan;
@@ -719,7 +720,7 @@ fn the_host_named(
     host: &dyn permguard_client::host::Host,
     named: &permguard_core::identifier::PermguardId,
 ) -> Result<(), Failure> {
-    let reached = host.identity().map_err(failed)?.host_id;
+    let reached = host.identity().map_err(failed)?.host_id.hyphenated();
     if named.name().map(|name| name.as_str()) != Some(reached.as_str()) {
         return Err(Failure::usage(format!(
             "the Host reached is `{reached}`, not the one --host names, `{named}`: nothing was \
@@ -954,12 +955,22 @@ pub fn gc_command(
             }
             let tenant = crate::target::tenant(tenant.as_deref())?;
             let resource = match (zone, ledger) {
-                (Some(zone), Some(ledger)) => Some(
-                    permguard_core::authz::Resource::ledger(CONTROL_PLANE, tenant, zone, ledger)
-                        .to_string(),
+                (Some(zone_id), Some(ledger_id)) => Some(
+                    permguard_core::authz::Resource::Ledger {
+                        plane: CONTROL_PLANE.to_owned(),
+                        tenant,
+                        zone_id,
+                        ledger_id,
+                    }
+                    .to_string(),
                 ),
-                (Some(zone), None) => Some(
-                    permguard_core::authz::Resource::zone(CONTROL_PLANE, tenant, zone).to_string(),
+                (Some(zone_id), None) => Some(
+                    permguard_core::authz::Resource::Zone {
+                        plane: CONTROL_PLANE.to_owned(),
+                        tenant,
+                        zone_id,
+                    }
+                    .to_string(),
                 ),
                 _ => None,
             };
@@ -1001,13 +1012,9 @@ pub fn gc_command(
 
 /// Whether `text` is a catalog id: a UUID, as `zones list` and `ledgers list` print them. A name
 /// is not one: the Host keys its streams by id, so a name would read as a ledger it does not hold
-/// (BUG-0297).
+/// (BUG-0297). In either case: the Host answers for the text it is given.
 pub(crate) fn catalog_id(text: &str) -> bool {
-    text.len() == 36
-        && text.char_indices().all(|(at, character)| match at {
-            8 | 13 | 18 | 23 => character == '-',
-            _ => character.is_ascii_hexdigit(),
-        })
+    Uuid::parse(&text.to_ascii_lowercase()).is_some()
 }
 
 /// One evidence stream of a ledger, as the Host answers it.
@@ -1064,12 +1071,12 @@ pub fn evidence_command(
              `permguard zones list` and `permguard ledgers list --zone <zone>` print them"
         )));
     }
-    let resource = permguard_core::authz::Resource::ledger(
-        DATA_PLANE,
-        crate::target::tenant(tenant.as_deref())?,
-        &zone,
-        &ledger,
-    )
+    let resource = permguard_core::authz::Resource::Ledger {
+        plane: DATA_PLANE.to_owned(),
+        tenant: crate::target::tenant(tenant.as_deref())?,
+        zone_id: zone.clone(),
+        ledger_id: ledger.clone(),
+    }
     .to_string();
     let about = super::host::About::parse(None, space)?;
     let host = online_host_about(globals, trace, about.resource())?;

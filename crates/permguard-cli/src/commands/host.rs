@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use permguard_core::identifier::{LedgerId, Uuid, ZoneId};
 use serde::Serialize;
 
 use permguard_core::assurance::AssuranceProfile;
@@ -238,8 +239,7 @@ fn spaces_remove(
     let named = space.ok_or_else(|| {
         Failure::usage("`host spaces remove` removes the space --space names, by its plane id")
     })?;
-    let plane_id = permguard_host::secrets::parse_uuid(named)
-        .map(PlaneId::from_bytes)
+    let plane_id = PlaneId::parse(named)
         .filter(|plane_id| *plane_id != PlaneId::HOST)
         .ok_or_else(|| {
             Failure::usage(format!(
@@ -638,29 +638,32 @@ fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
             "this volume's Host runs no Control Plane: no zone `{zone_id}` is held here"
         )));
     };
-    match catalog.get_zone(tenant, &Selector::Id(zone_id.clone())) {
+    // What is not an id is the id of no zone, and of no ledger.
+    let no_zone = || {
+        Failure::usage(format!(
+            "no zone of the tenant `{tenant}` in this volume's catalog has the id `{zone_id}`: \
+             a hold names a zone and a ledger by the ids `zones list` and `ledgers list` print"
+        ))
+    };
+    let zone = ZoneId::parse(&zone_id).ok_or_else(no_zone)?;
+    match catalog.get_zone(tenant, &Selector::Id(zone)) {
         Ok(_) => {}
-        Err(CatalogError::NotFound { .. }) => {
-            return Err(Failure::usage(format!(
-                "no zone of the tenant `{tenant}` in this volume's catalog has the id `{zone_id}`: \
-                 a hold names a zone and a ledger by the ids `zones list` and `ledgers list` print"
-            )));
-        }
+        Err(CatalogError::NotFound { .. }) => return Err(no_zone()),
         Err(error) => return Err(unavailable(error)),
     }
     let Some(ledger_id) = ledger_id else {
         return Ok(());
     };
-    match catalog.get_ledger(
-        tenant,
-        &Selector::Id(zone_id.clone()),
-        &Selector::Id(ledger_id.clone()),
-    ) {
-        Ok(_) => Ok(()),
-        Err(CatalogError::NotFound { .. }) => Err(Failure::usage(format!(
+    let no_ledger = || {
+        Failure::usage(format!(
             "the zone `{zone_id}` has no ledger with the id `{ledger_id}`: a hold names a ledger \
              under the zone it belongs to"
-        ))),
+        ))
+    };
+    let ledger = LedgerId::parse(&ledger_id).ok_or_else(no_ledger)?;
+    match catalog.get_ledger(tenant, &Selector::Id(zone), &Selector::Id(ledger)) {
+        Ok(_) => Ok(()),
+        Err(CatalogError::NotFound { .. }) => Err(no_ledger()),
         Err(error) => Err(unavailable(error)),
     }
 }
@@ -1037,7 +1040,7 @@ fn identity(
                         identity::AUDIT_PROVISIONED,
                         permguard_core::Subject::System(INITIATOR),
                     )
-                    .on(&opened.host_id_text()),
+                    .on(&opened.host_id().hyphenated()),
                     None,
                 )
                 .map_err(|error| {
@@ -1286,7 +1289,7 @@ fn runs_of(frontier: permguard_host::api::streams::Frontier) -> serde_json::Valu
     runs.extend(frontier.consumer.into_iter().map(|run| {
         serde_json::json!({
             "role": "consumer",
-            "producer": run.producer,
+            "producer": run.producer.hex(),
             "run": run.run,
             "acked": run.acked,
             "oldest_retained": run.oldest_retained,
@@ -1820,7 +1823,7 @@ fn reset_plan(
     let planned: Vec<_> = sides.stores().into_iter().flat_map(settle::plan).collect();
     let plan = ResetPlan {
         mode: RESET_MODE.to_owned(),
-        host_id: identity.host_id_text(),
+        host_id: identity.host_id().hyphenated(),
         epoch: identity.epoch(),
         reason,
         memberships: planned
@@ -1831,7 +1834,7 @@ fn reset_plan(
                     permguard_host::membership::record::Role::Member => &held.request.coordinator,
                 };
                 ResetPlanned {
-                    membership_id: permguard_host::identity::record::uuid_text(id),
+                    membership_id: Uuid::from_bytes(*id).to_string(),
                     role: held.role.as_str().to_owned(),
                     status: held.status.as_str().to_owned(),
                     step: match step {
@@ -1839,7 +1842,7 @@ fn reset_plan(
                         other => other.as_str(),
                     }
                     .to_owned(),
-                    peer: permguard_host::identity::record::uuid_text(&peer.host_id),
+                    peer: peer.host_id.hyphenated(),
                     address: held.request.coordinator_address.clone(),
                 }
             })
@@ -1926,7 +1929,7 @@ fn reset(
                     kind: IDENTITY_RESET,
                     internal: IDENTITY_RESET,
                     stored_target: format!("{RESET_MODE}\n{bound}"),
-                    target: opened.host_id_text(),
+                    target: opened.host_id().hyphenated(),
                     revision: opened.epoch(),
                     parameters: &[
                         ("mode", RESET_MODE),
@@ -1957,7 +1960,7 @@ fn reset(
             // so an `--out` already there records nothing; then the plan.
             let replay = open_plans(&held, &mutations, now)?;
             write_new(&out, &issued.envelope)?;
-            let target = Some(format!("reset:{}", opened.host_id_text()));
+            let target = Some(format!("reset:{}", opened.host_id().hyphenated()));
             let recorded = mutations.run(
                 Begin {
                     domain: identity::DOMAIN,
@@ -2196,10 +2199,9 @@ pub(super) fn resumed_report(
     resumed: permguard_host::identity::reset::Reset,
     rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
 ) -> ResetReport {
-    use permguard_host::identity::record::uuid_text;
     ResetReport {
-        old_host_id: uuid_text(&resumed.old_host_id),
-        host_id: uuid_text(&resumed.host_id),
+        old_host_id: resumed.old_host_id.hyphenated(),
+        host_id: resumed.host_id.hyphenated(),
         fingerprint: resumed.fingerprint,
         witness: resumed.witness,
         ended: Vec::new(),
@@ -2213,23 +2215,22 @@ pub(super) fn reset_report(
     done: &permguard_host::membership::reset::Emergency,
     rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
 ) -> ResetReport {
-    use permguard_host::identity::record::uuid_text;
     ResetReport {
-        old_host_id: uuid_text(&done.reset.old_host_id),
-        host_id: uuid_text(&done.reset.host_id),
+        old_host_id: done.reset.old_host_id.hyphenated(),
+        host_id: done.reset.host_id.hyphenated(),
         fingerprint: done.reset.fingerprint.clone(),
         witness: done.reset.witness.clone(),
         ended: done
             .ended
             .iter()
-            .map(|held| uuid_text(&held.request.membership_id))
+            .map(|held| Uuid::from_bytes(held.request.membership_id).to_string())
             .collect(),
         orphaned: done
             .orphaned
             .iter()
             .map(|held| ResetOrphanedReport {
-                membership_id: uuid_text(&held.request.membership_id),
-                coordinator: uuid_text(&held.request.coordinator.host_id),
+                membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
+                coordinator: held.request.coordinator.host_id.hyphenated(),
                 address: held.request.coordinator_address.clone(),
             })
             .collect(),
@@ -2468,7 +2469,7 @@ fn provision_shared(
                 identity::AUDIT_PROVISIONED,
                 permguard_core::Subject::System(INITIATOR),
             )
-            .on(&opened.host_id_text()),
+            .on(&opened.host_id().hyphenated()),
         )
         .map_err(|error| Failure::unavailable(format!("recording the provisioning: {error}")))?;
     let custody = custodian.custody_of(HOST_IDENTITY).as_str();
@@ -2486,7 +2487,7 @@ fn identity_report(
     custody: Option<&'static str>,
 ) -> IdentityReport {
     IdentityReport {
-        host_id: identity.host_id_text(),
+        host_id: identity.host_id().hyphenated(),
         subject: identity.subject(),
         epoch: identity.epoch(),
         suite: identity.suite().name(),

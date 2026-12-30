@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::Selector;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_core::{ApiError, ErrorClass, Ledger, Refusal, Zone, codes};
 use permguard_host::composition::{LedgerExportV1, Signer};
 use permguard_host::exports::{self, ExportedLedger, ExportedRef, Manifest};
@@ -46,7 +47,7 @@ pub struct Exports {
     /// The capability to have the Host sign a manifest under `host.operations`.
     signer: Signer<LedgerExportV1>,
     /// This Host's id, the source authority every manifest names.
-    authority: [u8; 16],
+    authority: HostId,
     /// The most bytes an archive takes: what one message carries. An export holds a few times
     /// that in memory while it is built.
     max_bytes: usize,
@@ -61,7 +62,7 @@ impl Exports {
         ledgers: Arc<dyn Ledgers>,
         archives: Arc<dyn super::archives::ArchiveStore>,
         signer: Signer<LedgerExportV1>,
-        authority: [u8; 16],
+        authority: HostId,
         max_bytes: usize,
     ) -> Self {
         Self {
@@ -87,7 +88,7 @@ pub struct Exported {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ExportView {
     pub archive: String,
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub bundle_digest: String,
     pub bundle_bytes: u64,
     /// When the export was made, seconds since the Unix epoch.
@@ -98,7 +99,7 @@ pub struct ExportView {
 /// One ledger an export holds.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ExportedLedgerView {
-    pub id: String,
+    pub id: LedgerId,
     pub name: String,
     pub refs: u64,
     pub objects: u64,
@@ -111,7 +112,7 @@ impl Exported {
         use base64::Engine as _;
         ExportView {
             archive: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&self.archive),
-            zone_id: self.manifest.zone_id.clone(),
+            zone_id: self.manifest.zone_id,
             bundle_digest: self.manifest.bundle_digest.to_string(),
             bundle_bytes: self.manifest.bundle_bytes,
             exported_at: self.manifest.exported_at,
@@ -120,7 +121,7 @@ impl Exported {
                 .ledgers
                 .iter()
                 .map(|ledger| ExportedLedgerView {
-                    id: ledger.id.clone(),
+                    id: ledger.id,
                     name: ledger.name.clone(),
                     refs: ledger.refs.len() as u64,
                     objects: ledger.objects,
@@ -172,7 +173,7 @@ pub async fn ledger<'z>(
     facade
         .record(
             "ledger.exported",
-            &super::target::ledger(zone.tenant, &zone.id, &ledger.id),
+            &super::target::ledger(zone.tenant, zone.id, ledger.id),
         )
         .await?;
     Ok(exported)
@@ -191,18 +192,18 @@ pub async fn zone<'z>(
     let zone = facade.resolve_zone(actor, operations::CATALOG_READ, zone)?;
     let ledgers = facade
         .catalog
-        .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+        .list_ledgers(zone.tenant, &Selector::Id(zone.id))
         .map_err(super::catalog_refusal)?;
     for ledger in &ledgers {
         facade.authorize(
             actor,
             operations::CATALOG_READ,
-            &super::ledger_resource(zone.tenant, &zone.id, &ledger.id),
+            &super::ledger_resource(zone.tenant, zone.id, ledger.id),
         )?;
     }
     let exported = facade.exports()?.archive(&zone, &ledgers)?;
     facade
-        .record("zone.exported", &super::target::zone(zone.tenant, &zone.id))
+        .record("zone.exported", &super::target::zone(zone.tenant, zone.id))
         .await?;
     Ok(exported)
 }
@@ -221,10 +222,10 @@ impl Exports {
         let mut stores = Vec::new();
         let mut exported = Vec::new();
         for ledger in ledgers {
-            let store = self.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
+            let store = self.ledgers.ledger(zone.tenant, zone.id, ledger.id);
             let refs = store.list_refs().map_err(internal)?;
             exported.push(ExportedLedger {
-                id: ledger.id.clone(),
+                id: ledger.id,
                 name: ledger.name.clone(),
                 default_ref: ledger.default_ref.clone(),
                 refs: refs
@@ -244,7 +245,7 @@ impl Exports {
         let skeleton = Manifest {
             host_id: self.authority,
             exported_at,
-            zone_id: zone.id.clone(),
+            zone_id: zone.id,
             zone_name: zone.name.clone(),
             ledgers: exported.clone(),
             bundle_digest: exports::bundle_digest(&[]),
@@ -295,7 +296,7 @@ impl Exports {
         let manifest = Manifest {
             host_id: self.authority,
             exported_at,
-            zone_id: zone.id.clone(),
+            zone_id: zone.id,
             zone_name: zone.name.clone(),
             ledgers: exported,
             bundle_digest: exports::bundle_digest(&bundle),
@@ -419,7 +420,7 @@ pub mod tests {
         let ledger = catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone()),
+                &Selector::Id(zone.id),
                 "release",
             )
             .expect("a ledger");
@@ -428,9 +429,9 @@ pub mod tests {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join(&zone.id)
+                .join(zone.id.to_string())
                 .join("ledgers")
-                .join(&ledger.id),
+                .join(ledger.id.to_string()),
         );
         let policy = store
             .put_object(&blob("permit (principal, action, resource);"))
@@ -487,7 +488,7 @@ pub mod tests {
                     root.join("zones"),
                 )),
                 crate::handles::export_signer_for_tests(Arc::clone(&ring)),
-                [7; 16],
+                HostId::from_bytes([7; 16]),
                 max_bytes,
             ),
             zone,
@@ -540,22 +541,18 @@ pub mod tests {
             .to_vec();
         let manifest = Manifest::decode(&payload).expect("a manifest");
         assert_eq!(manifest, exported.manifest);
-        assert_eq!(manifest.host_id, [7; 16]);
+        assert_eq!(manifest.host_id, HostId::from_bytes([7; 16]));
         assert!(manifest.exported_at > 1_700_000_000, "the Host's clock");
         assert_eq!(
-            (manifest.zone_id.as_str(), manifest.zone_name.as_str()),
-            (fixture.zone.id.as_str(), "delivery")
+            (manifest.zone_id, manifest.zone_name.as_str()),
+            (fixture.zone.id, "delivery")
         );
         assert_eq!(manifest.bundle_digest, exports::bundle_digest(&bundle));
         assert_eq!(manifest.bundle_bytes, bundle.len() as u64);
         let ledger = &manifest.ledgers[0];
         assert_eq!(
-            (
-                ledger.id.as_str(),
-                ledger.name.as_str(),
-                ledger.default_ref.as_str()
-            ),
-            (fixture.ledger.id.as_str(), "release", "main")
+            (ledger.id, ledger.name.as_str(), ledger.default_ref.as_str()),
+            (fixture.ledger.id, "release", "main")
         );
         assert_eq!(
             ledger.refs,

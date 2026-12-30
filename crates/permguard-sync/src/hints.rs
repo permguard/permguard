@@ -25,7 +25,6 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use super::layout;
 use super::source::TaskSelections;
 
 const COMPONENT: &str = "data-plane";
@@ -43,12 +42,11 @@ pub struct Watching {
 /// The counter each mirror of `task` holds, by `zone_id/ledger_id/ref`: where the task's watch
 /// starts from.
 pub fn positions(root: &std::path::Path, task: &MirrorTask) -> Vec<(String, u64)> {
-    let authority = layout::authority_name(&task.coordinator);
     let label = super::round::task_label(task);
     permguard_mirror::held::mirrors(root)
         .into_iter()
         .filter(|mirror| {
-            mirror.identity.authority.as_deref() == Some(authority.as_str())
+            mirror.identity.authority == Some(task.coordinator)
                 && mirror.identity.task.as_deref() == Some(label.as_str())
         })
         .filter_map(|mirror| {
@@ -186,7 +184,9 @@ mod tests {
     use permguard_core::BoxFuture;
     use permguard_host::composition::{MirrorRefusal, MirrorSession, MirrorWatch};
 
+    use super::super::layout;
     use super::*;
+    use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// What a scripted watch says, one step per `next`.
     #[derive(Debug, Clone)]
@@ -280,7 +280,7 @@ mod tests {
         MirrorTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
-            coordinator: [0x11; 16],
+            coordinator: HostId::from_bytes([0x11; 16]),
             revision: 1,
             resource: "plane/control".into(),
             required: true,
@@ -313,27 +313,30 @@ mod tests {
         dir
     }
 
+    const ZONE: ZoneId = ZoneId::from_bytes([0x5a; 16]);
+    const LEDGER_A: LedgerId = LedgerId::from_bytes([0xa; 16]);
+
     /// A mirror of `task` at `counter`, one of another task beside it, and one of another
     /// authority that names the same task.
     fn held(root: &std::path::Path, counter: u64) {
-        let own = layout::authority_name(&task().coordinator);
+        let own = task().coordinator;
         for (authority, ledger, label) in [
+            (own, LEDGER_A, super::super::round::task_label(&task())),
             (
-                own.clone(),
-                "ledger-a",
-                super::super::round::task_label(&task()),
+                own,
+                LedgerId::from_bytes([0xb; 16]),
+                "another/task".to_owned(),
             ),
-            (own.clone(), "ledger-b", "another/task".to_owned()),
             (
-                layout::authority_name(&[0x22; 16]),
-                "ledger-c",
+                HostId::from_bytes([0x22; 16]),
+                LedgerId::from_bytes([0xc; 16]),
                 super::super::round::task_label(&task()),
             ),
         ] {
             let path = layout::Mirror {
                 tenant: permguard_core::identifier::Tenant::Platform,
-                zone_id: "zone-z".to_owned(),
-                ledger_id: ledger.to_owned(),
+                zone_id: ZONE,
+                ledger_id: ledger,
             }
             .path(root);
             std::fs::create_dir_all(&path).expect("the mirror");
@@ -341,12 +344,12 @@ mod tests {
                 &path,
                 &permguard_mirror::held::Identity {
                     tenant: permguard_core::identifier::Tenant::Platform,
-                    zone_id: "zone-z".into(),
+                    zone_id: ZONE,
                     zone_name: "acme".into(),
-                    ledger_id: ledger.into(),
-                    ledger_name: ledger.into(),
-                    server: format!("host:{authority}"),
-                    authority: Some(authority.clone()),
+                    ledger_id: ledger,
+                    ledger_name: ledger.to_string(),
+                    server: super::super::round::source_key(authority),
+                    authority: Some(authority),
                     task: Some(label),
                 },
             )
@@ -425,10 +428,10 @@ mod tests {
         let opened = tasks.opened.lock().expect("the log").clone();
         assert_eq!(
             opened[0],
-            vec![("zone-z/ledger-a/main".to_owned(), 4)],
+            vec![(format!("{ZONE}/{LEDGER_A}/main"), 4)],
             "its own mirror's position, not another task's nor another authority's"
         );
-        assert_eq!(opened[1], vec![("zone-z/ledger-a/main".to_owned(), 9)]);
+        assert_eq!(opened[1], vec![(format!("{ZONE}/{LEDGER_A}/main"), 9)]);
         // Two wakes, never more: the heartbeats woke nothing.
         assert!(
             tokio::time::timeout(Duration::from_millis(200), wake.notified())

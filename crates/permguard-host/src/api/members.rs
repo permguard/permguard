@@ -27,6 +27,7 @@
 //! view shows the binding and, while one is wanted, the appraisal state and its nonce.
 
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{HostId, Uuid, ZoneId, host_id};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -40,7 +41,6 @@ use permguard_core::{ErrorClass, codes};
 use super::replay::Plan;
 use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
-use crate::identity::record::uuid_text;
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::{
@@ -288,19 +288,9 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
     if !text.is_ascii() {
         return Err(invalid("an id is the UUID's text"));
     }
-    let digits: String = text.chars().filter(|c| *c != '-').collect();
-    if digits.len() != 32 || text.len() != 36 {
-        return Err(invalid(format!("`{text}` is not an id")));
-    }
-    let mut id = [0u8; 16];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digits[at * 2..at * 2 + 2], 16)
-            .map_err(|_| invalid(format!("`{text}` is not an id")))?;
-    }
-    if uuid_text(&id) != text {
-        return Err(invalid(format!("`{text}` is not an id")));
-    }
-    Ok(id)
+    Uuid::parse(text)
+        .map(|id| *id.as_bytes())
+        .ok_or_else(|| invalid(format!("`{text}` is not an id")))
 }
 
 /// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
@@ -332,7 +322,8 @@ impl From<&AuthorityView> for crate::membership::record::Authority {
 pub struct SpaceView {
     pub identifier: String,
     pub plane_id: String,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub epoch: u64,
     /// The fingerprint of the Host identity's first key.
     pub fingerprint: String,
@@ -342,8 +333,8 @@ impl From<&SpaceRef> for SpaceView {
     fn from(space: &SpaceRef) -> Self {
         Self {
             identifier: space.identifier.to_string(),
-            plane_id: uuid_text(&space.plane_id),
-            host_id: uuid_text(&space.host_id),
+            plane_id: Uuid::from_bytes(space.plane_id).to_string(),
+            host_id: space.host_id,
             epoch: space.epoch,
             fingerprint: space.fingerprint.clone(),
         }
@@ -415,8 +406,8 @@ pub struct MemberView {
     #[serde(default)]
     pub task_progress: Vec<TaskObservedView>,
     /// The member record the manifest signs (WP-10.1); `null` while pending.
-    #[serde(default)]
-    pub member_id: Option<String>,
+    #[serde(default, with = "host_id::hyphenated::optional")]
+    pub member_id: Option<HostId>,
     /// The member's name: the manifest's, or while pending the one requested; `null` when none.
     #[serde(default)]
     pub name: Option<String>,
@@ -555,8 +546,9 @@ pub struct ZoneReceiptView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneTupleView {
     pub purpose: String,
-    pub zone_id: String,
-    pub scope: String,
+    pub zone_id: ZoneId,
+    /// The zone itself, or the ledger the key is for.
+    pub scope: Uuid,
     pub version: u64,
 }
 
@@ -581,8 +573,8 @@ impl ZoneReceiptView {
                 .iter()
                 .map(|tuple| ZoneTupleView {
                     purpose: tuple.purpose.as_str().to_owned(),
-                    zone_id: uuid_text(&tuple.zone),
-                    scope: uuid_text(&tuple.scope),
+                    zone_id: tuple.zone,
+                    scope: tuple.scope,
                     version: tuple.version,
                 })
                 .collect(),
@@ -658,7 +650,8 @@ pub struct ServingProgressView {
 /// observations, not a guarantee that it serves now (WP-4.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServingMemberView {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub membership_id: String,
     pub task_id: String,
     /// What the member declared, never rendered as verified.
@@ -724,11 +717,11 @@ pub struct AppraisalView {
 /// What the views read beside a membership.
 struct Viewing<'a> {
     appraisal: &'a Appraisal,
-    coordinator: Option<[u8; 16]>,
+    coordinator: Option<HostId>,
     now: u64,
     store: &'a Store,
     /// The `control` memberships this Host ignores, read once per answer (iteration 05, C6).
-    ignored: std::collections::BTreeMap<[u8; 16], [u8; 16]>,
+    ignored: std::collections::BTreeMap<[u8; 16], HostId>,
     /// The differences of Authority Plane the last passes found (iteration 05, C7).
     drift: std::collections::BTreeMap<[u8; 16], String>,
     /// This Host's incarnation: the leases it kept are the ones a member's tasks stand by
@@ -867,8 +860,8 @@ impl MemberView {
             _ => Vec::new(),
         };
         Self {
-            membership_id: uuid_text(&held.request.membership_id),
-            grant_id: uuid_text(&held.request.grant_id),
+            membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
+            grant_id: Uuid::from_bytes(held.request.grant_id).to_string(),
             role: held.role.as_str().to_owned(),
             status: held.status.as_str().to_owned(),
             epoch: held.epoch(),
@@ -895,7 +888,7 @@ impl MemberView {
             member_id: held
                 .manifest
                 .as_ref()
-                .map(|(manifest, ..)| uuid_text(&manifest.member_record.member_id)),
+                .map(|(manifest, ..)| manifest.member_record.member_id),
             name: match &held.manifest {
                 Some((manifest, ..)) => Some(manifest.member_record.name.clone()),
                 None => held.request.name.clone(),
@@ -1596,7 +1589,7 @@ impl HostApi {
         let mutations = self.mutations().map_err(Failure::Refused)?;
         let operation_id = applying.operation_id();
         for approval in approvals {
-            let target = uuid_text(&approval.membership_id);
+            let target = Uuid::from_bytes(approval.membership_id).to_string();
             let tasks = approval.task_ids.join(",");
             let record = approval
                 .digest()
@@ -1648,7 +1641,7 @@ impl HostApi {
     ) -> Result<(), Failure<Refusal>> {
         let mutations = self.mutations().map_err(Failure::Refused)?;
         let operation_id = applying.operation_id();
-        let target = uuid_text(&manifest.membership_id);
+        let target = Uuid::from_bytes(manifest.membership_id).to_string();
         let controls = manifest
             .assurance_binding
             .as_ref()
@@ -1838,12 +1831,12 @@ impl HostApi {
     /// beside a ledger, authorized there. Empty without a membership store.
     /// The member whose Host id is `host_id`, active or suspended, as its record names it (owner
     /// decision of 2026-11-15); `None` without memberships or for a Host id none of them names.
-    pub fn member_named(&self, host_id: &[u8; 16]) -> Option<crate::composition::MemberName> {
+    pub fn member_named(&self, host_id: &HostId) -> Option<crate::composition::MemberName> {
         let record = self
             .sides()
             .find_map(|memberships| memberships.store.live_member(host_id))?;
         Some(crate::composition::MemberName {
-            member_id: uuid_text(&record.member_id),
+            member_id: record.member_id,
             name: record.name,
         })
     }
@@ -1905,8 +1898,8 @@ impl HostApi {
                     })
                 });
                 serving.push(ServingMemberView {
-                    host_id: uuid_text(&held.request.member.host_id),
-                    membership_id: uuid_text(&id),
+                    host_id: held.request.member.host_id,
+                    membership_id: Uuid::from_bytes(id).to_string(),
                     task_id: task.task_id.clone(),
                     declared_assurance: held.request.member_assurance.as_str().to_owned(),
                     assurance_binding_status: manifest.assurance_binding.as_ref().map(|binding| {
@@ -2100,7 +2093,7 @@ impl HostApi {
             .map_or(0, |held| held.revision);
         Ok(Applied {
             revision,
-            target: Some(uuid_text(id)),
+            target: Some(Uuid::from_bytes(*id).to_string()),
             value: MemberChanged {
                 answer: ManagementAnswer::committed(applying.operation_id().to_string(), revision),
                 status: manifest.status.as_str().to_owned(),
@@ -2785,7 +2778,7 @@ impl HostApi {
         let memberships = self.holding_as_member(id).ok_or_else(|| {
             format!(
                 "no side of this Host follows the membership {}",
-                uuid_text(id)
+                Uuid::from_bytes(*id)
             )
         })?;
         let connector =
@@ -2851,7 +2844,7 @@ impl HostApi {
                     .store
                     .ignored()
                     .keys()
-                    .map(uuid_text)
+                    .map(|id| Uuid::from_bytes(*id).to_string())
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -2874,7 +2867,7 @@ impl HostApi {
         let named: Vec<String> = drift
             .iter()
             .take(UNSHIPPED_NAMED)
-            .map(|(id, why)| format!("membership {}: {why}", uuid_text(id)))
+            .map(|(id, why)| format!("membership {}: {why}", Uuid::from_bytes(*id)))
             .collect();
         let more = drift.len().saturating_sub(UNSHIPPED_NAMED);
         lifecycle.degrade(
@@ -2898,8 +2891,8 @@ impl HostApi {
     /// coordinator (iteration 05, decision C6), and the zone keys of one purpose last found
     /// received from several coordinators (decision C11): `degraded: membership_conflict` while
     /// either is held, restored once neither is. Answers the memberships ignored.
-    pub fn check_memberships(&self) -> Vec<([u8; 16], [u8; 16])> {
-        let ignored: Vec<([u8; 16], [u8; 16])> = self
+    pub fn check_memberships(&self) -> Vec<([u8; 16], HostId)> {
+        let ignored: Vec<([u8; 16], HostId)> = self
             .sides()
             .flat_map(|memberships| memberships.store.ignored())
             .collect();
@@ -2920,8 +2913,8 @@ impl HostApi {
                 .map(|(id, coordinator)| {
                     format!(
                         "{} of the coordinator {}",
-                        uuid_text(id),
-                        uuid_text(coordinator)
+                        Uuid::from_bytes(*id),
+                        coordinator.hyphenated()
                     )
                 })
                 .collect();
@@ -2946,7 +2939,7 @@ impl HostApi {
                         purpose.as_str(),
                         coordinators
                             .iter()
-                            .map(uuid_text)
+                            .map(|id| id.hyphenated())
                             .collect::<Vec<_>>()
                             .join(", ")
                     )
@@ -3175,7 +3168,7 @@ impl HostApi {
                         held.stream,
                         held.resource,
                         held.task_id,
-                        uuid_text(&held.membership_id),
+                        Uuid::from_bytes(held.membership_id),
                         held.state
                     )
                 })
@@ -3195,7 +3188,9 @@ impl HostApi {
             let named: Vec<String> = changed
                 .iter()
                 .take(UNSHIPPED_NAMED)
-                .map(|(id, tasks)| format!("{} (tasks {})", uuid_text(id), tasks.join(", ")))
+                .map(|(id, tasks)| {
+                    format!("{} (tasks {})", Uuid::from_bytes(*id), tasks.join(", "))
+                })
                 .collect();
             let more = changed.len().saturating_sub(UNSHIPPED_NAMED);
             said.push(format!(
@@ -3241,7 +3236,7 @@ impl HostApi {
                         Status::Revoked | Status::Rejected | Status::Expired | Status::Orphaned
                     )
             })
-            .map(|(membership_id, _)| crate::identity::record::uuid_text(&membership_id))
+            .map(|(membership_id, _)| Uuid::from_bytes(membership_id).to_string())
             .collect()
     }
 
@@ -3340,7 +3335,7 @@ impl HostApi {
                         tracing::warn!(
                             event.name = "host.membership.lease_unreadable",
                             component = "host",
-                            membership = %crate::identity::record::uuid_text(&task.membership_id),
+                            membership = %Uuid::from_bytes(task.membership_id),
                             task = task.task_id.as_str(),
                             error = %error,
                             "the lease this Host kept for a task cannot be read: its offline \
@@ -3731,7 +3726,7 @@ impl HostApi {
         let memberships = self.holding_as_member(&id).ok_or_else(|| {
             refusal_of(MembershipError::Unknown(format!(
                 "no membership `{}`",
-                uuid_text(&id)
+                Uuid::from_bytes(id)
             )))
         })?;
         let connector = Self::connector_of(memberships)?;

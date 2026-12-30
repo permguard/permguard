@@ -25,22 +25,27 @@
 
 use std::path::{Path, PathBuf};
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use serde::{Deserialize, Serialize};
 
 /// What the synchronization loop records beside a mirror, so a plane that
 /// only sees the volume can still answer a request that names things.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub zone_name: String,
-    pub ledger_id: String,
+    pub ledger_id: LedgerId,
     pub ledger_name: String,
     /// The server this mirror came from — what the audit record names.
     pub server: String,
     /// The coordinator Host that serves it, as 32 lowercase hex digits (WP-7.2a): what tells its
     /// coordinator apart, the path naming none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
+    #[serde(
+        default,
+        with = "host_id::hex::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub authority: Option<HostId>,
     /// The `policy.mirror` task that listed it, `<membership-id>/<task-id>` (WP-7.2a): only that
     /// task's complete listing is evidence it is no longer served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,8 +69,9 @@ impl Mirror {
     /// Whether this mirror answers to the pair a request named — by name, or
     /// by identity, since a PEP configured with either is a PEP that works.
     pub fn answers_to(&self, zone: &str, ledger: &str) -> bool {
-        (self.identity.zone_name == zone || self.identity.zone_id == zone)
-            && (self.identity.ledger_name == ledger || self.identity.ledger_id == ledger)
+        (self.identity.zone_name == zone || ZoneId::parse(zone) == Some(self.identity.zone_id))
+            && (self.identity.ledger_name == ledger
+                || LedgerId::parse(ledger) == Some(self.identity.ledger_id))
     }
 
     /// How this mirror reads to a person: by its zone and ledger names. For answers to an authorized
@@ -256,17 +262,17 @@ fn identified(root: &Path, on_disk: Vec<crate::layout::Mirror>) -> Vec<Mirror> {
 pub struct Alias {
     pub zone: String,
     pub ledger: String,
-    /// The coordinator Host, as the 32 lowercase hex digits its mirrors' identity names.
-    pub authority: String,
+    /// The coordinator Host, as its mirrors' identity names it.
+    pub authority: HostId,
 }
 
 impl Alias {
-    /// The alias as the configuration declares it, its dashed authority as an identity names it.
+    /// The alias as the configuration declares it.
     pub fn from_config(alias: &permguard_core::mirrors::MirrorAlias) -> Self {
         Self {
             zone: alias.zone.clone(),
             ledger: alias.ledger.clone(),
-            authority: alias.authority.replace('-', ""),
+            authority: alias.authority,
         }
     }
 }
@@ -317,9 +323,9 @@ fn answering(
     .into_iter()
     .filter(|mirror| mirror.answers_to(zone, ledger))
     .filter(|mirror| {
-        alias.as_ref().is_none_or(|alias| {
-            mirror.identity.authority.as_deref() == Some(alias.authority.as_str())
-        })
+        alias
+            .as_ref()
+            .is_none_or(|alias| mirror.identity.authority == Some(alias.authority))
     })
     .collect()
 }
@@ -373,7 +379,7 @@ pub fn contests(root: &Path) -> Vec<((String, String), Vec<String>)> {
         );
         // A pair an alias assigns is claimed only by its authority (WP-7.2d).
         if let Some(alias) = alias_of(root, &names.0, &names.1)
-            && mirror.identity.authority.as_deref() != Some(alias.authority.as_str())
+            && mirror.identity.authority != Some(alias.authority)
         {
             continue;
         }
@@ -424,32 +430,49 @@ mod tests {
         dir
     }
 
-    const AUTHORITY: &str = "11111111111111111111111111111111";
+    const AUTHORITY: HostId = HostId::from_bytes([0x11; 16]);
+
+    /// An id made of the first bytes of `text`.
+    fn bytes_of(text: &str) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (byte, letter) in bytes.iter_mut().zip(text.bytes()) {
+            *byte = letter;
+        }
+        bytes
+    }
+
+    fn zone_id(text: &str) -> ZoneId {
+        ZoneId::from_bytes(bytes_of(text))
+    }
+
+    fn ledger_id(text: &str) -> LedgerId {
+        LedgerId::from_bytes(bytes_of(text))
+    }
 
     fn identity(zone: &str, ledger: &str) -> Identity {
         Identity {
             task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
-            authority: Some(AUTHORITY.to_owned()),
-            zone_id: format!("{zone}-id"),
+            authority: Some(AUTHORITY),
+            zone_id: zone_id(zone),
             zone_name: zone.to_owned(),
-            ledger_id: format!("{ledger}-id"),
+            ledger_id: ledger_id(ledger),
             ledger_name: ledger.to_owned(),
-            server: format!("host:{AUTHORITY}"),
+            server: format!("host:{}", AUTHORITY.hex()),
             tenant: permguard_core::identifier::Tenant::Platform,
         }
     }
 
-    fn at(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
+    fn at(root: &Path, zone_id: ZoneId, ledger_id: LedgerId) -> PathBuf {
         crate::layout::Mirror {
             tenant: permguard_core::identifier::Tenant::Platform,
-            zone_id: zone_id.to_owned(),
-            ledger_id: ledger_id.to_owned(),
+            zone_id,
+            ledger_id,
         }
         .path(root)
     }
 
     fn provision(root: &Path, zone: &str, ledger: &str) -> PathBuf {
-        let path = at(root, &format!("{zone}-id"), &format!("{ledger}-id"));
+        let path = at(root, zone_id(zone), ledger_id(ledger));
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &identity(zone, ledger)).expect("the identity is recorded");
 
@@ -463,20 +486,20 @@ mod tests {
         let root = scratch("one-authority");
         provision(&root, "acme", "main-ledger");
         let mut replaced = identity("acme", "main-ledger");
-        replaced.ledger_id = "main-ledger-id-2".to_owned();
-        let path = at(&root, "acme-id", "main-ledger-id-2");
+        replaced.ledger_id = ledger_id("main-ledger-2");
+        let path = at(&root, zone_id("acme"), ledger_id("main-ledger-2"));
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &replaced).expect("the identity is recorded");
         assert_eq!(contested(&root, "acme", "main-ledger").len(), 2);
         assert!(contested_within_one_authority(&root, "acme", "main-ledger"));
 
-        let other = "22222222222222222222222222222222";
+        let other = HostId::from_bytes([0x22; 16]);
         let mut elsewhere = identity("acme", "main-ledger");
-        elsewhere.authority = Some(other.to_owned());
-        elsewhere.server = format!("host:{other}");
+        elsewhere.authority = Some(other);
+        elsewhere.server = format!("host:{}", other.hex());
         // Another coordinator's zone of the same name: another zone id.
-        elsewhere.zone_id = "acme-id-2".to_owned();
-        let path = at(&root, "acme-id-2", "main-ledger-id");
+        elsewhere.zone_id = zone_id("acme-2");
+        let path = at(&root, zone_id("acme-2"), ledger_id("main-ledger"));
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &elsewhere).expect("the identity is recorded");
         assert!(!contested_within_one_authority(
@@ -493,9 +516,13 @@ mod tests {
         provision(&root, "acme", "main-ledger");
 
         assert!(find(&root, "acme", "main-ledger").is_some(), "by name");
-        assert!(find(&root, "acme-id", "main-ledger-id").is_some(), "by id");
+        let (zone, ledger) = (
+            zone_id("acme").to_string(),
+            ledger_id("main-ledger").to_string(),
+        );
+        assert!(find(&root, &zone, &ledger).is_some(), "by id");
         assert!(
-            find(&root, "acme", "main-ledger-id").is_some(),
+            find(&root, "acme", &ledger).is_some(),
             "and either way round"
         );
         assert!(find(&root, "acme", "other").is_none());
@@ -505,7 +532,7 @@ mod tests {
     #[test]
     fn a_directory_with_no_identity_is_not_something_to_serve_from() {
         let root = scratch("half");
-        std::fs::create_dir_all(at(&root, "zone-id", "ledger-id"))
+        std::fs::create_dir_all(at(&root, zone_id("zone"), ledger_id("ledger")))
             .expect("the directory is created");
 
         assert!(mirrors(&root).is_empty(), "mid-creation is not ready");
@@ -533,15 +560,12 @@ mod tests {
         let alias = Alias::from_config(&permguard_core::mirrors::MirrorAlias {
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
-            authority: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+            authority: HostId::parse_hyphenated("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+                .expect("a Host's id"),
         });
-        assert_eq!(alias.authority, "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b");
         assert_eq!(
-            alias.authority,
-            crate::layout::authority_name(&[
-                0x01, 0x93, 0xa1, 0xb2, 0xc3, 0xd4, 0x7e, 0x5f, 0x8a, 0x9b, 0x0c, 0x1d, 0x2e, 0x3f,
-                0x4a, 0x5b
-            ]),
+            Some(alias.authority),
+            HostId::parse_hex("0193a1b2c3d47e5f8a9b0c1d2e3f4a5b"),
             "as a mirror's identity names its coordinator"
         );
         assert_eq!(

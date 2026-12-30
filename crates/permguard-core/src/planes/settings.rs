@@ -973,11 +973,10 @@ pub fn mirror_task_selections(value: &Value) -> Result<Vec<crate::mirrors::Mirro
 pub fn mirror_aliases(value: &Value) -> Result<Vec<crate::mirrors::MirrorAlias>> {
     let section: PlaneSectionConfig = plane_section(value)?;
 
-    Ok(section
+    section
         .mirrors
         .as_ref()
-        .map(MirrorsSection::aliases)
-        .unwrap_or_default())
+        .map_or_else(|| Ok(Vec::new()), MirrorsSection::aliases)
 }
 
 /// Where this plane ships decision records, and what it may record of a caller.
@@ -2568,7 +2567,10 @@ mod tests {
             vec![crate::mirrors::MirrorAlias {
                 zone: "acme".to_owned(),
                 ledger: "main".to_owned(),
-                authority: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+                authority: crate::identifier::HostId::parse_hyphenated(
+                    "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+                )
+                .expect("a Host's id"),
             }]
         );
         assert!(
@@ -2588,9 +2590,13 @@ mod tests {
             .with_mirror_aliases(twice)
             .expect_err("one pair, two aliases");
         assert!(refused.to_string().contains("assigned twice"), "{refused}");
-        let mut undashed = aliases[0].clone();
-        undashed.authority = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b".to_owned();
-        assert!(config.clone().with_mirror_aliases(vec![undashed]).is_err());
+        assert!(
+            mirror_aliases(&value(
+                "mirrors:\n  aliases:\n    - zone: acme\n      ledger: main\n      authority: 0193a1b2c3d47e5f8a9b0c1d2e3f4a5b\n",
+            ))
+            .is_err(),
+            "an authority is the dashed UUID `host peers list` shows"
+        );
         let held = config
             .with_mirror_aliases(aliases.clone())
             .expect("one alias");

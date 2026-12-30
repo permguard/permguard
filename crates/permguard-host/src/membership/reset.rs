@@ -17,9 +17,9 @@ use super::{
     AUDIT_ORPHANED, AUDIT_REJECTED, AUDIT_REVOKED, Coordinator, DOMAIN, END_ON_RESET, Held,
     MembershipError, ORPHAN, Store,
 };
-use crate::identity::record::uuid_text;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
+use permguard_core::identifier::Uuid;
 
 /// What a reset does to one live membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub fn plan(store: &Store) -> Vec<([u8; 16], Held, Step)> {
 pub fn digest_target(planned: &[([u8; 16], Held, Step)]) -> String {
     planned
         .iter()
-        .map(|(id, held, _)| format!("{}:{}", uuid_text(id), held.revision))
+        .map(|(id, held, _)| format!("{}:{}", Uuid::from_bytes(*id), held.revision))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -128,7 +128,7 @@ pub fn end_coordinated(
                     action,
                     initiator: initiator.clone(),
                     request: None,
-                    target: Some(uuid_text(&id)),
+                    target: Some(Uuid::from_bytes(id).to_string()),
                 },
                 |applying| {
                     if manifest.epoch == 1 {
@@ -139,7 +139,7 @@ pub fn end_coordinated(
                     .map_err(failure)?;
                     Ok(Applied {
                         revision: store.membership(&id).map_or(0, |held| held.revision),
-                        target: Some(uuid_text(&id)),
+                        target: Some(Uuid::from_bytes(id).to_string()),
                         value: (),
                     })
                 },
@@ -175,13 +175,13 @@ pub fn orphan(
                     action: AUDIT_ORPHANED,
                     initiator: initiator.clone(),
                     request: None,
-                    target: Some(uuid_text(id)),
+                    target: Some(Uuid::from_bytes(*id).to_string()),
                 },
                 |applying| {
                     store.orphan(applying, id, now).map_err(failure)?;
                     Ok(Applied {
                         revision: store.membership(id).map_or(0, |held| held.revision),
-                        target: Some(uuid_text(id)),
+                        target: Some(Uuid::from_bytes(*id).to_string()),
                         value: (),
                     })
                 },

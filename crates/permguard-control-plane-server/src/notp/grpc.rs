@@ -345,6 +345,7 @@ mod tests {
 
     use super::*;
     use crate::engine::EngineLimits;
+    use permguard_core::identifier::HostId;
 
     /// A facade whose authorization is closed: nobody holds anything.
     fn closed_facade() -> NotpFacade {
@@ -360,7 +361,7 @@ mod tests {
                 root.join("zones"),
             )),
             keys,
-            [0x11; 16],
+            HostId::from_bytes([0x11; 16]),
             EngineLimits {
                 max_batch_bytes: 8 * 1024 * 1024,
                 max_batch_objects: 1000,

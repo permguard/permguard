@@ -18,6 +18,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::identifier::HostId;
 use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::identity::{
     CredentialView, CredentialsView, IdentityRotated, IdentityVerified, IdentityView,
@@ -45,7 +46,7 @@ use permguard_host::api::Planned;
 mod ops;
 use crate::endpoint::Endpoint;
 #[cfg(feature = "grpc")]
-use crate::grpc::GrpcChannel;
+use crate::grpc::{GrpcChannel, id_of};
 #[cfg(feature = "grpc")]
 use crate::host_proto as map;
 #[cfg(feature = "grpc")]
@@ -682,13 +683,15 @@ impl Host for GrpcHost {
             consumer: answer
                 .consumer
                 .into_iter()
-                .map(|run| ConsumerRun {
-                    producer: run.producer,
-                    run: run.run,
-                    acked: run.acked,
-                    oldest_retained: run.oldest_retained,
+                .map(|run| {
+                    Ok(ConsumerRun {
+                        producer: id_of("a producer", &run.producer, HostId::parse_hex)?,
+                        run: run.run,
+                        acked: run.acked,
+                        oldest_retained: run.oldest_retained,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Failure>>()?,
         })
     }
 
@@ -710,21 +713,23 @@ impl Host for GrpcHost {
             runs: answer
                 .runs
                 .into_iter()
-                .map(|run| RunSigners {
-                    role: run.role,
-                    producer: run.producer,
-                    run: run.run,
-                    spans: run
-                        .spans
-                        .into_iter()
-                        .map(|span| SpanView {
-                            from_seq: span.from_seq,
-                            kid: span.kid,
-                            jwk: span.jwk,
-                        })
-                        .collect(),
+                .map(|run| {
+                    Ok(RunSigners {
+                        role: run.role,
+                        producer: id_of("a producer", &run.producer, HostId::parse_hex)?,
+                        run: run.run,
+                        spans: run
+                            .spans
+                            .into_iter()
+                            .map(|span| SpanView {
+                                from_seq: span.from_seq,
+                                kid: span.kid,
+                                jwk: span.jwk,
+                            })
+                            .collect(),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Failure>>()?,
         })
     }
 
@@ -784,13 +789,15 @@ impl Host for GrpcHost {
             gaps: answer
                 .gaps
                 .into_iter()
-                .map(|gap| GapEntry {
-                    role: gap.role,
-                    producer: gap.producer,
-                    run: gap.run,
-                    low_watermark: gap.low_watermark,
+                .map(|gap| {
+                    Ok(GapEntry {
+                        role: gap.role,
+                        producer: id_of("a producer", &gap.producer, HostId::parse_hex)?,
+                        run: gap.run,
+                        low_watermark: gap.low_watermark,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Failure>>()?,
         })
     }
 
@@ -812,17 +819,19 @@ impl Host for GrpcHost {
             anchors: answer
                 .anchors
                 .into_iter()
-                .map(|anchor| AnchorView {
-                    role: anchor.role,
-                    producer: anchor.producer,
-                    run: anchor.run,
-                    through: anchor.through,
-                    low_watermark: anchor.low_watermark,
-                    terminal_head: anchor.terminal_head,
-                    covering: anchor.covering,
-                    anchor: URL_SAFE_NO_PAD.encode(anchor.anchor),
+                .map(|anchor| {
+                    Ok(AnchorView {
+                        role: anchor.role,
+                        producer: id_of("a producer", &anchor.producer, HostId::parse_hex)?,
+                        run: anchor.run,
+                        through: anchor.through,
+                        low_watermark: anchor.low_watermark,
+                        terminal_head: anchor.terminal_head,
+                        covering: anchor.covering,
+                        anchor: URL_SAFE_NO_PAD.encode(anchor.anchor),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Failure>>()?,
         })
     }
 
@@ -848,7 +857,7 @@ impl Host for GrpcHost {
             .map_err(crate::grpc::failure_of)?;
         // REST carries bytes as base64url without padding; the view is that spelling on both.
         Ok(IdentityView {
-            host_id: answer.host_id,
+            host_id: id_of("a Host", &answer.host_id, HostId::parse_hyphenated)?,
             epoch: answer.epoch,
             fingerprint: answer.fingerprint,
             first_fingerprint: answer.first_fingerprint,
@@ -906,7 +915,7 @@ impl Host for GrpcHost {
             .map_err(crate::grpc::failure_of)?;
         Ok(IdentityVerified {
             identifier: answer.identifier,
-            host_id: answer.host_id,
+            host_id: id_of("a Host", &answer.host_id, HostId::parse_hyphenated)?,
             epoch: answer.epoch,
             fingerprint: answer.fingerprint,
             first_fingerprint: answer.first_fingerprint,
@@ -1081,7 +1090,11 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(Members {
-            members: answer.members.into_iter().map(map::member_in).collect(),
+            members: answer
+                .members
+                .into_iter()
+                .map(map::member_in)
+                .collect::<Result<_, _>>()?,
             next_page_token: answer.next_page_token,
         })
     }
@@ -1096,7 +1109,7 @@ impl Host for GrpcHost {
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(map::member_in(answer.member.unwrap_or_default()))
+        map::member_in(answer.member.unwrap_or_default())
     }
 
     fn approve_member(
@@ -1365,7 +1378,11 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(ControlReplaced {
-            ended: answer.ended.into_iter().map(map::ended_in).collect(),
+            ended: answer
+                .ended
+                .into_iter()
+                .map(map::ended_in)
+                .collect::<Result<_, _>>()?,
             abandoned: answer
                 .abandoned
                 .into_iter()
@@ -1376,7 +1393,11 @@ impl Host for GrpcHost {
                     acknowledged_through: stream.acknowledged_through,
                 })
                 .collect(),
-            joined: answer.joined.into_iter().map(map::member_in).collect(),
+            joined: answer
+                .joined
+                .into_iter()
+                .map(map::member_in)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -1393,7 +1414,11 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(ControlReleased {
-            ended: answer.ended.into_iter().map(map::ended_in).collect(),
+            ended: answer
+                .ended
+                .into_iter()
+                .map(map::ended_in)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -1413,7 +1438,7 @@ impl Host for GrpcHost {
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(map::member_in(answer.member.unwrap_or_default()))
+        map::member_in(answer.member.unwrap_or_default())
     }
 
     fn verify_member(
@@ -1437,7 +1462,7 @@ impl Host for GrpcHost {
             membership_id: answer.membership_id,
             status: answer.status,
             scheduled_at: answer.scheduled_at,
-            member: map::member_in(answer.member.unwrap_or_default()),
+            member: map::member_in(answer.member.unwrap_or_default())?,
         })
     }
 }

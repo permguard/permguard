@@ -28,8 +28,8 @@
 //! filled, and its objects and roots are landed (BUG-0390). A ledger it filled keeps its name
 //! taken.
 
-use permguard_core::encoding::hex;
 use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::{Actor, operations};
@@ -114,8 +114,10 @@ pub struct ArchiveRecord {
     /// When it was imported, seconds since the Unix epoch.
     pub imported_at: u64,
     pub manifest_digest: String,
-    pub source_host_id: String,
-    pub source_zone_id: String,
+    /// In hex, as the manifest's provenance names it everywhere.
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
     pub source_zone_name: String,
     pub ledgers: Vec<ArchivedLedger>,
 }
@@ -124,7 +126,7 @@ pub struct ArchiveRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchivedLedger {
-    pub id: String,
+    pub id: LedgerId,
     pub name: String,
     pub refs: u64,
     pub objects: u64,
@@ -136,8 +138,9 @@ pub struct ArchivedLedger {
 pub struct Imported {
     pub mode: &'static str,
     pub manifest_digest: String,
-    pub source_host_id: String,
-    pub source_zone_id: String,
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
     /// The archive kept, for an `archive` import.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive: Option<ArchiveRecord>,
@@ -203,7 +206,7 @@ pub(crate) async fn import_with<'z>(
     facade.authorize(
         actor,
         operations::POLICY_PUSH,
-        &zone_resource(zone.tenant, &zone.id),
+        &zone_resource(zone.tenant, zone.id),
     )?;
     // Refused under a backup barrier like every catalog change, archive or re-home, before
     // anything is written (BUG-0208).
@@ -249,15 +252,15 @@ pub(crate) async fn import_with<'z>(
                 facade
                     .record(
                         "zone.archive_imported",
-                        &super::target::zone(zone.tenant, &zone.id),
+                        &super::target::zone(zone.tenant, zone.id),
                     )
                     .await?;
             }
             Imported {
                 mode: Mode::Archive.as_str(),
                 manifest_digest: verified.manifest_digest.clone(),
-                source_host_id: hex(&verified.manifest.host_id),
-                source_zone_id: verified.manifest.zone_id.clone(),
+                source_host_id: verified.manifest.host_id,
+                source_zone_id: verified.manifest.zone_id,
                 archive: Some(record),
                 ledgers: Vec::new(),
             }
@@ -267,8 +270,8 @@ pub(crate) async fn import_with<'z>(
             Imported {
                 mode: Mode::ReHome.as_str(),
                 manifest_digest: verified.manifest_digest.clone(),
-                source_host_id: hex(&verified.manifest.host_id),
-                source_zone_id: verified.manifest.zone_id.clone(),
+                source_host_id: verified.manifest.host_id,
+                source_zone_id: verified.manifest.zone_id,
                 archive: None,
                 ledgers,
             }
@@ -449,14 +452,14 @@ fn keep(
         name,
         imported_at: permguard_core::time::unix_now(),
         manifest_digest: verified.manifest_digest.clone(),
-        source_host_id: hex(&manifest.host_id),
-        source_zone_id: manifest.zone_id.clone(),
+        source_host_id: manifest.host_id,
+        source_zone_id: manifest.zone_id,
         source_zone_name: manifest.zone_name.clone(),
         ledgers: manifest
             .ledgers
             .iter()
             .map(|ledger| ArchivedLedger {
-                id: ledger.id.clone(),
+                id: ledger.id,
                 name: ledger.name.clone(),
                 refs: ledger.refs.len() as u64,
                 objects: ledger.objects,
@@ -465,7 +468,7 @@ fn keep(
             .collect(),
     };
     match archives
-        .keep(zone.tenant, &zone.id, request.archive, &asked, &record)
+        .keep(zone.tenant, zone.id, request.archive, &asked, &record)
         .map_err(internal)?
     {
         Keeping::Kept => Ok((record, false)),
@@ -583,7 +586,7 @@ fn unfilled(
     }
     let roots = exports
         .ledgers
-        .ledger(zone.tenant, &zone.id, &ledger.id)
+        .ledger(zone.tenant, zone.id, ledger.id)
         .roots()
         .map_err(internal)?;
     Ok(source.refs.iter().any(|named| !roots.contains(&named.head)))
@@ -625,7 +628,7 @@ async fn rehome(
     // (BUG-0187).
     if let Some((record, _)) = exports
         .archives
-        .kept_by(zone.tenant, &zone.id, request.request_id())
+        .kept_by(zone.tenant, zone.id, request.request_id())
         .map_err(internal)?
     {
         return Err(ApiError::new(
@@ -683,7 +686,7 @@ async fn rehome(
     // crash, can still stop the loop below after some (see the module's note).
     let held = facade
         .catalog
-        .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+        .list_ledgers(zone.tenant, &Selector::Id(zone.id))
         .map_err(super::catalog_refusal)?;
     for (index, replayed) in replayed.iter_mut().enumerate() {
         if replayed.is_some() {
@@ -727,9 +730,9 @@ async fn rehome(
     for (index, (source, done)) in manifest.ledgers.iter().zip(replayed).enumerate() {
         let provenance = Provenance {
             manifest_digest: verified.manifest_digest.clone(),
-            source_host_id: hex(&manifest.host_id),
-            source_zone_id: manifest.zone_id.clone(),
-            source_ledger_id: source.id.clone(),
+            source_host_id: manifest.host_id,
+            source_zone_id: manifest.zone_id,
+            source_ledger_id: source.id,
             exported_at: manifest.exported_at,
             heads: source
                 .refs
@@ -762,7 +765,7 @@ async fn rehome(
             }
         };
         // The objects, write-once: a retry after a crash lands what the first did not.
-        let store = exports.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
+        let store = exports.ledgers.ledger(zone.tenant, zone.id, ledger.id);
         for bytes in verified.objects[index].values() {
             if let Err(error) = store.publish_object(bytes) {
                 stopped(&created);
@@ -800,6 +803,7 @@ mod tests {
     use super::super::exports::{self as exporting, Exports};
     use super::*;
     use crate::store::LedgerStore as _;
+    use permguard_core::identifier::{LedgerId, ZoneId};
 
     /// A source with one ledger exported, and a target zone to import it into.
     struct Fixture {
@@ -862,7 +866,7 @@ mod tests {
                 ledgers,
                 Arc::new(FileArchives::new(root.join("zones"))),
                 crate::handles::export_signer_for_tests(ring),
-                [9; 16],
+                HostId::from_bytes([9; 16]),
                 1 << 20,
             ))),
             witness: None,
@@ -959,7 +963,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "r-1"),
             &check,
         )
@@ -973,7 +977,7 @@ mod tests {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join(&fixture.zone.id)
+                .join(fixture.zone.id.to_string())
                 .join(ARCHIVES)
                 .exists(),
             "nothing written"
@@ -982,7 +986,7 @@ mod tests {
         import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "r-1"),
             &check,
         )
@@ -997,7 +1001,7 @@ mod tests {
         let imported = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "r-1"),
             &check,
         )
@@ -1006,7 +1010,7 @@ mod tests {
         let record = imported.archive.expect("an archive");
         assert_eq!(record.name, fixture.source_ledger.name);
         assert_eq!(record.ledgers[0].id, fixture.source_ledger.id);
-        assert_eq!(record.source_host_id, hex(&[7; 16]));
+        assert_eq!(record.source_host_id, HostId::from_bytes([7; 16]));
         assert!(imported.ledgers.is_empty());
         let kept = std::fs::read(
             fixture
@@ -1015,7 +1019,7 @@ mod tests {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join(&fixture.zone.id)
+                .join(fixture.zone.id.to_string())
                 .join(ARCHIVES)
                 .join(&record.id)
                 .join(ARCHIVE),
@@ -1028,7 +1032,7 @@ mod tests {
                 .catalog
                 .list_ledgers(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(fixture.zone.id.clone())
+                    &Selector::Id(fixture.zone.id)
                 )
                 .expect("listed")
                 .is_empty(),
@@ -1038,7 +1042,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "r-2"),
             &check,
         )
@@ -1048,7 +1052,7 @@ mod tests {
         import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("evidence-2"), "r-3"),
             &check,
         )
@@ -1057,7 +1061,7 @@ mod tests {
         let held = FileArchives::new(fixture.root.join("zones"))
             .archived(
                 permguard_core::identifier::Tenant::Platform,
-                &fixture.zone.id,
+                fixture.zone.id,
             )
             .expect("listed");
         assert_eq!(held.len(), 2);
@@ -1074,7 +1078,7 @@ mod tests {
         let first = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "rid-1"),
             &check,
         )
@@ -1085,7 +1089,7 @@ mod tests {
         let retried = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, None, "rid-1"),
             &check,
         )
@@ -1098,7 +1102,7 @@ mod tests {
         let reused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("evidence-two"), "rid-1"),
             &check,
         )
@@ -1111,7 +1115,7 @@ mod tests {
                 let refused = import_with(
                     &fixture.target,
                     &actor(),
-                    &fixture.zone.id,
+                    &fixture.zone.id.to_string(),
                     &request(&fixture, mode, Some("evidence-three"), id),
                     &check,
                 )
@@ -1123,7 +1127,7 @@ mod tests {
         let held = FileArchives::new(fixture.root.join("zones"))
             .archived(
                 permguard_core::identifier::Tenant::Platform,
-                &fixture.zone.id,
+                fixture.zone.id,
             )
             .expect("listed");
         assert_eq!(held.len(), 1, "one archive kept: {held:?}");
@@ -1139,7 +1143,7 @@ mod tests {
         import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, Some("rehomed"), "shared-1"),
             &check,
         )
@@ -1148,7 +1152,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("kept"), "shared-1"),
             &check,
         )
@@ -1159,7 +1163,7 @@ mod tests {
             FileArchives::new(fixture.root.join("zones"))
                 .archived(
                     permguard_core::identifier::Tenant::Platform,
-                    &fixture.zone.id
+                    fixture.zone.id
                 )
                 .expect("listed")
                 .is_empty(),
@@ -1169,7 +1173,7 @@ mod tests {
         import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("kept"), "shared-2"),
             &check,
         )
@@ -1180,14 +1184,14 @@ mod tests {
             .catalog
             .list_ledgers(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
+                &Selector::Id(fixture.zone.id),
             )
             .expect("listed")
             .len();
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, Some("rehomed-two"), "shared-2"),
             &check,
         )
@@ -1200,7 +1204,7 @@ mod tests {
                 .catalog
                 .list_ledgers(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(fixture.zone.id.clone())
+                    &Selector::Id(fixture.zone.id)
                 )
                 .expect("listed")
                 .len(),
@@ -1244,29 +1248,34 @@ mod tests {
             }
         };
         let archives = FileArchives::new(fixture.root.join("zones"));
-        let ledgers_of = |zone: &str| {
+        let ledgers_of = |zone: ZoneId| {
             fixture
                 .target
                 .catalog
                 .list_ledgers(
                     permguard_core::identifier::Tenant::Platform,
-                    &Selector::Id(zone.to_owned()),
+                    &Selector::Id(zone),
                 )
                 .expect("listed")
                 .len()
         };
 
-        let first = import(&fixture.zone.id, Mode::Archive, "evidence", "rid-a")
-            .await
-            .expect("kept")
-            .archive
-            .expect("an archive");
+        let first = import(
+            &fixture.zone.id.to_string(),
+            Mode::Archive,
+            "evidence",
+            "rid-a",
+        )
+        .await
+        .expect("kept")
+        .archive
+        .expect("an archive");
         for (mode, name) in [
             (Mode::Archive, "evidence"),
             (Mode::Archive, "evidence-two"),
             (Mode::ReHome, "rehomed"),
         ] {
-            let refused = import(&other.id, mode, name, "rid-a")
+            let refused = import(&other.id.to_string(), mode, name, "rid-a")
                 .await
                 .expect_err("the id kept an archive in another zone");
             assert_eq!(status(refused.clone()), 409, "{mode:?} {name}");
@@ -1282,29 +1291,44 @@ mod tests {
         }
         assert!(
             archives
-                .archived(permguard_core::identifier::Tenant::Platform, &other.id)
+                .archived(permguard_core::identifier::Tenant::Platform, other.id)
                 .expect("listed")
                 .is_empty(),
             "no archive kept in the other zone"
         );
         assert_eq!(
-            ledgers_of(&other.id),
+            ledgers_of(other.id),
             0,
             "no ledger created in the other zone"
         );
-        let retried = import(&fixture.zone.id, Mode::Archive, "evidence", "rid-a")
-            .await
-            .expect("the first import is answered to its retry")
-            .archive
-            .expect("an archive");
+        let retried = import(
+            &fixture.zone.id.to_string(),
+            Mode::Archive,
+            "evidence",
+            "rid-a",
+        )
+        .await
+        .expect("the first import is answered to its retry")
+        .archive
+        .expect("an archive");
         assert_eq!(retried, first);
 
-        import(&fixture.zone.id, Mode::ReHome, "rehomed", "rid-b")
-            .await
-            .expect("re-homed");
-        let refused = import(&other.id, Mode::Archive, "evidence-three", "rid-b")
-            .await
-            .expect_err("the id re-homed a ledger in another zone");
+        import(
+            &fixture.zone.id.to_string(),
+            Mode::ReHome,
+            "rehomed",
+            "rid-b",
+        )
+        .await
+        .expect("re-homed");
+        let refused = import(
+            &other.id.to_string(),
+            Mode::Archive,
+            "evidence-three",
+            "rid-b",
+        )
+        .await
+        .expect_err("the id re-homed a ledger in another zone");
         assert_eq!(
             code(&refused),
             codes::iam::IDEMPOTENCY_CONFLICT,
@@ -1312,7 +1336,7 @@ mod tests {
         );
         assert!(
             archives
-                .archived(permguard_core::identifier::Tenant::Platform, &other.id)
+                .archived(permguard_core::identifier::Tenant::Platform, other.id)
                 .expect("listed")
                 .is_empty()
         );
@@ -1329,7 +1353,7 @@ mod tests {
             super::super::ledgers::create(
                 &fixture.target,
                 &actor(),
-                &fixture.zone.id,
+                &fixture.zone.id.to_string(),
                 name,
                 &permguard_core::idempotency::Idempotency::keyed(id),
             )
@@ -1339,7 +1363,7 @@ mod tests {
         let kept = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("evidence-cc"), "cc"),
             &check,
         )
@@ -1349,7 +1373,7 @@ mod tests {
         let rehomed = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, Some("rehomed-dd"), "dd"),
             &check,
         )
@@ -1360,7 +1384,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::Archive, Some("evidence-dd"), "dd"),
             &check,
         )
@@ -1375,7 +1399,7 @@ mod tests {
         let again = super::super::ledgers::create(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             "plain-dd",
             &permguard_core::idempotency::Idempotency::keyed("dd#0"),
         )
@@ -1394,7 +1418,7 @@ mod tests {
         let imported = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, None, "r-1"),
             &check,
         )
@@ -1406,7 +1430,7 @@ mod tests {
         let provenance = ledger.provenance.as_ref().expect("its provenance");
         assert_eq!(provenance.source_ledger_id, fixture.source_ledger.id);
         assert_eq!(provenance.manifest_digest, imported.manifest_digest);
-        assert_eq!(provenance.source_host_id, hex(&[7; 16]));
+        assert_eq!(provenance.source_host_id, HostId::from_bytes([7; 16]));
         assert_eq!(imported.mode, "re-home");
         assert!(provenance.exported_at > 1_700_000_000);
         assert_eq!(provenance.source_zone_id, imported.source_zone_id);
@@ -1414,7 +1438,7 @@ mod tests {
         let again = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, None, "r-1"),
             &check,
         )
@@ -1426,8 +1450,8 @@ mod tests {
             .catalog
             .get_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
-                &Selector::Id(ledger.id.clone()),
+                &Selector::Id(fixture.zone.id),
+                &Selector::Id(ledger.id),
             )
             .expect("in the catalog");
         assert_eq!(read.provenance.as_ref(), Some(provenance));
@@ -1438,9 +1462,9 @@ mod tests {
                 .join("tenants")
                 .join("platform")
                 .join("zones")
-                .join(&fixture.zone.id)
+                .join(fixture.zone.id.to_string())
                 .join("ledgers")
-                .join(&ledger.id),
+                .join(ledger.id.to_string()),
         );
         assert_eq!(store.list_objects().expect("listed").len(), 4);
         assert!(
@@ -1459,7 +1483,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, None, "r-2"),
             &check,
         )
@@ -1469,7 +1493,7 @@ mod tests {
         let again = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &request(&fixture, Mode::ReHome, Some("release-copy"), "r-3"),
             &check,
         )
@@ -1490,7 +1514,7 @@ mod tests {
             import_with(
                 &held.target,
                 &actor(),
-                &held.zone.id,
+                &held.zone.id.to_string(),
                 &request(held, Mode::ReHome, name, id),
                 check,
             )
@@ -1504,9 +1528,9 @@ mod tests {
             .join("tenants")
             .join("platform")
             .join("zones")
-            .join(&fixture.zone.id)
+            .join(fixture.zone.id.to_string())
             .join("ledgers")
-            .join(&ledger.id);
+            .join(ledger.id.to_string());
         // What a crash right after the ledger's create leaves: the record, no object, no root.
         for kept in ["objects", "roots"] {
             std::fs::remove_dir_all(directory.join(kept)).expect("removed");
@@ -1534,7 +1558,7 @@ mod tests {
             .catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
+                &Selector::Id(fixture.zone.id),
                 "plain",
             )
             .expect("a ledger of the catalog");
@@ -1556,7 +1580,7 @@ mod tests {
             import_with(
                 &held.target,
                 &actor(),
-                &held.zone.id,
+                &held.zone.id.to_string(),
                 &request(held, Mode::ReHome, None, id),
                 check,
             )
@@ -1564,16 +1588,17 @@ mod tests {
         };
         let told = |name: String| {
             let facade = &fixture.target;
-            let zone = fixture.zone.id.clone();
+            let zone = fixture.zone.id;
             move || {
-                let got = super::super::ledgers::get_served(facade, &actor(), &zone, &name)
-                    .expect("got")
-                    .ledger
-                    .import_incomplete;
+                let got =
+                    super::super::ledgers::get_served(facade, &actor(), &zone.to_string(), &name)
+                        .expect("got")
+                        .ledger
+                        .import_incomplete;
                 let listed = super::super::ledgers::list(
                     facade,
                     &actor(),
-                    &zone,
+                    &zone.to_string(),
                     super::super::ListWindow::of(None, None),
                 )
                 .expect("listed")
@@ -1591,7 +1616,7 @@ mod tests {
             .catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
+                &Selector::Id(fixture.zone.id),
                 "plain",
             )
             .expect("a ledger of the catalog");
@@ -1607,9 +1632,9 @@ mod tests {
             .join("tenants")
             .join("platform")
             .join("zones")
-            .join(&fixture.zone.id)
+            .join(fixture.zone.id.to_string())
             .join("ledgers")
-            .join(&ledger.id);
+            .join(ledger.id.to_string());
         for kept in ["objects", "roots"] {
             std::fs::remove_dir_all(directory.join(kept)).expect("removed");
         }
@@ -1619,7 +1644,7 @@ mod tests {
             super::super::ledgers::get_served(
                 &fixture.target,
                 &actor(),
-                &fixture.zone.id,
+                &fixture.zone.id.to_string(),
                 &ledger.name,
             )
             .expect("got"),
@@ -1634,7 +1659,7 @@ mod tests {
             super::super::ledgers::get_served(
                 &fixture.target,
                 &actor(),
-                &fixture.zone.id,
+                &fixture.zone.id.to_string(),
                 &ledger.name,
             )
             .expect("got"),
@@ -1657,8 +1682,8 @@ mod tests {
         let store = crate::store::FileObjectStore::new(&root);
         let (one, two) = (Digest::compute(b"one"), Digest::compute(b"two"));
         let ledger = |heads: &[&Digest]| Ledger {
-            id: "l".to_owned(),
-            zone_id: "z".to_owned(),
+            id: LedgerId::from_bytes([0xb4; 16]),
+            zone_id: ZoneId::from_bytes([0xa5; 16]),
             name: "imported".to_owned(),
             default_ref: "main".to_owned(),
             created_at: 1,
@@ -1668,9 +1693,9 @@ mod tests {
             state: permguard_core::LedgerState::Active,
             provenance: Some(Provenance {
                 manifest_digest: "sha256:00".to_owned(),
-                source_host_id: hex(&[7; 16]),
-                source_zone_id: "sz".to_owned(),
-                source_ledger_id: "sl".to_owned(),
+                source_host_id: HostId::from_bytes([7; 16]),
+                source_zone_id: ZoneId::from_bytes([0xa6; 16]),
+                source_ledger_id: LedgerId::from_bytes([0xb5; 16]),
                 exported_at: 1,
                 heads: heads
                     .iter()
@@ -1723,7 +1748,7 @@ mod tests {
             let refused = import_with(
                 &fixture.target,
                 &actor(),
-                &fixture.zone.id,
+                &fixture.zone.id.to_string(),
                 &request(&fixture, Mode::ReHome, None, "r-1"),
                 &check,
             )
@@ -1923,7 +1948,7 @@ mod tests {
         let fixture = fixture("zone");
         let (manifest, entries) = parts_of(&fixture);
         let mut second = manifest.ledgers[0].clone();
-        second.id = "another-id".to_owned();
+        second.id = LedgerId::from_bytes([0xb6; 16]);
         second.name = "rules".to_owned();
         let mut doubled = entries.clone();
         for entry in &entries {
@@ -1942,7 +1967,7 @@ mod tests {
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &archive_request(&archive, Mode::ReHome, Some("one-name"), "r-1"),
             &unsigned_check,
         )
@@ -1955,14 +1980,14 @@ mod tests {
             .catalog
             .create_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
+                &Selector::Id(fixture.zone.id),
                 "rules",
             )
             .expect("a ledger of the second name");
         let refused = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &archive_request(&archive, Mode::ReHome, None, "r-0"),
             &unsigned_check,
         )
@@ -1974,7 +1999,7 @@ mod tests {
             .catalog
             .list_ledgers(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
+                &Selector::Id(fixture.zone.id),
             )
             .expect("listed");
         assert_eq!(held.len(), 1, "nothing created: {held:?}");
@@ -1983,14 +2008,14 @@ mod tests {
             .catalog
             .delete_ledger(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(fixture.zone.id.clone()),
-                &Selector::Id(taken.id.clone()),
+                &Selector::Id(fixture.zone.id),
+                &Selector::Id(taken.id),
             )
             .expect("deleted");
         let kept = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &archive_request(&archive, Mode::Archive, None, "r-2"),
             &unsigned_check,
         )
@@ -2001,7 +2026,7 @@ mod tests {
         let rehomed = import_with(
             &fixture.target,
             &actor(),
-            &fixture.zone.id,
+            &fixture.zone.id.to_string(),
             &archive_request(&archive, Mode::ReHome, None, "r-3"),
             &unsigned_check,
         )

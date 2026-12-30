@@ -20,11 +20,11 @@ use zeroize::Zeroizing;
 
 use permguard_objects::crypto::kdf::KEY_LEN;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 
 use super::{
     KeyVersion, SecretsError, SpaceSecrets, WitnessStore, Witnesses, ZONE_ROOT, ZONE_USE, ZoneKeys,
-    ZonePurpose, ZoneTuple, parse_uuid,
+    ZonePurpose, ZoneTuple,
 };
 use crate::spaces::{self, PlaneId, tenants::TENANTS};
 use crate::storage::dir::TEMP_PREFIX;
@@ -308,7 +308,7 @@ impl FileSpaceSecrets {
 fn delivered_below(
     dir: &Dir,
     tenant: Tenant,
-    wanted: Option<(&[u8; 16], ZonePurpose, KeyVersion)>,
+    wanted: Option<(&HostId, ZonePurpose, KeyVersion)>,
     found: &mut Vec<Delivered>,
 ) -> Result<(), SecretsError> {
     let unexpected = |path: &[&str]| {
@@ -318,15 +318,15 @@ fn delivered_below(
         ))
     };
     for authority_name in dir.subdirs()? {
-        let authority =
-            parse_uuid(&authority_name).ok_or_else(|| unexpected(&[&authority_name]))?;
+        let authority = HostId::parse_hyphenated(&authority_name)
+            .ok_or_else(|| unexpected(&[&authority_name]))?;
         if wanted.is_some_and(|(wanted, ..)| *wanted != authority) {
             continue;
         }
         let authority_dir = dir.subdir(&authority_name, false)?;
         for zone_name in authority_dir.subdirs()? {
-            let zone =
-                parse_uuid(&zone_name).ok_or_else(|| unexpected(&[&authority_name, &zone_name]))?;
+            let zone = ZoneId::parse(&zone_name)
+                .ok_or_else(|| unexpected(&[&authority_name, &zone_name]))?;
             let zone_dir = authority_dir.subdir(&zone_name, false)?;
             for purpose_name in zone_dir.subdirs()? {
                 let purpose = ZonePurpose::parse(&purpose_name)
@@ -342,7 +342,7 @@ fn delivered_below(
                         &purpose_name,
                         &scope_name,
                     ];
-                    let scope = parse_uuid(&scope_name).ok_or_else(|| unexpected(&at))?;
+                    let scope = Uuid::parse(&scope_name).ok_or_else(|| unexpected(&at))?;
                     let scope_dir = purpose_dir.subdir(&scope_name, false)?;
                     for version_name in scope_dir.names()? {
                         if version_name.starts_with(TEMP_PREFIX) {
@@ -428,7 +428,7 @@ impl SpaceSecrets for FileSpaceSecrets {
 
     fn delivered(
         &self,
-        authority: &[u8; 16],
+        authority: &HostId,
         purpose: ZonePurpose,
         version: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError> {

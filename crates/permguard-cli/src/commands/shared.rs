@@ -10,6 +10,9 @@
 use std::path::Path;
 
 #[cfg(feature = "shared-backend")]
+use permguard_core::identifier::{HostId, Uuid};
+
+#[cfg(feature = "shared-backend")]
 use crate::backend::PLANES;
 use crate::failure::Failure;
 
@@ -202,7 +205,7 @@ fn imported(
         imported.stores.len()
     ));
     Ok(Imported {
-        deployment: permguard_host::identity::record::uuid_text(&imported.deployment),
+        deployment: Uuid::from_bytes(imported.deployment).to_string(),
         stores: imported
             .stores
             .into_iter()
@@ -840,7 +843,7 @@ impl SharedBackend {
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
         let opener = permguard_host::keys::registry::Opener {
             home: Box::new(Arc::clone(&self.shared.rings)),
-            host_id: old,
+            host_id: HostId::from_bytes(old),
             custodian: Arc::clone(&custodian),
             time: Arc::clone(&time),
             binder: None,
@@ -858,7 +861,7 @@ impl SharedBackend {
         })
         .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
         let stamp = permguard_host::audit::Stamp::draw(
-            self.shared.home,
+            HostId::from_bytes(self.shared.home),
             permguard_core::build::VERSION,
             permguard_host::audit::config_revision(std::iter::empty()),
         )
@@ -919,7 +922,7 @@ fn provisioner_of(
         Arc::clone(&shared.identity_slots),
         Arc::clone(&shared.identity),
     );
-    Arc::new(move |host_id: &[u8; 16]| {
+    Arc::new(move |host_id: &HostId| {
         custodian
             .provider(
                 HOST_IDENTITY,

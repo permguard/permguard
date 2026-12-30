@@ -18,6 +18,7 @@ use permguard_control_plane::catalog::archives::{ArchiveError, ArchiveStore, Kee
 use permguard_control_plane::catalog::imports::ArchiveRecord;
 use permguard_control_plane::store::{Ledgers as _, REFS_DOMAIN};
 use permguard_control_plane_postgres_s3::{PostgresArchives, PostgresLedgers};
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_s3::testing::scratch;
 
@@ -26,7 +27,7 @@ const SPACE: permguard_host::spaces::PlaneId =
     permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
 
 /// Where the bucket keeps the zone `zone` of the tenant `platform` of [`SPACE`].
-fn zone_objects(zone: &str) -> String {
+fn zone_objects(zone: ZoneId) -> String {
     format!("{SPACE}/tenants/platform/zones/{zone}/")
 }
 
@@ -45,8 +46,8 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
             let ledger = made.fetch_add(1, Ordering::Relaxed);
             PostgresLedgers::new(cases.next(), bucket.clone(), SPACE).ledger(
                 permguard_core::identifier::Tenant::Platform,
-                "zone",
-                &format!("ledger-{ledger}"),
+                ZoneId::from_bytes([0xa1; 16]),
+                LedgerId::from_bytes((ledger as u128).to_be_bytes()),
             )
         },
         &|work| cases.operate(REFS_DOMAIN, work),
@@ -97,8 +98,8 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
     let held = PostgresLedgers::new(database.clone(), bucket, SPACE)
         .ledger(
             permguard_core::identifier::Tenant::Platform,
-            "zone",
-            "ledger",
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([0xb1; 16]),
         )
         .put_object(
             &permguard_objects::object::Blob {
@@ -112,8 +113,8 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
         .0;
     let store = PostgresLedgers::new(database, unanswering, SPACE).ledger(
         permguard_core::identifier::Tenant::Platform,
-        "zone",
-        "ledger",
+        ZoneId::from_bytes([0xa1; 16]),
+        LedgerId::from_bytes([0xb1; 16]),
     );
 
     let read = store
@@ -205,8 +206,8 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
         name: name.to_owned(),
         imported_at: 1,
         manifest_digest: "sha256:00".to_owned(),
-        source_host_id: "host".to_owned(),
-        source_zone_id: "zone".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::from_bytes([0xa1; 16]),
         source_zone_name: "source".to_owned(),
         ledgers: Vec::new(),
     };
@@ -217,7 +218,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     };
     let key = &format!(
         "{}archives/0190a000-0000-7000-8000-000000000001",
-        zone_objects("z1")
+        zone_objects(ZoneId::from_bytes([0xa2; 16]))
     );
     bucket
         .put_new(key, b"left by a keeping that stopped")
@@ -225,7 +226,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     let kept = store
         .keep(
             permguard_core::identifier::Tenant::Platform,
-            "z1",
+            ZoneId::from_bytes([0xa2; 16]),
             b"the archive",
             &asked("import-1", "backup"),
             &record("backup"),
@@ -239,7 +240,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     // Another request, another name, the id of the archive that is kept.
     let refused = store.keep(
         permguard_core::identifier::Tenant::Platform,
-        "z1",
+        ZoneId::from_bytes([0xa2; 16]),
         b"another archive",
         &asked("import-2", "audit"),
         &record("audit"),
@@ -254,7 +255,10 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     );
     assert_eq!(
         store
-            .archived(permguard_core::identifier::Tenant::Platform, "z1")
+            .archived(
+                permguard_core::identifier::Tenant::Platform,
+                ZoneId::from_bytes([0xa2; 16])
+            )
             .expect("listed")
             .len(),
         1
@@ -283,15 +287,15 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     let ledger = catalog
         .create_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "orders",
         )
         .expect("created");
     let ledgers = PostgresLedgers::new(database, bucket.clone(), SPACE);
     let store = ledgers.ledger(
         permguard_core::identifier::Tenant::Platform,
-        &zone.id,
-        &ledger.id,
+        zone.id,
+        ledger.id,
     );
     let digests: Vec<_> = ["one", "two", "three"]
         .iter()
@@ -317,7 +321,7 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     let (fan, rest) = hex.split_at(2);
     let key = format!(
         "{}ledgers/{}/objects/{fan}/{rest}",
-        zone_objects(&zone.id),
+        zone_objects(zone.id),
         ledger.id
     );
     bucket.delete(&key).expect("removed");
@@ -356,14 +360,14 @@ fn the_bytes_no_archive_record_names_are_swept() {
     };
     let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let archives = PostgresArchives::new(cases.next(), bucket.clone(), SPACE);
-    let zone = "01a00000-0000-7000-8000-00000000000a";
+    let zone = ZoneId::from_bytes([0xa1; 16]);
     let record = ArchiveRecord {
         id: "01c00000-0000-7000-8000-000000000001".to_owned(),
         name: "kept".to_owned(),
         imported_at: 1_800_000_000,
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::parse("01d00000-0000-7000-8000-00000000000a").expect("a zone's id"),
         source_zone_name: "delivery".to_owned(),
         ledgers: Vec::new(),
     };
@@ -480,7 +484,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     let refused = catalog
         .create_ledger_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "orders",
             &held(FencedCall::Other),
         )
@@ -500,7 +504,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
         catalog
             .list_ledgers(
                 permguard_core::identifier::Tenant::Platform,
-                &Selector::Id(zone.id.clone())
+                &Selector::Id(zone.id)
             )
             .expect("listed")
             .is_empty(),
@@ -512,7 +516,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     assert!(matches!(
         catalog.rename_zone_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             "renamed",
             &held(FencedCall::Other)
         ),
@@ -521,7 +525,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     catalog
         .delete_zone_with(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zone.id.clone()),
+            &Selector::Id(zone.id),
             &held(FencedCall::Deletion),
         )
         .expect("a deletion is served under `deleting`");
@@ -598,7 +602,7 @@ fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgres
     let instance = || {
         PostgresLedgers::new(database.clone(), bucket.clone(), SPACE)
             .with_fences(fences.clone())
-            .ledger(zone.tenant, &zone.id, "orders")
+            .ledger(zone.tenant, zone.id, LedgerId::from_bytes([0xb2; 16]))
     };
     let (one, two) = (instance(), instance());
     let fence = |state| {
@@ -666,7 +670,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
     let database = cases.next();
     let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
     let other = Tenant::parse("2000000000000009").expect("a tenant");
-    let zone = "01a00000-0000-7000-8000-00000000000a";
+    let zone = ZoneId::from_bytes([0xa1; 16]);
     let blob = permguard_objects::object::Blob {
         media_type: permguard_core::domains::media::POLICY_CEDAR.to_owned(),
         data: b"permit".to_vec(),
@@ -678,8 +682,8 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
         name: "kept".to_owned(),
         imported_at: 1_800_000_000,
         manifest_digest: format!("sha256:{}", "ab".repeat(32)),
-        source_host_id: "11".repeat(16),
-        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_host_id: HostId::from_bytes([0x11; 16]),
+        source_zone_id: ZoneId::parse("01d00000-0000-7000-8000-00000000000a").expect("a zone's id"),
         source_zone_name: "delivery".to_owned(),
         ledgers: Vec::new(),
     };
@@ -697,7 +701,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
     for (space, tenant) in stores {
         let ledgers = PostgresLedgers::new(database.clone(), bucket.clone(), space);
         let (landed, _) = ledgers
-            .ledger(tenant, zone, "ledger")
+            .ledger(tenant, zone, LedgerId::from_bytes([0xb1; 16]))
             .put_object(&blob)
             .expect("landed");
         digest = Some(landed);
@@ -735,7 +739,11 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
             .expect("removed")
     );
     let ledger_of = |space, tenant| {
-        PostgresLedgers::new(database.clone(), bucket.clone(), space).ledger(tenant, zone, "ledger")
+        PostgresLedgers::new(database.clone(), bucket.clone(), space).ledger(
+            tenant,
+            zone,
+            LedgerId::from_bytes([0xb1; 16]),
+        )
     };
     assert!(!ledger_of(SPACE, other).has_object(&digest));
     assert!(
@@ -864,7 +872,11 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
 
     // Each tenant's zone root, minted by the Control Plane's space, and a zone key of each tenant
     // delivered to the Data Plane's (D-617).
-    let coordinator = Coordinator::new(secrets(&control), [9; 16], KeyVersion::new(1).expect("v1"));
+    let coordinator = Coordinator::new(
+        secrets(&control),
+        HostId::from_bytes([9; 16]),
+        KeyVersion::new(1).expect("v1"),
+    );
     let member = ZoneKeys::new(
         secrets(&data),
         permguard_host::secrets::Witnesses::new(Arc::new(
@@ -877,8 +889,8 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
                 &member,
                 tenant,
                 ZonePurpose::AuditPseudonym,
-                &[3; 16],
-                &[3; 16],
+                &ZoneId::from_bytes([3; 16]),
+                &Uuid::from_bytes([3; 16]),
             )
             .expect("delivered");
     }
@@ -949,7 +961,8 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     let round = |generation: u64, cleaned: bool| {
         fences
             .round(
-                "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf")
+                    .expect("a host's id"),
                 &Round {
                     data_plane: data.identifier().to_string(),
                     plane_id: data.plane_id().to_string(),
@@ -973,7 +986,7 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
         })
         .expect("fenced");
     catalog
-        .delete_zone(deleted, &Selector::Id(zone.id.clone()))
+        .delete_zone(deleted, &Selector::Id(zone.id))
         .expect("deleted");
     // Incomplete: nothing of the tenant leaves before every replica cleaned up.
     round(1, false);
@@ -1022,10 +1035,10 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     let again = member
         .load(&permguard_host::secrets::ZoneTuple {
             tenant: kept,
-            authority: [9; 16],
-            zone: [3; 16],
+            authority: HostId::from_bytes([9; 16]),
+            zone: ZoneId::from_bytes([3; 16]),
             purpose: ZonePurpose::AuditPseudonym,
-            scope: [3; 16],
+            scope: Uuid::from_bytes([3; 16]),
             version: KeyVersion::new(1).expect("v1"),
         })
         .expect("read")
@@ -1033,7 +1046,12 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     assert_eq!(
         *again,
         *coordinator
-            .distributed(kept, ZonePurpose::AuditPseudonym, &[3; 16], &[3; 16])
+            .distributed(
+                kept,
+                ZonePurpose::AuditPseudonym,
+                &ZoneId::from_bytes([3; 16]),
+                &Uuid::from_bytes([3; 16])
+            )
             .expect("derived")
     );
 }

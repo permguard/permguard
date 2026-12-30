@@ -38,7 +38,7 @@ use permguard_core::authz::{
     Actor, ActorContext, Authentication, AuthorizationDetail, Confirmation, Principal, Selector,
     TokenGrant,
 };
-use permguard_core::identifier::{PermguardId, Tenant};
+use permguard_core::identifier::{HostId, PermguardId, Tenant};
 use permguard_core::{Refusal, codes};
 use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
@@ -573,7 +573,7 @@ fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
         .expect("the volume is claimed");
     // The Host's audit engine, read back by a test: where every security record lands.
     let stamp = permguard_host::audit::Stamp::draw(
-        volume.id(),
+        HostId::from_bytes(volume.id()),
         "bench",
         permguard_host::audit::config_revision(std::iter::empty()),
     )

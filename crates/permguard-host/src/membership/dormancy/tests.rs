@@ -10,7 +10,6 @@ use std::time::Duration;
 use permguard_core::codes;
 
 use super::*;
-use crate::identity::record::uuid_text;
 use crate::membership::record::LeasePolicy;
 use crate::membership::tests::Host;
 use crate::membership::tests::protocol::{Loopback, Side, active, harness, member, move_to};
@@ -106,7 +105,7 @@ fn by_dormancy(c: &Side, action: &str, id: &[u8; 16]) -> usize {
         .filter(|(recorded, subject, target, _)| {
             recorded == action
                 && subject == &format!("system:{INITIATOR}")
-                && target.as_deref() == Some(uuid_text(id).as_str())
+                && target.as_deref() == Some(Uuid::from_bytes(*id).to_string().as_str())
         })
         .count()
 }
@@ -560,7 +559,7 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
     let (clocks, c) = timed_coordinator("revoked-c");
     let (id, _) = leased_once(&clocks, &c, &m).await;
     let pass = coordinating(&c);
-    let other = [0xAB; 16];
+    let other = HostId::from_bytes([0xAB; 16]);
     assert_eq!(
         pass.revoked_hosts(&BTreeSet::from([other])),
         crate::composition::HostsRevoked {
@@ -605,7 +604,7 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
         .filter(|(recorded, subject, target, _)| {
             recorded == AUDIT_SUSPENDED
                 && subject == &format!("system:{REVOCATION}")
-                && target.as_deref() == Some(uuid_text(&id).as_str())
+                && target.as_deref() == Some(Uuid::from_bytes(id).to_string().as_str())
         })
         .count();
     assert_eq!(by_revocation, 2, "intent and outcome");
@@ -701,7 +700,7 @@ async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resu
             .filter(|(recorded, subject, target, _)| {
                 recorded == AUDIT_HOST_REVOKED
                     && subject == &format!("system:{REVOCATION}")
-                    && target.as_deref() == Some(uuid_text(&host_id).as_str())
+                    && target.as_deref() == Some(host_id.hyphenated().as_str())
             })
             .count()
     };
@@ -742,11 +741,11 @@ async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resu
         .revocations_stand(now)
         .expect_err("not read since start");
     assert!(matches!(
-        restarted.admits_host(&[0xCD; 16], now),
+        restarted.admits_host(&HostId::from_bytes([0xCD; 16]), now),
         Err(MembershipError::Unavailable(_))
     ));
     restarted.hold_revoked_hosts(&BTreeSet::new(), now);
     restarted
-        .admits_host(&[0xCD; 16], now)
+        .admits_host(&HostId::from_bytes([0xCD; 16]), now)
         .expect("read: another Host is admitted");
 }

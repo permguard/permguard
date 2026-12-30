@@ -48,6 +48,7 @@ pub mod watch;
 pub mod zone;
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, Uuid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -64,7 +65,7 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 use permguard_objects::digest::Digest;
 
-use crate::identity::record::{RecordError, uuid_text, uuid_v7};
+use crate::identity::record::RecordError;
 use crate::identity::{self, Identity};
 use crate::keys::record::Binding;
 use crate::keys::ring::{HOST_OPERATIONS, Ring, RingError, verify_binding};
@@ -489,14 +490,14 @@ struct State {
     active_since: BTreeMap<[u8; 16], u64>,
     /// The Hosts the Authority Plane revoked, by `host_id`, as this coordinator recorded them
     /// (Revocation, Host compromised): kept across restarts, never undone.
-    revoked_hosts: BTreeSet<[u8; 16]>,
+    revoked_hosts: BTreeSet<HostId>,
 }
 
 /// The `control` memberships this Host ignores, each with its coordinator (iteration 05, decision
 /// C6): on a Host running a Control Plane, every live one, since that Control Plane is its
 /// coordinator; otherwise those naming another coordinator than the live `control` membership
 /// with the lowest id. Membership ids are UUIDv7, so the lowest is the oldest, at every start.
-fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8; 16]> {
+fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], HostId> {
     let live = state
         .memberships
         .iter()
@@ -538,7 +539,7 @@ fn control_conflict(
             return Some(format!(
                 "this space is the member of the `control` membership {} of the coordinator {}: a \
                  space has one `control` coordinator",
-                uuid_text(id),
+                Uuid::from_bytes(*id),
                 holder
             ));
         }
@@ -553,7 +554,7 @@ fn control_conflict(
                 format!(
                     "the `control` membership {} of the coordinator {} grants `{}` over `{}` \
                      already",
-                    uuid_text(id),
+                    Uuid::from_bytes(*id),
                     holder,
                     task.task_type.as_str(),
                     task.selector
@@ -604,7 +605,7 @@ pub struct Store {
     authority_drift: Mutex<BTreeMap<[u8; 16], String>>,
     /// The purposes whose zone keys came from more than one coordinator, each with them, as
     /// the last reading of the receipts found them (iteration 05, decision C11): none is used.
-    zone_ambiguity: Mutex<BTreeMap<crate::secrets::ZonePurpose, Vec<[u8; 16]>>>,
+    zone_ambiguity: Mutex<BTreeMap<crate::secrets::ZonePurpose, Vec<HostId>>>,
     /// Where this Host is reached, what it reports to its coordinators (iteration 05, decision
     /// C8).
     endpoints: RwLock<record::Endpoints>,
@@ -627,7 +628,7 @@ pub struct Store {
     /// The Hosts the Authority Plane revoked, as this process's readings of its revocations found
     /// them (Revocation, Host compromised): held at once, before each is recorded in the journal,
     /// which keeps them across a restart.
-    revoked_hosts: RwLock<BTreeSet<[u8; 16]>>,
+    revoked_hosts: RwLock<BTreeSet<HostId>>,
     /// When the revocations this side's memberships are held to were last read, against
     /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
     revocations: RwLock<Option<Arc<registration::revocations::Freshness>>>,
@@ -840,11 +841,11 @@ fn random<const N: usize>() -> Result<[u8; N], MembershipError> {
 /// `member-` and the twelve hex digits of its Host id's random tail. Never its leading digits: a
 /// UUIDv7 begins with its time, which Hosts made in the same second share.
 fn default_member_name(member: &SpaceRef) -> String {
-    format!("member-{}", hex(&member.host_id[10..]))
+    format!("member-{}", hex(&member.host_id.as_bytes()[10..]))
 }
 
 fn fresh_id(now: u64) -> Result<[u8; 16], MembershipError> {
-    Ok(uuid_v7(now.saturating_mul(1000), random()?))
+    Ok(*Uuid::v7(now.saturating_mul(1000), random()?).as_bytes())
 }
 
 /// Verifies a ring statement presented by `owner` (a verified identity chain) at `now`: the
@@ -1205,7 +1206,7 @@ impl Store {
     /// as those whose enrollments and leases are refused (Revocation, Host compromised), and the
     /// read as fresh; answers how many it holds now that it did not before. A revocation is never
     /// undone, so the Hosts held before stay held.
-    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<[u8; 16]>, now: u64) -> usize {
+    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<HostId>, now: u64) -> usize {
         let mut held = self
             .revoked_hosts
             .write()
@@ -1263,7 +1264,7 @@ impl Store {
 
     /// Whether the Authority Plane revoked the Host `host_id`, as this coordinator learnt it: in
     /// this process, or recorded before a restart.
-    pub fn host_revoked(&self, host_id: &[u8; 16]) -> bool {
+    pub fn host_revoked(&self, host_id: &HostId) -> bool {
         self.host_recorded_revoked(host_id)
             || self
                 .revoked_hosts
@@ -1273,7 +1274,7 @@ impl Store {
     }
 
     /// Whether the journal records the Host `host_id` revoked.
-    pub fn host_recorded_revoked(&self, host_id: &[u8; 16]) -> bool {
+    pub fn host_recorded_revoked(&self, host_id: &HostId) -> bool {
         self.read().revoked_hosts.contains(host_id)
     }
 
@@ -1282,7 +1283,7 @@ impl Store {
     pub fn record_revoked_host(
         &self,
         applying: &Applying<'_>,
-        host_id: &[u8; 16],
+        host_id: &HostId,
         now: u64,
     ) -> Result<bool, MembershipError> {
         let writing = self.begin();
@@ -1294,7 +1295,7 @@ impl Store {
                 &writing,
                 applying,
                 Kind::HostRevoked,
-                *host_id,
+                *host_id.as_bytes(),
                 None,
                 now,
                 None,
@@ -1306,12 +1307,12 @@ impl Store {
     /// Refused unless the Host `host_id` may be admitted now: this side's revocations read within
     /// their bound, `unavailable` otherwise, and the Host not revoked (Revocation, Host
     /// compromised).
-    fn admits_host(&self, host_id: &[u8; 16], now: u64) -> Result<(), MembershipError> {
+    fn admits_host(&self, host_id: &HostId, now: u64) -> Result<(), MembershipError> {
         self.revocations_stand(now)?;
         if self.host_revoked(host_id) {
             return Err(MembershipError::HostRevoked(format!(
                 "the Authority Plane revoked the Host {}: none of its memberships is active again",
-                uuid_text(host_id)
+                host_id.hyphenated()
             )));
         }
         Ok(())
@@ -1395,7 +1396,7 @@ impl Store {
             return Ok(());
         };
         use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
-        let target = uuid_text(&first.subject);
+        let target = Uuid::from_bytes(first.subject).to_string();
         let facts = [
             ("change", Fact::Text(change)),
             ("after", Fact::Text(&after)),
@@ -1589,7 +1590,7 @@ impl Store {
 
     /// The `control` memberships this Host holds as a member and ignores, each with its
     /// coordinator (iteration 05, decision C6): chosen at every read, never stored.
-    pub fn ignored(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+    pub fn ignored(&self) -> BTreeMap<[u8; 16], HostId> {
         ignored(
             &self.read(),
             self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
@@ -1598,7 +1599,7 @@ impl Store {
 
     /// The `control` memberships this Host holds as a member and that have not ended, each with
     /// its coordinator, the ignored ones included: what a release ends (iteration 05, C10).
-    pub fn live_control(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+    pub fn live_control(&self) -> BTreeMap<[u8; 16], HostId> {
         self.read()
             .memberships
             .iter()
@@ -2176,7 +2177,7 @@ impl Store {
             tracing::debug!(
                 event.name = "host.membership.lease_deferred",
                 component = "host",
-                membership_id = %crate::identity::record::uuid_text(id),
+                membership_id = %Uuid::from_bytes(*id),
                 task = task_id,
                 "a backup barrier holds: the lease is written once it lowers"
             );
@@ -2372,7 +2373,7 @@ impl Store {
             let revision = u64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
             Some(Observed {
                 revision,
-                target: Some(uuid_text(id)),
+                target: Some(Uuid::from_bytes(*id).to_string()),
             })
         })();
         Ok(shown)
@@ -2469,8 +2470,9 @@ impl Store {
     }
 
     fn held(&self, id: &[u8; 16]) -> Result<Held, MembershipError> {
-        self.membership(id)
-            .ok_or_else(|| MembershipError::Unknown(format!("no membership `{}`", uuid_text(id))))
+        self.membership(id).ok_or_else(|| {
+            MembershipError::Unknown(format!("no membership `{}`", Uuid::from_bytes(*id)))
+        })
     }
 
     // ---- the coordinator ----
@@ -2489,7 +2491,7 @@ impl Store {
 
     /// The member record of `host_id` among the memberships this Host coordinates that are live
     /// (active or suspended): the record every one of them carries.
-    pub fn live_member(&self, host_id: &[u8; 16]) -> Option<record::MemberRecord> {
+    pub fn live_member(&self, host_id: &HostId) -> Option<record::MemberRecord> {
         self.read()
             .memberships
             .values()
@@ -2546,14 +2548,14 @@ impl Store {
         let groups = record::member_groups(groups.unwrap_or_default())?;
         self.check_name_free(&name, &pending.member.host_id)?;
         Ok(record::MemberRecord {
-            member_id: fresh_id(now)?,
+            member_id: HostId::from_bytes(fresh_id(now)?),
             name,
             groups,
         })
     }
 
     /// Refuses `name` when a live member Host other than `host_id` holds it.
-    fn check_name_free(&self, name: &str, host_id: &[u8; 16]) -> Result<(), MembershipError> {
+    fn check_name_free(&self, name: &str, host_id: &HostId) -> Result<(), MembershipError> {
         // Every live manifest, not one per member: a rename interrupted half-way leaves a Host's
         // memberships with two names, and both stay held until it completes.
         if self.live_manifests().iter().any(|manifest| {
@@ -2860,7 +2862,7 @@ impl Store {
                     // A refused enrollment never makes a live member: its record is provisional.
                     restore: None,
                     member_record: record::MemberRecord {
-                        member_id: fresh_id(now)?,
+                        member_id: HostId::from_bytes(fresh_id(now)?),
                         name: held
                             .request
                             .name
@@ -3667,7 +3669,10 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
             revision = held.revision;
         }
         Kind::HostRevoked => {
-            if !state.revoked_hosts.insert(entry.subject) {
+            if !state
+                .revoked_hosts
+                .insert(HostId::from_bytes(entry.subject))
+            {
                 return Err(corrupt("a Host recorded revoked twice".to_owned()));
             }
             revision = 1;
@@ -3687,9 +3692,10 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
         }
     }
     if let Some(operation_id) = entry.operation_id {
-        state
-            .operations
-            .insert(operation_id, (revision, uuid_text(&entry.subject)));
+        state.operations.insert(
+            operation_id,
+            (revision, Uuid::from_bytes(entry.subject).to_string()),
+        );
     }
     state.seq = entry.seq;
     state.last = Some(bytes.to_vec());
@@ -3736,23 +3742,11 @@ impl Domain for Memberships<'_> {
         if let Some(observed) = self.0.observe(operation_id) {
             return Ok(Some(observed));
         }
-        let Some(id) = target.and_then(id_from_text) else {
+        let Some(id) = target.and_then(Uuid::parse) else {
             return Ok(None);
         };
-        self.0.verification_observed(&id, operation_id)
+        self.0.verification_observed(id.as_bytes(), operation_id)
     }
-}
-
-fn id_from_text(text: &str) -> Option<[u8; 16]> {
-    let digits: String = text.chars().filter(|character| *character != '-').collect();
-    if text.len() != 36 || digits.len() != 32 || !text.is_ascii() {
-        return None;
-    }
-    let mut id = [0u8; 16];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digits[at * 2..at * 2 + 2], 16).ok()?;
-    }
-    (uuid_text(&id) == text).then_some(id)
 }
 
 /// A ring error, as a membership refusal.

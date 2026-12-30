@@ -6,6 +6,7 @@
 //! a stream, a directory or a run it does not find.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::HostId;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -25,13 +26,17 @@ pub trait Inspect: Send + Sync {
     /// Whether the handle's descriptor is `plane/stream_type`.
     fn serves(&self, plane: &str, stream_type: &str) -> bool;
     fn view(&self) -> Result<StreamView, StreamError>;
+    /// What a producer keeps under a name that is no producer's id, by its stream and path:
+    /// [`Inspect::view`] goes on without it. A consumer answers none: its copies are not this Host's
+    /// to ship.
+    fn unnamed_producers(&self) -> Result<Vec<String>, StreamError>;
     fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), StreamError>;
     /// The page of the producer's current run (`run` `None`) or of the consumer run named;
     /// `None` when this handle does not hold it.
     fn records(
         &self,
         resource: &str,
-        run: Option<(&[u8; 16], &[u8; 16])>,
+        run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<RecordPage>, StreamError>;
@@ -43,12 +48,12 @@ pub trait Inspect: Send + Sync {
 /// The view of a run's anchor.
 pub(crate) fn anchor_view(
     role: &str,
-    producer: &[u8; 16],
+    producer: &HostId,
     anchor: &Anchor,
 ) -> Result<AnchorView, StreamError> {
     Ok(AnchorView {
         role: role.to_owned(),
-        producer: hex(producer),
+        producer: *producer,
         run: hex(&anchor.run),
         through: anchor.through,
         low_watermark: anchor.low_watermark,
@@ -62,7 +67,7 @@ pub(crate) fn anchor_view(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn page_view(
     role: &str,
-    producer: &[u8; 16],
+    producer: &HostId,
     resource: &str,
     run: &[u8; 16],
     page: Page<Vec<u8>>,
@@ -133,6 +138,14 @@ impl StreamReads for Reads {
             .collect()
     }
 
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        for handle in &self.handles {
+            found.extend(handle.unnamed_producers().map_err(text)?);
+        }
+        Ok(found)
+    }
+
     fn frontier(
         &self,
         plane: &str,
@@ -158,7 +171,7 @@ impl StreamReads for Reads {
         plane: &str,
         stream_type: &str,
         resource: &str,
-        run: Option<(&[u8; 16], &[u8; 16])>,
+        run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<RecordPage>, String> {

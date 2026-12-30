@@ -26,6 +26,8 @@
 //! Host's consumer, is unknown, not an empty page (BUG-0150).
 
 use permguard_core::authz::{Actor, Resource, operations};
+#[cfg(test)]
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::{AccessDenial, Refusal};
 use permguard_host::composition::Authorization;
 
@@ -92,7 +94,13 @@ pub(crate) fn on_ledger(
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
-        &crate::catalog::ledger_resource(tenant, zone_id, ledger_id),
+        // By the text the scope holds: with no catalog composed, a name stays one.
+        &Resource::Ledger {
+            plane: crate::PLANE.to_owned(),
+            tenant,
+            zone_id: zone_id.to_owned(),
+            ledger_id: ledger_id.to_owned(),
+        },
     )?;
     match fences {
         Some(fences) => fences
@@ -150,7 +158,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn get_zone(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -158,7 +166,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn rename_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -168,7 +176,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn delete_zone_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -177,7 +185,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn create_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -187,7 +195,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn list_ledgers(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -195,8 +203,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn get_ledger(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
@@ -204,8 +212,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn rename_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -215,8 +223,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn delete_ledger_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -225,8 +233,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn set_ledger_state_with(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Selector,
-        _: &permguard_core::catalog::Selector,
+        _: &permguard_core::catalog::Selector<ZoneId>,
+        _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -316,16 +324,16 @@ mod tests {
             let created = catalog
                 .create_zone(zone, permguard_core::identifier::Tenant::Platform)
                 .expect("a zone");
-            ids.insert(zone.to_owned(), created.id.clone());
+            ids.insert(zone.to_owned(), created.id.to_string());
             for ledger in ["ledger-l1", "ledger-l2"] {
                 let made = catalog
                     .create_ledger(
                         permguard_core::identifier::Tenant::Platform,
-                        &Named::Id(created.id.clone()),
+                        &Named::Id(created.id),
                         ledger,
                     )
                     .expect("a ledger");
-                ids.insert(format!("{zone}/{ledger}"), made.id);
+                ids.insert(format!("{zone}/{ledger}"), made.id.to_string());
             }
         }
         (catalog, ids)

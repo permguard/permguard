@@ -31,6 +31,7 @@ use std::process::ExitCode;
 use crate::events::{MAX_PAGES, Read, Shape, check_under, report, report_checked};
 use crate::key_documents::KeyDocument;
 use permguard_client::events::{self, EventLog, ReadError, ReadFilters, ReadScope, ReadWindow};
+use permguard_core::identifier::{LedgerId, ZoneId};
 
 use crate::args::{EventsAction, EventsQuery, Globals};
 use crate::commands::decisions::{Failed, Recovery, Resume};
@@ -572,7 +573,7 @@ fn checked_scope(
 /// caller the catalog does not answer, the scope is left as it was typed, and a scope given by ids
 /// is checked as it always was.
 fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Trace) -> ReadScope {
-    let resolved = || -> Option<(String, String)> {
+    let resolved = || -> Option<(ZoneId, LedgerId)> {
         let store = open_store(globals, trace).ok()?;
         let target = target::resolve(
             crate::target::Plane::Control,
@@ -611,8 +612,8 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
     match scope.clone() {
         ReadScope::Tenant { tenant, .. } => ReadScope::Tenant {
             tenant,
-            zone: zone_id,
-            ledger: ledger_id,
+            zone: zone_id.to_string(),
+            ledger: ledger_id.to_string(),
         },
         ReadScope::Stream {
             tenant,
@@ -622,8 +623,8 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
             ..
         } => ReadScope::Stream {
             tenant,
-            zone: zone_id,
-            ledger: ledger_id,
+            zone: zone_id.to_string(),
+            ledger: ledger_id.to_string(),
             class,
             producer,
             instance,
@@ -767,6 +768,7 @@ mod host_verify {
     use super::super::host_proof::testing::{Key, sealed};
     use super::*;
     use crate::events::check;
+    use permguard_core::identifier::HostId;
     use permguard_events::record;
 
     const ZONE: &str = "acme";
@@ -835,7 +837,7 @@ mod host_verify {
             key,
             permguard_core::domains::protected::EVENT_BATCH,
             permguard_core::domains::digest::EVENT_RECORD,
-            &"01".repeat(16),
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &bytes,
@@ -923,7 +925,7 @@ mod host_verify {
             &key,
             permguard_core::domains::protected::EVENT_BATCH,
             permguard_core::domains::digest::EVENT_RECORD,
-            &"01".repeat(16),
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &bytes,
@@ -948,7 +950,7 @@ mod host_verify {
             &key,
             permguard_core::domains::protected::EVENT_BATCH,
             permguard_core::domains::digest::EVENT_RECORD,
-            "01010101-0101-0101-0101-010101010101",
+            HostId::from_bytes([0x01; 16]),
             &"07".repeat(16),
             1,
             &bytes,
@@ -1004,7 +1006,7 @@ mod host_verify {
                 key,
                 permguard_core::domains::protected::EVENT_BATCH,
                 permguard_core::domains::digest::EVENT_RECORD,
-                &"01".repeat(16),
+                HostId::from_bytes([0x01; 16]),
                 run,
                 1,
                 &bytes,

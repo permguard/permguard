@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant};
 use permguard_host::audit::record::{AuditRecord, digest_of, genesis};
 use permguard_objects::digest::Digest;
 
@@ -19,10 +19,10 @@ use super::{
 use crate::trail::{KeptRecord, Start, Trail, TrailKey};
 
 /// A UUID v7, as every `host_id` is, so the Host's identifier below reads.
-pub(crate) const HOST: [u8; 16] = [
+pub(crate) const HOST: HostId = HostId::from_bytes([
     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x71, 0x01, 0x81, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-];
-const OTHER_HOST: [u8; 16] = [3; 16];
+]);
+const OTHER_HOST: HostId = HostId::from_bytes([3; 16]);
 const SPACE: [u8; 16] = [2; 16];
 const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
 const ACCOUNT_ZONE: &str = "plane/control/tenant/1048293746102938/profile/native/zone/z9";
@@ -250,7 +250,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
 
     // The quarantine: kept within each Host's quota and the whole's, its bytes dropped past
     // retention, its digest, size and arrival kept.
-    let entry = |host_id: [u8; 16], arrived_at: u64, size: u64| Quarantined {
+    let entry = |host_id: HostId, arrived_at: u64, size: u64| Quarantined {
         host_id,
         digest: format!("sha256:{arrived_at:064}"),
         size,
@@ -282,8 +282,8 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert_eq!(held[0].bytes, None);
     // A batch a hold keeps keeps its bytes past its retention; once released, it loses them at
     // the next pass, as every other batch past it.
-    let held_batch = |host_id: [u8; 16], digest: String| {
-        move |host: &[u8; 16], held: &str| *host == host_id && held == digest
+    let held_batch = |host_id: HostId, digest: String| {
+        move |host: &HostId, held: &str| *host == host_id && held == digest
     };
     let host_batch = held_batch(HOST, entry(HOST, 10, 60).digest);
     assert_eq!(store.expire_quarantine(11, &host_batch).unwrap(), 0);

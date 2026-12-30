@@ -20,6 +20,7 @@
 
 use permguard_authority_contract::management::ManagementAnswer;
 use permguard_core::catalog::{Ledger, Zone};
+use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use serde::{Deserialize, Serialize};
 
 use crate::endpoint::Endpoint;
@@ -53,9 +54,10 @@ pub struct ServedLedger {
 
 /// One member assigned to serve a ledger, as both transports carry it (TC-5): what a member
 /// declared is never rendered as verified.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServingMember {
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub membership_id: String,
     pub task_id: String,
     /// What the member declared, never verified by this answer.
@@ -557,8 +559,12 @@ pub struct Fence {
 pub struct FencePlan {
     pub plan_id: String,
     pub data_plane: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_id: Option<String>,
+    #[serde(
+        default,
+        with = "host_id::hyphenated::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub host_id: Option<HostId>,
     pub barrier: String,
     pub planned_by: String,
     /// RFC 3339.
@@ -579,7 +585,8 @@ pub struct FencePlanApproval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FenceParticipant {
     pub data_plane: String,
-    pub host_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub host_id: HostId,
     pub plane_id: String,
     pub acknowledged_generation: u64,
     /// Under `deleting`: `cleaned`, `excluded` or `pending`.
@@ -621,6 +628,7 @@ pub struct FenceAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Exclusion {
     pub data_plane: String,
+    /// As the operator wrote it: the Control Plane reads it, and answers for what it is not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
     /// `stopped` or `expired`.
@@ -667,8 +675,9 @@ pub struct ArchiveRecord {
     pub name: String,
     pub imported_at: u64,
     pub manifest_digest: String,
-    pub source_host_id: String,
-    pub source_zone_id: String,
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
     pub source_zone_name: String,
     pub ledgers: Vec<ExportedLedger>,
 }
@@ -678,8 +687,9 @@ pub struct ArchiveRecord {
 pub struct Imported {
     pub mode: String,
     pub manifest_digest: String,
-    pub source_host_id: String,
-    pub source_zone_id: String,
+    #[serde(with = "host_id::hex")]
+    pub source_host_id: HostId,
+    pub source_zone_id: ZoneId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<ArchiveRecord>,
     pub ledgers: Vec<Ledger>,
@@ -727,7 +737,7 @@ pub fn import(
 pub struct Export {
     #[serde(skip)]
     pub archive: Vec<u8>,
-    pub zone_id: String,
+    pub zone_id: ZoneId,
     pub bundle_digest: String,
     pub bundle_bytes: u64,
     /// Seconds since the Unix epoch.
@@ -738,7 +748,7 @@ pub struct Export {
 /// One ledger an export holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedLedger {
-    pub id: String,
+    pub id: LedgerId,
     pub name: String,
     pub refs: u64,
     pub objects: u64,
@@ -750,7 +760,7 @@ pub struct ExportedLedger {
 #[derive(Deserialize)]
 struct ExportWire {
     archive: String,
-    zone_id: String,
+    zone_id: ZoneId,
     bundle_digest: String,
     bundle_bytes: u64,
     exported_at: u64,

@@ -20,6 +20,7 @@
 //! none of them and ships none of them: they live in its consumer, never in its producer.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, Uuid};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,7 +28,6 @@ use permguard_core::authz::Resource;
 
 use super::{Member, MemberTask};
 use crate::composition::{ImportOrigin, Imported, RunReceipt, StreamImport};
-use crate::identity::record::uuid_text;
 use crate::membership::MembershipError;
 use crate::membership::import::{
     FORK, Gap, MAX_GAPS, Origins, RETENTION, Request, State, UNVERIFIABLE, verify_origins,
@@ -120,7 +120,7 @@ impl Member<'_> {
                         Err(error) => tracing::warn!(
                             event.name = "host.membership.import_failed",
                             component = "host",
-                            membership_id = %uuid_text(&id),
+                            membership_id = %Uuid::from_bytes(id),
                             task = %task.task_id,
                             resource = %ledger,
                             error = %error,
@@ -194,7 +194,7 @@ impl Member<'_> {
             tracing::warn!(
                 event.name = "host.membership.import_origin_unverified",
                 component = "host",
-                origin = %uuid_text(left_out),
+                origin = %left_out.hyphenated(),
                 resource = %ledger,
                 "a required origin's manifest did not verify: it is not imported this pass"
             );
@@ -257,7 +257,7 @@ impl Member<'_> {
                         tracing::info!(
                             event.name = "host.membership.import_started",
                             component = "host",
-                            origin = %uuid_text(&origin.host_id),
+                            origin = %origin.host_id.hyphenated(),
                             run = %hex(&run.run),
                             from = run.oldest_retained,
                             "the coordinator deleted the run's prefix before this Host imported it: \
@@ -413,7 +413,7 @@ impl Member<'_> {
             .send(
                 &request_id(
                     &boot,
-                    &format!("{}-{}", hex(&origin.host_id), hex(&run)),
+                    &format!("{}-{}", origin.host_id.hex(), hex(&run)),
                     seq,
                 ),
                 request.encode()?,
@@ -431,7 +431,7 @@ impl Member<'_> {
                 tracing::info!(
                     event.name = "host.membership.import_deferred",
                     component = "host",
-                    origin = %uuid_text(&origin.host_id),
+                    origin = %origin.host_id.hyphenated(),
                     resource = %ledger,
                     code = %code,
                     reason = %reason,
@@ -460,7 +460,7 @@ impl Member<'_> {
                     tracing::error!(
                         event.name = "host.membership.import_forked",
                         component = "host",
-                        origin = %uuid_text(&origin.host_id),
+                        origin = %origin.host_id.hyphenated(),
                         resource = %ledger,
                         at_seq = at,
                         "an origin's batch differs from what this Host holds of it: its stream is closed here"
@@ -472,7 +472,7 @@ impl Member<'_> {
                     tracing::error!(
                         event.name = "host.membership.import_unverifiable",
                         component = "host",
-                        origin = %uuid_text(&origin.host_id),
+                        origin = %origin.host_id.hyphenated(),
                         resource = %ledger,
                         seq,
                         "an origin's batch does not verify under its registered keys: nothing past it is imported"
@@ -489,7 +489,7 @@ impl Member<'_> {
         &self,
         state: &mut State,
         ledger: &Resource,
-        origin: [u8; 16],
+        origin: HostId,
         run: [u8; 16],
         from: u64,
         through: Option<u64>,
@@ -512,7 +512,7 @@ impl Member<'_> {
                 event.name = "host.membership.import_gap",
                 component = "host",
                 resource = %ledger,
-                origin = %uuid_text(&origin),
+                origin = %origin.hyphenated(),
                 run = %hex(&run),
                 from,
                 reason,

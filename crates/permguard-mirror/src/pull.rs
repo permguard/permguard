@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_notp::{
     ExpectedRef, FetchObjectsRequest, NegotiatePullRequest, NegotiatePullResponse,
 };
@@ -30,8 +31,8 @@ use crate::verify;
 /// checkout recorded, and the ref being followed.
 #[derive(Debug, Clone)]
 pub struct TrackedRef {
-    pub zone_id: String,
-    pub ledger_id: String,
+    pub zone_id: ZoneId,
+    pub ledger_id: LedgerId,
     pub r#ref: String,
 }
 
@@ -43,7 +44,7 @@ pub struct VerifiedHead {
     /// The digest of the verified ref state.
     pub ref_digest: Digest,
     /// The Host the head statement names as its authority.
-    pub authority_host_id: [u8; 16],
+    pub authority_host_id: HostId,
     /// The ref the statement signed.
     pub reference: String,
     /// The epoch of the ring the statement was signed under (WP-7.2b).
@@ -63,7 +64,7 @@ pub struct VerifiedHead {
 /// under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expected {
-    pub authority_host_id: [u8; 16],
+    pub authority_host_id: HostId,
     pub ring_epoch: u64,
     pub key_set_digest: Digest,
 }
@@ -171,8 +172,8 @@ fn fetch_from(
     let statement = verify::verify_statement(
         &jwks,
         &negotiated.statement,
-        &tracked.zone_id,
-        &tracked.ledger_id,
+        tracked.zone_id,
+        tracked.ledger_id,
         &tracked.r#ref,
         checkpoint.as_ref(),
     )?;
@@ -362,7 +363,7 @@ pub fn commit_checkpoint(
             head: verified.head.to_string(),
             counter: verified.counter,
             ref_digest: Some(verified.ref_digest.to_string()),
-            authority_host_id: Some(uuid_text(&verified.authority_host_id)),
+            authority_host_id: Some(verified.authority_host_id),
             reference: Some(verified.reference.clone()),
             ring_epoch: Some(verified.ring_epoch),
             key_set_digest: Some(verified.key_set_digest.to_string()),
@@ -395,19 +396,6 @@ pub fn ring_continuity(
         ));
     }
     Ok(())
-}
-
-/// 16 UUID bytes in their canonical text form: lowercase, hyphenated.
-fn uuid_text(bytes: &[u8; 16]) -> String {
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// Everything reachable from `start` in the local mirror; an absent object
@@ -497,10 +485,10 @@ mod tests {
             head: Digest::compute(b"head"),
             counter: 7,
             ref_digest: Digest::compute(b"ref state"),
-            authority_host_id: [
+            authority_host_id: HostId::from_bytes([
                 0x01, 0x93, 0x70, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0xa0, 0xa0,
-            ],
+            ]),
             reference: "main".to_owned(),
             ring_epoch: 2,
             key_set_digest: Digest::compute(b"set"),
@@ -513,8 +501,14 @@ mod tests {
             .expect("reads")
             .expect("held");
         assert_eq!(
-            held.authority_host_id.as_deref(),
-            Some("01937000-0000-7000-8000-00000000a0a0")
+            held.authority_host_id,
+            HostId::parse_hyphenated("01937000-0000-7000-8000-00000000a0a0")
+        );
+        let written = store.read("refs/main").expect("reads").expect("held");
+        assert!(
+            String::from_utf8_lossy(&written)
+                .contains(r#""authority_host_id":"01937000-0000-7000-8000-00000000a0a0""#),
+            "written as a canonical UUID"
         );
         assert_eq!(held.reference.as_deref(), Some("main"));
         assert_eq!(held.counter, 7);

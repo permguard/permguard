@@ -53,6 +53,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use permguard_core::identifier::HostId;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -1324,7 +1325,7 @@ impl Mutations {
                 build: build.to_owned(),
                 config_revision: revision,
             },
-            None => crate::audit::Stamp::draw(volume.id(), build, revision)
+            None => crate::audit::Stamp::draw(HostId::from_bytes(volume.id()), build, revision)
                 .map_err(|error| error.to_string())?,
         };
         let audit = crate::audit::Engine::open(volume, stamp, Arc::clone(&time), None)

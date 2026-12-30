@@ -53,7 +53,7 @@ impl Endpoint {
         );
         // The Authority Plane's own listener asks for a client certificate without requiring one
         // (`req1-iam-community.md` Who can use mTLS).
-        if id == super::PlaneId::AUTHORITY.as_str() {
+        if id == super::PlaneName::AUTHORITY.as_str() {
             report.asking_client_certificate()
         } else {
             report

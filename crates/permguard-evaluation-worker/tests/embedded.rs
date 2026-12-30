@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use permguard_core::authz::Actor;
 use permguard_core::config::SETTING_ASSURANCE_PROFILE;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_data_plane::embedded::DataPlane;
 
 #[allow(dead_code)]
@@ -62,8 +63,14 @@ async fn test_an_embedded_data_plane_under_production_decides_rego_in_the_dedica
         &composed::mirrors(config.working_dir()),
         "basics",
         manifest,
-        ("01a1a166-5743-7014-b7bf-197ed0437363", examples::ZONE),
-        ("01a1a166-5747-7d8c-a96a-6e17f5281a37", examples::LEDGER),
+        (
+            ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+            examples::ZONE,
+        ),
+        (
+            LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
+            examples::LEDGER,
+        ),
         &[(INPUT_SCHEMA, br#"{"type":"object"}"#)],
     );
 

@@ -67,6 +67,7 @@ pub mod testing;
 use std::sync::Arc;
 
 use permguard_core::PlaneContext;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_events::journal::Bounds;
 
 use streams::Streams;
@@ -441,7 +442,7 @@ pub(crate) fn gate(
     decider: &crate::authz::decide::Decider,
     tenant: permguard_core::identifier::Tenant,
     request: &permguard_languages::temporal::SubmitRequest,
-) -> Result<(String, Option<(String, String)>), permguard_core::AccessDenial> {
+) -> Result<(String, Option<(ZoneId, LedgerId)>), permguard_core::AccessDenial> {
     let store = request.store.as_ref();
     let authorized = crate::authz::gate::submission(
         authorization,

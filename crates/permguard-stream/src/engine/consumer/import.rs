@@ -8,6 +8,7 @@
 //! IMPORT`.
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::HostId;
 use permguard_host::composition::{ImportOrigin, Imported, StreamImport};
 use permguard_host::membership::import::State;
 
@@ -23,7 +24,7 @@ fn wrap(error: StreamError) -> String {
 }
 
 impl<C: RecordCodec> StreamImport for Consumer<C> {
-    fn held(&self, resource: &Resource, origin: &[u8; 16], run: &[u8; 16]) -> Result<u64, String> {
+    fn held(&self, resource: &Resource, origin: &HostId, run: &[u8; 16]) -> Result<u64, String> {
         let key = self.descriptor.key(resource, *origin).map_err(wrap)?;
         Ok(self
             .with_held(&key, *run, false, |held| Ok(held.acked))
@@ -80,7 +81,7 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
     fn import_state(&self, resource: &Resource) -> Result<Option<State>, String> {
         let component = self
             .descriptor
-            .key(resource, [0; 16])
+            .key(resource, HostId::from_bytes([0; 16]))
             .map_err(wrap)?
             .consumer_component();
         self.runs
@@ -93,7 +94,7 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
     fn start_run(
         &self,
         resource: &Resource,
-        origin: &[u8; 16],
+        origin: &HostId,
         run: &[u8; 16],
         first_seq: u64,
         previous_head: &str,
@@ -127,7 +128,7 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
     fn keep_import_state(&self, resource: &Resource, state: &State) -> Result<(), String> {
         let component = self
             .descriptor
-            .key(resource, [0; 16])
+            .key(resource, HostId::from_bytes([0; 16]))
             .map_err(wrap)?
             .consumer_component();
         let bytes = state.encode().map_err(|error| error.to_string())?;

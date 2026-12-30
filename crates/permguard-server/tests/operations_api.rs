@@ -22,6 +22,7 @@ use permguard_core::config::{
     SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_KEY, SETTING_ASSURANCE_PROFILE,
     SETTING_AUTOGENERATE, SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
 };
+use permguard_core::identifier::HostId;
 use permguard_core::{
     AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, ProductIdentity,
     ServerContext, Service as _,
@@ -430,12 +431,14 @@ fn fixed_report(
 struct FixedStreams;
 
 const RUN: &str = "0123456789abcdef0123456789abcdef";
-const PRODUCER: &str = "fedcba9876543210fedcba9876543210";
+const PRODUCER: HostId = HostId::from_bytes([
+    0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+]);
 
 fn fixed_anchor() -> permguard_host::api::streams::AnchorView {
     permguard_host::api::streams::AnchorView {
         role: "producer".to_owned(),
-        producer: PRODUCER.to_owned(),
+        producer: PRODUCER,
         run: RUN.to_owned(),
         through: 4,
         low_watermark: 5,
@@ -462,6 +465,10 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         }])
     }
 
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
     fn frontier(
         &self,
         plane: &str,
@@ -482,7 +489,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
                 low_watermark: 5,
             }],
             consumer: vec![permguard_host::api::streams::ConsumerRun {
-                producer: PRODUCER.to_owned(),
+                producer: PRODUCER,
                 run: RUN.to_owned(),
                 acked: 8,
                 oldest_retained: 1,
@@ -495,7 +502,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         plane: &str,
         stream_type: &str,
         resource: &str,
-        _run: Option<(&[u8; 16], &[u8; 16])>,
+        _run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<permguard_host::api::streams::RecordPage>, String> {
@@ -535,7 +542,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
             vec![permguard_host::api::streams::RunSigners {
                 role: "producer".to_owned(),
-                producer: PRODUCER.to_owned(),
+                producer: PRODUCER,
                 run: RUN.to_owned(),
                 spans: vec![permguard_host::api::streams::SpanView {
                     from_seq: 1,
@@ -576,7 +583,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
             vec![permguard_host::api::streams::GapEntry {
                 role: "producer".to_owned(),
-                producer: PRODUCER.to_owned(),
+                producer: PRODUCER,
                 run: RUN.to_owned(),
                 low_watermark: 5,
             }]

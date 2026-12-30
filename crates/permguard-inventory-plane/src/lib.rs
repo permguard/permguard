@@ -32,12 +32,12 @@ pub mod views;
 
 pub use inventory::{Inventory, Liveness, SELECTOR_PLANE, Standing, to_registration};
 
-use permguard_core::planes::discovery::PlaneId;
+use permguard_core::planes::discovery::PlaneName;
 
 /// The id `runtime.planes` selects it by.
-pub const PLANE: &str = PlaneId::INVENTORY.as_str();
+pub const PLANE: &str = PlaneName::INVENTORY.as_str();
 /// Its name in logs and metrics.
-pub const COMPONENT: &str = PlaneId::INVENTORY.public_name();
+pub const COMPONENT: &str = PlaneName::INVENTORY.public_name();
 
 #[cfg(test)]
 mod tests;

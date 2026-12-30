@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
+use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::operations::mutation::Applying;
 use permguard_notp::ExpectedRef;
 use permguard_objects::digest::Digest;
@@ -112,9 +113,9 @@ fn session(id: u8) -> Session {
         transfer_id: [id; 16],
         direction: Direction::Push,
         principal: "operator".to_owned(),
-        authority_host_id: [1; 16],
-        zone: "zone".to_owned(),
-        ledger: "ledger".to_owned(),
+        authority_host_id: HostId::from_bytes([1; 16]),
+        zone: ZoneId::from_bytes([5; 16]),
+        ledger: LedgerId::from_bytes([6; 16]),
         r#ref: "main".to_owned(),
         request_id: format!("push-{id}"),
         parameters: Digest::compute(b"parameters"),

@@ -72,17 +72,17 @@ fn ledger_directory(root: &Path) -> PathBuf {
     let ledger = catalog
         .get_ledger(
             permguard_core::identifier::Tenant::Platform,
-            &Selector::Id(zones[0].id.clone()),
+            &Selector::Id(zones[0].id),
             &Selector::parse("invoices"),
         )
         .expect("the ledger is in the catalog");
     permguard_host::spaces::tenants::zone_directory(
         root,
         permguard_core::identifier::Tenant::Platform,
-        &zones[0].id,
+        zones[0].id,
     )
     .join("ledgers")
-    .join(&ledger.id)
+    .join(ledger.id.to_string())
 }
 
 fn build(root: &Path) {

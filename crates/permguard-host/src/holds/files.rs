@@ -22,13 +22,11 @@
 //! [`VolumeTrail`] is the file backend's [`SecurityTrail`]: the `security` trail of the volume's
 //! Host, which the holds are read against (BUG-0365), read in place and never written.
 
-use permguard_core::catalog::is_guid_shaped;
+use permguard_core::identifier::Uuid;
 use serde::{Deserialize, Serialize};
 
 use super::trail::SecurityTrail;
-use super::{
-    Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, holdable, is_catalog_id, is_text,
-};
+use super::{Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, holdable, is_text};
 use crate::audit::trail::{self, TrailStore};
 use crate::audit::{Class, HOST, TRAILS};
 use crate::operations::mutation::Applying;
@@ -76,7 +74,7 @@ pub struct FileHolds {
 
 /// A hold's file name, from an id that is one.
 fn file(id: &str) -> Option<String> {
-    is_catalog_id(id).then(|| format!("{id}.json"))
+    Uuid::parse(id).is_some().then(|| format!("{id}.json"))
 }
 
 impl FileHolds {
@@ -158,7 +156,10 @@ impl FileHolds {
             .dir
             .names()?
             .into_iter()
-            .filter(|name| name.strip_suffix(".json").is_some_and(is_guid_shaped))
+            .filter(|name| {
+                name.strip_suffix(".json")
+                    .is_some_and(permguard_core::catalog::is_guid_shaped)
+            })
             .collect();
         names.sort();
         Ok(names)
@@ -195,7 +196,7 @@ impl FileHolds {
             || index
                 .holds
                 .iter()
-                .any(|(id, digest)| !is_catalog_id(id) || !digest.starts_with("sha256:"))
+                .any(|(id, digest)| Uuid::parse(id).is_none() || !digest.starts_with("sha256:"))
         {
             return Err(HoldError::Record(format!(
                 "{INDEX} is not an index of holds"
@@ -262,7 +263,7 @@ impl FileHolds {
         let hold: Hold = serde_json::from_slice(&bytes)
             .map_err(|error| HoldError::Record(format!("{name}: {error}")))?;
         let refused = |why: &str| Err(HoldError::Record(format!("{name}: {why}")));
-        if file(&hold.id).as_deref() != Some(name) || !is_catalog_id(&hold.id) {
+        if file(&hold.id).as_deref() != Some(name) || Uuid::parse(&hold.id).is_none() {
             return refused("it names another hold");
         }
         if !holdable(&hold.resource) {

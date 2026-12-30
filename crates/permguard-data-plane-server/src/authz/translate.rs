@@ -208,7 +208,7 @@ fn evidence_to_proto(evidence: permguard_languages::attestation::Evidence) -> cr
         position: evidence
             .position
             .map(|position| crate::v1::EvidencePosition {
-                host_id: position.host_id,
+                host_id: position.host_id.hyphenated(),
                 run: position.run,
                 sequence: position.sequence,
             }),
@@ -374,6 +374,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::HostId;
     use serde_json::json;
 
     /// BUG-0209, DEC-0019: a nonce present and empty is refused over gRPC as over REST,
@@ -529,7 +530,8 @@ mod tests {
                     permguard_languages::attestation::EvidenceMode::Required,
                     "d1".to_owned(),
                     permguard_languages::attestation::Position {
-                        host_id: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+                        host_id: HostId::parse_hyphenated("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+                            .expect("a host's id"),
                         run: "0102030405060708090a0b0c0d0e0f10".to_owned(),
                         sequence: "7".to_owned(),
                     },

@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use permguard_core::identifier::HostId;
 pub use permguard_host::composition::MemberName;
 use permguard_host::composition::Registration;
 use permguard_host::membership::record::TaskType;
@@ -20,7 +21,7 @@ use serde_json::Value;
 /// Names the member a Host id belongs to.
 pub trait NamesMembers: Send + Sync {
     /// The member whose Host id is `host_id`; `None` for one no membership names.
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName>;
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName>;
 }
 
 /// The Host's registration, naming the members this Plane coordinates under `task`.
@@ -30,7 +31,7 @@ pub struct Registered {
 }
 
 impl NamesMembers for Registered {
-    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
         self.registration.member_named(self.task, host_id)
     }
 }
@@ -45,16 +46,10 @@ pub fn event_host(record: &Value) -> Option<&str> {
     record.get("stream")?.get("producer")?.get("id")?.as_str()
 }
 
-/// A Host id as a record writes it, 32 lowercase hex digits, as bytes.
-fn host_id_of(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (index, pair) in text.as_bytes().chunks(2).enumerate() {
-        bytes[index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(bytes)
+/// The Host a record names: 32 hex digits, lowercase as every record writes them, either case
+/// taken.
+fn host_id_of(text: &str) -> Option<HostId> {
+    HostId::parse_hex(&text.to_ascii_lowercase())
 }
 
 /// The `members` of a page: every distinct Host id of `records`, as `host_of` reads it, that
@@ -76,7 +71,7 @@ pub fn members_of<'a>(
         if members.contains_key(host_id) || unnamed.contains(host_id) {
             continue;
         }
-        match host_id_of(host_id).and_then(|bytes| names.member_named(&bytes)) {
+        match host_id_of(host_id).and_then(|host| names.member_named(&host)) {
             Some(member) => {
                 members.insert(host_id.to_owned(), member);
             }
@@ -105,16 +100,18 @@ pub fn with_members<T: serde::Serialize>(page: &T, members: BTreeMap<String, Mem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permguard_core::identifier::HostId;
     use serde_json::json;
 
     /// Names one Host id, and counts the lookups.
     struct One(std::sync::Mutex<usize>);
 
     impl NamesMembers for One {
-        fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+        fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
             *self.0.lock().expect("lock") += 1;
-            (host_id[0] == 0xab).then(|| MemberName {
-                member_id: "01a1b9de-8738-736e-9fff-609509b3fcbb".to_owned(),
+            (*host_id == HostId::from_bytes([0xab; 16])).then(|| MemberName {
+                member_id: HostId::parse_hyphenated("01a1b9de-8738-736e-9fff-609509b3fcbb")
+                    .expect("a host's id"),
                 name: "lab-a".to_owned(),
             })
         }
@@ -163,7 +160,10 @@ mod tests {
 
     #[test]
     fn a_host_id_reads_as_32_hex_digits_and_nothing_else() {
-        assert_eq!(host_id_of(&"ab".repeat(16)), Some([0xab; 16]));
+        assert_eq!(
+            host_id_of(&"ab".repeat(16)),
+            Some(HostId::from_bytes([0xab; 16]))
+        );
         assert_eq!(host_id_of("ab"), None);
         assert_eq!(host_id_of(&"zz".repeat(16)), None);
     }

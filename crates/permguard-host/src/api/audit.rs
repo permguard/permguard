@@ -533,6 +533,7 @@ mod tests {
     use super::super::testing::{actor, reopen};
     use super::*;
     use crate::audit::{Engine, Stamp};
+    use permguard_core::identifier::HostId;
 
     /// A facade with an audit engine holding three `security` records of `plane/control`, and an
     /// auditor allowed `audit.read` on `plane/control` alone.
@@ -547,7 +548,7 @@ mod tests {
         let engine = Engine::open(
             &volume,
             Stamp {
-                host_id: [1; 16],
+                host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
                 build: "9.9.9".to_owned(),
                 config_revision: crate::audit::config_revision([]),

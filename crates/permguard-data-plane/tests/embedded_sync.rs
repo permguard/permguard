@@ -18,9 +18,9 @@ use permguard_core::config::{
     SETTING_ASSURANCE_PROFILE, SETTING_MIRRORS_ENABLED, SETTING_MIRRORS_INTERVAL,
     SETTING_WORKING_DIR,
 };
+use permguard_core::identifier::HostId;
 use permguard_core::{BuildSettings, Config, Layers, Metrics};
 use permguard_data_plane::embedded::{Capabilities, DataPlane};
-use permguard_data_plane::mirrors::layout;
 use permguard_host::composition::{Authorization, Host};
 
 mod support;
@@ -72,9 +72,9 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("the volume is claimed");
-    let coordinator = [0x11; 16];
+    let coordinator = HostId::from_bytes([0x11; 16]);
     let host = Host::builder()
-        .host_id([2; 16])
+        .host_id(HostId::from_bytes([2; 16]))
         .volume(&volume)
         .space(permguard_data_plane::PLANE, support::embedded::space())
         .authorization(Arc::new(Authorization::permissive()))
@@ -120,11 +120,10 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(held.len(), 2, "both ledgers mirrored: {held:?}");
-    let authority = layout::authority_name(&coordinator);
     for mirror in &held {
         assert_eq!(
-            mirror.identity.authority.as_deref(),
-            Some(authority.as_str()),
+            mirror.identity.authority,
+            Some(coordinator),
             "mirrored from the coordinator"
         );
         assert!(

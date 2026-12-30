@@ -20,7 +20,7 @@
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, Tenant, host_id};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -156,10 +156,31 @@ impl ReadWindow {
 
 /// A member as the server names it beside a page (owner decision of 2026-11-15): the id its
 /// coordinator bound to the Host id at the first approval, and its name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct MemberName {
-    pub member_id: String,
+    #[serde(with = "host_id::hyphenated")]
+    pub member_id: HostId,
     pub name: String,
+}
+
+#[cfg(feature = "grpc")]
+impl MemberName {
+    /// A member as gRPC carries it, by the `stream.id` of the records it answers for.
+    pub(crate) fn from_wire(member: crate::v1::MemberName) -> Result<(String, Self), String> {
+        let member_id = HostId::parse_hyphenated(&member.member_id).ok_or_else(|| {
+            format!(
+                "the gRPC page names a member by `{}`, not its id",
+                member.member_id
+            )
+        })?;
+        Ok((
+            member.host_id,
+            Self {
+                member_id,
+                name: member.name,
+            },
+        ))
+    }
 }
 
 /// One page of records, and where to continue.

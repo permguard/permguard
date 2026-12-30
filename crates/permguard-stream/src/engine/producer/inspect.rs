@@ -6,6 +6,7 @@
 //! create.
 
 use permguard_core::encoding::hex;
+use permguard_core::identifier::{HostId, Uuid};
 use std::sync::Arc;
 
 use permguard_host::api::streams::{
@@ -48,7 +49,7 @@ impl<C: RecordCodec> Producer<C> {
                 .dir
                 .subdir(&component, false)?
                 .subdirs()?
-                .contains(&hex(&self.context.host_id))
+                .contains(&self.context.host_id.hex())
         {
             return Ok(None);
         }
@@ -183,7 +184,10 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             });
         }
         // What an identity a reset retired left unshipped on this volume (BUG-0163).
-        for retired in self.retired_streams()? {
+        let retired = self
+            .retired_streams()?
+            .warn_and_go_on(&super::super::retention::Prunable::name(self));
+        for retired in retired {
             resources.push(ResourceState {
                 resource: retired.resource,
                 state: "retired".to_owned(),
@@ -199,6 +203,16 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             task: self.descriptor.task.map(|task| task.as_str().to_owned()),
             resources,
         })
+    }
+
+    fn unnamed_producers(&self) -> Result<Vec<String>, StreamError> {
+        let keeper = super::super::retention::Prunable::name(self);
+        Ok(self
+            .retired_streams()?
+            .misnamed()
+            .iter()
+            .map(|path| format!("{keeper}: {path}"))
+            .collect())
     }
 
     fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), StreamError> {
@@ -248,7 +262,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
     fn records(
         &self,
         resource: &str,
-        run: Option<(&[u8; 16], &[u8; 16])>,
+        run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
     ) -> Result<Option<RecordPage>, StreamError> {
@@ -288,7 +302,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             .iter()
             .map(|(run, spans)| RunSigners {
                 role: "producer".to_owned(),
-                producer: hex(&physical.key.producer_host_id),
+                producer: physical.key.producer_host_id,
                 run: hex(run),
                 spans: spans.iter().map(span_view).collect(),
             })
@@ -308,9 +322,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
                     SubscriptionState::Stopped { reason } => ("stopped", Some(reason.clone())),
                 };
                 SubscriptionView {
-                    membership: permguard_host::identity::record::uuid_text(
-                        &subscription.membership_id,
-                    ),
+                    membership: Uuid::from_bytes(subscription.membership_id).to_string(),
                     task: subscription.task_id.clone(),
                     required: subscription.required,
                     state: state.to_owned(),

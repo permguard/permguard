@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use permguard_core::AuditEvent;
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::HostId;
 
 use super::files::{FileHolds, INDEX, VolumeTrail};
 use super::*;
@@ -65,6 +66,14 @@ fn open(tag: &str) -> (Volume, FileHolds, Mutations, Arc<Trail>) {
     (volume, store, mutations, trail)
 }
 
+fn zone_id(text: &str) -> ZoneId {
+    ZoneId::parse(text).expect("a zone's id")
+}
+
+fn ledger_id(text: &str) -> LedgerId {
+    LedgerId::parse(text).expect("a ledger's id")
+}
+
 fn ledger() -> String {
     format!("plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}")
 }
@@ -91,7 +100,7 @@ fn a_hold_is_written_listed_and_released() {
         NOW,
     )
     .expect("added");
-    assert!(is_guid_shaped(&added.id));
+    assert!(Uuid::parse(&added.id).is_some());
     assert_eq!(
         (added.review_at, added.expires_at),
         (Some(NOW + 86_400), None)
@@ -106,8 +115,16 @@ fn a_hold_is_written_listed_and_released() {
     );
     assert_eq!(store.list().expect("lists"), vec![added.clone()]);
     assert_eq!(store.get(&added.id).expect("reads"), Some(added.clone()));
-    assert!(store.keeps(ZONE, LEDGER, NOW).expect("reads"));
-    assert!(!store.keeps(ZONE, OTHER, NOW).expect("reads"));
+    assert!(
+        store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("reads")
+    );
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(OTHER), NOW)
+            .expect("reads")
+    );
 
     let released = release(
         &mutations,
@@ -257,23 +274,23 @@ fn an_expired_hold_keeps_nothing_and_one_past_review_still_keeps() {
     };
     let expiring = hold(ledger(), Some(NOW + 10), None);
     assert_eq!(expiring.status(NOW), Status::Active);
-    assert!(expiring.keeps(ZONE, LEDGER, NOW + 9));
+    assert!(expiring.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW + 9));
     assert_eq!(expiring.status(NOW + 10), Status::Expired);
-    assert!(!expiring.keeps(ZONE, LEDGER, NOW + 10));
+    assert!(!expiring.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW + 10));
 
     let reviewed = hold(ledger(), None, Some(NOW + 10));
     assert_eq!(reviewed.status(NOW + 10), Status::ReviewDue);
-    assert!(reviewed.keeps(ZONE, LEDGER, NOW + 1_000_000));
-    assert!(!reviewed.keeps(ZONE, OTHER, NOW));
+    assert!(reviewed.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW + 1_000_000));
+    assert!(!reviewed.keeps(zone_id(ZONE), ledger_id(OTHER), NOW));
 
     let zone = hold(
         format!("plane/control/tenant/platform/profile/native/zone/{ZONE}"),
         None,
         Some(NOW + 10),
     );
-    assert!(zone.keeps(ZONE, LEDGER, NOW));
-    assert!(zone.keeps(ZONE, OTHER, NOW));
-    assert!(!zone.keeps(OTHER, LEDGER, NOW));
+    assert!(zone.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW));
+    assert!(zone.keeps(zone_id(ZONE), ledger_id(OTHER), NOW));
+    assert!(!zone.keeps(zone_id(OTHER), ledger_id(LEDGER), NOW));
     assert_eq!(Status::ReviewDue.as_str(), "review_due");
 }
 
@@ -387,7 +404,7 @@ fn a_hold_that_does_not_read_is_an_error_never_skipped() {
     )
     .expect("a broken hold");
     assert!(matches!(store.list(), Err(HoldError::Record(_))));
-    assert!(store.keeps(ZONE, LEDGER, NOW).is_err());
+    assert!(store.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW).is_err());
 }
 
 /// WP-7.3c: recovery shows an add when the hold's file names the operation, and a release when
@@ -494,7 +511,7 @@ fn a_hold_removed_or_edited_outside_an_operation_is_detected() {
         refused.to_string().contains(&removed.id) && refused.to_string().contains("gone"),
         "{refused}"
     );
-    assert!(store.keeps(ZONE, LEDGER, NOW).is_err());
+    assert!(store.keeps(zone_id(ZONE), ledger_id(LEDGER), NOW).is_err());
     let findings = store.verify().expect("verified");
     assert!(
         findings
@@ -533,7 +550,12 @@ fn a_file_the_index_lacks_keeps_and_a_missing_index_is_refused() {
         "created_at": NOW, "review_at": NOW + 1,
     });
     std::fs::write(holds.join(format!("{OTHER}.json")), planted.to_string()).expect("written");
-    assert!(store.keeps(ZONE, LEDGER, NOW).expect("listed"), "it keeps");
+    assert!(
+        store
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("listed"),
+        "it keeps"
+    );
     let findings = store.verify().expect("verified");
     assert!(
         findings
@@ -684,14 +706,18 @@ fn a_hold_lifted_with_its_index_rewritten_is_named_by_the_trail() {
     // The index agrees with the files, and alone it reads the zone's hold as expired.
     assert_eq!(store.list().expect("the index agrees"), vec![moved.clone()]);
     assert!(store.verify().expect("verified").is_empty());
-    assert!(!store.keeps(ZONE, OTHER, NOW).expect("read"));
+    assert!(
+        !store
+            .keeps(zone_id(ZONE), ledger_id(OTHER), NOW)
+            .expect("read")
+    );
 
     let refused = checked.list().expect_err("a recorded hold is gone");
     assert!(
         matches!(&refused, HoldError::Record(why) if why.contains(&removed.id) && why.contains("removed without a release")),
         "{refused}"
     );
-    assert!(checked.keeps(ZONE, OTHER, NOW).is_err());
+    assert!(checked.keeps(zone_id(ZONE), ledger_id(OTHER), NOW).is_err());
     let findings = checked.verify().expect("verified");
     assert_eq!(findings.len(), 2, "{findings:?}");
     assert!(
@@ -748,7 +774,11 @@ fn a_hold_released_or_added_again_agrees_with_the_trail() {
         .expect("added")
     };
     let first = added();
-    assert!(checked.keeps(ZONE, LEDGER, NOW).expect("read"));
+    assert!(
+        checked
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("read")
+    );
     release(
         &mutations,
         &*store,
@@ -757,7 +787,11 @@ fn a_hold_released_or_added_again_agrees_with_the_trail() {
     )
     .expect("released");
     assert!(checked.list().expect("sound").is_empty());
-    assert!(!checked.keeps(ZONE, LEDGER, NOW).expect("read"));
+    assert!(
+        !checked
+            .keeps(zone_id(ZONE), ledger_id(LEDGER), NOW)
+            .expect("read")
+    );
     let again = added();
     assert_eq!(checked.list().expect("sound"), vec![again.clone()]);
     assert!(checked.verify().expect("verified").is_empty());
@@ -932,7 +966,7 @@ fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_p
         Duration::from_secs(30),
     ));
     let stamp = crate::audit::Stamp {
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         build: "9.9.9".to_owned(),
         config_revision: permguard_objects::digest::Digest::compute(b"settings"),

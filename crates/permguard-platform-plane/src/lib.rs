@@ -21,15 +21,15 @@
 
 use permguard_core::Config;
 use permguard_core::identifier::PermguardId;
-use permguard_core::planes::discovery::PlaneId;
+use permguard_core::planes::discovery::PlaneName;
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
 use permguard_host::credential::{self, PLATFORM_PLANE};
 use permguard_host::platform::document;
 
 /// The id `runtime.planes` selects it by.
-pub const PLANE: &str = PlaneId::PLATFORM.as_str();
+pub const PLANE: &str = PlaneName::PLATFORM.as_str();
 /// Its name in logs and metrics.
-pub const COMPONENT: &str = PlaneId::PLATFORM.public_name();
+pub const COMPONENT: &str = PlaneName::PLATFORM.public_name();
 
 /// The document the Platform Plane serves, built once at start from its configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]

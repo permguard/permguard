@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::authz::Actor;
+use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::lifecycle::{HOST, Phase};
 use permguard_data_plane::embedded::{DataPlane, StartError};
 
@@ -35,8 +36,8 @@ async fn an_embedded_data_plane_decides_records_and_shuts_down_in_order() {
     examples::provision_as(
         &support::embedded::mirrors(config.working_dir()),
         "basics",
-        "01a1a166-5743-7014-b7bf-197ed0437363",
-        "01a1a166-5747-7d8c-a96a-6e17f5281a37",
+        ZoneId::parse("01a1a166-5743-7014-b7bf-197ed0437363").expect("a zone's id"),
+        LedgerId::parse("01a1a166-5747-7d8c-a96a-6e17f5281a37").expect("a ledger's id"),
     );
     let streams = Arc::new(Recording::default());
 

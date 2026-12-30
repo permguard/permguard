@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_host::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
 use permguard_host::storage::journal::{Journal, Options};
 use permguard_host::storage::write::{Published, publish_immutable, read_view, replace_view};
@@ -878,7 +879,7 @@ mod auditing {
         Engine::open(
             volume,
             Stamp {
-                host_id: [1; 16],
+                host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
                 build: "9.9.9".to_owned(),
                 config_revision: Digest::compute(b"settings"),
@@ -972,6 +973,14 @@ mod stores {
     const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
     const LEDGER: &str = "01a00000-0000-7000-8000-00000000000b";
     const PLAN: &str = "p1";
+
+    fn zone_id(text: &str) -> ZoneId {
+        ZoneId::parse(text).expect("a zone's id")
+    }
+
+    fn ledger_id(text: &str) -> LedgerId {
+        LedgerId::parse(text).expect("a ledger's id")
+    }
 
     /// The two points that tell an operation killed before its domain write from one killed
     /// after it, before its commit.
@@ -1072,7 +1081,12 @@ mod stores {
             if point == "mutation.applied" {
                 assert_eq!(recovered.reconciled.len(), 1, "{point}");
                 assert_eq!(held.len(), 1, "{point}: the hold is held");
-                assert!(store.keeps(ZONE, LEDGER, now()).expect("read"), "{point}");
+                assert!(
+                    store
+                        .keeps(zone_id(ZONE), ledger_id(LEDGER), now())
+                        .expect("read"),
+                    "{point}"
+                );
             } else {
                 assert_eq!(recovered.failed.len(), 1, "{point}");
                 assert!(held.is_empty(), "{point}: nothing was written");
@@ -1119,7 +1133,12 @@ mod stores {
             } else {
                 assert_eq!(recovered.failed.len(), 1, "{point}");
                 assert_eq!(held.len(), 1, "{point}: the hold still keeps");
-                assert!(store.keeps(ZONE, LEDGER, now()).expect("read"), "{point}");
+                assert!(
+                    store
+                        .keeps(zone_id(ZONE), ledger_id(LEDGER), now())
+                        .expect("read"),
+                    "{point}"
+                );
             }
             assert!(
                 store.verify().expect("the holds read").is_empty(),
@@ -1159,7 +1178,11 @@ mod stores {
         );
         assert!(mutations.open_intents().is_empty());
         assert_eq!(store.list().expect("the holds read").len(), 1);
-        assert!(store.keeps(ZONE, LEDGER, now()).expect("read"));
+        assert!(
+            store
+                .keeps(zone_id(ZONE), ledger_id(LEDGER), now())
+                .expect("read")
+        );
         let found = store.verify().expect("the holds read");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains(UNRECORDED), "{found:?}");
@@ -1190,7 +1213,11 @@ mod stores {
         assert_eq!(recovered.failed.len(), 1, "the hold is still there");
         assert!(mutations.open_intents().is_empty());
         assert_eq!(store.list().expect("the holds read"), vec![held.clone()]);
-        assert!(store.keeps(ZONE, LEDGER, now()).expect("read"));
+        assert!(
+            store
+                .keeps(zone_id(ZONE), ledger_id(LEDGER), now())
+                .expect("read")
+        );
         let found = store.verify().expect("the holds read");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains(UNRECORDED), "{found:?}");
@@ -1202,7 +1229,11 @@ mod stores {
         )
         .expect("released when run again");
         assert!(store.list().expect("the holds read").is_empty());
-        assert!(!store.keeps(ZONE, LEDGER, now()).expect("read"));
+        assert!(
+            !store
+                .keeps(zone_id(ZONE), ledger_id(LEDGER), now())
+                .expect("read")
+        );
         assert!(store.verify().expect("the holds read").is_empty());
         drop((mutations, store, volume));
         let _ = std::fs::remove_dir_all(path);
@@ -1414,7 +1445,7 @@ mod identifying {
     }
 
     /// Provisions an identity at `path` and answers its `host_id`.
-    fn provision(path: &Path) -> [u8; 16] {
+    fn provision(path: &Path) -> HostId {
         let volume = claim_volume(path);
         Identity::provision(
             &volume,
@@ -1886,7 +1917,7 @@ mod ringing {
                 volume,
                 time: Arc::clone(&time),
             }),
-            host_id: [4; 16],
+            host_id: HostId::from_bytes([4; 16]),
             custodian: Arc::new(Custodian::new(
                 |_| KeyCustody::File,
                 Ok(Some(Keks {
@@ -1966,7 +1997,7 @@ mod ringing {
                     target: Some("reset:test".to_owned()),
                 },
                 |applying| {
-                    ring.retire(applying, &[0x0a; 16])
+                    ring.retire(applying, &HostId::from_bytes([0x0a; 16]))
                         .map_err(|error| Failure::Indeterminate(error.to_string()))?;
                     Ok(Applied {
                         revision: 1,
@@ -2009,7 +2040,7 @@ mod ringing {
             let kept = path
                 .join(permguard_host::keys::ring::files::relative(DATA_ATTEST))
                 .with_file_name("retired")
-                .join(permguard_host::identity::record::uuid_text(&[0x0a; 16]))
+                .join(Uuid::from_bytes([0x0a; 16]).to_string())
                 .join(DATA_ATTEST)
                 .join("journal.cborseq");
             assert!(
@@ -2119,7 +2150,7 @@ mod membering {
                         .map_err(|error| Failure::Refused(error.to_string()))?;
                     Ok(Applied {
                         revision: 1,
-                        target: Some(permguard_host::identity::record::uuid_text(&grant.grant_id)),
+                        target: Some(Uuid::from_bytes(grant.grant_id).to_string()),
                         value: (),
                     })
                 },

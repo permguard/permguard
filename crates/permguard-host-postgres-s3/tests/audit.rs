@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::HostId;
 use permguard_host::audit::checkpoint::Keys;
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{Trails, export};
@@ -37,7 +38,7 @@ fn record(at: u64, target: &str) -> AuditRecord {
         seq: 0,
         operation_id: None,
         phase: None,
-        host_id: [1; 16],
+        host_id: HostId::from_bytes([1; 16]),
         boot_id: [2; 16],
         plane_id: None,
         component: "host".to_owned(),
@@ -115,7 +116,12 @@ fn sealed_days_settle_to_s3_and_the_trail_verifies_offline() {
                     if new_day {
                         let today = trail.last_day().expect("a day").to_owned();
                         trail
-                            .seal_before(&today, ring.as_ref(), [1; 16], DAY_1 + day * DAY)
+                            .seal_before(
+                                &today,
+                                ring.as_ref(),
+                                HostId::from_bytes([1; 16]),
+                                DAY_1 + day * DAY,
+                            )
                             .expect("sealed");
                     }
                     true
@@ -273,7 +279,12 @@ fn a_space_s_trails_are_kept_and_settled_under_its_plane_id() {
                 if new_day {
                     let today = trail.last_day().expect("a day").to_owned();
                     trail
-                        .seal_before(&today, ring.as_ref(), [1; 16], DAY_1 + day * DAY)
+                        .seal_before(
+                            &today,
+                            ring.as_ref(),
+                            HostId::from_bytes([1; 16]),
+                            DAY_1 + day * DAY,
+                        )
                         .expect("sealed");
                 }
                 true
@@ -415,7 +426,12 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
                     if new_day {
                         let today = trail.last_day().expect("a day").to_owned();
                         trail
-                            .seal_before(&today, ring.as_ref(), [1; 16], DAY_1 + day * DAY)
+                            .seal_before(
+                                &today,
+                                ring.as_ref(),
+                                HostId::from_bytes([1; 16]),
+                                DAY_1 + day * DAY,
+                            )
                             .expect("sealed");
                     }
                     true

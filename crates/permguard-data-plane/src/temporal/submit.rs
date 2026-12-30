@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 use permguard_core::{ApiError, ErrorClass};
 use permguard_events::index::JournalError;
 use permguard_events::record::{RECORD_TYPE, Record, occurrence_digest_of};
@@ -59,8 +59,8 @@ struct Decided {
     occurrence: Occurrence,
     occurrence_kind: String,
     profile: String,
-    zone: String,
-    ledger: String,
+    zone: ZoneId,
+    ledger: LedgerId,
     record: Record,
     watermark: Watermark,
     history: HistoryScope,
@@ -108,7 +108,8 @@ pub struct Submitter {
     /// partition A — invalidated by the same late arrival — had absorbed nothing. Profile A's next
     /// request would then find its engine non-empty and the note current, skip the rebuild, and
     /// decide against a history that is still missing the event.
-    applied: std::sync::Mutex<std::collections::BTreeMap<(String, String, String, String), String>>,
+    applied:
+        std::sync::Mutex<std::collections::BTreeMap<(ZoneId, LedgerId, String, String), String>>,
     /// What warm histories may hold, per partition, zone and Host (DOGWOOD-02).
     warm: Arc<permguard_languages::warm::Budget>,
     /// What a cold history's replay may cost (DOGWOOD-03).
@@ -125,7 +126,7 @@ pub struct Submitter {
 }
 
 /// The prewarm exclusion of each ledger, by zone and ledger.
-type Exclusions = std::collections::HashMap<(String, String), Arc<std::sync::RwLock<()>>>;
+type Exclusions = std::collections::HashMap<(ZoneId, LedgerId), Arc<std::sync::RwLock<()>>>;
 
 /// A record's place in the order every history is fed in: [`super::order_of`].
 type Order = (String, String, String, String, String, u64);
@@ -230,16 +231,12 @@ impl Submitter {
     }
 
     /// The prewarm exclusion of one ledger.
-    fn exclusion(&self, zone: &str, ledger: &str) -> Arc<std::sync::RwLock<()>> {
+    fn exclusion(&self, zone: ZoneId, ledger: LedgerId) -> Arc<std::sync::RwLock<()>> {
         let mut locks = match self.prewarming.lock() {
             Ok(locks) => locks,
             Err(poisoned) => poisoned.into_inner(),
         };
-        Arc::clone(
-            locks
-                .entry((zone.to_owned(), ledger.to_owned()))
-                .or_default(),
-        )
+        Arc::clone(locks.entry((zone, ledger)).or_default())
     }
 
     /// Replays up to `count` recently used histories of each ledger this plane journals
@@ -258,19 +255,33 @@ impl Submitter {
         if count == 0 {
             return 0;
         }
-        let ledgers = self.streams.host_ledgers();
+        // Ledgers that cannot be listed are left cold: a submission replays its own history, and is
+        // refused itself if its ledger is the damaged one.
+        let ledgers = match self.streams.host_ledgers() {
+            Ok(ledgers) => ledgers,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "events.prewarm_unlisted",
+                    component = "data-plane",
+                    error = %error,
+                    "the event ledgers could not be listed: no history is warmed, and each is \
+                     replayed by the first submission to it"
+                );
+                return 0;
+            }
+        };
 
         let mut warmed = 0;
         for (zone, ledger) in ledgers {
-            let Ok(sequencer) = self.streams.sequencer(&zone, &ledger) else {
+            let Ok(sequencer) = self.streams.sequencer(zone, ledger) else {
                 continue;
             };
             // Only where to read the tail from: what is replayed is bounded again under the lock.
             let through = sequencer.applied_through();
             let after = through.saturating_sub(TAIL);
             let Ok(tail) = self.streams.read_from(
-                &zone,
-                &ledger,
+                zone,
+                ledger,
                 after,
                 usize::try_from(through - after).unwrap_or(usize::MAX),
             ) else {
@@ -296,15 +307,19 @@ impl Submitter {
             for record in picked {
                 let Ok(loaded) = self
                     .decider
-                    .loaded(None, &zone, &ledger, &record.profile)
+                    .loaded(
+                        None,
+                        &zone.to_string(),
+                        &ledger.to_string(),
+                        &record.profile,
+                    )
                     .await
                 else {
                     continue;
                 };
                 let this = Arc::clone(self);
-                let (zone, ledger) = (zone.clone(), ledger.clone());
                 let warm = tokio::task::spawn_blocking(move || {
-                    this.prewarm_one(&loaded, &zone, &ledger, &record)
+                    this.prewarm_one(&loaded, zone, ledger, &record)
                 })
                 .await
                 .unwrap_or(false);
@@ -318,7 +333,13 @@ impl Submitter {
     }
 
     /// Replays one history up to what the ledger has applied, if it is still cold.
-    fn prewarm_one(&self, loaded: &Loaded, zone: &str, ledger: &str, record: &Record) -> bool {
+    fn prewarm_one(
+        &self,
+        loaded: &Loaded,
+        zone: ZoneId,
+        ledger: LedgerId,
+        record: &Record,
+    ) -> bool {
         let exclusion = self.exclusion(zone, ledger);
         let Ok(_exclusive) = exclusion.write() else {
             return false;
@@ -443,7 +464,7 @@ impl Submitter {
         request: &SubmitRequest,
         source: &str,
         token_status: Option<&permguard_core::authz::TokenStatusRef>,
-        authorized: Option<&(String, String)>,
+        authorized: Option<&(ZoneId, LedgerId)>,
     ) -> Result<SubmitResponse, ApiError> {
         let started = Instant::now();
         // The decision path (TS-4), as for a stateless decision.
@@ -468,7 +489,7 @@ impl Submitter {
         request: &SubmitRequest,
         source: &str,
         token_status: Option<&permguard_core::authz::TokenStatusRef>,
-        authorized: Option<&(String, String)>,
+        authorized: Option<&(ZoneId, LedgerId)>,
     ) -> Result<SubmitResponse, ApiError> {
         // The plane's own clock on this submission, which the decision record carries: how long
         // this plane took, separate from how long the transport took.
@@ -497,12 +518,12 @@ impl Submitter {
         // Resolved from the mirror's identity file rather than by loading the profile, because a
         // settled retry has to be answerable when the profile it was decided under is gone.
         let mirror = permguard_data_plane_mirror_of(self.decider.root(), tenant, &zone, &ledger)?;
-        let zone = mirror.identity.zone_id.clone();
-        let ledger = mirror.identity.ledger_id.clone();
+        let zone = mirror.identity.zone_id;
+        let ledger = mirror.identity.ledger_id;
         // A mirror replaced between the gate and here never widens the grant (WP-6.2a, as the
         // decision path does since WP-2.4).
         if let Some((zone_id, ledger_id)) = authorized
-            && (&zone, &ledger) != (zone_id, ledger_id)
+            && (zone, ledger) != (*zone_id, *ledger_id)
         {
             self.metrics.count(
                 &measure::REFUSALS,
@@ -527,8 +548,8 @@ impl Submitter {
         // against what was recorded rather than against what is loaded now: same ledger, same
         // identifier, same occurrence bytes, same routing.
         if let Some(settled) = self.settled(
-            &zone,
-            &ledger,
+            zone,
+            ledger,
             source,
             &event,
             &occurrence.event_id,
@@ -545,7 +566,12 @@ impl Submitter {
 
         let loaded = self
             .decider
-            .loaded(Some(tenant), &zone, &ledger, &profile)
+            .loaded(
+                Some(tenant),
+                &zone.to_string(),
+                &ledger.to_string(),
+                &profile,
+            )
             .await?;
         // Everything synchronous the submission does — validating the occurrence against every
         // addressed partition, appending it, taking its turn, rebuilding the history and evaluating
@@ -577,8 +603,8 @@ impl Submitter {
                     partitions: loaded.partitions.clone(),
                 },
                 temporal_event_type(request).to_owned(),
-                zone.clone(),
-                ledger.clone(),
+                zone,
+                ledger,
                 profile.clone(),
                 occurrence.clone(),
                 occurrence_kind.clone(),
@@ -744,8 +770,8 @@ impl Submitter {
             history,
         };
         self.keep_outcome(
-            &zone,
-            &ledger,
+            zone,
+            ledger,
             source,
             &response.event_id,
             crate::temporal::streams::Routed {
@@ -763,7 +789,13 @@ impl Submitter {
     /// Its sequence was given up, so no later one waits for it, and its history is marked for
     /// replay: the next occurrence in it is evaluated against a run rebuilt from the journal,
     /// which holds this record. A retry of it is answered from that journal.
-    fn turn_not_given(&self, zone: &str, ledger: &str, partition_key: &str, seq: u64) -> ApiError {
+    fn turn_not_given(
+        &self,
+        zone: ZoneId,
+        ledger: LedgerId,
+        partition_key: &str,
+        seq: u64,
+    ) -> ApiError {
         self.invalidate_history(zone, ledger, partition_key);
         self.metrics.count(
             &measure::REFUSALS,
@@ -775,8 +807,8 @@ impl Submitter {
         warn!(
             event.name = "temporal.turn_abandoned",
             component = COMPONENT,
-            zone,
-            ledger,
+            zone = %zone,
+            ledger = %ledger,
             sequence = seq,
             "an occurrence was recorded and its turn did not come within the wait: given up, its \
              history marked for replay"
@@ -802,8 +834,8 @@ impl Submitter {
         &self,
         loaded: Loaded,
         event_type: String,
-        zone: String,
-        ledger: String,
+        zone: ZoneId,
+        ledger: LedgerId,
         profile: String,
         occurrence: Occurrence,
         occurrence_kind: String,
@@ -815,7 +847,7 @@ impl Submitter {
         // Every engine charges its warm histories to this plane's budget, under this zone, before
         // it is handed any work (DOGWOOD-02).
         for (partition, engine) in &addressed {
-            engine.bind_warm(&self.warm, &zone);
+            engine.bind_warm(&self.warm, zone);
             // Each partition accepts the event version its manifest declares, version 1 when it
             // declares none (TL-5c): a version 2 partition never reads two bags, and a version 1
             // partition never projects.
@@ -876,7 +908,7 @@ impl Submitter {
         // Every addressed partition must agree about which history this occurrence belongs to.
         // Two partitions of one profile pinning it differently would be two answers to "which
         // events does this one see", and the record carries one history key.
-        let history = self.history_key(&checks, &zone, &ledger)?;
+        let history = self.history_key(&checks, zone, ledger)?;
         // The string that names it, computed once and used for all three things that must agree:
         // the record it is stored under, the index it is scanned by, and the engine that decides.
         let partition_key = history_of(&history);
@@ -911,7 +943,7 @@ impl Submitter {
             // An identical retry of an occurrence already recorded is answered as it was the first
             // time, whatever the clock says of its instant now: it is not recorded again, and its
             // history is not touched (BUG-0159).
-            if let Some(response) = self.recorded_answer(&zone, &ledger, &source, &event)? {
+            if let Some(response) = self.recorded_answer(zone, ledger, &source, &event)? {
                 self.metrics.count(
                     &measure::SUBMISSIONS,
                     &[(permguard_core::metrics::labels::OUTCOME, "replayed")],
@@ -925,7 +957,7 @@ impl Submitter {
         // contract actually loaded for this ledger, not only the runtime's default at process
         // startup: accepting the event and discovering the mismatch after eviction would make the
         // same policy change its answer as the volume ages.
-        self.admit_history_window(&checks, &zone, &ledger)?;
+        self.admit_history_window(&checks, zone, ledger)?;
 
         let proposed = Record {
             v: 1,
@@ -934,8 +966,8 @@ impl Submitter {
             // name is a producer a caller could impersonate.
             stream: permguard_events::record::Stream {
                 producer: self.streams.producer().clone(),
-                zone: zone.clone(),
-                ledger: ledger.clone(),
+                zone: zone.to_string(),
+                ledger: ledger.to_string(),
             },
             seq: 0,
             prev: String::new(),
@@ -999,7 +1031,7 @@ impl Submitter {
             // stateless path, had none left. One unorderable ledger would have stopped the plane.
             //
             // Asked first, the failure costs nothing: no record, no sequence, no hole.
-            let sequencer = self.streams.sequencer(&zone, &ledger).map_err(|error| {
+            let sequencer = self.streams.sequencer(zone, ledger).map_err(|error| {
                 self.metrics.count(
                     &measure::REFUSALS,
                     &[(
@@ -1021,7 +1053,7 @@ impl Submitter {
             // submission applying, and folding it in would make this metric report the ledger's
             // queue as the cost of a durable write.
             let started = Instant::now();
-            let appended = self.streams.append(&zone, &ledger, proposed);
+            let appended = self.streams.append(zone, ledger, proposed);
             let appending = started.elapsed();
             let prepared = match &appended {
                 Ok((Written::Appended { seq, .. }, _)) => {
@@ -1040,7 +1072,7 @@ impl Submitter {
         self.metrics
             .observe(&measure::APPEND_SECONDS, &[], appending.as_secs_f64());
         if let (Some(None), Written::Appended { seq, .. }) = (&prepared, &written) {
-            return Err(self.turn_not_given(&zone, &ledger, &partition_key, *seq));
+            return Err(self.turn_not_given(zone, ledger, &partition_key, *seq));
         }
         let prepared = prepared.flatten();
         let mut recovering = false;
@@ -1058,20 +1090,17 @@ impl Submitter {
                 // its own occurrence produced. So the answer given the first time is given again,
                 // from disk, with nothing re-observed.
                 self.metrics.count(&measure::IDEMPOTENT, &[]);
-                let stored = self
-                    .streams
-                    .record_at(&zone, &ledger, seq)
-                    .map_err(|error| {
-                        ApiError::new(
-                            ErrorClass::Unavailable,
-                            permguard_core::codes::pdp_temporal::EVENT_RECORD_UNREADABLE,
-                            format!(
-                                "the occurrence index names `{}` at sequence {seq}, but its \
+                let stored = self.streams.record_at(zone, ledger, seq).map_err(|error| {
+                    ApiError::new(
+                        ErrorClass::Unavailable,
+                        permguard_core::codes::pdp_temporal::EVENT_RECORD_UNREADABLE,
+                        format!(
+                            "the occurrence index names `{}` at sequence {seq}, but its \
                                  durable event record cannot be read: {error}",
-                                occurrence.event_id
-                            ),
-                        )
-                    })?;
+                            occurrence.event_id
+                        ),
+                    )
+                })?;
                 let stored = permguard_events::record::validate(&stored).map_err(|error| {
                     ApiError::new(
                         ErrorClass::Unavailable,
@@ -1111,7 +1140,7 @@ impl Submitter {
                 }
                 match self
                     .streams
-                    .outcome(&zone, &ledger, &source, &occurrence.event_id)
+                    .outcome(zone, ledger, &source, &occurrence.event_id)
                 {
                     Ok(Some(held)) => match serde_json::from_value::<SubmitResponse>(held) {
                         Ok(response) => {
@@ -1182,7 +1211,7 @@ impl Submitter {
                 // durability failure (the rebuild removes any partial application first).
                 recovering = true;
                 record = stored;
-                self.invalidate_history(&zone, &ledger, &partition_key);
+                self.invalidate_history(zone, ledger, &partition_key);
 
                 (seq, record.stream.producer.instance.clone())
             }
@@ -1217,14 +1246,14 @@ impl Submitter {
                 // Only the recovery path reaches here: an idempotent retry whose response was
                 // never committed, taking the turn of a sequence that is already durable. An
                 // `Appended` always arrives with its turn already held, taken beside the append.
-                let sequencer = self.streams.sequencer(&zone, &ledger).map_err(|error| {
+                let sequencer = self.streams.sequencer(zone, ledger).map_err(|error| {
                     // The sequence this abandons is durable, so the history it belongs to is left
                     // one record short of the journal. Marking it for replay is what the module's
                     // liveness contract requires of every path that abandons a sequence: the next
                     // occurrence in this history is evaluated against a run rebuilt from the
                     // journal — which holds the record — rather than against a prefix missing it.
                     // Without this the ledger keeps answering, and answers from the hole.
-                    self.invalidate_history(&zone, &ledger, &partition_key);
+                    self.invalidate_history(zone, ledger, &partition_key);
                     self.metrics.count(
                         &measure::REFUSALS,
                         &[(
@@ -1245,7 +1274,7 @@ impl Submitter {
 
                 sequencer
                     .turn_within(sequence, self.turn_wait)
-                    .ok_or_else(|| self.turn_not_given(&zone, &ledger, &partition_key, sequence))?
+                    .ok_or_else(|| self.turn_not_given(zone, ledger, &partition_key, sequence))?
             }
         };
 
@@ -1256,7 +1285,7 @@ impl Submitter {
         if recovering {
             match self
                 .streams
-                .outcome(&zone, &ledger, &source, &occurrence.event_id)
+                .outcome(zone, ledger, &source, &occurrence.event_id)
             {
                 Ok(Some(held)) => {
                     let response =
@@ -1300,14 +1329,14 @@ impl Submitter {
         // history is rebuilt up to its own place in the order and it is applied there, so it is
         // decided, or accepted, on exactly what precedes it; the history is rebuilt whole again
         // before the next occurrence (BUG-0158, BUG-0159).
-        let behind = match self.admit_order(&zone, &ledger, &partition_key, &record, sequence) {
+        let behind = match self.admit_order(zone, ledger, &partition_key, &record, sequence) {
             Ok(None) => None,
             Ok(Some(order)) => {
-                self.invalidate_history(&zone, &ledger, &partition_key);
+                self.invalidate_history(zone, ledger, &partition_key);
                 Some(order)
             }
             Err(error) => {
-                self.invalidate_history(&zone, &ledger, &partition_key);
+                self.invalidate_history(zone, ledger, &partition_key);
                 return Err(error);
             }
         };
@@ -1317,7 +1346,7 @@ impl Submitter {
         // durable sequence was still waiting to be applied. The current record is excluded by its
         // sequence, so rebuilding here cannot observe it twice.
         // Never while prewarm replays this ledger: it would replace the engine this feeds.
-        let exclusion = self.exclusion(&zone, &ledger);
+        let exclusion = self.exclusion(zone, ledger);
         let _replaying = exclusion.read().map_err(|_| {
             ApiError::new(
                 ErrorClass::Internal,
@@ -1332,14 +1361,14 @@ impl Submitter {
             &checks,
             &partition_key,
             &occurrence,
-            &zone,
-            &ledger,
+            zone,
+            ledger,
             sequence,
             behind.as_ref(),
         ) {
             Ok(ensured) => ensured,
             Err(error) => {
-                self.invalidate_history(&zone, &ledger, &partition_key);
+                self.invalidate_history(zone, ledger, &partition_key);
                 return Err(error);
             }
         };
@@ -1356,13 +1385,13 @@ impl Submitter {
             &record.event_id,
         );
         let history =
-            match self.history_scope(&zone, &ledger, &partition_key, captured, window, &current) {
+            match self.history_scope(zone, ledger, &partition_key, captured, window, &current) {
                 Ok(history) => history,
                 Err(error) => {
                     // The record is durable but was deliberately not applied. Mark this history dirty
                     // now: the next event in the same history repairs the hole from the journal before
                     // it is evaluated, without waiting for a process restart.
-                    self.invalidate_history(&zone, &ledger, &partition_key);
+                    self.invalidate_history(zone, ledger, &partition_key);
                     return Err(error);
                 }
             };
@@ -1373,25 +1402,25 @@ impl Submitter {
             &checks,
             &partition_key,
             &occurrence,
-            &zone,
-            &ledger,
+            zone,
+            ledger,
             &abandoned,
         );
         if !abandoned.is_empty() || behind.is_some() {
             // Behind its journal, or fed only the history up to this occurrence: replayed whole
             // before the next occurrence of this history.
-            self.invalidate_history(&zone, &ledger, &partition_key);
+            self.invalidate_history(zone, ledger, &partition_key);
         }
         if !complete {
             // A partition may have observed the occurrence before a sibling failed. Replaying the
             // complete retained run is the only state that makes all addressed partitions agree.
-            self.invalidate_history(&zone, &ledger, &partition_key);
+            self.invalidate_history(zone, ledger, &partition_key);
         }
         if recovering {
             // Recovery may have rewound an engine that had already processed later sequences in
             // this process. Publish the invalidation before releasing the ledger turn, so the next
             // submission rebuilds the complete retained run rather than using that prefix.
-            self.invalidate_history(&zone, &ledger, &partition_key);
+            self.invalidate_history(zone, ledger, &partition_key);
         }
         // Applied. The next sequence may go, whatever the verdict was.
         drop(turn);
@@ -1441,8 +1470,8 @@ impl Submitter {
                 history,
             };
             self.keep_outcome(
-                &zone,
-                &ledger,
+                zone,
+                ledger,
                 &source,
                 &response.event_id,
                 crate::temporal::streams::Routed {
@@ -1480,7 +1509,7 @@ impl Submitter {
         );
         let decision_id = self
             .streams
-            .decision_id(&zone, &ledger, &source, &occurrence.event_id)
+            .decision_id(zone, ledger, &source, &occurrence.event_id)
             .map_err(|error| {
                 ApiError::new(
                     ErrorClass::Unavailable,
@@ -1518,8 +1547,8 @@ impl Submitter {
     /// an unavailable error until this final durability boundary succeeds.
     fn keep_outcome(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event_id: &str,
         routed: crate::temporal::streams::Routed<'_>,
@@ -1538,8 +1567,8 @@ impl Submitter {
                 warn!(
                     event.name = "temporal.outcome_unwritable",
                     component = COMPONENT,
-                    zone,
-                    ledger,
+                    zone = %zone,
+                    ledger = %ledger,
                     event_id,
                     error = %error,
                     "the occurrence is durable but its retry answer is not: withholding success"
@@ -1565,8 +1594,8 @@ impl Submitter {
         checks: &[Verified<'_>],
         history: &str,
         occurrence: &Occurrence,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         abandoned: &std::collections::BTreeMap<String, permguard_languages::evaluate::Verdict>,
     ) -> (Vec<(String, permguard_languages::evaluate::Verdict)>, bool) {
         let mut verdicts = Vec::with_capacity(checks.len());
@@ -1619,8 +1648,8 @@ impl Submitter {
                     warn!(
                         event.name = "temporal.partition_failed",
                         component = COMPONENT,
-                        zone,
-                        ledger,
+                        zone = %zone,
+                        ledger = %ledger,
                         code = permguard_core::codes::pdp_native::EVALUATION_FAILED,
                         "a partition disagreed with its loaded event contract: failing closed"
                     );
@@ -1643,8 +1672,8 @@ impl Submitter {
                         warn!(
                             event.name = "temporal.partition_failed",
                             component = COMPONENT,
-                            zone,
-                            ledger,
+                            zone = %zone,
+                            ledger = %ledger,
                             code = failure.code,
                             denied = verdict.error().is_none(),
                             "a partition could not evaluate a durable occurrence"
@@ -1653,8 +1682,8 @@ impl Submitter {
                         warn!(
                             event.name = "temporal.partition_failed",
                             component = COMPONENT,
-                            zone,
-                            ledger,
+                            zone = %zone,
+                            ledger = %ledger,
                             "a history-only event unexpectedly produced a decision: refusing to \
                              acknowledge an inconsistent history"
                         );
@@ -1672,8 +1701,8 @@ impl Submitter {
     /// content under `source` and its id, and kept that answer; nothing otherwise.
     fn recorded_answer(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event: &serde_json::Value,
     ) -> Result<Option<SubmitResponse>, ApiError> {
@@ -1746,8 +1775,8 @@ impl Submitter {
     /// record and everything the journal placed after it. The question has one answer.
     fn admit_order(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         history: &str,
         record: &Record,
         before_local_sequence: u64,
@@ -1760,7 +1789,7 @@ impl Submitter {
             )
         })?;
         let order = super::order_of(&this);
-        let occurred_at_epoch = permguard_events::index::epoch_seconds(&record.occurred_at)
+        let occurred_at_epoch = permguard_core::time::from_canonical(&record.occurred_at)
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorClass::Internal,
@@ -1821,8 +1850,8 @@ impl Submitter {
         info!(
             event.name = "temporal.reordered",
             component = COMPONENT,
-            zone,
-            ledger,
+            zone = %zone,
+            ledger = %ledger,
             "an occurrence arrived behind one its history already holds: applied on the history \
              up to its own place in the order, the whole history rebuilt before the next one"
         );
@@ -1837,8 +1866,8 @@ impl Submitter {
     fn admit_history_window(
         &self,
         checks: &[Verified<'_>],
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
     ) -> Result<(), ApiError> {
         let seconds = checks
             .iter()
@@ -1880,8 +1909,8 @@ impl Submitter {
     #[allow(clippy::too_many_arguments)]
     fn settled(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         source: &str,
         event: &serde_json::Value,
         event_id: &str,
@@ -1979,21 +2008,21 @@ impl Submitter {
     }
 
     /// Marks one in-memory history as needing an authoritative replay before its next use.
-    fn invalidate_history(&self, zone: &str, ledger: &str, history: &str) {
+    fn invalidate_history(&self, zone: ZoneId, ledger: LedgerId, history: &str) {
         match self.applied.lock() {
             Ok(mut applied) => {
                 // Every partition of this history, not one: the event that made the history dirty
                 // is missing from every engine that ranges over it, whichever profile absorbs it
                 // first. Each partition stays stale until it is itself rebuilt.
                 applied.retain(|(held_zone, held_ledger, held_history, _), _| {
-                    !(held_zone == zone && held_ledger == ledger && held_history == history)
+                    !(*held_zone == zone && *held_ledger == ledger && held_history == history)
                 });
             }
             Err(_) => warn!(
                 event.name = "temporal.history_invalidation_failed",
                 component = COMPONENT,
-                zone,
-                ledger,
+                zone = %zone,
+                ledger = %ledger,
                 history,
                 "the replay watermark is poisoned; the next submission will fail closed"
             ),
@@ -2016,8 +2045,8 @@ impl Submitter {
     /// than the absence of one.
     fn history_scope(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         history: &str,
         captured: Option<super::imported::Shared>,
         window: Option<(i64, i64)>,
@@ -2084,8 +2113,8 @@ impl Submitter {
     fn host_scope(
         &self,
         imported: &super::imported::Imported,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         history: &str,
         captured: Option<super::imported::Shared>,
         window: Option<(i64, i64)>,
@@ -2161,7 +2190,7 @@ impl Submitter {
             }
             // A run behind because of a gap the Host keeps is incomplete, not stale: waiting does
             // not bring it, and the gap's refusal below says so (BUG-0128).
-            let gapped = |origin: &[u8; 16], run: &[u8; 16]| {
+            let gapped = |origin: &HostId, run: &[u8; 16]| {
                 shared.state.as_ref().is_some_and(|state| {
                     state
                         .gaps
@@ -2269,14 +2298,12 @@ impl Submitter {
                 .iter()
                 .filter(|origin| {
                     stale
-                        || shared.behind.iter().any(|(behind, _, _, _)| {
-                            permguard_core::encoding::hex(behind) == **origin
-                        })
+                        || shared
+                            .behind
+                            .iter()
+                            .any(|(behind, _, _, _)| behind.hex() == **origin)
                         || shared.state.as_ref().is_some_and(|state| {
-                            state
-                                .gaps
-                                .iter()
-                                .any(|gap| permguard_core::encoding::hex(&gap.origin) == **origin)
+                            state.gaps.iter().any(|gap| gap.origin.hex() == **origin)
                         })
                 })
                 .map(String::as_str)
@@ -2333,8 +2360,8 @@ impl Submitter {
         checks: &[Verified<'_>],
         history: &str,
         occurrence: &Occurrence,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         before_local_sequence: u64,
         ordered_before: Option<&Order>,
     ) -> Result<Ensured, ApiError> {
@@ -2370,14 +2397,7 @@ impl Submitter {
         // execution. The journal sequencer already gives one submission at a time for this ledger;
         // holding one process-wide mutex through a rebuild would unnecessarily make an unrelated
         // tenant wait behind it.
-        let key_of = |partition: &str| {
-            (
-                zone.to_owned(),
-                ledger.to_owned(),
-                history.to_owned(),
-                partition.to_owned(),
-            )
-        };
+        let key_of = |partition: &str| (zone, ledger, history.to_owned(), partition.to_owned());
         let stale: std::collections::BTreeSet<String> = {
             let applied = self.applied.lock().map_err(|_| {
                 ApiError::new(
@@ -2417,8 +2437,8 @@ impl Submitter {
             warn!(
                 event.name = "temporal.replay_abandoned",
                 component = COMPONENT,
-                zone,
-                ledger,
+                zone = %zone,
+                ledger = %ledger,
                 code = permguard_core::codes::pdp_native::EVALUATION_DEADLINE_EXCEEDED,
                 "a cold history's replay did not fit its plan: answering `E` rather than deciding \
                  against a history that is behind"
@@ -2594,8 +2614,8 @@ impl Submitter {
                 warn!(
                     event.name = "temporal.rebuild_failed",
                     component = COMPONENT,
-                    zone,
-                    ledger,
+                    zone = %zone,
+                    ledger = %ledger,
                     code = refused.code,
                     "a partition could not absorb the history it decides against: failing closed \
                      rather than deciding against a history nobody can reproduce"
@@ -2635,8 +2655,8 @@ impl Submitter {
     #[allow(clippy::too_many_arguments)]
     fn observable(
         &self,
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
         history: &str,
         occurrence: &Occurrence,
         checks: &[Verified<'_>],
@@ -2728,8 +2748,8 @@ impl Submitter {
                 tracing::warn!(
                     event.name = "temporal.occurrence_quarantined",
                     component = "temporal",
-                    zone,
-                    ledger,
+                    zone = %zone,
+                    ledger = %ledger,
                     quarantined,
                     "occurrences recorded with different bytes by more than one plane are left \
                      out of shared decisions"
@@ -2770,8 +2790,8 @@ impl Submitter {
     fn history_key(
         &self,
         checks: &[Verified<'_>],
-        zone: &str,
-        ledger: &str,
+        zone: ZoneId,
+        ledger: LedgerId,
     ) -> Result<Option<permguard_events::record::HistoryKey>, ApiError> {
         // Two option layers are intentional: the outer one says whether the first partition has
         // spoken; the inner one is its answer (`None` means global history). Collapsing the two made
@@ -2977,7 +2997,7 @@ impl Submitter {
             .map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
             .unwrap_or_default();
 
-        permguard_events::index::render_epoch_seconds(seconds).ok_or_else(|| {
+        permguard_core::time::to_canonical(seconds).ok_or_else(|| {
             ApiError::new(
                 ErrorClass::Internal,
                 permguard_core::codes::pdp_temporal::CLOCK_UNUSABLE,
@@ -2993,7 +3013,7 @@ impl Submitter {
     /// would land inside a window whose events have already decided something, changing the
     /// meaning of a decision already given.
     fn check_clock(&self, occurrence: &Occurrence, observed_at: &str) -> Result<(), ApiError> {
-        let Some(now) = permguard_events::index::epoch_seconds(observed_at) else {
+        let Some(now) = permguard_core::time::from_canonical(observed_at) else {
             return Err(ApiError::new(
                 ErrorClass::Internal,
                 permguard_core::codes::pdp_temporal::CLOCK_UNUSABLE,
@@ -3156,7 +3176,7 @@ fn window_of(checks: &[Verified<'_>], occurrence: &Occurrence) -> Option<(i64, i
         .map(|(_, engine, _)| engine.contract().max_window_seconds)
         .max()
         .unwrap_or(0);
-    let until = permguard_events::index::epoch_seconds(&occurrence.occurred_at)?;
+    let until = permguard_core::time::from_canonical(&occurrence.occurred_at)?;
     Some((until.saturating_sub(window), until))
 }
 

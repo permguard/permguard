@@ -14,6 +14,7 @@ use std::sync::Arc;
 use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
 };
+use permguard_core::identifier::HostId;
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
 use permguard_host::composition::{DATA_ATTEST, Host};
@@ -149,7 +150,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
     ]);
     let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
-        [1; 16],
+        HostId::from_bytes([1; 16]),
     );
     let (volume, space) = on_volume(&working);
     let composed = |ring: bool| {
@@ -157,7 +158,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
             .volume(&volume)
             .space("data", space.clone())
             .streams(Arc::new(Engine))
-            .host_id([1; 16])
+            .host_id(HostId::from_bytes([1; 16]))
             .zone_key(ZoneHandle::coordinated(
                 ZonePurpose::DecisionCommitment,
                 coordinator.clone(),
