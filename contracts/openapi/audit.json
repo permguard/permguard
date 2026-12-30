@@ -758,7 +758,7 @@
       "get": {
         "operationId": "exportAuditPlaneRecovery",
         "summary": "A restored Authority Plane's export",
-        "description": "By the recovery principal `auditPlane.recovery` names for the Host, the certificate its connection proves and no token (D-892): every trail of that Host's Authority Plane space, whole, with its checkpoints, which `restore reconcile` reads of an Authority Plane that, restored, issues no token until it is reconciled. Recorded in the Audit Plane's own trail. It is the one read that certificate is admitted for: every other route asks a token.",
+        "description": "By the recovery principal `auditPlane.recovery` names for the Host, the certificate its connection proves and no token (D-892): every trail of that Host's Authority Plane space, whole, with its checkpoints, and what this Audit Plane shows missing of them, which `restore reconcile` reads of an Authority Plane that, restored, issues no token until it is reconciled. Recorded in the Audit Plane's own trail. It is the one read that certificate is admitted for: every other route asks a token.",
         "parameters": [
           {
             "name": "host_id",
@@ -773,7 +773,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Every trail of the Host's Authority Plane space, whole.",
+            "description": "Every trail of the Host's Authority Plane space, whole, and what this Audit Plane shows missing of them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1449,17 +1449,60 @@
               "$ref": "#/components/schemas/TrailExport"
             },
             "x-grpc-field": "trails"
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/Completeness",
+            "description": "What this Audit Plane shows missing of the trails; absent, as from an Audit Plane of before, they are not known to be complete.",
+            "x-grpc-field": "completeness"
           }
         },
         "required": [
           "host_id",
           "plane_id",
           "identifier",
-          "trails"
+          "trails",
+          "completeness"
         ],
         "additionalProperties": false,
-        "description": "Every trail of a Host's Authority Plane space, whole, with its seals.",
+        "description": "Every trail of a Host's Authority Plane space, whole, with its seals, and what this Audit Plane shows missing of them.",
         "x-grpc-message": "permguard.audit.v1.RecoveryExport"
+      },
+      "Completeness": {
+        "type": "object",
+        "properties": {
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailGap"
+            },
+            "description": "The gaps kept in the quarantine: the Host shipped records past ones this Audit Plane does not hold.",
+            "x-grpc-field": "gaps"
+          },
+          "behind": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailBehind"
+            },
+            "description": "The trails the Host's last heartbeat states beyond what this Audit Plane keeps.",
+            "x-grpc-field": "behind"
+          },
+          "audit_rollback": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailRollback"
+            },
+            "description": "The trails the Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`).",
+            "x-grpc-field": "audit_rollback"
+          }
+        },
+        "required": [
+          "gaps",
+          "behind",
+          "audit_rollback"
+        ],
+        "additionalProperties": false,
+        "description": "What this Audit Plane shows missing of the trails of the space exported, and of no other: with every list empty, the trails it keeps are all the Host stated of them.",
+        "x-grpc-message": "permguard.audit.v1.Completeness"
       },
       "AuditPlaneConfiguration": {
         "type": "object",

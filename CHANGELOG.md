@@ -66,8 +66,30 @@ is cut.
   Before, each pass of `audit.ship`, and the measure of its lag every 15 seconds, read every record and seal not acknowledged into memory: the longer the Audit Plane was away, the more each one took.
   A pass now reads one batch at a time, just before it leaves, and nothing at all of a trail whose shipper has no registration at the Audit Plane yet.
   Once the Audit Plane is back, the backlog leaves in passes of at most 64 batches that follow one another at once, each trail in its turn; the order of the records, of the seals and of `security_seq` across trails is as before.
-  A record that carries a `security_seq` now also waits while another `security` trail of its space cannot be read, since a lower number may be in it.
-  A trail that no longer holds one of its records is said to be unreadable and holds back the numbers of its space: before, the numbers it had lost were taken for none.
+  A record that carries a `security_seq` now also waits while another `security` trail of its space lost records or cannot be read, since a lower number may be in it: before, the numbers it had lost were taken for none.
+- **A trail that lost records or cannot be read is said by the Host, and stops nothing else.**
+  A Host that no longer holds the records after the last one acknowledged sends the ones it holds after them, once: the Audit Plane refuses them as a gap and keeps them in its quarantine, and the Host is `degraded: audit_rollback` and states the loss in every heartbeat.
+  Any trail that lost records, or that cannot be read, makes the Host `degraded: audit_unreadable`, with each trail and why, counted in the new gauge `permguard_audit_ship_trails_unreadable` and logged once; the ordinary records of the other trails ship and the heartbeats leave meanwhile.
+  The records of that space that carry a `security_seq` wait until every record lost is back, since the Audit Plane takes the numbers of a space in order; no day that holds one of them is deleted meanwhile, so the space's trails grow.
+  The remedy is to put each day file back as it was, from a backup of the volume; nothing accepts the loss instead yet.
+  A trail whose `META.cbor` does not read holds back the numbers of its own space when the Host runs several Planes of that kind, and those of every space otherwise, since nothing says whose it is.
+  Before, one such trail stopped the heartbeats of a Host with nothing else to ship, and one whose `META.cbor` did not read stopped every trail.
+- **`restore reconcile` never answers `reconciled` when the Audit Plane shows that a trail is short.**
+  A `security` trail of the space that the Audit Plane keeps less of than the Host stated, that the Host reported in `audit_rollback`, or that has a gap in the quarantine, leaves the space `recovery_uncertain`, naming the trail, unless the records and seals the Audit Plane holds now cover what was missing.
+  Before, the numbers of such a space ended early with no hole, and it was `reconciled` without its later mutations, revocations included.
+  The recovery export of a restored Authority Plane carries this in a new member, `completeness`, over REST and gRPC: the `gaps`, `behind` and `audit_rollback` of that space alone.
+  An Audit Plane that does not send it, as one of an earlier version, leaves the Authority Plane `recovery_uncertain`; one that cannot compute it refuses the export.
+- **A Host that stops with nothing left to ship is not shown behind.**
+  Its last heartbeat states what it held before it records that its `audit.ship` sessions ended: before, `permguard audit hosts` showed the Host's own `security:host` one record behind after every graceful stop.
+- **`permguard audit hosts` names the right trail for a gap or a fork in a trail the Audit Plane keeps nothing of.**
+  The trail is the one the Host stated in its last heartbeat: before, its digest was computed as if the Host itself had written it.
+- **A trail whose lag cannot be measured counts against the audit objectives.**
+  From the second measure in a row that fails, `audit_ingestion_lag` and `audit_acknowledgement_lag` hold readiness, and `degraded: audit_shipping` stays, naming it; the other trails and the silence of the Audit Plane are measured all the same.
+  One measure that fails leaves the verdict before it standing, and a Host that has none yet is not made ready by it.
+  Before, one such trail stopped every measure, and the last verdict stood, a release included.
+  A trail with nothing acknowledged is measured from its first record kept, also after retention deleted the ones before it.
+- **After a change of Audit Plane, one trail that cannot be read no longer holds back the others.**
+  They are handed over, and the Host registers again at once only for key epochs it did not ask for yet: before, it registered again about every second, for ever.
 - **Two security mutations that ended together no longer stop a trail from shipping.**
   On files, their outcome records were written in the order of their random operation ids, so a higher `security_seq` could come before a lower one in one trail, which then never left the Host.
   They are now written in the order of their numbers.

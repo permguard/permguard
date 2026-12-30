@@ -152,8 +152,7 @@ pub struct Driving {
     pub reporting: Option<crate::reporting::Reporting>,
     /// `audit.ship_interval`.
     pub every: Duration,
-    /// Set by an answer under `regulated` that waits for its witness, and by a pass of `audit.ship`
-    /// that ended with more to ship: ship at once.
+    /// Set by an answer under `regulated` that waits for its witness: ship at once.
     pub nudged: Arc<std::sync::atomic::AtomicBool>,
     /// `inventory.report_interval`.
     pub report_every: Duration,
@@ -221,17 +220,43 @@ fn following(driving: &Driving, space: &Registers) -> Option<Arc<dyn Coordinator
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Due {
     register: bool,
+    /// `audit.ship` alone, under the registrations held; it follows every registration too.
+    ship: bool,
     report: bool,
 }
 
+impl Due {
+    /// What is due: what the pass before asked for, the registrations when something they follow
+    /// changed or their interval passed, `register`, and the report.
+    fn of(asked: Asked, register: bool, report: bool) -> Self {
+        Self {
+            register: register || asked.register,
+            ship: asked.ship,
+            report,
+        }
+    }
+}
+
+/// What a pass of `audit.ship` asks for at once, not an interval later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Asked {
+    /// A trail handed over waits for key epochs the last registration did not carry.
+    register: bool,
+    /// A backlog leaves over many passes, each bounded, so the job's other work goes on between two
+    /// of them.
+    ship: bool,
+}
+
 /// One pass at the coordinators reached: under the job, the generation its holding gives; the
-/// registrations and `audit.ship` when `due.register`, `inventory.report` when `due.report`.
-fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reached {
+/// registrations when `due.register`, `audit.ship` then or when `due.ship`, `inventory.report` when
+/// `due.report`. Answers what was reached, and what the pass asks to go on with at once.
+fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> (Reached, Asked) {
     let (audit, inventory) = shared(driving);
     let reached = published(driving);
     if reached == (None, None, 0) {
-        return reached;
+        return (reached, Asked::default());
     }
+    let mut asked = Asked::default();
     // Held two of the longer interval, so its holder asks again while it still holds it: the same
     // generation, extended, and no registration made again only because a holding lapsed between
     // two passes.
@@ -249,7 +274,9 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reache
                 inventory.as_deref(),
                 generation,
             );
-            ship(driving, runtime, audit.as_deref(), generation);
+        }
+        if due.register || due.ship {
+            asked = ship(driving, runtime, audit.as_deref(), generation);
         }
         if due.report {
             report(driving, runtime, inventory.as_deref(), generation);
@@ -258,7 +285,7 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reache
         // refusal never hands the job, and a new generation, to another instance.
         true
     });
-    reached
+    (reached, asked)
 }
 
 /// The earlier `host.operations` epochs the Host's own registration at `audit` carries (D-942):
@@ -469,20 +496,20 @@ fn audit_link(
 }
 
 /// `audit.ship` toward the Audit Plane the record names, reached as `audit` is: through this
-/// process's link when it runs that Plane, else on its Peer API.
+/// process's link when it runs that Plane, else on its Peer API. Answers what goes on at once.
 fn ship(
     driving: &Driving,
     runtime: &tokio::runtime::Handle,
     audit: Option<&dyn Coordinator>,
     generation: Generation,
-) {
+) -> Asked {
     let (Some(shipping), Some(audit), Some(record)) =
         (&driving.shipping, audit, driving.platform.current())
     else {
-        return;
+        return Asked::default();
     };
     let Some(link) = audit_link(driving, audit) else {
-        return;
+        return Asked::default();
     };
     let registered = match driving.store.load() {
         Ok(registered) => registered,
@@ -493,7 +520,7 @@ fn ship(
                 error = %error,
                 "the Host's registrations could not be read: nothing ships this pass"
             );
-            return;
+            return Asked::default();
         }
     };
     match runtime.block_on(crate::audit_ship::pass(
@@ -518,13 +545,6 @@ fn ship(
                 more = passed.more,
                 "audit.ship ran"
             );
-            // A backlog leaves over many passes, each bounded, so the job's other work goes on
-            // between two of them.
-            if passed.more {
-                driving
-                    .nudged
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
             // The new Audit Plane acknowledged every handover from these: the Host's membership
             // with each ends here, under the job that writes the registrations.
             if !passed.released.is_empty()
@@ -541,13 +561,20 @@ fn ship(
                      the next pass ends it"
                 );
             }
+            Asked {
+                register: passed.register,
+                ship: passed.more,
+            }
         }
-        Err(error) => tracing::warn!(
-            event.name = "host.audit_ship_failed",
-            component = "host",
-            error = %error,
-            "audit.ship could not run: the next pass runs it again"
-        ),
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.audit_ship_failed",
+                component = "host",
+                error = %error,
+                "audit.ship could not run: the next pass runs it again"
+            );
+            Asked::default()
+        }
     }
 }
 
@@ -704,7 +731,8 @@ fn proving(driving: &Driving) -> Option<u64> {
 
 /// Runs the pass at once each coordinator is reached, at once a key set rotates, at once the
 /// Identity Sources a Control Plane is proved under are held or change, and every
-/// `audit.ship_interval` after; the report at once and every `inventory.report_interval` after.
+/// `audit.ship_interval` after; `audit.ship` alone while a backlog drains; the report at once and
+/// every `inventory.report_interval` after.
 pub fn drive(driving: Driving) -> Driven {
     let driving = Arc::new(driving);
     let held = Arc::clone(&driving);
@@ -719,6 +747,7 @@ pub fn drive(driving: Driving) -> Driven {
             let mut proved = None;
             let mut last: Option<tokio::time::Instant> = None;
             let mut reported: Option<tokio::time::Instant> = None;
+            let mut asked = Asked::default();
             loop {
                 looks.tick().await;
                 let published = published(&driving);
@@ -730,23 +759,25 @@ pub fn drive(driving: Driving) -> Driven {
                     .swap(false, std::sync::atomic::Ordering::SeqCst);
                 let signing = signing(&driving);
                 let proving = proving(&driving);
-                let due = Due {
-                    register: nudged
+                let due = Due::of(
+                    asked,
+                    nudged
                         || published != reached
                         || signing != signed
                         || proving != proved
                         || last.is_none_or(|last| last.elapsed() >= driving.every),
-                    report: published.1.is_some()
+                    published.1.is_some()
                         && (published.1 != reached.1
                             || reported.is_none_or(|at| at.elapsed() >= driving.report_every)),
-                };
-                if !due.register && !due.report {
+                );
+                if !due.register && !due.ship && !due.report {
                     continue;
                 }
                 if due.register {
                     signed = signing;
                     proved = proving;
                 }
+                asked = Asked::default();
                 let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
                 let running = Arc::clone(&running);
                 match tokio::task::spawn_blocking(move || {
@@ -755,7 +786,14 @@ pub fn drive(driving: Driving) -> Driven {
                 })
                 .await
                 {
-                    Ok(passed) => reached = passed,
+                    Ok((passed, asks)) => {
+                        // What a pass without registrations finds newly reached, the next one
+                        // registers at.
+                        if due.register {
+                            reached = passed;
+                        }
+                        asked = asks;
+                    }
                     Err(error) => tracing::error!(
                         event.name = "host.registration_failed",
                         component = "host",
@@ -776,4 +814,196 @@ pub fn drive(driving: Driving) -> Driven {
         held,
         passing,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use permguard_core::BoxFuture;
+    use permguard_host::membership::registration::host::Registered;
+    use permguard_host::session::Refusal;
+
+    use super::*;
+    use crate::audit_ship::tests::{Keeping, registered_by, world};
+
+    /// A backlog drains one pass after another without registering at each; only a trail handed
+    /// over whose epochs the registration does not carry, or what a registration follows, makes one.
+    #[test]
+    fn a_backlog_that_drains_does_not_register_at_every_pass() {
+        let draining = Asked {
+            register: false,
+            ship: true,
+        };
+        let due = Due::of(draining, false, false);
+        assert_eq!((due.register, due.ship), (false, true));
+        let handing_over = Asked {
+            register: true,
+            ship: false,
+        };
+        assert!(Due::of(handing_over, false, false).register);
+        assert!(Due::of(draining, true, false).register);
+        let nothing = Due::of(Asked::default(), false, false);
+        assert!(!nothing.register && !nothing.ship && !nothing.report);
+    }
+
+    /// An Audit Plane that refuses the Host's enrollment, so every registering pass asks it for a
+    /// challenge: how many did.
+    struct Asking {
+        identifier: PermguardId,
+        asked: AtomicUsize,
+    }
+
+    impl Asking {
+        fn refused<'a, T>(&self) -> BoxFuture<'a, Result<T, Refusal>> {
+            Box::pin(async {
+                Err(Refusal {
+                    code: permguard_core::codes::common::UNAVAILABLE,
+                    reason: "not now".to_owned(),
+                })
+            })
+        }
+    }
+
+    impl Coordinator for Asking {
+        fn identifier(&self) -> &PermguardId {
+            &self.identifier
+        }
+
+        fn challenge(&self, _registrant: Registrant) -> BoxFuture<'_, Result<String, Refusal>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.refused()
+        }
+
+        fn enroll<'a>(&'a self, _enrollment: &'a [u8]) -> BoxFuture<'a, Result<(), Refusal>> {
+            self.refused()
+        }
+
+        fn register<'a>(
+            &'a self,
+            _registrant: Registrant,
+            _registration: &'a [u8],
+        ) -> BoxFuture<'a, Result<String, Refusal>> {
+            self.refused()
+        }
+    }
+
+    /// The registrations a Host keeps, in memory.
+    struct Kept(Mutex<Registered>);
+
+    impl RegisteredStore for Kept {
+        fn load(&self) -> Result<Registered, String> {
+            Ok(self.0.lock().expect("held").clone())
+        }
+
+        fn store(&self, registered: &Registered) -> Result<(), String> {
+            *self.0.lock().expect("held") = registered.clone();
+            Ok(())
+        }
+    }
+
+    /// The driving loop, one batch a pass over a backlog of several: it leaves pass after pass
+    /// within the minute, not at the next `audit.ship_interval`, the Host registering at the first
+    /// pass alone and again at the interval.
+    #[tokio::test(start_paused = true)]
+    async fn a_backlog_leaves_pass_after_pass_under_one_registration() {
+        const EVERY: Duration = Duration::from_secs(3_600);
+        const RECORDS: u64 = 1_200;
+        let world = world("driving");
+        // Records of the Host's own `security:host`, a few hundred of them a batch.
+        let long = "x".repeat(2_048);
+        let facts = [("trail", permguard_core::Fact::Text(&long))];
+        let event = permguard_core::AuditEvent::new(
+            permguard_host::audit::AUDIT_ROLLBACK,
+            permguard_core::Subject::System("audit-ship"),
+        )
+        .with_facts(&facts);
+        for _ in 0..RECORDS {
+            world.shipped.engine.append(&event, None).expect("a record");
+        }
+        let keys = world.volume.root().join("test-identity-keys");
+        std::fs::create_dir_all(&keys).expect("a directory");
+        let identity = Arc::new(
+            Identity::provision(
+                &world.volume,
+                Arc::new(permguard_host::keys::FileKeyProvider::new(
+                    permguard_host::storage::Dir::open(&keys).expect("opens"),
+                )),
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                world.time.now_secs(),
+                world.time.now_secs() * 1000,
+            )
+            .expect("an identity"),
+        );
+        let record =
+            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
+        let asking = Arc::new(Asking {
+            identifier: record.audit().identifier.clone(),
+            asked: AtomicUsize::new(0),
+        });
+        let keeping = Arc::new(Keeping::default());
+        let coordinators = Arc::new(InProcess::new(Arc::new(permguard_core::authz::NoRules)));
+        coordinators.publish_audit(Arc::clone(&asking) as Arc<dyn Coordinator>);
+        coordinators.publish_audit_link(
+            Arc::clone(&keeping) as Arc<dyn permguard_host::audit::ship::AuditPlane>
+        );
+        let platform = Arc::new(HeldPlatform::in_memory(record.platform().clone()));
+        let _ = platform.offer(record);
+        let mut shipping = world.restarted();
+        shipping.shipping = shipping
+            .shipping
+            .bounded(1, permguard_host::audit::ship::LOOK_AHEAD);
+        let _driven = drive(Driving {
+            store: Arc::new(Kept(Mutex::new(registered_by(
+                identity.boot_id(),
+                identity.generation(),
+            )))),
+            identity,
+            jobs: Jobs::on_volume(),
+            coordinators,
+            peers: None,
+            platform,
+            followed: Arc::new(Followed::default()),
+            trust: Arc::new(AuthorityTrust::in_memory(None)),
+            spaces: Vec::new(),
+            local: Vec::new(),
+            shipping: Some(shipping),
+            reporting: None,
+            every: EVERY,
+            nudged: Arc::default(),
+            report_every: EVERY,
+            time: Arc::clone(&world.time),
+            at_control_planes: tokio::sync::watch::channel(0).0,
+            lifecycle: permguard_core::lifecycle::Lifecycle::new(),
+            metrics: world.shipped.metrics.clone(),
+        });
+        let kept = || {
+            keeping
+                .kept
+                .lock()
+                .expect("held")
+                .get("security:host")
+                .map(|through| through + 1)
+        };
+        let registered = || asking.asked.load(Ordering::SeqCst);
+
+        tokio::time::sleep(LOOK / 2).await;
+        assert!(
+            kept().is_some_and(|kept| kept < RECORDS / 2),
+            "{:?}",
+            kept()
+        );
+        assert_eq!(registered(), 1, "at the first pass");
+        tokio::time::sleep(LOOK * 30).await;
+        assert_eq!(
+            (kept(), registered()),
+            (Some(RECORDS), 1),
+            "the backlog left, no registration made for it"
+        );
+        tokio::time::sleep(EVERY).await;
+        assert_eq!(registered(), 2, "registered again at the interval");
+    }
 }

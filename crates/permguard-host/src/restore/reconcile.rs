@@ -16,6 +16,10 @@
 //! | every number from S+1 to the last, each in a sealed record of a trail whose chain verifies from the snapshot's checkpoint | [`Outcome::Proved`] |
 //! | a missing number, a fork, a trail the snapshot knew without its checkpoint | [`Outcome::NotReady`]    |
 //! | an Audit Plane before a handover that does not answer, or one that holds less than the Host had acknowledged | [`Outcome::Uncertain`] |
+//! | a `security` trail shorter than what an Audit Plane was told of it, or refused of it as a gap ([`Shortfall`]) | [`Outcome::Uncertain`] |
+//!
+//! The Host ships its mutations in `security_seq` order, so what never left it leaves no number
+//! missing: the numbers end early. Only what the Audit Plane was told shows it.
 //!
 //! Only a sealed record counts: one past a trail's last seal verifies by no key. One security
 //! mutation takes one number and may write its record in parts (`part`, `parts`): a number is
@@ -83,6 +87,53 @@ pub struct Exported {
     pub segments: Vec<Segment>,
 }
 
+/// What an Audit Plane shows of a trail of the space it may hold less of than the Host wrote: the
+/// Host stated more of it, reported it lost there, or shipped records past ones it no longer held.
+/// It stands until the records held, and the seals over their `security_seq`, cover what it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortfall {
+    /// `<class>:<resource>`; `None` when the Audit Plane names a trail by a digest alone.
+    pub trail: Option<String>,
+    /// The record the trail goes to at least; `None` when that is not known.
+    pub through: Option<u64>,
+    /// The checkpoint the Host sealed last on it, when it stated one.
+    pub checkpoint: Option<String>,
+    /// What the Audit Plane shows, in words.
+    pub shown: String,
+}
+
+impl Shortfall {
+    /// Whether it bears on the security mutations: an ordinary trail carries no `security_seq`.
+    /// A trail not named may be a `security` one.
+    fn of_security(&self) -> bool {
+        self.trail.as_deref().is_none_or(|trail| {
+            trail
+                .strip_prefix(crate::audit::Class::Security.as_str())
+                .is_some_and(|resource| resource.starts_with(':'))
+        })
+    }
+
+    /// Whether what `reads` hold covers it: every record of the trail and, when the Host stated a
+    /// checkpoint, one over each of them that carries a `security_seq`.
+    fn covered(&self, reads: &BTreeMap<&str, Read>) -> bool {
+        let Some(read) = self.trail.as_deref().and_then(|trail| reads.get(trail)) else {
+            return false;
+        };
+        let reaches = |last: Option<u64>| self.through.is_some() && last >= self.through;
+        reaches(read.records.keys().next_back().copied())
+            && self.checkpoint.as_ref().is_none_or(|checkpoint| {
+                reaches(read.sealed_through)
+                    || read
+                        .seals
+                        .iter()
+                        .any(|seal| seal.to_string() == *checkpoint)
+                    || !read.records.iter().rev().any(|(seq, (_, record))| {
+                        Some(*seq) > read.sealed_through && security_seq_of(record).is_some()
+                    })
+            })
+    }
+}
+
 /// What reconcile proves of a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -94,8 +145,8 @@ pub enum Outcome {
     },
     /// A missing number, a fork or a trail without the snapshot's checkpoint: not ready.
     NotReady(String),
-    /// Completeness cannot be proved: an Audit Plane that cannot answer or holds less than it
-    /// acknowledged. Serves only on the operator's confirmation, as `risk_accepted`.
+    /// Completeness cannot be proved: an Audit Plane that cannot answer, or holds less than it
+    /// acknowledged or was told of. Serves only on the operator's confirmation, as `risk_accepted`.
     Uncertain(String),
 }
 
@@ -304,15 +355,17 @@ struct Read {
 
 /// Judges what `exported` proves of the space `space` of the Host `host_id`, restored with `last`
 /// as its last `security_seq` and `known` as its trails, under `keys`, the Host's `host.operations`
-/// keys. Reads only.
+/// keys; `shortfalls` is what the Audit Planes show missing of the space's trails. Reads only.
 pub fn reconcile(
     space: PlaneId,
     host_id: HostId,
     last: Option<SecuritySeq>,
     known: &[Known],
     exported: &[Exported],
+    shortfalls: &[Shortfall],
     keys: &Keys,
 ) -> Outcome {
+    let mut reads: BTreeMap<&str, Read> = BTreeMap::new();
     let mut security: BTreeMap<SecuritySeq, Vec<AuditRecord>> = BTreeMap::new();
     for trail in exported {
         let read = match read_trail(trail, host_id, keys) {
@@ -348,6 +401,7 @@ pub fn reconcile(
                 trail.name
             ));
         }
+        let read = reads.entry(&trail.name).or_insert(read);
         let Some(through) = read.sealed_through else {
             continue;
         };
@@ -417,6 +471,20 @@ pub fn reconcile(
             seq: number,
             records,
         });
+    }
+    if let Some(shortfall) = shortfalls
+        .iter()
+        .find(|shortfall| shortfall.of_security() && !shortfall.covered(&reads))
+    {
+        return Outcome::Uncertain(format!(
+            "{}: mutations after {} may be missing",
+            shortfall.shown,
+            mutations
+                .last()
+                .map(|last| last.seq)
+                .or(last)
+                .map_or_else(|| "the start".to_owned(), |seq| seq.to_string())
+        ));
     }
     let watermark = mutations.last().map(|last| last.seq).or(last);
     Outcome::Proved {

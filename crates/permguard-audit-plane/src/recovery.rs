@@ -11,7 +11,7 @@
 //! | no certificate shown                                        | `unauthenticated`              |
 //! | a certificate no recovery principal of `auditPlane.recovery` | `unauthenticated`             |
 //! | a recovery principal of another Host                         | `forbidden`                   |
-//! | the recovery principal of the Host named                     | every trail of that Host's Authority Plane space, whole, with its seals; the read recorded |
+//! | the recovery principal of the Host named                     | every trail of that Host's Authority Plane space, whole, with its seals, and what this Audit Plane shows missing of them; the read recorded |
 //!
 //! It is the one read the certificate is admitted for: every other route of the Audit Plane asks a
 //! token, and the same certificate without one is refused there.
@@ -25,7 +25,7 @@ use permguard_core::{AccessDenial, AuditEvent, Fact, Refusal, Subject};
 use permguard_host::composition::AuditSchema;
 
 use crate::plane::AuditPlane;
-use crate::reads::{TrailExport, host_id_of, not_found, space_id_of};
+use crate::reads::{Completeness, TrailExport, host_id_of, not_found, space_id_of};
 
 /// The record of each recovery read, in the Audit Plane's own trail.
 pub const AUDIT_RECOVERY_READ: &str = "audit.recovery.read";
@@ -46,6 +46,8 @@ pub struct SpaceExport {
     /// The Authority Plane's identifier, as its registration here names it.
     pub identifier: PermguardId,
     pub trails: Vec<TrailExport>,
+    /// What this Audit Plane shows missing of them.
+    pub completeness: Completeness,
 }
 
 /// Who a recovery read is answered to: the fingerprint of the certificate shown, 64 lower-case
@@ -93,7 +95,7 @@ impl AuditPlane {
     }
 
     /// Every trail of the Authority Plane's space of the Host `recovering` names, whole, with its
-    /// seals, as it stands here.
+    /// seals, as it stands here, and what this Audit Plane shows missing of them, or neither.
     pub fn recovery_export(&self, recovering: &Recovering) -> Result<SpaceExport, Refusal> {
         self.readable()?;
         let host = recovering.host_id.hyphenated();
@@ -111,21 +113,23 @@ impl AuditPlane {
                 ))
             })?;
         let space = space_id_of(&plane_id)?;
-        let mut trails = Vec::new();
-        for trail in self
+        let kept = self
             .store()
             .host_trails(&recovering.host_id)
-            .map_err(crate::unavailable)?
-            .into_iter()
+            .map_err(crate::unavailable)?;
+        let completeness =
+            self.completeness(&recovering.host_id, &space, identifier.kind(), &kept)?;
+        let trails = kept
+            .iter()
             .filter(|trail| trail.key.plane_id == Some(space))
-        {
-            trails.push(self.export_of(&trail)?);
-        }
+            .map(|trail| self.export_of(trail))
+            .collect::<Result<_, _>>()?;
         Ok(SpaceExport {
             host_id: host,
             plane_id,
             identifier,
             trails,
+            completeness,
         })
     }
 

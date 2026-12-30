@@ -16,14 +16,17 @@ use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::identifier::HostId;
+use permguard_core::{AuditEvent, Subject};
 use permguard_host::audit::checkpoint::Keys;
+use permguard_host::audit::lag::ShipLag;
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{Trails, export};
-use permguard_host::audit::{Class, HOST, trail, verify};
+use permguard_host::audit::{Class, Engine, HOST, Stamp, ship, trail, verify};
 use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::session::Refusal;
 use permguard_host::storage::Dir;
 use permguard_host::storage::volume::Volume;
-use permguard_host::time::TimeGuard;
+use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_host_postgres::testing::{scratch, server};
 use permguard_host_postgres_s3::{Connected, trails};
 use permguard_objects::digest::Digest;
@@ -513,4 +516,182 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
         );
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// An Audit Plane that keeps one trail in order and refuses a gap.
+#[derive(Default)]
+struct Keeping {
+    through: std::sync::Mutex<Option<u64>>,
+    /// The first record of each batch it refused.
+    refused: std::sync::Mutex<Vec<u64>>,
+}
+
+impl ship::AuditPlane for Keeping {
+    fn ship<'a>(
+        &'a self,
+        destination: &'a ship::Destination,
+        _shipper: ship::Shipper,
+        batch: &'a ship::Batch,
+    ) -> permguard_core::BoxFuture<'a, Result<ship::Ack, Refusal>> {
+        Box::pin(async move {
+            let mut through = self.through.lock().expect("held");
+            for bytes in &batch.records {
+                let seq = AuditRecord::decode(bytes).expect("a record").seq;
+                if seq > through.map_or(0, |through| through + 1) {
+                    self.refused.lock().expect("held").push(seq);
+                    return Err(Refusal {
+                        code: permguard_core::codes::common::CONFLICT,
+                        reason: "a gap".to_owned(),
+                    });
+                }
+                *through = Some(seq);
+            }
+            Ok(ship::Ack {
+                audit_plane: destination.audit_plane.clone(),
+                trail: batch.trail.clone(),
+                through: *through,
+                seal: batch.seals.last().map(|envelope| {
+                    *permguard_host::audit::checkpoint::envelope_digest(envelope).raw()
+                }),
+                received_at: 0,
+            })
+        })
+    }
+
+    fn heartbeat<'a>(
+        &'a self,
+        _destination: &'a ship::Destination,
+        _heartbeat: &'a ship::Heartbeat,
+    ) -> permguard_core::BoxFuture<'a, Result<ship::HeartbeatAck, Refusal>> {
+        Box::pin(async {
+            Err(Refusal {
+                code: permguard_core::codes::common::UNAVAILABLE,
+                reason: "no heartbeat here".to_owned(),
+            })
+        })
+    }
+}
+
+/// The answer of a future that waits for nothing.
+fn ready<F: std::future::Future>(future: F) -> F::Output {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(&mut context) {
+        std::task::Poll::Ready(answer) => answer,
+        std::task::Poll::Pending => panic!("the future waits"),
+    }
+}
+
+/// A trail whose rows of a day are gone lost its records: what follows is shown to the Audit Plane,
+/// which refuses it as a gap, and its age is measured. One whose settled day has no object any
+/// longer cannot be read: it is named and unmeasured, and nothing past it leaves.
+#[test]
+fn a_day_lost_from_the_rows_or_from_the_bucket_is_never_passed_over() {
+    let test = "a_day_lost_from_the_rows_or_from_the_bucket_is_never_passed_over";
+    for from_the_bucket in [false, true] {
+        let (Some(server), Some(bucket)) = (server(test), permguard_s3::testing::scratch(test))
+        else {
+            return;
+        };
+        let database = scratch(&server);
+        let root = std::env::temp_dir().join(format!(
+            "permguard-s3-lost-audit-{from_the_bucket}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (ring, _) = ring(&root.join("volume"));
+        let trails = Arc::new(trails(&Connected {
+            database: (*database.database).clone(),
+            bucket: bucket.clone(),
+        }));
+        let wall = Arc::new(ManualClock::at(i64::try_from(DAY_1).expect("a time")));
+        let time = Arc::new(TimeGuard::new(
+            wall.clone(),
+            Arc::new(ManualMonotonic::default()),
+            Duration::from_secs(30),
+        ));
+        let engine = Arc::new(
+            Engine::over(
+                Arc::clone(&trails) as Arc<dyn Trails>,
+                Vec::new(),
+                Stamp {
+                    host_id: HostId::from_bytes([1; 16]),
+                    boot_id: [2; 16],
+                    build: "9.9.9".to_owned(),
+                    config_revision: Digest::compute(b"settings"),
+                },
+                time,
+                None,
+            )
+            .expect("the engine opens"),
+        );
+        engine.seal_with(ring);
+        let shipped = Arc::new(ship::VolumeShipped::new(&root.join("volume")));
+        let shipping = ship::Shipping::new(
+            Arc::clone(&engine),
+            Arc::clone(&shipped) as Arc<dyn ship::ShippedStore>,
+            HostId::from_bytes([1; 16]),
+        );
+        let lag = ShipLag::new(Arc::clone(&engine), shipped, DAY_1);
+        let audit = Keeping::default();
+        let record = permguard_host::platform::testing::record("https://localhost:8443")
+            .expect("a platform record");
+        let write = || {
+            engine
+                .append(
+                    &AuditEvent::new("server.start", Subject::System("host")),
+                    None,
+                )
+                .expect("a record");
+        };
+        let pass = || ready(shipping.pass(&record, &audit)).expect("a pass");
+
+        write();
+        assert_eq!(pass().behind, 0);
+        for _ in 0..2 {
+            wall.jump(i64::try_from(DAY).expect("a day"));
+            write();
+            engine.sweep().expect("sealed and settled");
+        }
+        let day = trail::day_name(DAY_1 + DAY);
+        let digest = trail::resource_digest(HOST);
+        if from_the_bucket {
+            bucket
+                .delete(&format!("audit/trails/operations/{digest}/{day}"))
+                .expect("the object is lost");
+        } else {
+            database
+                .database
+                .write(|unit| {
+                    unit.execute(
+                        "DELETE FROM permguard_audit_records WHERE class = 'operations' AND day = $1",
+                        &[&day],
+                    )?;
+                    unit.execute(
+                        "DELETE FROM permguard_audit_days WHERE class = 'operations' AND day = $1",
+                        &[&day],
+                    )
+                })
+                .expect("the rows are lost");
+        }
+
+        for _ in 0..3 {
+            let passed = pass();
+            assert_eq!((passed.behind, passed.stuck), (1, 1), "{passed:?}");
+            assert_eq!(passed.unreadable.len(), 1, "{passed:?}");
+            assert_eq!(passed.unreadable[0].trail, format!("operations:{HOST}"));
+            let told = usize::from(!from_the_bucket);
+            assert_eq!(passed.rolled_back.len(), told, "{passed:?}");
+        }
+        let evidence = if from_the_bucket { vec![] } else { vec![2] };
+        assert_eq!(*audit.refused.lock().expect("held"), evidence, "once");
+        assert_eq!(*audit.through.lock().expect("held"), Some(0));
+        let lags = lag.measure(DAY_1 + 2 * DAY + 6);
+        if from_the_bucket {
+            assert_eq!(lags.unmeasured.len(), 1, "{lags:?}");
+        } else {
+            assert_eq!(lags.ingestion, Some(6), "{lags:?}");
+            assert!(lags.unmeasured.is_empty(), "{lags:?}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

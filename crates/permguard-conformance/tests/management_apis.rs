@@ -1038,6 +1038,47 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
     );
 }
 
+/// D-892: a restored Authority Plane's export says what the Audit Plane shows missing of it, and
+/// each of the three, or it is no export: absent, nothing says its trails are complete.
+#[test]
+fn a_recovery_export_says_what_is_missing_of_the_space() {
+    let doc = Document::load("audit.json");
+    let space = "0198f2aa-0000-7000-8000-000000000022";
+    let export = json!({
+        "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf", "plane_id": space,
+        "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
+        "trails": [],
+        "completeness": {
+            "gaps": [{ "trail": "sha256:5b7e", "from_seq": 5, "to_seq": 6 }],
+            "behind": [{
+                "trail": "sha256:5b7e", "plane_id": space, "class": "security",
+                "resource": "plane/authority", "host_last_seq": 9, "host_checkpoint": null,
+                "kept_last_seq": 4, "stated_at": "2026-12-13T10:00:00Z"
+            }],
+            "audit_rollback": [{
+                "trail": "sha256:5b7e", "plane_id": space, "class": "security",
+                "resource": "plane/authority", "acknowledged": 4, "kept": 4,
+                "stated_at": "2026-12-13T10:00:00Z"
+            }]
+        }
+    });
+    doc.check_json("RecoveryExport", &export);
+    let mut silent = export.clone();
+    silent
+        .as_object_mut()
+        .expect("an object")
+        .remove("completeness");
+    assert!(!doc.accepts_json("RecoveryExport", &silent), "not said");
+    for member in ["gaps", "behind", "audit_rollback"] {
+        let mut silent = export.clone();
+        silent["completeness"]
+            .as_object_mut()
+            .expect("an object")
+            .remove(member);
+        assert!(!doc.accepts_json("RecoveryExport", &silent), "{member}");
+    }
+}
+
 #[test]
 fn an_inventory_report_carries_the_endpoints_of_the_host_and_of_each_space() {
     let doc = Document::load("inventory.json");

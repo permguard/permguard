@@ -2570,6 +2570,7 @@ fn a_coordinating_spaces_registration_is_recorded_in_its_own_trail_never_the_hos
     let mut shipped: Vec<(Option<[u8; 16]>, String)> = engine
         .shipped_trails()
         .expect("listed")
+        .held
         .into_iter()
         .map(|(apart, class, resource)| {
             (
@@ -2976,6 +2977,7 @@ mod shipping {
         seal: Option<Digest>,
         pub(super) records: Vec<record::AuditRecord>,
         pub(super) seals: usize,
+        sealed: Vec<Digest>,
         /// The handover the trail started with here, when it was handed over.
         pub(super) handover: Option<record::AuditRecord>,
     }
@@ -3061,14 +3063,32 @@ mod shipping {
             let trail = kept
                 .entry((batch.plane_id, batch.trail.clone()))
                 .or_default();
-            // A trail handed over starts with the record after the checkpoint its handover names.
+            let first = batch
+                .records
+                .first()
+                .map(|first| record::AuditRecord::decode(first))
+                .transpose()
+                .map_err(|e| invalid(e.to_string()))?;
+            // A batch that carries nothing, of a trail it keeps nothing of, is a gap too.
+            if trail.head.is_none() && first.is_none() {
+                return Err(refused(
+                    permguard_core::codes::common::CONFLICT,
+                    "nothing of the trail is kept".to_owned(),
+                ));
+            }
+            // A trail handed over starts with the record after the checkpoint its handover names:
+            // the one the batch carries, or its first record.
+            let handover = match &batch.handover {
+                Some(handover) => Some(
+                    record::AuditRecord::decode(handover).map_err(|e| invalid(e.to_string()))?,
+                ),
+                None => first
+                    .clone()
+                    .filter(|first| first.action == crate::audit::HANDOVER),
+            };
             if trail.head.is_none()
-                && let (Some(handover), Some(first)) = (&batch.handover, batch.records.first())
+                && let (Some(handover), Some(first)) = (handover, first)
             {
-                let handover =
-                    record::AuditRecord::decode(handover).map_err(|e| invalid(e.to_string()))?;
-                let first =
-                    record::AuditRecord::decode(first).map_err(|e| invalid(e.to_string()))?;
                 let Some(record::FactValue::Text(checkpoint)) =
                     handover.facts.get(crate::audit::HANDOVER_CHECKPOINT)
                 else {
@@ -3093,7 +3113,7 @@ mod shipping {
                     continue;
                 }
                 // A batch past what it keeps is a gap, as the Audit Plane answers one.
-                if record.seq > next && trail.handover.is_none() {
+                if record.seq > next {
                     return Err(refused(
                         permguard_core::codes::common::CONFLICT,
                         format!("the records {next} to {} are not kept", record.seq - 1),
@@ -3113,9 +3133,11 @@ mod shipping {
                 trail.through = Some(record.seq);
                 trail.records.push(record);
             }
+            let mut last_seal = trail.seal.as_ref().map(|digest| *digest.raw());
             for envelope in &batch.seals {
                 let digest = checkpoint::envelope_digest(envelope);
-                if trail.seal.as_ref() == Some(&digest) {
+                last_seal = Some(*digest.raw());
+                if trail.seal.as_ref() == Some(&digest) || trail.sealed.contains(&digest) {
                     continue;
                 }
                 let signed = self.keys.verify(envelope).map_err(invalid)?;
@@ -3131,6 +3153,7 @@ mod shipping {
                         "a seal that does not continue the trail".to_owned(),
                     ));
                 }
+                trail.sealed.push(digest.clone());
                 trail.seal = Some(digest);
                 trail.seals += 1;
             }
@@ -3138,7 +3161,7 @@ mod shipping {
                 audit_plane: PermguardId::parse(&self.identifier).expect("an Audit Plane"),
                 trail: batch.trail,
                 through: trail.through,
-                seal: trail.seal.as_ref().map(|digest| *digest.raw()),
+                seal: last_seal,
                 received_at: 0,
             })
         }
@@ -3527,6 +3550,58 @@ mod shipping {
         let _ = std::fs::remove_dir_all(&f.root);
     }
 
+    /// A trail whose `META.cbor` does not read is named by its digest, unmeasured and shipped no
+    /// further; the other trails ship and are measured, but for the security numbers, one of which
+    /// it may hold.
+    #[test]
+    fn a_trail_that_does_not_say_what_it_is_of_stops_no_other() {
+        let f = fixture("ship-unnamed");
+        let audit = StandIn::new(
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+            keys_of(&f.volume),
+        );
+        let record = record_naming("audit-plane/default", &[]);
+        plain(&f.engine, ZONE_ONE);
+        plain(&f.engine, ZONE_TWO);
+        numbered(&f.engine, ZONE_TWO, 1);
+        start(&f.engine);
+        let digest = trail::resource_digest(ZONE_ONE);
+        let audit_dir = f.volume.root().join(format!(
+            "spaces/{}/audit/trails/security/{digest}/META.cbor",
+            crate::spaces::PlaneId::from_bytes(f.space)
+        ));
+        let meta = std::fs::read(&audit_dir).expect("its META.cbor");
+        std::fs::write(&audit_dir, b"damaged").expect("damaged");
+
+        let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!((pass.behind, pass.stuck), (2, 2), "{pass:?}");
+        assert_eq!(pass.unreadable.len(), 1, "{pass:?}");
+        assert_eq!(pass.unreadable[0].trail, format!("security:{digest}"));
+        assert_eq!(
+            audit.kept_records(Some(f.space), &format!("security:{ZONE_TWO}")),
+            [0],
+            "the ordinary record leaves, the number waits"
+        );
+        assert_eq!(
+            audit.kept_records(None, &format!("operations:{HOST}")),
+            [0],
+            "the Host's own ships"
+        );
+        let lag = crate::audit::lag::ShipLag::new(
+            Arc::clone(&f.engine),
+            Arc::clone(&f.shipped) as Arc<dyn ShippedStore>,
+            START as u64,
+        );
+        let lags = lag.measure(START as u64 + 4);
+        assert_eq!(lags.ingestion, Some(4), "the number's: {lags:?}");
+        assert_eq!(lags.unmeasured.len(), 1, "{lags:?}");
+
+        std::fs::write(&audit_dir, meta).expect("put back");
+        let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!((pass.behind, pass.unreadable.len()), (0, 0), "{pass:?}");
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
     /// The audit objectives' measures (CL Memberships: Audit Plane ingestion, acknowledgement and
     /// silence): a record or a seal no Audit Plane acknowledged is behind by its age, none once the
     /// Audit Plane keeps it; the silence counts from the start until the shipper tells an
@@ -3548,7 +3623,7 @@ mod shipping {
         plain(&f.engine, ZONE_ONE);
         start(&f.engine);
         f.engine.sweep().expect("sealed");
-        let behind = lag.measure(started + 100).expect("measured");
+        let behind = lag.measure(started + 100);
         assert_eq!(
             behind.ingestion,
             Some(100),
@@ -3564,7 +3639,7 @@ mod shipping {
         let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
         assert_eq!(pass.behind, 0, "{pass:?}");
         lag.acknowledged(started + 120);
-        let caught_up = lag.measure(started + 130).expect("measured");
+        let caught_up = lag.measure(started + 130);
         assert_eq!(
             (
                 caught_up.ingestion,
@@ -3578,7 +3653,7 @@ mod shipping {
         f.wall.jump(HOUR);
         plain(&f.engine, ZONE_ONE);
         let now = started + u64::try_from(HOUR).expect("positive") + 5;
-        let later = lag.measure(now).expect("measured");
+        let later = lag.measure(now);
         assert_eq!(later.ingestion, Some(5));
         assert_eq!(later.acknowledgement, None, "no seal covers it yet");
         let _ = std::fs::remove_dir_all(&f.root);
@@ -3922,6 +3997,82 @@ mod shipping {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A trail whose `META.cbor` does not read, kept apart in its space, holds back the numbers of
+    /// that space alone: those of the Plane of its kind beside it leave.
+    #[test]
+    fn sec_027_an_unreadable_trail_of_a_known_space_holds_back_no_number_of_another() {
+        let root = scratch("ship-unnamed-apart");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let planes = [
+            identifier("control-plane/billing"),
+            identifier("control-plane/payments"),
+        ];
+        let opened = crate::spaces::open(
+            &crate::spaces::VolumeSpaces::new(&volume),
+            &planes,
+            1_800_000_000_000,
+        )
+        .expect("the registry");
+        let [billing, payments] = planes.map(|plane| {
+            let space = opened.spaces.of(&plane).expect("its space");
+            *space.plane_id().as_bytes()
+        });
+        let (_, time) = guard();
+        let engine = Arc::new(
+            Engine::with_registry(&volume, REGISTRY, stamp(), Arc::clone(&time), None)
+                .expect("opens"),
+        );
+        engine.seal_with(operations_ring(&volume, time));
+        let shipping = Shipping::new(
+            Arc::clone(&engine),
+            Arc::new(VolumeShipped::new(&root)) as Arc<dyn ShippedStore>,
+            stamp().host_id,
+        );
+        for space in [billing, payments] {
+            let plane_id = crate::spaces::PlaneId::from_bytes(space).to_string();
+            for resource in [ZONE_ONE, ZONE_TWO] {
+                let facts = [
+                    ("plane_id", Fact::Text(plane_id.as_str())),
+                    ("security_epoch", Fact::Uint(0)),
+                    (
+                        "security_number",
+                        Fact::Uint(1 + u64::from(resource == ZONE_TWO)),
+                    ),
+                ];
+                engine
+                    .append(
+                        &AuditEvent::new("assignments.changed", Subject::System("authority"))
+                            .in_resource(resource)
+                            .in_space(space)
+                            .with_facts(&facts),
+                        None,
+                    )
+                    .expect("a numbered record");
+            }
+        }
+        std::fs::write(
+            root.join(format!(
+                "spaces/{}/audit/trails/security/{}/META.cbor",
+                crate::spaces::PlaneId::from_bytes(billing),
+                trail::resource_digest(ZONE_ONE)
+            )),
+            b"damaged",
+        )
+        .expect("damaged");
+        let audit = StandIn::new(
+            "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+            keys_of(&volume),
+        );
+        let pass = block_on(shipping.pass(&record_naming("audit-plane/default", &[]), &audit))
+            .expect("a pass");
+        assert_eq!((pass.behind, pass.stuck), (2, 2), "{pass:?}");
+        assert_eq!(pass.unreadable[0].plane_id, Some(billing), "{pass:?}");
+        let kept = |space| audit.kept_records(Some(space), &format!("security:{ZONE_TWO}"));
+        assert_eq!(kept(payments), [0], "the other space's numbers leave");
+        assert!(kept(billing).is_empty(), "its own wait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// SEC-042: the acknowledgements a Host on a volume keeps, `host/shipped.cbor`, keep the
     /// contract `postgresql-s3` keeps too (`crate::audit::suite::shipped`).
     #[test]
@@ -4010,7 +4161,9 @@ mod shipping {
     /// of a space's trails, read as their exports, judged against the snapshot.
     mod reconcile {
         use super::*;
-        use crate::restore::reconcile::{self, Exported, Outcome, Segment, reconcile as judge};
+        use crate::restore::reconcile::{
+            self, Exported, Outcome, Segment, Shortfall, reconcile as judge,
+        };
         use permguard_core::security::SecuritySeq;
 
         const AUDIT: &str =
@@ -4105,7 +4258,7 @@ mod shipping {
             let keys = keys_of(&f.volume);
             let last = SecuritySeq::new(0, 1);
             let host_id = stamp().host_id;
-            let outcome = judge(space(&f), host_id, last, &[], &trails, &keys);
+            let outcome = judge(space(&f), host_id, last, &[], &trails, &[], &keys);
             assert_eq!(numbers(&outcome), vec![(0, 2), (0, 3)]);
             let Outcome::Proved { watermark, .. } = &outcome else {
                 unreachable!()
@@ -4116,7 +4269,7 @@ mod shipping {
                 "the sealed numbers only"
             );
             assert_eq!(
-                judge(space(&f), host_id, last, &[], &trails, &keys),
+                judge(space(&f), host_id, last, &[], &trails, &[], &keys),
                 outcome,
                 "run twice, nothing changes"
             );
@@ -4127,6 +4280,7 @@ mod shipping {
                 SecuritySeq::new(0, 3),
                 &[],
                 &trails,
+                &[],
                 &keys,
             );
             assert_eq!(numbers(&again), Vec::<(u64, u64)>::new());
@@ -4137,6 +4291,113 @@ mod shipping {
             let bytes = reconcile::replay_bytes(&mutations[0].records[0]);
             let facts: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
             assert!(facts.get("security_number").is_none() && facts.get("plane_id").is_none());
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-027, `recovery_uncertain`: the numbers of a trail that ends early show no hole, so what
+        /// an Audit Plane shows missing of a `security` trail leaves the space uncertain, until the
+        /// records and the seals held cover it. An ordinary trail carries no number, and a missing
+        /// number stays a gap, not ready.
+        #[test]
+        fn sec_027_a_trail_shown_short_is_uncertain_until_what_is_held_covers_it() {
+            let f = fixture("reconcile-short");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            sealed_and_shipped(&f, &audit);
+            // The record 2 of the trail, a mutation past its last seal.
+            mutation(&f, ZONE_ONE, 0, 3);
+            let shipped = record_naming("audit-plane/default", &[]);
+            assert_eq!(
+                block_on(f.shipping.pass(&shipped, &audit))
+                    .expect("a pass")
+                    .behind,
+                0
+            );
+            let trails = exported(&audit, AUDIT);
+            let zone_one = format!("security:{ZONE_ONE}");
+            let seal = trails
+                .iter()
+                .find(|trail| trail.name == zone_one)
+                .and_then(|trail| trail.segments[0].seals.last())
+                .map(|seal| checkpoint::envelope_digest(seal).to_string())
+                .expect("its seal");
+            let another = Some(record::digest_of(b"another checkpoint").to_string());
+            let shown = |trail: Option<&str>, through, checkpoint: Option<String>| Shortfall {
+                trail: trail.map(str::to_owned),
+                through,
+                checkpoint,
+                shown: "shown short".to_owned(),
+            };
+            let judged = |trails: &[Exported], shortfall: Shortfall| {
+                judge(
+                    space(&f),
+                    stamp().host_id,
+                    None,
+                    &[],
+                    trails,
+                    &[shortfall],
+                    &keys_of(&f.volume),
+                )
+            };
+            let zone = Some(zone_one.as_str());
+            let ordinary = format!("operations:{ZONE_ONE}");
+            for (covered, shortfall) in [
+                (true, shown(zone, Some(1), None)),
+                (true, shown(zone, Some(2), None)),
+                (true, shown(zone, Some(2), Some(seal.clone()))),
+                // The seals held go past the checkpoint not held.
+                (true, shown(zone, Some(1), another.clone())),
+                (true, shown(Some(&ordinary), Some(9), None)),
+                (false, shown(zone, Some(3), None)),
+                (false, shown(zone, Some(3), Some(seal))),
+                (false, shown(zone, Some(2), another)),
+                (false, shown(zone, None, None)),
+                (false, shown(None, Some(0), None)),
+                (false, shown(Some("security:plane/control"), Some(0), None)),
+            ] {
+                let outcome = judged(&trails, shortfall.clone());
+                if covered {
+                    assert_eq!(numbers(&outcome), vec![(0, 1), (0, 2)], "{shortfall:?}");
+                } else {
+                    assert!(
+                        matches!(&outcome, Outcome::Uncertain(why)
+                            if why == "shown short: mutations after 0.2 may be missing"),
+                        "{shortfall:?}: {outcome:?}"
+                    );
+                }
+            }
+            // Sealed through its last number, and a record that carries none past the seal: a Host
+            // stopped before that record's own seal left lost no mutation.
+            sealed_and_shipped(&f, &audit);
+            plain(&f.engine, ZONE_ONE);
+            assert_eq!(
+                block_on(f.shipping.pass(&shipped, &audit))
+                    .expect("a pass")
+                    .behind,
+                0
+            );
+            let unsealed = judged(
+                &exported(&audit, AUDIT),
+                shown(
+                    zone,
+                    Some(3),
+                    Some(record::digest_of(b"a checkpoint not shipped").to_string()),
+                ),
+            );
+            assert_eq!(numbers(&unsealed), vec![(0, 1), (0, 2), (0, 3)]);
+
+            let mut holed = trails;
+            for trail in &mut holed {
+                if trail.name == zone_one {
+                    trail.segments[0].records.remove(0);
+                }
+            }
+            let gap = judged(&holed, shown(zone, Some(9), None));
+            assert!(
+                matches!(&gap, Outcome::NotReady(why) if why.contains("0.1 is missing")),
+                "{gap:?}"
+            );
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
@@ -4155,14 +4416,14 @@ mod shipping {
             let mut trails = exported(&audit, AUDIT);
             let zone_one = format!("security:{ZONE_ONE}");
             trails.retain(|trail| trail.name != zone_one);
-            let gap = judge(space(&f), host_id, None, &[], &trails, &keys);
+            let gap = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
             assert!(
                 matches!(&gap, Outcome::NotReady(why) if why.contains("0.2 is missing")),
                 "{gap:?}"
             );
             let known = reconcile::known_trails(f.volume.root(), space(&f)).expect("known");
             assert!(known.iter().any(|trail| trail.name == zone_one));
-            let lacking = judge(space(&f), host_id, None, &known, &trails, &keys);
+            let lacking = judge(space(&f), host_id, None, &known, &trails, &[], &keys);
             assert!(matches!(lacking, Outcome::NotReady(_)), "{lacking:?}");
             // The snapshot sealed a checkpoint the Audit Plane does not hold.
             let all = exported(&audit, AUDIT);
@@ -4170,14 +4431,14 @@ mod shipping {
             for trail in &mut forged {
                 trail.checkpoint = Some(crate::audit::record::digest_of(b"another checkpoint"));
             }
-            let checkpoint = judge(space(&f), host_id, None, &forged, &all, &keys);
+            let checkpoint = judge(space(&f), host_id, None, &forged, &all, &[], &keys);
             assert!(
                 matches!(&checkpoint, Outcome::NotReady(why) if why.contains("checkpoint")),
                 "{checkpoint:?}"
             );
             // With the snapshot's own checkpoints, every number is proved.
             assert_eq!(
-                numbers(&judge(space(&f), host_id, None, &known, &all, &keys)),
+                numbers(&judge(space(&f), host_id, None, &known, &all, &[], &keys)),
                 vec![(0, 1), (0, 2), (0, 3)]
             );
             let _ = std::fs::remove_dir_all(&f.root);
@@ -4205,7 +4466,7 @@ mod shipping {
                 .facts
                 .insert("security_number".to_owned(), FactValue::Uint(7));
             trail.segments[0].records[0] = record.encode().expect("bytes");
-            let fork = judge(space(&f), host_id, None, &[], &trails, &keys);
+            let fork = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
             assert!(matches!(fork, Outcome::NotReady(_)), "{fork:?}");
             let mut unsigned = exported(&audit, AUDIT);
             for trail in &mut unsigned {
@@ -4214,7 +4475,7 @@ mod shipping {
                     seal[last] ^= 0x01;
                 }
             }
-            let forged = judge(space(&f), host_id, None, &[], &unsigned, &keys);
+            let forged = judge(space(&f), host_id, None, &[], &unsigned, &[], &keys);
             assert!(matches!(forged, Outcome::NotReady(_)), "{forged:?}");
             let _ = std::fs::remove_dir_all(&f.root);
         }
@@ -4290,7 +4551,7 @@ mod shipping {
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;
             let across = exported_across(&old, &audit);
-            let outcome = judge(space(&f), host_id, None, &[], &across, &keys);
+            let outcome = judge(space(&f), host_id, None, &[], &across, &[], &keys);
             assert_eq!(
                 numbers(&outcome),
                 vec![(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
@@ -4305,7 +4566,7 @@ mod shipping {
                 "the counter continues from it"
             );
             assert_eq!(
-                judge(space(&f), host_id, None, &[], &across, &keys),
+                judge(space(&f), host_id, None, &[], &across, &[], &keys),
                 outcome,
                 "run twice, nothing changes"
             );
@@ -4317,6 +4578,7 @@ mod shipping {
                     SecuritySeq::new(0, 3),
                     &[],
                     &across,
+                    &[],
                     &keys
                 )),
                 vec![(0, 4), (0, 5)]
@@ -4357,6 +4619,7 @@ mod shipping {
                 None,
                 &[],
                 &exported(&audit, SUCCESSOR),
+                &[],
                 &keys,
             );
             assert!(
@@ -4391,6 +4654,7 @@ mod shipping {
                 None,
                 &known,
                 &exported(&audit, AUDIT),
+                &[],
                 &keys,
             );
             assert!(
@@ -4416,6 +4680,7 @@ mod shipping {
                 None,
                 &[],
                 &exported(&audit, AUDIT),
+                &[],
                 &keys,
             );
             assert!(matches!(gone, Outcome::Uncertain(_)), "{gone:?}");
@@ -4427,7 +4692,7 @@ mod shipping {
                 trail.segments.push(old);
             }
             assert_eq!(
-                numbers(&judge(space(&f), host_id, None, &[], &both, &keys)),
+                numbers(&judge(space(&f), host_id, None, &[], &both, &[], &keys)),
                 vec![(0, 1)]
             );
             let _ = std::fs::remove_dir_all(&f.root);
@@ -4463,7 +4728,7 @@ mod shipping {
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;
             let trails = exported(&audit, AUDIT);
-            let outcome = judge(space(&f), host_id, None, &[], &trails, &keys);
+            let outcome = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
             assert_eq!(numbers(&outcome), vec![(0, 1), (0, 2), (1, 1)]);
             // Without number 2, the crossing names a number the trails lack: a gap.
             let mut without: Vec<Exported> = trails.clone();
@@ -4474,6 +4739,7 @@ mod shipping {
                 SecuritySeq::new(0, 0),
                 &[],
                 &without,
+                &[],
                 &keys,
             );
             assert!(matches!(gap, Outcome::NotReady(_)), "{gap:?}");

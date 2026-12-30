@@ -1095,6 +1095,7 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
         Arc::new(Slow {
             inner: store,
             clock: clock_for_store,
+            unread: Arc::default(),
         })
     });
     w.register();
@@ -1156,10 +1157,23 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
 }
 
 /// The store of [`sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes`]:
-/// once armed, each write moves the clock past every token before it asks its commit.
+/// once armed, each write moves the clock past every token before it asks its commit. Once
+/// `unread`, what the Hosts stated and the quarantine do not read.
 struct Slow {
     inner: Arc<dyn Store>,
     clock: Arc<Mutex<Option<Arc<ManualClock>>>>,
+    unread: Arc<Mutex<Option<&'static str>>>,
+}
+
+impl Slow {
+    fn reads(&self, what: &'static str) -> Result<(), crate::store::StoreError> {
+        match *self.unread.lock().unwrap() {
+            Some(unread) if unread == what => Err(crate::store::StoreError::Unavailable(format!(
+                "{what} does not read"
+            ))),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Store for Slow {
@@ -1234,6 +1248,7 @@ impl Store for Slow {
         &self,
         host_id: &HostId,
     ) -> Result<Vec<crate::store::Quarantined>, crate::store::StoreError> {
+        self.reads("quarantined")?;
         self.inner.quarantined(host_id)
     }
     fn expire_quarantine(
@@ -1308,6 +1323,7 @@ impl Store for Slow {
         &self,
         host_id: &HostId,
     ) -> Result<Option<crate::store::Stated>, crate::store::StoreError> {
+        self.reads("stated")?;
         self.inner.stated(host_id)
     }
 }
@@ -1430,6 +1446,81 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
         .unwrap();
     assert_eq!(host.forks.len(), 1);
     assert_eq!(host.forks[0].at_seq, forged.seq);
+}
+
+/// A gap, and `audit_rollback`: a Host that lost a day it had not shipped sends what it holds after
+/// it, which is refused and kept in the quarantine as the evidence, once; nothing of it enters the
+/// trail kept, the Host's other trail ships, and its heartbeat states the loss, which shows on the
+/// Host.
+#[test]
+fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_it() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("lost-day", AUDIT, record.clone());
+    w.register();
+    w.write();
+    assert_eq!(w.pass(&record).behind, 0);
+    for _ in 0..2 {
+        w.wall.jump(86_400);
+        w.write();
+    }
+    w.plane
+        .learn(&Revoked::default(), &initiator())
+        .expect("learnt");
+    *w.expires_at.lock().unwrap() = w.now() + 600;
+    let own = "operations:host".to_owned();
+    let trails = w.volume.root().join("host/audit/trails/operations");
+    let dir = std::fs::read_dir(trails).unwrap().next().unwrap().unwrap();
+    let lost = dir
+        .path()
+        .join(permguard_host::audit::trail::day_name(w.now() - 86_400));
+    std::fs::remove_file(lost).expect("the day is lost");
+
+    let gaps = |w: &World| -> Vec<crate::store::Reason> {
+        w.plane
+            .store()
+            .quarantined(&w.host_id)
+            .unwrap()
+            .into_iter()
+            .map(|quarantined| quarantined.reason)
+            .collect()
+    };
+    let expected = [crate::store::Reason::Gap {
+        trail: own.clone(),
+        from_seq: 1,
+        to_seq: 1,
+    }];
+    let pass = w.pass(&record);
+    assert_eq!((pass.behind, pass.stuck), (1, 1), "{pass:?}");
+    assert_eq!(gaps(&w), expected);
+    let again = w.pass(&record);
+    assert_eq!((again.shipped, again.stuck), (0, 1), "{again:?}");
+    assert_eq!(gaps(&w), expected, "the evidence arrives once");
+    assert_eq!(again.rolled_back.len(), 1, "{again:?}");
+    assert_eq!(again.rolled_back[0].trail, own);
+    assert_eq!(again.rolled_back[0].acknowledged, Some(0));
+
+    let head = TrailHead {
+        trail: own.clone(),
+        plane_id: None,
+        last_seq: Some(2),
+        checkpoint: None,
+    };
+    w.heartbeat_as(&Heartbeat {
+        audit_rollback: again.rolled_back,
+        ..w.heartbeat_of(AUDIT, vec![head])
+    })
+    .expect("heard");
+    let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+    assert_eq!(host.audit_rollback.len(), 1, "{host:?}");
+    assert_eq!(host.gaps.len(), 1, "{host:?}");
+    assert_eq!(host.behind.len(), 1, "{host:?}");
+    let kept: Vec<(String, u64)> = host
+        .trails
+        .iter()
+        .map(|trail| (trail.class.clone(), trail.last_seq))
+        .collect();
+    assert!(kept.contains(&("operations".to_owned(), 0)), "{kept:?}");
+    assert!(kept.contains(&("security".to_owned(), 2)), "{kept:?}");
 }
 
 /// Registrations: each bound to the token of its call, through the registrar's own path; a space
@@ -3424,6 +3515,15 @@ impl World {
         &self,
         planes: &[&Arc<AuditPlane>],
     ) -> permguard_host::restore::reconcile::Outcome {
+        self.reconciled_with(planes, &[])
+    }
+
+    /// [`World::reconciled`], the Audit Planes showing `shortfalls` of the trail.
+    fn reconciled_with(
+        &self,
+        planes: &[&Arc<AuditPlane>],
+        shortfalls: &[permguard_host::restore::reconcile::Shortfall],
+    ) -> permguard_host::restore::reconcile::Outcome {
         use permguard_host::restore::reconcile::{Exported, Segment, reconcile};
         let segments = planes
             .iter()
@@ -3447,8 +3547,30 @@ impl World {
                 name: format!("security:{ZONE}"),
                 segments,
             }],
+            shortfalls,
             &keys,
         )
+    }
+
+    /// The day file `day` of the zone's trail on the Host.
+    fn day_of_the_zone(&self, day: u64) -> std::path::PathBuf {
+        use permguard_host::audit::trail::{day_name, resource_digest};
+        self.volume
+            .root()
+            .join("spaces")
+            .join(permguard_host::spaces::PlaneId::from_bytes(self.space).to_string())
+            .join("audit/trails/security")
+            .join(resource_digest(ZONE))
+            .join(day_name(day))
+    }
+
+    /// A day later, the calls' tokens standing and the revocations read again.
+    fn next_day(&self) {
+        self.wall.jump(86_400);
+        *self.expires_at.lock().unwrap() = self.now() + 600;
+        self.plane
+            .learn(&Revoked::default(), &initiator())
+            .expect("learnt");
     }
 }
 
@@ -4260,6 +4382,288 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
     );
 }
 
+/// SEC-027, `recovery_uncertain` (`req1-iam-community.md` Restore and clone): a Host that lost a day
+/// not shipped leaves the numbers of its space ending early at the Audit Plane, no number missing.
+/// What the Audit Plane shows, the gap in its quarantine, the trail behind what the Host stated, and
+/// the rollback it reported, each leaves the space uncertain; the day put back, and its trail whole
+/// at the Audit Plane, the space reconciles through its last number, the gap kept as evidence.
+#[test]
+fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole() {
+    use permguard_host::restore::reconcile::{Outcome, Shortfall};
+    let record = record_naming(AUDIT, &[]);
+    let w = world("reconcile-short", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    w.engine.sweep().expect("sealed");
+    assert_eq!(w.pass(&record).behind, 0);
+    let mut lost = std::path::PathBuf::new();
+    for number in 4..=5 {
+        w.next_day();
+        w.numbered(number..=number);
+        w.engine.sweep().expect("sealed");
+        if number == 4 {
+            lost = w.day_of_the_zone(w.now());
+        }
+    }
+    let day = std::fs::read(&lost).expect("the day of number 4");
+    std::fs::remove_file(&lost).expect("the day is lost");
+    let pass = w.pass(&record);
+    assert_eq!((pass.shipped, pass.stuck), (0, 1), "{pass:?}");
+    let zone = format!("security:{ZONE}");
+    let head = TrailHead {
+        trail: zone.clone(),
+        plane_id: Some(w.space),
+        last_seq: Some(4),
+        checkpoint: None,
+    };
+    w.heartbeat_as(&Heartbeat {
+        audit_rollback: pass.rolled_back,
+        ..w.heartbeat_of(AUDIT, vec![head.clone()])
+    })
+    .expect("heard");
+    assert_eq!(
+        proved(w.reconciled(&[&w.plane])),
+        (0, 3),
+        "from the records alone, nothing shows that 4 and 5 were made"
+    );
+    let shown = |through| Shortfall {
+        trail: Some(zone.clone()),
+        through,
+        checkpoint: None,
+        shown: "shown".to_owned(),
+    };
+    let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+    let digest = w.kept_at(&w.plane).0.digest();
+    assert_eq!(host.gaps.len(), 1, "{host:?}");
+    assert_eq!(host.gaps[0].trail, digest);
+    assert_eq!((host.gaps[0].from_seq, host.gaps[0].to_seq), (3, 3));
+    assert_eq!(host.behind.len(), 1, "{host:?}");
+    assert_eq!(host.behind[0].host_last_seq, Some(4));
+    assert_eq!(host.audit_rollback.len(), 1, "{host:?}");
+    assert_eq!(host.audit_rollback[0].acknowledged, Some(2));
+    for through in [
+        host.gaps[0].to_seq,
+        host.behind[0].host_last_seq.unwrap(),
+        host.audit_rollback[0].acknowledged.unwrap() + 1,
+    ] {
+        let outcome = w.reconciled_with(&[&w.plane], &[shown(Some(through))]);
+        assert!(
+            matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.3")),
+            "{through}: {outcome:?}"
+        );
+    }
+
+    std::fs::write(&lost, day).expect("put back");
+    while w.pass(&record).shipped > 0 {}
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, vec![head]))
+        .expect("heard");
+    let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+    assert!(
+        host.behind.is_empty() && host.audit_rollback.is_empty(),
+        "{host:?}"
+    );
+    assert_eq!(host.gaps.len(), 1, "the evidence stays: {host:?}");
+    assert_eq!(
+        proved(w.reconciled_with(&[&w.plane], &[shown(Some(host.gaps[0].to_seq))])),
+        (0, 5)
+    );
+}
+
+/// A Host that lost the first day of a trail nothing was ever acknowledged of sends its evidence
+/// alone, once: the Audit Plane that holds nothing of the trail keeps one gap, not one for the
+/// question it never needed too.
+#[test]
+fn the_first_day_lost_leaves_one_gap_in_the_quarantine() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("lost-first", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=1);
+    w.engine.sweep().expect("sealed");
+    std::fs::remove_file({
+        let lost = w.day_of_the_zone(w.now());
+        w.next_day();
+        w.numbered(2..=2);
+        w.engine.sweep().expect("sealed");
+        lost
+    })
+    .expect("the day is lost");
+    for _ in 0..3 {
+        w.pass(&record);
+    }
+    let kept: Vec<crate::store::Reason> = w
+        .plane
+        .store()
+        .quarantined(&w.host_id)
+        .unwrap()
+        .into_iter()
+        .map(|quarantined| quarantined.reason)
+        .collect();
+    assert_eq!(
+        kept,
+        [crate::store::Reason::Gap {
+            trail: format!("security:{ZONE}"),
+            from_seq: 0,
+            to_seq: 0,
+        }]
+    );
+}
+
+/// D-892, the `completeness` of a restored Authority Plane's export: the gaps, the trails behind
+/// and the rollbacks of its own space, as the Host's view shows them, and nothing of another
+/// space of the Host or of the Host's own trails; a gap whose batch is gone, in a trail nothing is
+/// kept of, is known by the Plane its trail names. An export that cannot say it is refused.
+#[test]
+fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
+    use crate::store::{Quarantined, Reason, Stated, StatedHead, StatedRollback};
+    let unread = Arc::new(Mutex::new(None));
+    let unread_by_store = Arc::clone(&unread);
+    let w = world_with(
+        "recovery-completeness",
+        AUDIT,
+        record_naming(AUDIT, &[]),
+        |inner| {
+            Arc::new(Slow {
+                inner,
+                clock: Arc::default(),
+                unread: unread_by_store,
+            })
+        },
+    );
+    w.register();
+    let identifier = identifier("authority-plane");
+    let (credential, key) = w.host.issue("authority", &identifier.to_string());
+    let authority = TestSpace {
+        identifier,
+        plane_id: permguard_host::spaces::PlaneId::from_bytes([
+            0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x22,
+        ]),
+        credential,
+        key,
+    };
+    let registration = w.registration(&authority, &[], None, 1);
+    w.plane
+        .register_keys(
+            &w.call(&authority.identifier.to_string(), &["members.join"]),
+            &authority.key,
+            registration.bytes(),
+        )
+        .expect("the Authority Plane registers");
+    let of_authority = Some(*authority.plane_id.as_bytes());
+    let of_control = Some(w.space);
+
+    // The gaps of three spaces, each by its batch; then one of each Plane whose batch is gone.
+    let quota = Quota {
+        host: 1 << 20,
+        total: 1 << 20,
+    };
+    let zone = format!("security:{ZONE}");
+    let gaps = [
+        (of_authority, "security:plane/authority", 4, true),
+        (of_control, zone.as_str(), 5, true),
+        (None, "security:host", 6, true),
+        (of_authority, "security:plane/authority", 7, false),
+        (of_control, "security:plane/control", 8, false),
+        (None, "security:host", 9, false),
+    ];
+    for (plane_id, trail, at, held) in gaps {
+        let batch = Batch {
+            audit_plane: Some(audit_id(AUDIT)),
+            trail: trail.to_owned(),
+            host_id: w.host_id,
+            plane_id,
+            tenant: "platform".to_owned(),
+            zone: None,
+            records: Vec::new(),
+            seals: Vec::new(),
+            anchor: None,
+            handover: None,
+        }
+        .encode()
+        .expect("encodes");
+        let entry = Quarantined {
+            host_id: w.host_id,
+            digest: Digest::compute(&[at]).to_string(),
+            size: batch.len() as u64,
+            arrived_at: w.now(),
+            reason: Reason::Gap {
+                trail: trail.to_owned(),
+                from_seq: u64::from(at),
+                to_seq: u64::from(at),
+            },
+            bytes: held.then_some(batch),
+        };
+        assert!(w.plane.store().quarantine(&entry, quota).unwrap());
+    }
+    let stated = Stated {
+        host_id: w.host_id,
+        boot_id: w.host.identity.boot_id(),
+        at: w.now(),
+        heads: gaps[..3]
+            .iter()
+            .map(|(plane_id, trail, ..)| StatedHead {
+                trail: (*trail).to_owned(),
+                plane_id: *plane_id,
+                last_seq: Some(9),
+                checkpoint: None,
+            })
+            .collect(),
+        audit_rollback: gaps[..3]
+            .iter()
+            .map(|(plane_id, trail, ..)| StatedRollback {
+                trail: (*trail).to_owned(),
+                plane_id: *plane_id,
+                acknowledged: Some(3),
+                kept: None,
+            })
+            .collect(),
+    };
+    assert!(w.plane.store().heard(&stated, &|| Ok(())).unwrap().is_ok());
+
+    let recovering = crate::recovery::Recovering {
+        fingerprint: "ab".repeat(32),
+        host_id: w.host_id,
+    };
+    let export = w.plane.recovery_export(&recovering).expect("the export");
+    let shown = &export.completeness;
+    let at: Vec<u64> = shown.gaps.iter().map(|gap| gap.from_seq).collect();
+    assert_eq!(at, [4, 7], "{shown:?}");
+    let own = Some(authority.plane_id.to_string());
+    assert_eq!(shown.behind.len(), 1, "{shown:?}");
+    assert_eq!(shown.behind[0].plane_id, own);
+    assert_eq!(shown.audit_rollback.len(), 1, "{shown:?}");
+    assert_eq!(shown.audit_rollback[0].plane_id, own);
+
+    // What the Host's view shows of the space, digests included; of the others, it alone.
+    w.plane.store().contact(&w.host_id, w.now()).unwrap();
+    let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+    assert_eq!((host.behind.len(), host.audit_rollback.len()), (3, 3));
+    assert!(host.behind.contains(&shown.behind[0]));
+    assert!(host.audit_rollback.contains(&shown.audit_rollback[0]));
+    assert_eq!(host.gaps.len(), 6);
+    assert!(shown.gaps.iter().all(|gap| host.gaps.contains(gap)));
+    assert_eq!(shown.gaps[0].trail, shown.behind[0].trail);
+    let zone_shown = host
+        .behind
+        .iter()
+        .find(|behind| behind.resource == ZONE)
+        .expect("the zone's trail");
+    assert!(
+        host.gaps
+            .iter()
+            .any(|gap| gap.from_seq == 5 && gap.trail == zone_shown.trail),
+        "each gap in the trail of its own space: {host:?}"
+    );
+
+    for what in ["quarantined", "stated"] {
+        *unread.lock().unwrap() = Some(what);
+        assert_eq!(
+            code_of(w.plane.recovery_export(&recovering)),
+            codes::common::UNAVAILABLE,
+            "{what} not read"
+        );
+    }
+}
+
 /// SEC-042 (`req1-iam-community.md` One semantics on both backends): the Audit Plane's security
 /// tests again with its store on `postgresql-s3`, each a schema of its own, unchanged.
 mod sec_042_on_postgresql {
@@ -4341,6 +4745,32 @@ mod sec_042_on_postgresql {
     fn sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key_on_postgresql()
      {
         super::on_postgresql("sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key_on_postgresql", super::sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key);
+    }
+
+    #[test]
+    fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole_on_postgresql()
+    {
+        super::on_postgresql(
+            "sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole_on_postgresql",
+            super::sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole,
+        );
+    }
+
+    #[test]
+    fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other_on_postgresql() {
+        super::on_postgresql(
+            "a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other_on_postgresql",
+            super::a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other,
+        );
+    }
+
+    #[test]
+    fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_it_on_postgresql()
+     {
+        super::on_postgresql(
+            "a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_it_on_postgresql",
+            super::a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_it,
+        );
     }
 
     #[test]

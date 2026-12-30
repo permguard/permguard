@@ -262,14 +262,28 @@ message ExportRecoveryRequest {
   string host_id = 1;
 }
 
-// Every trail of a Host's Authority Plane space, whole, with its seals: what `restore reconcile`
-// reads of a restored Authority Plane, which issues no token until it is reconciled.
+// Every trail of a Host's Authority Plane space, whole, with its seals, and what this Audit Plane
+// shows missing of them: what `restore reconcile` reads of a restored Authority Plane, which issues
+// no token until it is reconciled.
 message RecoveryExport {
   string host_id = 1;
   string plane_id = 2;
   // The Authority Plane's identifier, as its registration at this Audit Plane names it.
   string identifier = 3;
   repeated TrailExport trails = 4;
+  // Absent, the trails are not known to be complete.
+  Completeness completeness = 5;
+}
+
+// What the Audit Plane shows missing of the trails of the space exported, and of no other: with
+// every list empty, the trails it keeps are all the Host stated of them.
+message Completeness {
+  // Kept in the quarantine: the records the Host shipped past ones this Audit Plane does not hold.
+  repeated TrailGap gaps = 1;
+  // As of the Host's last heartbeat.
+  repeated TrailBehind behind = 2;
+  // As of the Host's last heartbeat.
+  repeated TrailRollback audit_rollback = 3;
 }
 
 message GetInfoRequest {}

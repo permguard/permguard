@@ -1349,7 +1349,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory, control]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
-             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n{recovery}\
+             auditPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n{recovery}\
              inventoryPlane:\n  name: default\n  public:\n    http: {{ addr: 127.0.0.1:{inventory}, public_url: \"https://inventory-plane.localhost:{inventory}\", tls: {{ cert: tls/inventory-plane.pem, key: tls/inventory-plane.key }} }}\n\
              controlPlane:\n  name: default\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
@@ -1442,6 +1442,71 @@ fn kept_starts(dir: &Path, host_id: &HostId) -> Option<Vec<TrailStart>> {
     )
 }
 
+/// The last record of the Authority Plane's trail `plane/authority` the Host keeps under `trails`,
+/// once a checkpoint covers it; read from a copy, `None` when a write under way tore it.
+fn sealed_on_the_host(trails: &Path) -> Option<u64> {
+    let copy = trails
+        .ancestors()
+        .find(|dir| dir.ends_with("whole"))?
+        .with_file_name("host-trails-copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    copy_tree_as_found(trails, &copy)?;
+    let state = permguard_host::audit::trail::Trail::open(
+        &permguard_host::storage::Dir::create_root(&copy).ok()?,
+        permguard_host::audit::Class::Security,
+        "plane/authority",
+        None,
+    )
+    .ok()?
+    .state();
+    let last = state.next_seq.checked_sub(1)?;
+    (state.last_checkpoint?.last_seq >= last).then_some(last)
+}
+
+/// The day files of the trail kept in `trail`, each with its bytes.
+fn day_files(trail: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    std::fs::read_dir(trail)
+        .expect("the trail lists")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| {
+                    name.starts_with("20")
+                        && name.ends_with(permguard_host::audit::trail::DAY_SUFFIX)
+                })
+        })
+        .map(|path| {
+            let bytes = std::fs::read(&path).expect("the day reads");
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// The recovery export of the Host `host_id` over gRPC, to the certificate `tls` shows.
+fn exported_over_grpc(
+    ports: Ports,
+    tls: &permguard_client::tls::TlsOptions,
+    host_id: &str,
+) -> permguard_contracts::audit::v1::RecoveryExport {
+    use permguard_contracts::audit::v1::{ExportRecoveryRequest, audit_service_client};
+    let channel = permguard_client::grpc::GrpcChannel::connect(
+        &format!("grpcs://audit-plane.localhost:{}", ports.audit),
+        tls,
+        Box::new(permguard_client::narrate::Silent),
+    )
+    .expect("a channel");
+    let mut client = audit_service_client::AuditServiceClient::new(channel.channel());
+    channel
+        .run(
+            "ExportRecovery",
+            client.export_recovery(ExportRecoveryRequest {
+                host_id: host_id.to_owned(),
+            }),
+        )
+        .expect("the recovery principal reads the export")
+}
+
 /// D-WP80-14 (finding 1), D-892, SEC-027 (`req1-iam-community.md` Audit Plane: "The Host's trail:
 /// kept apart from each space's trail", "One per Host: … but not the Audit Plane's own space";
 /// Restore and clone, the recovery principal): one Host running the Authority, Audit, Inventory
@@ -1451,6 +1516,11 @@ fn kept_starts(dir: &Path, host_id: &HostId) -> Option<Vec<TrailStart>> {
 /// Authority Plane reach `reconciled`, the Authority Plane read by the recovery principal's
 /// certificate with no token of it, the read recorded, and that certificate alone refused every
 /// other read.
+///
+/// The Host then lost the day its Authority Plane's trail recorded a revoked token in, before it
+/// shipped, and wrote on: the Audit Plane refuses what follows and shows it in the recovery export,
+/// the same over REST and gRPC, and the restored Authority Plane is `recovery_uncertain`, never
+/// reconciled without that revocation; the day put back and shipped, it is reconciled.
 #[cfg(unix)]
 #[test]
 fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space() {
@@ -1508,7 +1578,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ]
         .map(str::to_owned),
     );
-    let whole = start(&whole_dir, true);
+    let mut whole = start(&whole_dir, true);
     let control_plane =
         permguard_host::credential::identifier_of(&whole_dir.join("tls/control-plane.pem"))
             .expect("the Control Plane's credential")
@@ -1662,6 +1732,94 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         );
     }
 
+    // The Authority Plane's next change, a token revoked, recorded and sealed on the Host and not
+    // shipped: the day it is in is lost, and another revocation follows it. A change of permissions
+    // would not do: it moves the Identity Sources, and the Host registers and ships at once.
+    let trail = whole_dir
+        .join(permguard_host::spaces::DIRECTORY)
+        .join(authority_id.to_string())
+        .join("audit/trails");
+    let days = trail
+        .join("security")
+        .join(permguard_host::audit::trail::resource_digest(
+            "plane/authority",
+        ));
+    let config = std::fs::read_to_string(whole_dir.join("config.yml")).expect("the config");
+    let unshipped = config.replace("ship_interval: 2s", "ship_interval: 4m");
+    assert_ne!(unshipped, config);
+    let revoke = || {
+        // The administrator's own token, obtained by the read before when none is kept.
+        ok(&whole_dir, ports, &["authority", "whoami"]);
+        ok(&whole_dir, ports, &["authority", "token", "revoke"]);
+    };
+    let kept_of_authority = || {
+        kept_trails(&whole_dir, &host_id)
+            .into_iter()
+            .find(|(held, name, _)| {
+                *held == Some(*authority_id.as_bytes()) && name == "security:plane/authority"
+            })
+            .map(|(_, _, last)| last)
+    };
+    whole.stop();
+    std::fs::write(whole_dir.join("config.yml"), &unshipped).expect("the config writes");
+    whole = start(&whole_dir, true);
+    // The start's own passes may ship a revocation: another is made until one stays behind.
+    let recorded = (0..5).any(|_| {
+        let before = sealed_on_the_host(&trail);
+        revoke();
+        let sealed = wait_for(&[&whole_dir], "the revocation sealed on the Host", || {
+            sealed_on_the_host(&trail).filter(|sealed| Some(*sealed) > before)
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        kept_of_authority().is_some_and(|kept| kept < sealed)
+    });
+    assert!(recorded, "a revocation recorded and not shipped");
+    whole.stop();
+    let lost = day_files(&days);
+    for (day, _) in &lost {
+        std::fs::remove_file(day).expect("the day is lost");
+    }
+    // Sealed less often than shipped: a heartbeat, which states what the Host holds, leaves only
+    // when a pass has nothing to ship.
+    let shipped = config.replace("checkpoint_interval: 2s", "checkpoint_interval: 10s");
+    assert_ne!(shipped, config);
+    std::fs::write(whole_dir.join("config.yml"), &shipped).expect("the config writes");
+    whole = start(&whole_dir, true);
+    revoke();
+    let tls = permguard_client::tls::TlsOptions {
+        ca_file: Some(whole_dir.join("tls/ca.pem")),
+        cert_file: Some(whole_dir.join("tls/developer.pem")),
+        key_file: Some(whole_dir.join("tls/developer.key")),
+        ..permguard_client::tls::TlsOptions::default()
+    };
+    let audit = permguard_client::audit::AuditClient::new(
+        &format!("https://audit-plane.localhost:{}", ports.audit),
+        &tls,
+        Box::new(permguard_client::narrate::Silent),
+    )
+    .expect("a client");
+    let host_text = host_id.hyphenated();
+    let shown = wait_for(
+        &[&whole_dir],
+        "the Audit Plane shows what the Authority Plane's trail lost",
+        || {
+            let export = audit.recovery_export(&host_text).ok()?;
+            ["gaps", "behind", "audit_rollback"]
+                .iter()
+                .all(|member| {
+                    export["completeness"][member]
+                        .as_array()
+                        .is_some_and(|shown| !shown.is_empty())
+                })
+                .then_some(export)
+        },
+    );
+    for member in ["behind", "audit_rollback"] {
+        for trail in shown["completeness"][member].as_array().expect("a list") {
+            assert_eq!(trail["plane_id"], authority_id.to_string(), "{shown}");
+        }
+    }
+
     // The copy restored `dr`, the claim raised, then reconciled against the Audit Plane that runs.
     let boot = permguard_host::identity::record::Boot::decode(
         &std::fs::read(copy_dir.join("host/identity/BOOT")).expect("a start recorded"),
@@ -1721,20 +1879,117 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ]
         .map(str::to_owned),
     );
-    let reconciled = offline_answer(&copy_dir, &line);
-    let said = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&reconciled.stdout),
-        String::from_utf8_lossy(&reconciled.stderr)
-    );
-    assert!(reconciled.status.success(), "{said}");
-    let marker = {
+    let reconcile = || {
+        let reconciled = offline_answer(&copy_dir, &line);
+        let said = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&reconciled.stdout),
+            String::from_utf8_lossy(&reconciled.stderr)
+        );
         let held = permguard_host::storage::volume::hold(&copy_dir).expect("held");
-        permguard_host::restore::VolumeRestore(&held)
+        let marker = permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")
-            .expect("restored")
+            .expect("restored");
+        (reconciled.status.success(), said, marker)
     };
+    let (settled, said, marker) = reconcile();
+    assert!(!settled, "{said}");
+    assert!(marker.awaits(authority_id), "{said}");
+    assert!(said.contains("recovery_uncertain"), "{said}");
+    assert!(said.contains("security:plane/authority"), "{said}");
+    assert_eq!(
+        marker
+            .settled(control_id)
+            .map(|settled| settled.settlement.as_str()),
+        Some("reconciled"),
+        "a space whose trails are whole: {said}"
+    );
+
+    // The same document over gRPC, to the same certificate.
+    let over_rest = audit.recovery_export(&host_text).expect("over REST");
+    let over_grpc = exported_over_grpc(ports, &tls, &host_text);
+    assert_eq!(over_grpc.plane_id, authority_id.to_string());
+    let completeness = over_grpc.completeness.expect("what it shows missing");
+    let same = |rest: &serde_json::Value, grpc: serde_json::Value, what: &str| {
+        // When the heartbeat that stated it was heard moves between the two reads.
+        let mut rest = rest.clone();
+        for held in rest.as_array_mut().expect("a list") {
+            held.as_object_mut().expect("an object").remove("stated_at");
+        }
+        assert_eq!(rest, grpc, "{what}");
+    };
+    let rest = &over_rest["completeness"];
+    same(
+        &rest["gaps"],
+        completeness
+            .gaps
+            .iter()
+            .map(|gap| {
+                serde_json::json!({
+                    "trail": gap.trail, "from_seq": gap.from_seq, "to_seq": gap.to_seq,
+                })
+            })
+            .collect(),
+        "gaps",
+    );
+    same(
+        &rest["behind"],
+        completeness
+            .behind
+            .iter()
+            .map(|behind| {
+                serde_json::json!({
+                    "trail": behind.trail, "plane_id": behind.plane_id, "class": behind.class,
+                    "resource": behind.resource, "host_last_seq": behind.host_last_seq,
+                    "host_checkpoint": behind.host_checkpoint,
+                    "kept_last_seq": behind.kept_last_seq,
+                })
+            })
+            .collect(),
+        "behind",
+    );
+    same(
+        &rest["audit_rollback"],
+        completeness
+            .audit_rollback
+            .iter()
+            .map(|rolled| {
+                serde_json::json!({
+                    "trail": rolled.trail, "plane_id": rolled.plane_id, "class": rolled.class,
+                    "resource": rolled.resource, "acknowledged": rolled.acknowledged,
+                    "kept": rolled.kept,
+                })
+            })
+            .collect(),
+        "audit_rollback",
+    );
+
+    // The day put back as it was, before what the Host wrote since; shipped, the trail is whole.
+    whole.stop();
+    for (day, mut bytes) in lost {
+        bytes.extend(std::fs::read(&day).unwrap_or_default());
+        std::fs::write(&day, bytes).expect("put back");
+    }
+    whole = start(&whole_dir, true);
+    wait_for(
+        &[&whole_dir],
+        "the Authority Plane's trail whole at the Audit Plane",
+        || {
+            let export = audit.recovery_export(&host_text).ok()?;
+            ["behind", "audit_rollback"]
+                .iter()
+                .all(|member| {
+                    export["completeness"][member]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                })
+                .then_some(())?;
+            sealed_number(&whole_dir, &host_id, authority_id.as_bytes())
+        },
+    );
+    let (settled, said, marker) = reconcile();
+    assert!(settled, "{said}");
     for (space, what) in [
         (PlaneId::HOST, "the Host's own space"),
         (control_id, "the Control Plane"),
@@ -1756,19 +2011,6 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
 
     // A recovery principal's certificate alone: the restored Authority Plane's export, and no
     // other read. The developer's, which the Audit Plane's Host maps to no principal of its own.
-    let tls = permguard_client::tls::TlsOptions {
-        ca_file: Some(whole_dir.join("tls/ca.pem")),
-        cert_file: Some(whole_dir.join("tls/developer.pem")),
-        key_file: Some(whole_dir.join("tls/developer.key")),
-        ..permguard_client::tls::TlsOptions::default()
-    };
-    let audit = permguard_client::audit::AuditClient::new(
-        &format!("https://audit-plane.localhost:{}", ports.audit),
-        &tls,
-        Box::new(permguard_client::narrate::Silent),
-    )
-    .expect("a client");
-    let host_text = host_id.hyphenated();
     let export = audit
         .recovery_export(&host_text)
         .expect("the recovery principal reads the export");

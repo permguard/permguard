@@ -1247,6 +1247,14 @@ type SpacedTrail = (Option<[u8; 16]>, Listed);
 /// A trail the Host holds: the space it is kept apart in, when it is, its class and its resource.
 pub type HeldTrail = (Option<[u8; 16]>, Class, String);
 
+/// The trails the Host ships ([`Engine::shipped_trails`]).
+#[derive(Debug, Default)]
+pub struct ShippedTrails {
+    pub held: Vec<HeldTrail>,
+    /// Those that do not say what they are of: named by their class and digest, with why.
+    pub unreadable: Vec<(Class, ship::Unreadable)>,
+}
+
 /// A trail by its name, `<class>:<resource>`.
 fn trail_name(class: Class, resource: &str) -> String {
     format!("{}:{resource}", class.as_str())
@@ -1636,23 +1644,37 @@ impl Engine {
     }
 
     /// What the Host ships to its Audit Plane (`req1-iam-community.md` Audit Plane, One per Host):
-    /// [`Engine::every_trail`] but those of a space that keeps its own ([`Engine::keep_unshipped`]).
-    pub fn shipped_trails(&self) -> Result<Vec<HeldTrail>, Refused> {
+    /// every trail it holds but those of a space that keeps its own ([`Engine::keep_unshipped`]).
+    /// One whose `META.cbor` cannot be read is said beside the others: it stops none of them.
+    pub fn shipped_trails(&self) -> Result<ShippedTrails, Refused> {
         let unshipped = self
             .inner
             .unshipped
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        Ok(self
-            .every_trail()?
-            .into_iter()
-            .filter(|(apart, _, resource)| {
-                apart
-                    .or_else(|| self.space_of(resource))
-                    .is_none_or(|space| !unshipped.contains(&space))
-            })
-            .collect())
+        let ships = |space: Option<[u8; 16]>| space.is_none_or(|space| !unshipped.contains(&space));
+        let mut trails = ShippedTrails::default();
+        for (apart, (class, digest, resource)) in self.trails()? {
+            match resource {
+                Ok(resource) => {
+                    if ships(apart.or_else(|| self.space_of(&resource))) {
+                        trails.held.push((apart, class, resource));
+                    }
+                }
+                Err(error) => {
+                    if ships(apart) {
+                        let unreadable = ship::Unreadable {
+                            trail: trail_name(class, &digest),
+                            plane_id: apart,
+                            reason: error,
+                        };
+                        trails.unreadable.push((class, unreadable));
+                    }
+                }
+            }
+        }
+        Ok(trails)
     }
 
     /// Every trail the Host holds by class and resource, those a space keeps apart beside another

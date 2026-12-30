@@ -19,6 +19,7 @@
 //! bounded number of records at a time too ([`Room`]), each look going on where the last stopped.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use permguard_core::security::SecuritySeq;
@@ -29,11 +30,18 @@ use super::record::{AuditRecord, FactValue, MAX_RECORD_BYTES};
 use super::trail::{CHUNK_BYTES, DayRecords, Place, Stored, TrailStore};
 use super::{Engine, HANDOVER, HANDOVER_AUDIT_PLANE, HANDOVER_CHECKPOINT, HeldTrail};
 
-/// Where a reading of a trail goes on: a day file, and the next record's place in it.
+/// Where a reading of a trail goes on.
 #[derive(Debug, Clone)]
-pub(super) struct Mark {
-    day: String,
-    place: Place,
+pub(super) enum Mark {
+    /// In a day file, at the next record's place in it.
+    At { day: String, place: Place },
+    /// At a record the trail lost or that could not be read, in no day file after `until`: looking
+    /// whether it is back reads none of the days after, however many. `near` is the end of the last
+    /// day read before it.
+    Missing {
+        until: String,
+        near: Option<(String, Place)>,
+    },
 }
 
 /// What a trail is kept in, to read it.
@@ -44,9 +52,58 @@ pub(super) fn view(engine: &Engine, held: &HeldTrail) -> Result<Box<dyn TrailSto
         .ok_or_else(|| "the Host no longer holds the trail".to_owned())
 }
 
+/// Why a reading of a trail stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unread {
+    /// The trail does not hold its records from `from` on, up to `next`, the first it holds past
+    /// them; none it holds up to `end` when `None`.
+    Lost {
+        from: u64,
+        next: Option<u64>,
+        end: u64,
+    },
+    /// What is there could not be read.
+    Failed(String),
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Lost {
+                from,
+                next: Some(next),
+                ..
+            } => write!(
+                f,
+                "the trail does not hold its records {from} to {}, and goes on at {next}",
+                next.saturating_sub(1)
+            ),
+            Self::Lost { from, end, .. } => write!(
+                f,
+                "the trail does not hold its records {from} to {}, its last",
+                end.saturating_sub(1)
+            ),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl Unread {
+    fn failed(error: impl fmt::Display) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        unread.to_string()
+    }
+}
+
 /// The records of a trail from one sequence up to another, left out, across its day files. A day
-/// file that ends inside a record before the last one asked for is corruption, never skipped, and
-/// so is a record that is not there: whoever looks for a number would take it for none.
+/// file that ends inside a record before the last one asked for is corruption, never skipped. A
+/// record that is not there is said, [`Unread::Lost`], since whoever looks for a number would take
+/// it for none; read again, the reading goes on at the next record the trail holds.
 pub(super) struct Records<'a> {
     store: &'a dyn TrailStore,
     /// The day files after the one being read.
@@ -56,6 +113,15 @@ pub(super) struct Records<'a> {
     end: u64,
     /// The sequence after the last record read.
     next: u64,
+    /// Whether this reading knows its place in the day being read: a place remembered from another
+    /// one may be in a file replaced since.
+    sound: bool,
+    /// The end of the last day read, when it is known.
+    near: Option<(String, Place)>,
+    /// The record after those the trail does not hold, read already, and where it starts.
+    past_loss: Option<(Stored, Mark)>,
+    /// Where to look again for what could not be read.
+    again: Option<Mark>,
 }
 
 impl<'a> Records<'a> {
@@ -74,60 +140,111 @@ impl<'a> Records<'a> {
             from,
             end,
             next: from,
+            sound: false,
+            near: None,
+            past_loss: None,
+            again: None,
         };
         if from >= end {
             return Ok(records);
         }
         let days = store.days().map_err(|error| error.to_string())?;
-        let start = match known.filter(|mark| mark.place.seq <= from) {
-            Some(mark) => Some(mark.clone()),
-            None => first_day(store, &days, from)?.map(|day| Mark {
-                day,
-                place: Place::default(),
-            }),
+        let (day, place) = match known {
+            Some(Mark::At { day, place }) if place.seq <= from => (day.clone(), *place),
+            _ => {
+                let (until, near) = match known {
+                    Some(Mark::Missing { until, near }) => {
+                        (days.partition_point(|day| day <= until), near.as_ref())
+                    }
+                    _ => (days.len(), None),
+                };
+                let near = near.filter(|(_, place)| place.seq <= from);
+                let found = first_day(store, &days[..until], near.map(|(day, _)| day), from);
+                let Some(day) = found else {
+                    return Ok(records);
+                };
+                let near = near.filter(|(near, _)| *near == day);
+                records.sound = near.is_some();
+                (day, near.map_or_else(Place::default, |(_, place)| *place))
+            }
         };
-        if let Some(start) = start {
-            // The day may be gone, its records acknowledged and past their retention: it then
-            // holds nothing, and the reading goes on in the days after it.
-            records.days = days.into_iter().filter(|day| *day > start.day).collect();
-            records.next = start.place.seq;
-            records.day = Some(DayRecords::from(
-                store,
-                &start.day,
-                start.place,
-                CHUNK_BYTES,
-            ));
-        }
+        // The day may be gone, its records acknowledged and past their retention: it then holds
+        // nothing, and the reading goes on in the days after it.
+        records.days = days.into_iter().filter(|later| *later > day).collect();
+        records.next = place.seq;
+        records.day = Some(DayRecords::from(store, &day, place, CHUNK_BYTES));
         Ok(records)
     }
 
     /// Where the reading stands: at the record after the last one it answered.
     pub(super) fn mark(&self) -> Option<Mark> {
-        self.day.as_ref().map(|day| Mark {
+        if let Some((_, mark)) = &self.past_loss {
+            return Some(mark.clone());
+        }
+        self.day.as_ref().map(|day| Mark::At {
             day: day.day().to_owned(),
             place: day.place(),
         })
     }
 
-    fn read_next(&mut self) -> Result<Option<Stored>, String> {
+    /// Where to look again for what the reading last answered [`Unread`] of.
+    pub(super) fn again(&self) -> Option<Mark> {
+        self.again.clone()
+    }
+
+    fn read_next(&mut self) -> Result<Option<Stored>, Unread> {
+        if let Some((stored, _)) = self.past_loss.take() {
+            self.next = stored.record.seq + 1;
+            return Ok(Some(stored));
+        }
         while self.next < self.end {
             let Some(day) = &mut self.day else {
-                return Err(self.missing());
+                return Err(self.lost(None));
             };
-            match day.next().transpose().map_err(|error| error.to_string())? {
+            let place = day.place();
+            let read = day.next().transpose().and_then(|read| {
+                if read.is_none() {
+                    day.whole()?;
+                }
+                Ok(read)
+            });
+            let read = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    self.again = Some(Mark::Missing {
+                        until: day.day().to_owned(),
+                        near: self.near.take(),
+                    });
+                    return Err(Unread::failed(error));
+                }
+            };
+            match read {
                 Some(stored) => {
-                    if stored.record.seq > self.next.max(self.from) {
-                        return Err(self.missing());
+                    let seq = stored.record.seq;
+                    if seq >= self.end {
+                        return Err(self.lost(None));
                     }
+                    if seq > self.next.max(self.from) {
+                        let day = day.day().to_owned();
+                        self.again = Some(Mark::Missing {
+                            until: day.clone(),
+                            near: self.near.take(),
+                        });
+                        self.past_loss = Some((stored, Mark::At { day, place }));
+                        return Err(self.lost(Some(seq)));
+                    }
+                    self.sound = true;
                     self.next = stored.record.seq + 1;
                     if stored.record.seq >= self.from {
                         return Ok(Some(stored));
                     }
                 }
                 None => {
-                    day.whole().map_err(|error| error.to_string())?;
+                    if std::mem::take(&mut self.sound) {
+                        self.near = Some((day.day().to_owned(), place));
+                    }
                     let Some(next) = self.days.pop_front() else {
-                        return Err(self.missing());
+                        return Err(self.lost(None));
                     };
                     let start = Place {
                         seq: self.next,
@@ -140,17 +257,17 @@ impl<'a> Records<'a> {
         Ok(None)
     }
 
-    fn missing(&self) -> String {
-        format!(
-            "the trail does not hold its record {}, and continues at {}",
-            self.next.max(self.from),
-            self.end
-        )
+    fn lost(&self, next: Option<u64>) -> Unread {
+        Unread::Lost {
+            from: self.next.max(self.from),
+            next,
+            end: self.end,
+        }
     }
 }
 
 impl Iterator for Records<'_> {
-    type Item = Result<Stored, String>;
+    type Item = Result<Stored, Unread>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.read_next().transpose()
@@ -158,22 +275,32 @@ impl Iterator for Records<'_> {
 }
 
 /// The day file the record `from` is in, among `days`, oldest first: the newest one that starts
-/// at or before it, or the oldest one holding a record when all start after it.
-fn first_day(store: &dyn TrailStore, days: &[String], from: u64) -> Result<Option<String>, String> {
+/// at or before it, or the oldest one holding a record when all start after it. One that does not
+/// read may hold it: the reading that starts there, or before it, says so when it gets there.
+/// `near` is known to start before it.
+fn first_day(
+    store: &dyn TrailStore,
+    days: &[String],
+    near: Option<&String>,
+    from: u64,
+) -> Option<String> {
     let mut found = None;
     for day in days.iter().rev() {
+        if near == Some(day) {
+            return near.cloned();
+        }
         let first = DayRecords::from(store, day, Place::default(), MAX_RECORD_BYTES)
             .next()
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        if let Some(first) = first {
-            found = Some(day.clone());
-            if first.record.seq <= from {
-                break;
-            }
+            .transpose();
+        if matches!(first, Ok(None)) {
+            continue;
+        }
+        found = Some(day.clone());
+        if first.is_ok_and(|first| first.is_some_and(|first| first.record.seq <= from)) {
+            break;
         }
     }
-    Ok(found)
+    found
 }
 
 /// Where each trail was last read up to.
@@ -190,7 +317,7 @@ impl Marks {
             .cloned()
     }
 
-    /// Keeps where the reading of `held` stopped, or forgets it when it failed.
+    /// Keeps where the reading of `held` stopped, or, when it failed, where to look again.
     pub(super) fn keep(&self, held: &HeldTrail, mark: Option<Mark>) {
         let mut marks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match mark {
@@ -332,15 +459,18 @@ impl Numbers {
         look.from = from;
         look.next = look.next.max(from);
         look.first = look.first.filter(|(_, seq)| *seq >= from);
-        // A look that fails is forgotten, and starts again at the next pass.
-        let complete = look.first.is_some() || go_on(engine, held, &mut look, end, room)?;
-        let lowest = match look.first {
-            Some((number, _)) => Lowest::Number(number),
-            None if complete => Lowest::None,
-            None => Lowest::Unknown,
+        let complete = match look.first {
+            Some(_) => Ok(true),
+            None => go_on(engine, held, &mut look, end, room),
         };
+        // A look that fails keeps how far it went, so none starts over at every pass.
+        let first = look.first;
         looks.insert(held.clone(), look);
-        Ok(lowest)
+        Ok(match first {
+            Some((number, _)) => Lowest::Number(number),
+            None if complete? => Lowest::None,
+            None => Lowest::Unknown,
+        })
     }
 }
 
@@ -362,10 +492,14 @@ fn go_on(
             look.mark = records.mark();
             return Ok(false);
         }
-        let Some(stored) = records.next() else {
-            break;
+        let record = match records.next() {
+            None => break,
+            Some(Ok(stored)) => stored.record,
+            Some(Err(unread)) => {
+                look.mark = records.again();
+                return Err(unread.into());
+            }
         };
-        let record = stored?.record;
         look.next = record.seq + 1;
         look.first = security_seq(&record).map(|number| (number, record.seq));
     }
@@ -439,10 +573,10 @@ impl Handovers {
                 epochs: BTreeSet::new(),
                 record: None,
             });
-        // A look that fails is forgotten, and starts again at the next pass.
-        let complete = look.go_on(engine, held, end, last, room)?;
+        // As a look for a number: one that fails keeps how far it went.
+        let complete = look.go_on(engine, held, end, last, room);
         looks.insert(held.clone(), look.clone());
-        Ok((look, complete))
+        Ok((look, complete?))
     }
 
     /// Forgets the trail `held`, handed over.
@@ -470,10 +604,17 @@ impl HandoverLook {
                 self.mark = records.mark();
                 return Ok(false);
             }
-            let Some(stored) = records.next() else {
-                break;
+            let Stored { bytes, record } = match records.next() {
+                None => break,
+                // The records before the loss are handed over, and those after it stay for the
+                // Audit Plane to refuse as a gap.
+                Some(Err(Unread::Lost { next: Some(_), .. })) => continue,
+                Some(Ok(stored)) => stored,
+                Some(Err(unread)) => {
+                    self.mark = records.again();
+                    return Err(unread.into());
+                }
             };
-            let Stored { bytes, record } = stored?;
             self.next = record.seq + 1;
             if self.record.is_none() && self.from.is_stated_by(&record) {
                 self.record = Some(bytes);

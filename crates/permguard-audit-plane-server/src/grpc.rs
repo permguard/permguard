@@ -12,7 +12,8 @@ use tonic::{Request, Response, Status};
 
 use permguard_audit_plane::AuditPlane;
 use permguard_audit_plane::reads::{
-    HostView, QueryArgs, RecordPage as Page, RecordView, RecordsArgs, TrailView,
+    BehindView, GapView, HostView, QueryArgs, RecordPage as Page, RecordView, RecordsArgs,
+    RollbackView, TrailView,
 };
 use permguard_contracts::audit::v1 as pb;
 use permguard_core::{Disclosure, Refusal};
@@ -137,15 +138,7 @@ fn host(view: HostView) -> pb::AuditHost {
         state: view.state,
         last_contact: view.last_contact,
         trails: view.trails.into_iter().map(trail).collect(),
-        gaps: view
-            .gaps
-            .into_iter()
-            .map(|gap| pb::TrailGap {
-                trail: gap.trail,
-                from_seq: gap.from_seq,
-                to_seq: gap.to_seq,
-            })
-            .collect(),
+        gaps: view.gaps.into_iter().map(gap).collect(),
         forks: view
             .forks
             .into_iter()
@@ -155,33 +148,41 @@ fn host(view: HostView) -> pb::AuditHost {
                 batch: fork.batch,
             })
             .collect(),
-        behind: view
-            .behind
-            .into_iter()
-            .map(|behind| pb::TrailBehind {
-                trail: behind.trail,
-                plane_id: behind.plane_id,
-                class: behind.class,
-                resource: behind.resource,
-                host_last_seq: behind.host_last_seq,
-                host_checkpoint: behind.host_checkpoint,
-                kept_last_seq: behind.kept_last_seq,
-                stated_at: behind.stated_at,
-            })
-            .collect(),
-        audit_rollback: view
-            .audit_rollback
-            .into_iter()
-            .map(|rolled| pb::TrailRollback {
-                trail: rolled.trail,
-                plane_id: rolled.plane_id,
-                class: rolled.class,
-                resource: rolled.resource,
-                acknowledged: rolled.acknowledged,
-                kept: rolled.kept,
-                stated_at: rolled.stated_at,
-            })
-            .collect(),
+        behind: view.behind.into_iter().map(behind).collect(),
+        audit_rollback: view.audit_rollback.into_iter().map(rolled_back).collect(),
+    }
+}
+
+fn gap(gap: GapView) -> pb::TrailGap {
+    pb::TrailGap {
+        trail: gap.trail,
+        from_seq: gap.from_seq,
+        to_seq: gap.to_seq,
+    }
+}
+
+fn behind(behind: BehindView) -> pb::TrailBehind {
+    pb::TrailBehind {
+        trail: behind.trail,
+        plane_id: behind.plane_id,
+        class: behind.class,
+        resource: behind.resource,
+        host_last_seq: behind.host_last_seq,
+        host_checkpoint: behind.host_checkpoint,
+        kept_last_seq: behind.kept_last_seq,
+        stated_at: behind.stated_at,
+    }
+}
+
+fn rolled_back(rolled: RollbackView) -> pb::TrailRollback {
+    pb::TrailRollback {
+        trail: rolled.trail,
+        plane_id: rolled.plane_id,
+        class: rolled.class,
+        resource: rolled.resource,
+        acknowledged: rolled.acknowledged,
+        kept: rolled.kept,
+        stated_at: rolled.stated_at,
     }
 }
 
@@ -362,6 +363,16 @@ impl pb::audit_service_server::AuditService for Served {
             plane_id: export.plane_id,
             identifier: export.identifier.to_string(),
             trails: export.trails.into_iter().map(trail_export).collect(),
+            completeness: Some(pb::Completeness {
+                gaps: export.completeness.gaps.into_iter().map(gap).collect(),
+                behind: export.completeness.behind.into_iter().map(behind).collect(),
+                audit_rollback: export
+                    .completeness
+                    .audit_rollback
+                    .into_iter()
+                    .map(rolled_back)
+                    .collect(),
+            }),
         })
     }
 }

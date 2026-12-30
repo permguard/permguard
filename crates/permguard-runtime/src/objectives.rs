@@ -15,6 +15,11 @@
 //! | `evidence_shipping_lag` | the longest a stream behind has gone with no acknowledgement   | past four fifths of it          |
 //! | the qualification       | the qualified record's `expires_at`, from `production`         | once it has passed              |
 //!
+//! A trail that cannot be measured counts against `audit_ingestion_lag` and
+//! `audit_acknowledgement_lag`: how far behind it stands is not known, so neither is within its
+//! margin. The first look that cannot measure it leaves the verdict before it as it is, and the
+//! second in a row counts; a Host that was given no verdict yet is held at the first.
+//!
 //! A hold names its objective and is released by the first pass that measures it within its
 //! margin. The other objectives are validated at Bootstrap against the bounds that act on them
 //! ([`permguard_core::objectives`]): what a subsystem enforces itself is not measured twice. The
@@ -24,7 +29,8 @@
 //! The audit watch measures the same three every pass ([`ShipLag`]) and, where the assurance
 //! profile requires the trails to leave the volume (`audit.external_checkpoints`, from
 //! `production`), makes the Host `degraded: audit_shipping` while one passes
-//! `operations.audit.ship.max_lag`, named, and restores it once none does (`req1-iam-community.md`
+//! `operations.audit.ship.max_lag` or a trail cannot be measured, named, and restores it once none
+//! does (`req1-iam-community.md`
 //! Audit Plane).
 //!
 //! The shipping watch runs whatever the profile (`8-architecture-storage-operations.md`, service
@@ -154,8 +160,11 @@ pub struct Measures {
     /// Bytes the decision spool holds, and the most it may hold.
     pub spool: Option<(f64, u64)>,
     /// How far the Host's trails stand behind its Audit Plane; `None` when this process ships no
-    /// trail or they could not be read this pass.
+    /// trail.
     pub audit: Option<Lags>,
+    /// Whether the verdict before on the audit trails stands, unless a lag that was measured is
+    /// past its bound: this look alone could not measure some trail.
+    pub audit_verdict_stands: bool,
     /// How long since the newest finalized backup, or since the volume was created without one.
     pub since_backup: Option<Duration>,
     /// When the volume's qualification record expired, once it has: from `production` the volume
@@ -214,43 +223,47 @@ pub fn judge(objectives: &Objectives, measures: &Measures) -> Vec<(&'static str,
             }),
         ));
     }
-    // Unmeasured this pass, the audit objectives keep their hold or their release.
-    if let Some(lags) = measures.audit {
+    if let Some(lags) = &measures.audit {
+        let unmeasured = unmeasured(lags);
         let measured = [
             (
                 "audit_ingestion_lag",
                 objectives.audit_ingestion_lag,
                 lags.ingestion,
+                unmeasured.as_ref(),
                 "the oldest record no Audit Plane acknowledged",
             ),
             (
                 "audit_acknowledgement_lag",
                 objectives.audit_acknowledgement_lag,
                 lags.acknowledgement,
+                unmeasured.as_ref(),
                 "the oldest seal no Audit Plane acknowledged",
             ),
             (
                 "audit_silence",
                 objectives.audit_silence,
                 Some(lags.silence),
+                None,
                 "the time since the Audit Plane last acknowledged a batch or a heartbeat",
             ),
         ];
-        for (objective, declared, lag, what) in measured {
+        for (objective, declared, lag, unmeasured, what) in measured {
             let Some(declared) = declared else {
                 continue;
             };
             let margin = within_margin(declared);
-            judged.push((
-                objective,
-                lag.filter(|lag| *lag > margin.as_secs()).map(|lag| {
-                    format!(
-                        "{what} is {lag}s, past {}s, four fifths of the {}s objective",
-                        margin.as_secs(),
-                        declared.as_secs()
-                    )
-                }),
-            ));
+            let past = lag.filter(|lag| *lag > margin.as_secs()).map(|lag| {
+                format!(
+                    "{what} is {lag}s, past {}s, four fifths of the {}s objective",
+                    margin.as_secs(),
+                    declared.as_secs()
+                )
+            });
+            if past.is_none() && unmeasured.is_some() && measures.audit_verdict_stands {
+                continue;
+            }
+            judged.push((objective, past.or_else(|| unmeasured.cloned())));
         }
     }
     // Unmeasured this pass, the objective keeps its hold or its release.
@@ -293,6 +306,47 @@ pub fn judge(objectives: &Objectives, measures: &Measures) -> Vec<(&'static str,
         ));
     }
     judged
+}
+
+/// What the looks at the audit trails before this one came to.
+#[derive(Debug, Default)]
+struct AuditLooks {
+    /// Whether one of them measured every trail.
+    judged: bool,
+    /// Whether the last one could not.
+    failed: bool,
+}
+
+impl AuditLooks {
+    /// Takes the look that found `lags`; answers whether the verdict before it stands.
+    fn observe(&mut self, lags: &Lags) -> bool {
+        let fails = !lags.unmeasured.is_empty();
+        let stands = fails && self.judged && !self.failed;
+        self.judged |= !fails;
+        self.failed = fails;
+        stands
+    }
+}
+
+/// The trails of `lags` that could not be measured, named with why; `None` when all were.
+fn unmeasured(lags: &Lags) -> Option<String> {
+    if lags.unmeasured.is_empty() {
+        return None;
+    }
+    let named: Vec<&str> = lags
+        .unmeasured
+        .iter()
+        .take(STALLS_NAMED)
+        .map(String::as_str)
+        .collect();
+    let more = match lags.unmeasured.len().saturating_sub(STALLS_NAMED) {
+        0 => String::new(),
+        more => format!("; and {more} more"),
+    };
+    Some(format!(
+        "trails cannot be measured, so how far behind they stand is not known: {}{more}",
+        named.join("; ")
+    ))
 }
 
 /// How long a stream may stay behind before the Host is `degraded: shipping`: four fifths of
@@ -370,18 +424,27 @@ pub fn drive(objectives: Objectives, sources: Sources) -> Monitoring {
         let mut interval = tokio::time::interval(PASS);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stalled_before = false;
+        let mut unmeasured_before = Vec::new();
+        let mut looks = AuditLooks::default();
         loop {
             interval.tick().await;
             // A backups listing, a metrics snapshot and the streams on disk: off the async threads.
             let measuring = Arc::clone(&sources);
             let watching = Arc::clone(&stalls);
-            let Ok(measures) =
+            let Ok(mut measures) =
                 tokio::task::spawn_blocking(move || measure(&measuring, &watching)).await
             else {
                 continue;
             };
             let lifecycle = sources.health.lifecycle();
             stalled_before = watch_shipping(&sources, &measures, bound, stalled_before);
+            if let Some(lags) = &measures.audit {
+                if lags.unmeasured != unmeasured_before {
+                    say_unmeasured(&lags.unmeasured);
+                    unmeasured_before.clone_from(&lags.unmeasured);
+                }
+                measures.audit_verdict_stands = looks.observe(lags);
+            }
             watch_audit(&sources, &measures);
             let held = lifecycle.holds();
             for (objective, hold) in judge(&objectives, &measures) {
@@ -451,10 +514,11 @@ fn watch_shipping(sources: &Sources, measures: &Measures, bound: Duration, befor
     }
 }
 
-/// The Host's audit shipping degradation for `lags` past `max_lag`: `None` when none is.
+/// The Host's audit shipping degradation for `lags` past `max_lag`, a trail that could not be
+/// measured counting as past it: `None` when none is.
 pub fn audit_shipping_degradation(lags: &Lags, max_lag: Duration) -> Option<String> {
     let max = max_lag.as_secs();
-    let past: Vec<String> = [
+    let mut past: Vec<String> = [
         ("the oldest record not acknowledged", lags.ingestion),
         ("the oldest seal not acknowledged", lags.acknowledgement),
         ("the silence of the Audit Plane", Some(lags.silence)),
@@ -465,22 +529,50 @@ pub fn audit_shipping_degradation(lags: &Lags, max_lag: Duration) -> Option<Stri
             .map(|lag| format!("{what} is {lag}s old"))
     })
     .collect();
+    past.extend(unmeasured(lags));
     (!past.is_empty()).then(|| {
         format!(
             "the audit trails stand behind their Audit Plane past operations.audit.ship.max_lag \
-             ({max}s): {}",
+             ({max}s), or may: {}",
             past.join("; ")
         )
     })
 }
 
+/// Says which trails could not be measured, once each time they change.
+fn say_unmeasured(unmeasured: &[String]) {
+    if unmeasured.is_empty() {
+        tracing::info!(
+            event.name = "host.audit_shipping_read",
+            "every audit trail is measured against the Audit Plane again"
+        );
+    } else {
+        tracing::warn!(
+            event.name = "host.audit_shipping_unread",
+            error = %unmeasured.join("; "),
+            "audit trails could not be measured against the Audit Plane: from the second look in a \
+             row on, they count against its objectives until they are"
+        );
+    }
+}
+
 /// The audit watch's verdict applied: `degraded: audit_shipping` while `lags` pass `max_lag`,
-/// restored once they do not; nothing where the profile does not require it.
+/// restored once they do not, as it was while the verdict before stands; nothing where the profile
+/// does not require it.
 fn watch_audit(sources: &Sources, measures: &Measures) {
     let (Some(max_lag), Some(lags)) = (sources.audit_enforced, measures.audit.as_ref()) else {
         return;
     };
     let lifecycle = sources.health.lifecycle();
+    if measures.audit_verdict_stands {
+        let measured = Lags {
+            unmeasured: Vec::new(),
+            ..lags.clone()
+        };
+        if audit_shipping_degradation(&measured, max_lag).is_none() {
+            return;
+        }
+    }
     match audit_shipping_degradation(lags, max_lag) {
         Some(reason) => lifecycle.degrade(permguard_core::lifecycle::HOST, AUDIT_SHIPPING, reason),
         None => lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_SHIPPING),
@@ -522,21 +614,8 @@ fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
     Measures {
         mirror_age: gauge("permguard_sync_mirror_age_seconds"),
         spool: gauge("permguard_decisions_spool_bytes").zip(sources.spool_capacity),
-        audit: sources
-            .audit
-            .as_ref()
-            .and_then(|lag| match lag.measure(now) {
-                Ok(lags) => Some(lags),
-                Err(error) => {
-                    tracing::warn!(
-                        event.name = "host.audit_shipping_unread",
-                        error = %error,
-                        "the trails could not be measured against the Audit Plane: the audit \
-                         watch keeps its verdict"
-                    );
-                    None
-                }
-            }),
+        audit: sources.audit.as_ref().map(|lag| lag.measure(now)),
+        audit_verdict_stands: false,
         since_backup,
         qualification_expired_at,
         stalled: sources
@@ -564,6 +643,8 @@ fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     fn objectives() -> Objectives {
@@ -598,7 +679,9 @@ mod tests {
                     ingestion: Some(2_880),
                     acknowledgement: None,
                     silence: 60,
+                    unmeasured: Vec::new(),
                 }),
+                audit_verdict_stands: false,
                 since_backup: Some(Duration::from_secs(69_120)),
                 qualification_expired_at: None,
                 stalled: Some(vec![(
@@ -639,6 +722,7 @@ mod tests {
                         ingestion: Some(2_881),
                         acknowledgement: None,
                         silence: 0,
+                        unmeasured: Vec::new(),
                     }),
                     ..Measures::default()
                 },
@@ -650,6 +734,7 @@ mod tests {
                         ingestion: None,
                         acknowledgement: Some(2_881),
                         silence: 0,
+                        unmeasured: Vec::new(),
                     }),
                     ..Measures::default()
                 },
@@ -661,6 +746,7 @@ mod tests {
                         ingestion: None,
                         acknowledgement: None,
                         silence: 2_881,
+                        unmeasured: Vec::new(),
                     }),
                     ..Measures::default()
                 },
@@ -794,6 +880,7 @@ mod tests {
                     ingestion: Some(1_000_000),
                     acknowledgement: Some(1_000_000),
                     silence: 1_000_000,
+                    unmeasured: Vec::new(),
                 }),
                 ..Measures::default()
             },
@@ -899,6 +986,7 @@ mod tests {
             ingestion: Some(7_200),
             acknowledgement: None,
             silence: 60,
+            unmeasured: Vec::new(),
         };
         assert_eq!(audit_shipping_degradation(&within, max), None);
         let reason = audit_shipping_degradation(
@@ -906,6 +994,7 @@ mod tests {
                 ingestion: Some(7_201),
                 acknowledgement: Some(9_000),
                 silence: 7_201,
+                unmeasured: Vec::new(),
             },
             max,
         )
@@ -918,5 +1007,137 @@ mod tests {
         ] {
             assert!(reason.contains(said), "{said}: {reason}");
         }
+    }
+
+    /// A trail that cannot be measured counts against the objectives, never for them: both lags are
+    /// held and the Host is degraded, each naming it; the silence, which is known, is not.
+    #[test]
+    fn a_trail_that_cannot_be_measured_counts_against_the_objectives() {
+        let lags = Lags {
+            ingestion: Some(1),
+            acknowledgement: None,
+            silence: 1,
+            unmeasured: vec!["security:host: a day file that does not read".to_owned()],
+        };
+        let judged = judge(
+            &objectives(),
+            &Measures {
+                audit: Some(lags.clone()),
+                ..Measures::default()
+            },
+        );
+        assert_eq!(
+            held(&judged),
+            ["audit_ingestion_lag", "audit_acknowledgement_lag"]
+        );
+        for (_, reason) in judged.iter().filter(|(_, hold)| hold.is_some()) {
+            let reason = reason.as_deref().unwrap_or_default();
+            assert!(reason.contains("security:host: a day file"), "{reason}");
+        }
+        let reason = audit_shipping_degradation(&lags, Duration::from_secs(7_200));
+        assert!(
+            reason.is_some_and(|reason| reason.contains("security:host: a day file")),
+            "degraded, naming the trail"
+        );
+    }
+
+    /// The first look that cannot measure a trail leaves the verdict before it as it is, held or
+    /// released, and the second in a row counts; a lag that was measured past its margin counts at
+    /// once, and a Host given no verdict yet is held at the first.
+    #[test]
+    fn one_look_that_fails_leaves_the_verdict_before_it() {
+        let look = |ingestion, fails: bool| Lags {
+            ingestion: Some(ingestion),
+            acknowledgement: None,
+            silence: 1,
+            unmeasured: fails
+                .then(|| "security:host: not read".to_owned())
+                .into_iter()
+                .collect(),
+        };
+        let mut looks = AuditLooks::default();
+        let mut judged = |lags: Lags| {
+            let measures = Measures {
+                audit_verdict_stands: looks.observe(&lags),
+                audit: Some(lags),
+                ..Measures::default()
+            };
+            judge(&objectives(), &measures)
+        };
+        let both = ["audit_ingestion_lag", "audit_acknowledgement_lag"];
+        assert_eq!(held(&judged(look(1, true))), both, "no verdict yet");
+        assert!(held(&judged(look(1, false))).is_empty(), "measured");
+        let once = judged(look(1, true));
+        assert!(
+            once.iter().all(|(objective, _)| !both.contains(objective)),
+            "neither held nor released: {once:?}"
+        );
+        assert_eq!(held(&judged(look(1, true))), both, "the second in a row");
+        assert!(held(&judged(look(1, false))).is_empty(), "measured again");
+        assert_eq!(
+            held(&judged(look(2_881, true))),
+            ["audit_ingestion_lag"],
+            "what was measured counts"
+        );
+    }
+
+    /// The monitor over a Host's own trails, what the Audit Plane acknowledged of them being what
+    /// does not read: one such look changes neither readiness nor the degradation, the next holds
+    /// and degrades, one that reads it clears both, and a Host that starts so is held at its first.
+    #[tokio::test(start_paused = true)]
+    async fn the_monitor_holds_readiness_from_the_second_look_that_fails() {
+        let world = crate::audit_ship::tests::world("looks");
+        world.write();
+        let lifecycle = |health: &permguard_core::Health| {
+            let degraded = health
+                .lifecycle()
+                .component(permguard_core::lifecycle::HOST)
+                .is_some_and(|host| {
+                    host.degraded
+                        .iter()
+                        .any(|held| held.capability == AUDIT_SHIPPING)
+                });
+            (!health.lifecycle().holds().is_empty(), degraded)
+        };
+        let watch = |shipped: &crate::audit_ship::Shipped, health: &permguard_core::Health| {
+            drive(
+                objectives(),
+                Sources {
+                    health: health.clone(),
+                    metrics: shipped.metrics.clone(),
+                    backups: None,
+                    spool_capacity: None,
+                    time: Arc::clone(&world.time),
+                    volume_created: world.time.now_secs(),
+                    qualification_expires_at: None,
+                    shipping: None,
+                    audit: Some(Arc::clone(&shipped.lag)),
+                    audit_enforced: Some(Duration::from_secs(7_200)),
+                },
+            )
+        };
+        let acknowledged = world.volume.root().join("host/shipped.cbor");
+        let damage = || std::fs::write(&acknowledged, b"damaged").expect("written");
+
+        let health = permguard_core::Health::new();
+        let monitoring = watch(&world.shipped, &health);
+        tokio::time::sleep(PASS / 2).await;
+        assert_eq!(lifecycle(&health), (false, false), "measured");
+        damage();
+        tokio::time::sleep(PASS).await;
+        assert_eq!(lifecycle(&health), (false, false), "one look that fails");
+        tokio::time::sleep(PASS).await;
+        assert_eq!(lifecycle(&health), (true, true), "the second in a row");
+        std::fs::remove_file(&acknowledged).expect("removed");
+        tokio::time::sleep(PASS).await;
+        assert_eq!(lifecycle(&health), (false, false), "measured again");
+        drop(monitoring);
+
+        damage();
+        let started = world.restarted();
+        let health = permguard_core::Health::new();
+        let _monitoring = watch(&started, &health);
+        tokio::time::sleep(PASS / 2).await;
+        assert_eq!(lifecycle(&health), (true, true), "no verdict before it");
     }
 }

@@ -23,13 +23,13 @@ use serde::Serialize;
 
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::codes;
-use permguard_core::identifier::{HostId, Tenant, Uuid};
+use permguard_core::identifier::{HostId, Kind, Tenant, Uuid};
 use permguard_core::time::to_rfc3339;
 use permguard_core::{ErrorClass, Refusal};
 
 use crate::plane::{AuditPlane, READ, liveness};
-use crate::store::{Position, Query, Reach, Reason};
-use crate::trail::{KeptRecord, Trail};
+use crate::store::{Position, Query, Reach, Reason, Stated};
+use crate::trail::{KeptRecord, Trail, TrailKey};
 
 /// Items a page carries when the caller names no size.
 pub const PAGE_DEFAULT: usize = 100;
@@ -198,6 +198,23 @@ pub struct RollbackView {
     pub kept: Option<u64>,
     /// RFC 3339: when the heartbeat that reported it was heard.
     pub stated_at: String,
+}
+
+/// What this Audit Plane shows missing of the trails of one space of a Host: with none, the trails
+/// it keeps are all the Host stated of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Completeness {
+    pub gaps: Vec<GapView>,
+    pub behind: Vec<BehindView>,
+    pub audit_rollback: Vec<RollbackView>,
+}
+
+/// What the quarantine shows of the trails of a Host.
+#[derive(Default)]
+struct Evidence {
+    /// Each gap with the trail it is in.
+    gaps: Vec<(TrailKey, GapView)>,
+    forks: Vec<ForkView>,
 }
 
 /// A Host that ships here.
@@ -558,33 +575,55 @@ impl AuditPlane {
             .store()
             .host_trails(host_id)
             .map_err(crate::unavailable)?;
-        let mut gaps = Vec::new();
-        let mut forks = Vec::new();
+        let stated = self.store().stated(host_id).map_err(crate::unavailable)?;
+        let evidence = self.evidence(host_id, &trails, stated.as_ref())?;
+        Ok(HostView {
+            host_id: host_id.hyphenated(),
+            state: liveness(self.settings(), last_contact, now).to_owned(),
+            last_contact: to_rfc3339(i64::try_from(last_contact).unwrap_or(i64::MAX)),
+            trails: trails.iter().map(TrailView::of).collect(),
+            gaps: evidence.gaps.into_iter().map(|(_, gap)| gap).collect(),
+            forks: evidence.forks,
+            behind: Self::behind(host_id, &trails, stated.as_ref()),
+            audit_rollback: Self::rolled_back(host_id, stated.as_ref()),
+        })
+    }
+
+    /// The gaps and the forks the quarantine keeps of `host_id`, `trails` being what is kept of it
+    /// and `stated` its last heartbeat. A refused batch is kept by its trail's name: its space is
+    /// the one of the trail kept under it, or stated under it.
+    fn evidence(
+        &self,
+        host_id: &HostId,
+        trails: &[Trail],
+        stated: Option<&Stated>,
+    ) -> Result<Evidence, Refusal> {
+        let key_of = |name: String| {
+            let kept = trails
+                .iter()
+                .find(|trail| trail.key.name == name)
+                .map(|trail| trail.key.plane_id);
+            let plane_id = kept.or_else(|| {
+                let mut heads = stated.iter().flat_map(|stated| &stated.heads);
+                heads
+                    .find(|head| head.trail == name)
+                    .map(|head| head.plane_id)
+            });
+            TrailKey {
+                host_id: *host_id,
+                plane_id: plane_id.flatten(),
+                name,
+            }
+        };
+        let mut evidence = Evidence::default();
         for entry in self
             .store()
             .quarantined(host_id)
             .map_err(crate::unavailable)?
         {
-            let digest_of = |name: &str, plane: Option<[u8; 16]>| {
-                crate::trail::TrailKey {
-                    host_id: *host_id,
-                    plane_id: plane,
-                    name: name.to_owned(),
-                }
-                .digest()
-            };
-            let plane = trails
-                .iter()
-                .find(|trail| match &entry.reason {
-                    Reason::Fork { trail: name, .. } | Reason::Gap { trail: name, .. } => {
-                        &trail.key.name == name
-                    }
-                    Reason::Unverified { .. } => false,
-                })
-                .and_then(|trail| trail.key.plane_id);
             match entry.reason {
-                Reason::Fork { trail, at_seq } => forks.push(ForkView {
-                    trail: digest_of(&trail, plane),
+                Reason::Fork { trail, at_seq } => evidence.forks.push(ForkView {
+                    trail: key_of(trail).digest(),
                     at_seq,
                     batch: entry.digest.clone(),
                 }),
@@ -592,43 +631,79 @@ impl AuditPlane {
                     trail,
                     from_seq,
                     to_seq,
-                } => gaps.push(GapView {
-                    trail: digest_of(&trail, plane),
-                    from_seq,
-                    to_seq,
-                }),
+                } => {
+                    let key = key_of(trail);
+                    let gap = GapView {
+                        trail: key.digest(),
+                        from_seq,
+                        to_seq,
+                    };
+                    evidence.gaps.push((key, gap));
+                }
                 Reason::Unverified { .. } => {}
             }
         }
-        let behind = self.behind(host_id, &trails)?;
-        let audit_rollback = self.rolled_back(host_id)?;
-        Ok(HostView {
-            host_id: host_id.hyphenated(),
-            state: liveness(self.settings(), last_contact, now).to_owned(),
-            last_contact: to_rfc3339(i64::try_from(last_contact).unwrap_or(i64::MAX)),
-            trails: trails.iter().map(TrailView::of).collect(),
-            gaps,
-            forks,
+        // Each store lists its quarantine in an order of its own: the answer has one.
+        evidence.gaps.sort_by(|(_, a), (_, b)| {
+            (&a.trail, a.from_seq, a.to_seq).cmp(&(&b.trail, b.from_seq, b.to_seq))
+        });
+        evidence
+            .forks
+            .sort_by(|a, b| (&a.trail, a.at_seq, &a.batch).cmp(&(&b.trail, b.at_seq, &b.batch)));
+        Ok(evidence)
+    }
+
+    /// What this Audit Plane shows missing of the trails of `host_id`'s space `space`, a Plane of
+    /// `kind`, `trails` being what is kept of the Host: the [`HostView`]'s own, of that space
+    /// alone.
+    pub(crate) fn completeness(
+        &self,
+        host_id: &HostId,
+        space: &[u8; 16],
+        kind: Kind,
+        trails: &[Trail],
+    ) -> Result<Completeness, Refusal> {
+        let stated = self.store().stated(host_id).map_err(crate::unavailable)?;
+        let named = Some(plane_text(*space));
+        let evidence = self.evidence(host_id, trails, stated.as_ref())?;
+        let mut behind = Self::behind(host_id, trails, stated.as_ref());
+        behind.retain(|behind| behind.plane_id == named);
+        let mut audit_rollback = Self::rolled_back(host_id, stated.as_ref());
+        audit_rollback.retain(|rolled| rolled.plane_id == named);
+        Ok(Completeness {
+            gaps: evidence
+                .gaps
+                .into_iter()
+                .filter(|(key, _)| {
+                    // The trail of a gap may be neither kept nor stated here any longer: the Plane
+                    // its resource names tells its space, a Host running one Authority Plane.
+                    let plane = key.resource().strip_prefix("plane/");
+                    let plane = plane.and_then(|named| named.split('/').next());
+                    key.plane_id.as_ref() == Some(space)
+                        || plane.is_some_and(|plane| kind.as_str() == format!("{plane}-plane"))
+                })
+                .map(|(_, gap)| gap)
+                .collect(),
             behind,
             audit_rollback,
         })
     }
 
-    /// The trails `host_id`'s last heartbeat reported this Audit Plane keeping less of than it
-    /// acknowledged.
-    fn rolled_back(&self, host_id: &HostId) -> Result<Vec<RollbackView>, Refusal> {
-        let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
-            return Ok(Vec::new());
+    /// The trails `stated`, the last heartbeat of `host_id`, reported this Audit Plane keeping less
+    /// of than it acknowledged.
+    fn rolled_back(host_id: &HostId, stated: Option<&Stated>) -> Vec<RollbackView> {
+        let Some(stated) = stated else {
+            return Vec::new();
         };
         let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
-        Ok(stated
+        stated
             .audit_rollback
-            .into_iter()
+            .iter()
             .map(|rolled| {
-                let key = crate::trail::TrailKey {
+                let key = TrailKey {
                     host_id: *host_id,
                     plane_id: rolled.plane_id,
-                    name: rolled.trail,
+                    name: rolled.trail.clone(),
                 };
                 RollbackView {
                     trail: key.digest(),
@@ -640,19 +715,20 @@ impl AuditPlane {
                     stated_at: stated_at.clone(),
                 }
             })
-            .collect())
+            .collect()
     }
 
-    /// The trails of `host_id` its last heartbeat states beyond `trails`, what this Audit Plane
-    /// keeps of it: a last record past the last kept, or a last checkpoint not the last kept.
-    fn behind(&self, host_id: &HostId, trails: &[Trail]) -> Result<Vec<BehindView>, Refusal> {
-        let Some(stated) = self.store().stated(host_id).map_err(crate::unavailable)? else {
-            return Ok(Vec::new());
+    /// The trails of `host_id` that `stated`, its last heartbeat, states beyond `trails`, what this
+    /// Audit Plane keeps of it: a last record past the last kept, or a last checkpoint not the last
+    /// kept.
+    fn behind(host_id: &HostId, trails: &[Trail], stated: Option<&Stated>) -> Vec<BehindView> {
+        let Some(stated) = stated else {
+            return Vec::new();
         };
         let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
         let mut behind = Vec::new();
-        for head in stated.heads {
-            let key = crate::trail::TrailKey {
+        for head in &stated.heads {
+            let key = TrailKey {
                 host_id: *host_id,
                 plane_id: head.plane_id,
                 name: head.trail.clone(),
@@ -675,12 +751,12 @@ impl AuditPlane {
                 class: key.class().to_owned(),
                 resource: key.resource().to_owned(),
                 host_last_seq: head.last_seq,
-                host_checkpoint: head.checkpoint,
+                host_checkpoint: head.checkpoint.clone(),
                 kept_last_seq,
                 stated_at: stated_at.clone(),
             });
         }
-        Ok(behind)
+        behind
     }
 
     /// Each Host that ships here: its trails, last contact, state, gaps and forks; a platform read.

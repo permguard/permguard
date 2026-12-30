@@ -17,14 +17,14 @@
 //! | -------------------- | ---------------------------------------------------------------------- |
 //! | proved               | `reconciled`: its Plane serves at its next start                        |
 //! | not proved           | still awaiting: a missing number, a fork, a trail without its checkpoint |
-//! | `recovery_uncertain` | still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
+//! | `recovery_uncertain` | the Audit Plane does not answer, or shows less of a trail than the Host wrote: still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
 //!
 //! The export is read with the configured credential, which holds `audit.read` on
 //! `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored. A restored
 //! Authority Plane issues no token until it is reconciled, so its own space is read with the
 //! recovery principal's certificate, which the Audit Plane admits for that export alone (D-892).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -42,7 +42,9 @@ use permguard_host::membership::security::Recorded;
 use permguard_host::membership::store::MemberStore;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure as Refused};
-use permguard_host::restore::reconcile::{self, Exported, Known, Numbered, Outcome, Segment};
+use permguard_host::restore::reconcile::{
+    self, Exported, Known, Numbered, Outcome, Segment, Shortfall,
+};
 use permguard_host::restore::{
     self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
 };
@@ -79,8 +81,15 @@ struct SpaceReport {
     plan: Option<String>,
 }
 
-/// The trails of the Host at the Audit Planes, by the space that wrote them and their name.
-type Fetched = BTreeMap<(String, String), Vec<Segment>>;
+/// What the Audit Planes hold of the Host's trails.
+#[derive(Default)]
+struct Fetched {
+    /// The trails, by the space that wrote them and their name.
+    trails: BTreeMap<(String, String), Vec<Segment>>,
+    /// What each Audit Plane shows missing of them, by the space that wrote them; `None` for a
+    /// trail it names by a digest nothing else it answers has: it may be of any space.
+    shortfalls: Vec<(Option<String>, Shortfall)>,
+}
 
 /// What reconcile does with a space whose completeness cannot be proved, besides reporting it
 /// `recovery_uncertain` (`req1-iam-community.md` Restore and clone; D-890).
@@ -504,13 +513,21 @@ fn settle_all(
             Err(why) => Outcome::Uncertain(why.clone()),
             Ok(fetched) => {
                 let known = known(awaiting.plane_id).map_err(Failure::unavailable)?;
+                let of = awaiting.plane_id.to_string();
                 let exported: Vec<Exported> = fetched
+                    .trails
                     .iter()
-                    .filter(|((plane_id, _), _)| *plane_id == awaiting.plane_id.to_string())
+                    .filter(|((plane_id, _), _)| *plane_id == of)
                     .map(|((_, name), segments)| Exported {
                         name: name.clone(),
                         segments: segments.clone(),
                     })
+                    .collect();
+                let shortfalls: Vec<Shortfall> = fetched
+                    .shortfalls
+                    .iter()
+                    .filter(|(plane_id, _)| plane_id.as_ref().is_none_or(|held| *held == of))
+                    .map(|(_, shortfall)| shortfall.clone())
                     .collect();
                 reconcile::reconcile(
                     awaiting.plane_id,
@@ -518,6 +535,7 @@ fn settle_all(
                     awaiting.last,
                     &known,
                     &exported,
+                    &shortfalls,
                     &keys,
                 )
             }
@@ -818,9 +836,10 @@ fn answer(reports: Vec<SpaceReport>, globals: &Globals, trace: &Trace) -> Result
     Ok(())
 }
 
-/// Every trail of the awaiting spaces the Audit Planes hold, exported whole: at the active one,
-/// then at each of its `history`. The active one not answering leaves every space uncertain; one
-/// of the `history` not answering is judged where a handover names it.
+/// Every trail of the awaiting spaces the Audit Planes hold, exported whole, and what each shows
+/// missing of the Host's trails: at the active one, then at each of its `history`. The active one
+/// not answering leaves every space uncertain; one of the `history` not answering is judged where a
+/// handover names it.
 fn fetch(
     globals: &Globals,
     host_id: &HostId,
@@ -834,15 +853,13 @@ fn fetch(
         .iter()
         .map(|space| space.plane_id.to_string())
         .collect();
-    let mut fetched = Fetched::new();
+    let mut fetched = Fetched::default();
     for (index, (identifier, client)) in planes.iter().enumerate() {
         let answered = client.hosts(Some(&host), None).and_then(|view| {
             let mut trails = Vec::new();
             for trail in view["trails"].as_array().cloned().unwrap_or_default() {
-                // The Host's own trail names no space.
-                let host_space = PlaneId::HOST.to_string();
-                let plane_id = trail["plane_id"].as_str().unwrap_or(&host_space);
-                if !spaces.iter().any(|space| space == plane_id) {
+                let plane_id = space_of(&trail);
+                if !spaces.contains(&plane_id) {
                     continue;
                 }
                 let resource = trail["resource"].as_str().unwrap_or_default().to_owned();
@@ -853,12 +870,12 @@ fn fetch(
                     .unwrap_or(Tenant::Platform);
                 let digest = trail["digest"].as_str().unwrap_or_default().to_owned();
                 let export = client.export(&tenant.to_string(), &digest)?;
-                trails.push((plane_id.to_owned(), trail, export));
+                trails.push((plane_id, trail, export));
             }
-            Ok(trails)
+            Ok((view, trails))
         });
-        let trails = match answered {
-            Ok(trails) => trails,
+        let (view, trails) = match answered {
+            Ok(answered) => answered,
             Err(failure) if index == 0 => {
                 return Err(format!(
                     "the Audit Plane {identifier} did not answer: {}",
@@ -875,10 +892,131 @@ fn fetch(
         };
         for (plane_id, trail, export) in trails {
             let (name, segment) = segment_of(identifier, &trail, &export)?;
-            fetched.entry((plane_id, name)).or_default().push(segment);
+            fetched
+                .trails
+                .entry((plane_id, name))
+                .or_default()
+                .push(segment);
         }
+        let listed = view["trails"].as_array().map_or(&[][..], Vec::as_slice);
+        fetched
+            .shortfalls
+            .extend(shortfalls_of(identifier, &view, listed)?);
     }
     Ok(fetched)
+}
+
+/// The space that wrote `trail`, as an Audit Plane names it: the Host's own names none.
+fn space_of(trail: &serde_json::Value) -> String {
+    trail["plane_id"]
+        .as_str()
+        .map_or_else(|| PlaneId::HOST.to_string(), ToOwned::to_owned)
+}
+
+/// The name of `trail`, `<class>:<resource>`.
+fn name_of(trail: &serde_json::Value) -> String {
+    format!(
+        "{}:{}",
+        trail["class"].as_str().unwrap_or_default(),
+        trail["resource"].as_str().unwrap_or_default()
+    )
+}
+
+/// What the Audit Plane `audit_plane` shows missing of the Host's trails, by space: the `gaps`,
+/// `behind` and `audit_rollback` of `shown`, its view of the Host or the `completeness` of a
+/// recovery export; `listed` are the trails it keeps. One that does not say them, as an Audit Plane
+/// of before, proves nothing complete.
+fn shortfalls_of(
+    audit_plane: &str,
+    shown: &serde_json::Value,
+    listed: &[serde_json::Value],
+) -> Result<Vec<(Option<String>, Shortfall)>, String> {
+    let says = |member: &str| {
+        shown[member].as_array().ok_or_else(|| {
+            format!(
+                "the Audit Plane {audit_plane} does not say whether it misses anything of the \
+                 Host's trails (`{member}`)"
+            )
+        })
+    };
+    let (gaps, behind, rolled_back) = (says("gaps")?, says("behind")?, says("audit_rollback")?);
+    let said = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => "none".to_owned(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    // A gap names its trail by a digest alone.
+    let trails = || listed.iter().chain(behind).chain(rolled_back);
+    let mut shortfalls = Vec::new();
+    for gap in gaps {
+        let digest = gap["trail"].as_str().unwrap_or_default();
+        let name = trails()
+            .find(|trail| [&trail["digest"], &trail["trail"]].contains(&&gap["trail"]))
+            .map(name_of);
+        let shortfall = Shortfall {
+            through: gap["to_seq"].as_u64(),
+            checkpoint: None,
+            shown: format!(
+                "the Audit Plane {audit_plane} refused records of the trail `{}` that follow its \
+                 records {} to {}, which it does not hold: a gap kept in its quarantine",
+                name.as_deref().unwrap_or(digest),
+                gap["from_seq"],
+                gap["to_seq"],
+            ),
+            trail: name,
+        };
+        // Two Planes of a kind name their trails alike, and the quarantine keeps the name.
+        let spaces: BTreeSet<String> = trails()
+            .filter(|trail| shortfall.trail.as_ref() == Some(&name_of(trail)))
+            .map(space_of)
+            .collect();
+        if spaces.is_empty() {
+            shortfalls.push((None, shortfall));
+        } else {
+            shortfalls.extend(
+                spaces
+                    .into_iter()
+                    .map(|space| (Some(space), shortfall.clone())),
+            );
+        }
+    }
+    for trail in behind {
+        let name = name_of(trail);
+        shortfalls.push((
+            Some(space_of(trail)),
+            Shortfall {
+                through: trail["host_last_seq"].as_u64(),
+                checkpoint: trail["host_checkpoint"].as_str().map(ToOwned::to_owned),
+                shown: format!(
+                    "the trail `{name}` stands behind at the Audit Plane {audit_plane}: the Host \
+                     stated it through {}, sealed by {}, and it is kept through {}",
+                    said(&trail["host_last_seq"]),
+                    said(&trail["host_checkpoint"]),
+                    said(&trail["kept_last_seq"]),
+                ),
+                trail: Some(name),
+            },
+        ));
+    }
+    for trail in rolled_back {
+        let name = name_of(trail);
+        shortfalls.push((
+            Some(space_of(trail)),
+            Shortfall {
+                // What follows the last record acknowledged was refused: one past it was written.
+                through: trail["acknowledged"]
+                    .as_u64()
+                    .and_then(|acknowledged| acknowledged.checked_add(1)),
+                checkpoint: None,
+                shown: format!(
+                    "audit_rollback: the Host reported that the Audit Plane {audit_plane} keeps \
+                     less of the trail `{name}` than it acknowledged, or refuses what follows"
+                ),
+                trail: Some(name),
+            },
+        ));
+    }
+    Ok(shortfalls)
 }
 
 /// The trail `trail` exported as `export` at the Audit Plane `audit_plane`: its name, and the
@@ -888,11 +1026,7 @@ fn segment_of(
     trail: &serde_json::Value,
     export: &serde_json::Value,
 ) -> Result<(String, Segment), String> {
-    let name = format!(
-        "{}:{}",
-        trail["class"].as_str().unwrap_or_default(),
-        trail["resource"].as_str().unwrap_or_default()
-    );
+    let name = name_of(trail);
     let decode = |items: &serde_json::Value, field: &str| -> Result<Vec<Vec<u8>>, String> {
         items
             .as_array()
@@ -926,7 +1060,7 @@ fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched
         )
     })?;
     let host = host_id.hyphenated();
-    let mut fetched = Fetched::new();
+    let mut fetched = Fetched::default();
     for (index, (identifier, client)) in planes.iter().enumerate() {
         let export = match client.recovery_export(&host) {
             Ok(export) => export,
@@ -946,13 +1080,19 @@ fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched
             }
         };
         let plane_id = export["plane_id"].as_str().unwrap_or_default().to_owned();
+        let mut listed = Vec::new();
         for exported in export["trails"].as_array().cloned().unwrap_or_default() {
             let (name, segment) = segment_of(identifier, &exported["trail"], &exported)?;
+            listed.push(exported["trail"].clone());
             fetched
+                .trails
                 .entry((plane_id.clone(), name))
                 .or_default()
                 .push(segment);
         }
+        fetched
+            .shortfalls
+            .extend(shortfalls_of(identifier, &export["completeness"], &listed)?);
     }
     Ok(fetched)
 }
@@ -1539,6 +1679,81 @@ mod tests {
         assert!(
             matches!(&gap, Gap::Unregistered { name, .. } if name == "catalog.zone.created"),
             "{gap}"
+        );
+    }
+
+    /// Restore and clone, `recovery_uncertain`: each gap, trail behind and rollback an Audit Plane
+    /// shows becomes what is missing of the space that wrote the trail. A gap counts for each Plane
+    /// that has a trail of its name, and for every space when nothing names its trail; an Audit
+    /// Plane that leaves one of the three out proves nothing.
+    #[test]
+    fn what_an_audit_plane_shows_missing_counts_for_the_space_that_wrote_it() {
+        const ONE: &str = "0198f2aa-0000-7000-8000-000000000001";
+        const TWO: &str = "0198f2aa-0000-7000-8000-000000000002";
+        let trail = |plane_id: Option<&str>, resource: &str, digest: &str, more| {
+            let mut trail = serde_json::json!({
+                "plane_id": plane_id, "class": "security", "resource": resource,
+                "digest": digest, "trail": digest,
+            });
+            let serde_json::Value::Object(more) = more else {
+                unreachable!("an object")
+            };
+            trail.as_object_mut().expect("an object").extend(more);
+            trail
+        };
+        let none = || serde_json::json!({});
+        let listed = [
+            trail(Some(ONE), "plane/control", "sha256:one", none()),
+            trail(Some(TWO), "plane/control", "sha256:two", none()),
+            trail(None, "host", "sha256:host", none()),
+        ];
+        let gap = |digest: &str, to: u64| serde_json::json!({"trail": digest, "from_seq": 1, "to_seq": to});
+        let shown = serde_json::json!({
+            "gaps": [gap("sha256:one", 3), gap("sha256:host", 4), gap("sha256:gone", 5)],
+            "behind": [trail(Some(TWO), "zone/z", "sha256:zone", serde_json::json!({
+                "host_last_seq": 6, "host_checkpoint": "sha256:seal", "kept_last_seq": null,
+            }))],
+            "audit_rollback": [
+                trail(None, "host", "sha256:host", serde_json::json!({"acknowledged": 7})),
+                trail(None, "host", "sha256:host", serde_json::json!({"acknowledged": null})),
+            ],
+        });
+        let host = PlaneId::HOST.to_string();
+        let found: Vec<_> = shortfalls_of("audit", &shown, &listed)
+            .expect("all three shown")
+            .into_iter()
+            .map(|(space, short)| (space, short.trail, short.through, short.checkpoint))
+            .collect();
+        let of = |space: &str, name: &str, through, checkpoint: Option<&str>| {
+            (
+                Some(space.to_owned()),
+                Some(name.to_owned()),
+                through,
+                checkpoint.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            found,
+            [
+                of(ONE, "security:plane/control", Some(3), None),
+                of(TWO, "security:plane/control", Some(3), None),
+                of(&host, "security:host", Some(4), None),
+                (None, None, Some(5), None),
+                of(TWO, "security:zone/z", Some(6), Some("sha256:seal")),
+                of(&host, "security:host", Some(8), None),
+                of(&host, "security:host", None, None),
+            ]
+        );
+
+        for member in ["gaps", "behind", "audit_rollback"] {
+            let mut older = shown.clone();
+            older.as_object_mut().expect("an object").remove(member);
+            let why = shortfalls_of("audit", &older, &listed).expect_err("not said");
+            assert!(why.contains(member), "{why}");
+        }
+        assert!(
+            shortfalls_of("audit", &serde_json::json!({})["completeness"], &listed).is_err(),
+            "an export without its `completeness`"
         );
     }
 }
