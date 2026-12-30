@@ -154,6 +154,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    // The clock is paused: a wait is measured by what was asked, never by how busy the machine is.
+
     fn reader(
         held: &Arc<AtomicU64>,
     ) -> impl FnMut() -> std::pin::Pin<Box<dyn Future<Output = u64> + Send>> + Send + use<> {
@@ -165,7 +167,7 @@ mod tests {
     }
 
     /// A waiting read answers as soon as an arrival brings it something, not at its deadline.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_waiting_read_answers_when_a_record_arrives() {
         let arrivals = Arc::new(Arrivals::default());
         let held = Arc::new(AtomicU64::new(0));
@@ -176,7 +178,7 @@ mod tests {
             arriving.store(3, Ordering::SeqCst);
             wake();
         });
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let answer = arrivals
             .read_waiting(Duration::from_secs(10), reader(&held), |count| *count > 0)
             .await;
@@ -189,7 +191,7 @@ mod tests {
     }
 
     /// An arrival of nothing this read keeps it waiting; its deadline answers what it holds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_read_woken_for_another_scope_goes_on_waiting_until_its_deadline() {
         let arrivals = Arc::new(Arrivals::default());
         let held = Arc::new(AtomicU64::new(0));
@@ -198,7 +200,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             wake();
         });
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let answer = arrivals
             .read_waiting(Duration::from_millis(300), reader(&held), |count| {
                 *count > 0
@@ -210,7 +212,7 @@ mod tests {
 
     /// A Host that starts draining answers every read waiting on its Plane, without waiting for
     /// their deadlines, and lets no new read wait.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_draining_host_answers_its_waiting_reads() {
         use permguard_core::lifecycle::{HOST, Kind, Phase};
 
@@ -231,7 +233,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             draining.lifecycle().advance(HOST, Phase::Draining);
         });
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let answer = arrivals
             .read_waiting(Duration::from_secs(10), reader(&held), |count| *count > 0)
             .await;
@@ -241,7 +243,7 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         arrivals
             .read_waiting(Duration::from_secs(10), reader(&held), |count| *count > 0)
             .await;
@@ -253,7 +255,7 @@ mod tests {
 
     /// BUG-0403, BUG-0414: waiting reads keep to a quarter of the surface's request slots, and a
     /// wait ends [`ANSWER_MARGIN`] before the surface's request timeout, in what it holds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn waiting_reads_stay_within_the_limits_of_their_surface() {
         use permguard_core::lifecycle::{HOST, Kind, Phase};
 
@@ -275,7 +277,7 @@ mod tests {
         assert_eq!(Arrivals::default().max_wait_ms(), 25_000);
 
         let held = Arc::new(AtomicU64::new(0));
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let waiting: Vec<_> = (0..2)
             .map(|_| {
                 let arrivals = Arc::clone(&arrivals);
@@ -320,7 +322,7 @@ mod tests {
     }
 
     /// Many batches arriving while a read waits are read once per [`REREAD`], not once each.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_burst_of_arrivals_is_read_a_few_times_not_once_per_batch() {
         let arrivals = Arc::new(Arrivals::default());
         let reads = Arc::new(AtomicU64::new(0));
@@ -347,11 +349,11 @@ mod tests {
     }
 
     /// No wait asked, or none past the bound: one read, at once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn without_a_wait_a_read_answers_at_once_and_a_wait_is_bounded() {
         let arrivals = Arc::new(Arrivals::default());
         let held = Arc::new(AtomicU64::new(0));
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let answer = arrivals
             .read_waiting(Duration::ZERO, reader(&held), |count| *count > 0)
             .await;

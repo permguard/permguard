@@ -66,6 +66,8 @@ name = "push_crash"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# `start_paused` lets the waits of a tail be tested without waiting, whatever the machine's load.
+tokio = { workspace = true, features = ["test-util"] }
 # The catalog's conformance suite, `permguard_core::catalog::suite`, run on the PostgreSQL catalog.
 permguard-core = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
