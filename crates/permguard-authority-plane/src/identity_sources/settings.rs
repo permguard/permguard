@@ -316,6 +316,10 @@ pub struct Material {
     /// Each CRL read, PEM, by the `url` it was read from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub crls: BTreeMap<String, String>,
+    /// For a `url` whose CRL was dropped, the `thisUpdate` it had: none issued before it is taken
+    /// there (SEC-013). A CRL held says its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub crl_floors: BTreeMap<String, u64>,
     /// When the JWKS was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks_at: Option<u64>,

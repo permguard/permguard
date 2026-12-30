@@ -2964,6 +2964,35 @@ mod shipping {
             max_bytes: 8 * 1024,
             phases: false,
         },
+        ActionSchema {
+            action: crate::restore::AUDIT_RISK_ACCEPTED,
+            class: Class::Security,
+            root: SPACE,
+            facts: &[
+                ("plane_id", FactType::Text(36)),
+                ("security_epoch", FactType::Uint),
+                ("security_number", FactType::Uint),
+                ("crossed_epoch", FactType::Uint),
+                ("crossed_number", FactType::Uint),
+                ("reason", FactType::Text(512)),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        },
+        ActionSchema {
+            action: crate::restore::AUDIT_EPOCH_OPENED,
+            class: Class::Security,
+            root: SPACE,
+            facts: &[
+                ("plane_id", FactType::Text(36)),
+                ("security_epoch", FactType::Uint),
+                ("security_number", FactType::Uint),
+                ("crossed_epoch", FactType::Uint),
+                ("crossed_number", FactType::Uint),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        },
     ];
 
     /// A trail as an Audit Plane keeps it: by the space that wrote it, and its name.
@@ -4495,7 +4524,8 @@ mod shipping {
     mod reconcile {
         use super::*;
         use crate::restore::reconcile::{
-            self, Exported, Known, Outcome, Segment, Shortfall, Snapshot,
+            self, Answers, Exported, Finding, Found, Known, Outcome, Segment, Shortfall, Snapshot,
+            Standing,
         };
         use permguard_core::security::SecuritySeq;
 
@@ -4559,9 +4589,10 @@ mod shipping {
             crate::spaces::PlaneId::from_bytes(f.space)
         }
 
-        /// What reconcile answers, no record of the snapshot's own trails read.
+        /// What reconcile answers of the space of `f`, the snapshot's own trails read from what `f`
+        /// holds.
         fn judge(
-            space: crate::spaces::PlaneId,
+            f: &Fixture,
             host_id: HostId,
             last: Option<SecuritySeq>,
             known: &[Known],
@@ -4571,10 +4602,24 @@ mod shipping {
         ) -> Outcome {
             let snapshot = Snapshot {
                 last,
-                known,
-                record: &|_, _| Ok(None),
+                known: Some(known),
+                record: &|known, seq| reconcile::snapshot_record(&f.engine, space(f), known, seq),
             };
-            reconcile::reconcile(space, host_id, &snapshot, exported, shortfalls, keys)
+            let audit_planes = answering(exported);
+            let answers = Answers {
+                audit_planes: &audit_planes,
+                exported,
+                shortfalls,
+            };
+            reconcile::reconcile(space(f), host_id, &snapshot, &answers, keys)
+        }
+
+        /// The Audit Planes that show `exported`.
+        fn answering(exported: &[Exported]) -> Vec<String> {
+            let segments = exported.iter().flat_map(|trail| &trail.segments);
+            segments
+                .map(|segment| segment.audit_plane.clone())
+                .collect()
         }
 
         /// What the Host's volume holds now of the space's trails, as `restore run` reads it.
@@ -4601,11 +4646,13 @@ mod shipping {
             let f = fixture("reconcile-order");
             let audit = StandIn::new(AUDIT, keys_of(&f.volume));
             mutation(&f, ZONE_TWO, 0, 1);
+            let snapshot = known(&f);
             mutation(&f, ZONE_ONE, 0, 2);
             plain(&f.engine, ZONE_ONE);
             mutation(&f, ZONE_TWO, 0, 3);
             sealed_and_shipped(&f, &audit);
             let trails = exported(&audit, AUDIT);
+            let at_three = known(&f);
             let keys = keys_of(&f.volume);
             let last = SecuritySeq::new(0, 1);
             let host_id = stamp().host_id;
@@ -4616,7 +4663,7 @@ mod shipping {
             );
             assert!(further.is_ok());
             let mut further = exported(&audit, AUDIT);
-            let sealed = judge(space(&f), host_id, last, &[], &further, &[], &keys);
+            let sealed = judge(&f, host_id, last, &snapshot, &further, &[], &keys);
             assert_eq!(numbers(&sealed), vec![(0, 2), (0, 3), (0, 4)]);
             let zone_one = format!("security:{ZONE_ONE}");
             // Without its seal, whatever the snapshot's number; a trail with no seal at all alike.
@@ -4624,17 +4671,17 @@ mod shipping {
                 for trail in further.iter_mut().filter(|trail| trail.name == zone_one) {
                     trail.segments[0].seals.pop();
                 }
-                let outcome = judge(space(&f), host_id, last, &[], &further, &[], &keys);
+                let outcome = judge(&f, host_id, last, &snapshot, &further, &[], &keys);
                 assert!(
-                    matches!(&outcome, Outcome::Uncertain(why)
+                    matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. }
                         if why.contains(&zone_one) && why.contains(unsealed)),
                     "{unsealed}: {outcome:?}"
                 );
             }
             let settled = SecuritySeq::new(0, 4);
-            let outcome = judge(space(&f), host_id, settled, &[], &further, &[], &keys);
+            let outcome = judge(&f, host_id, settled, &known(&f), &further, &[], &keys);
             assert_eq!(numbers(&outcome), vec![], "the snapshot holds them all");
-            let outcome = judge(space(&f), host_id, last, &[], &trails, &[], &keys);
+            let outcome = judge(&f, host_id, last, &snapshot, &trails, &[], &keys);
             assert_eq!(numbers(&outcome), vec![(0, 2), (0, 3)]);
             let Outcome::Proved { watermark, .. } = &outcome else {
                 unreachable!()
@@ -4645,16 +4692,16 @@ mod shipping {
                 "the sealed numbers only"
             );
             assert_eq!(
-                judge(space(&f), host_id, last, &[], &trails, &[], &keys),
+                judge(&f, host_id, last, &snapshot, &trails, &[], &keys),
                 outcome,
                 "run twice, nothing changes"
             );
             // Past the watermark only: from 3, nothing more is proved.
             let again = judge(
-                space(&f),
+                &f,
                 host_id,
                 SecuritySeq::new(0, 3),
-                &[],
+                &at_three,
                 &trails,
                 &[],
                 &keys,
@@ -4700,17 +4747,17 @@ mod shipping {
                         records.get(usize::try_from(through?).expect("a place"))
                     })
                     .map(|record| crate::audit::record::digest_of(record)),
-                forked: false,
+                finding: Finding::TrailBehind,
                 shown: "shown short".to_owned(),
             };
-            let of = |record, forked| Shortfall {
+            let of = |record, finding| Shortfall {
                 record,
-                forked,
+                finding,
                 ..shown(Some(&zone_one), Some(1))
             };
             let judged = |trails: &[Exported], shortfall: Shortfall| {
                 judge(
-                    space(&f),
+                    &f,
                     stamp().host_id,
                     None,
                     &[],
@@ -4730,16 +4777,16 @@ mod shipping {
                 (false, shown(zone, None)),
                 (false, shown(None, Some(0))),
                 (false, shown(Some("security:plane/control"), Some(0))),
-                (false, of(None, false)),
-                (false, of(shown(zone, Some(2)).record, false)),
-                (false, of(None, true)),
+                (false, of(None, Finding::TrailGap)),
+                (false, of(shown(zone, Some(2)).record, Finding::TrailGap)),
+                (false, of(None, Finding::TrailForked)),
             ] {
                 let outcome = judged(&trails, shortfall.clone());
                 if covered {
                     assert_eq!(numbers(&outcome), vec![(0, 1), (0, 2)], "{shortfall:?}");
                 } else {
                     assert!(
-                        matches!(&outcome, Outcome::Uncertain(why)
+                        matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. }
                             if why == "shown short: mutations after 0.2 may be missing"),
                         "{shortfall:?}: {outcome:?}"
                     );
@@ -4755,7 +4802,7 @@ mod shipping {
             }
             let gap = judged(&holed, past);
             assert!(
-                matches!(&gap, Outcome::Uncertain(why) if why.contains("0.1 is missing")),
+                matches!(&gap, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.1 is missing")),
                 "{gap:?}"
             );
             let _ = std::fs::remove_dir_all(&f.root);
@@ -4777,33 +4824,60 @@ mod shipping {
             let mut trails = exported(&audit, AUDIT);
             let zone_one = format!("security:{ZONE_ONE}");
             trails.retain(|trail| trail.name != zone_one);
-            let gap = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
+            let gap = judge(&f, host_id, None, &[], &trails, &[], &keys);
             assert!(
-                matches!(&gap, Outcome::Uncertain(why) if why.contains("0.2 is missing")),
+                matches!(&gap, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.2 is missing")),
                 "{gap:?}"
             );
             let known = known(&f);
             assert!(known.iter().any(|trail| trail.name == zone_one));
-            let lacking = judge(space(&f), host_id, None, &known, &trails, &[], &keys);
+            let lacking = judge(&f, host_id, None, &known, &trails, &[], &keys);
             assert!(
-                matches!(&lacking, Outcome::Uncertain(why)
+                matches!(&lacking, Outcome::Uncertain { found: Found { why, .. }, .. }
                     if why.contains("audit_rollback") && why.contains(&zone_one)),
                 "{lacking:?}"
             );
-            // The snapshot sealed a checkpoint the Audit Plane does not hold.
+            // What could not be read is not lost, and every trail it may be of is not known past it,
+            // whatever else is found.
+            let unread = |trail: Option<&str>| Shortfall {
+                trail: trail.map(str::to_owned),
+                through: None,
+                record: None,
+                finding: Finding::AuditPlaneUnavailable,
+                shown: "it did not answer".to_owned(),
+            };
+            for trail in [Some(zone_one.as_str()), None] {
+                let outcome = judge(&f, host_id, None, &known, &trails, &[unread(trail)], &keys);
+                assert_eq!(uncertain(&outcome).0, "audit_plane_unavailable");
+                let outcome = judge(&f, host_id, None, &[], &trails, &[unread(trail)], &keys);
+                assert!(
+                    matches!(&outcome, Outcome::Uncertain { found, .. }
+                        if found.finding == Finding::NumberMissing
+                            && found.why.contains("0.2 is missing")
+                            && found.why.contains("it did not answer")),
+                    "{outcome:?}"
+                );
+            }
+            let zone_two = format!("security:{ZONE_TWO}");
+            let others = [unread(Some(&zone_two))];
+            let outcome = judge(&f, host_id, None, &known, &trails, &others, &keys);
+            assert_eq!(uncertain(&outcome).0, "audit_rollback");
+            // The snapshot sealed a checkpoint the Audit Plane does not hold, and its last record
+            // does not read.
             let all = exported(&audit, AUDIT);
             let mut forged = known.clone();
             for trail in &mut forged {
                 trail.checkpoint = Some(crate::audit::record::digest_of(b"another checkpoint"));
+                trail.last = None;
             }
-            let checkpoint = judge(space(&f), host_id, None, &forged, &all, &[], &keys);
+            let checkpoint = judge(&f, host_id, None, &forged, &all, &[], &keys);
             assert!(
-                matches!(&checkpoint, Outcome::Uncertain(why) if why.contains("checkpoint")),
+                matches!(&checkpoint, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("checkpoint")),
                 "{checkpoint:?}"
             );
             // With the snapshot's own checkpoints, every number is proved.
             assert_eq!(
-                numbers(&judge(space(&f), host_id, None, &known, &all, &[], &keys)),
+                numbers(&judge(&f, host_id, None, &known, &all, &[], &keys)),
                 vec![(0, 1), (0, 2), (0, 3)]
             );
             let _ = std::fs::remove_dir_all(&f.root);
@@ -4831,8 +4905,8 @@ mod shipping {
                 .facts
                 .insert("security_number".to_owned(), FactValue::Uint(7));
             trail.segments[0].records[0] = record.encode().expect("bytes");
-            let fork = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
-            assert!(matches!(fork, Outcome::Uncertain(_)), "{fork:?}");
+            let fork = judge(&f, host_id, None, &[], &trails, &[], &keys);
+            assert!(matches!(fork, Outcome::Uncertain { .. }), "{fork:?}");
             let mut unsigned = exported(&audit, AUDIT);
             for trail in &mut unsigned {
                 for seal in &mut trail.segments[0].seals {
@@ -4840,9 +4914,9 @@ mod shipping {
                     seal[last] ^= 0x01;
                 }
             }
-            let forged = judge(space(&f), host_id, None, &[], &unsigned, &[], &keys);
+            let forged = judge(&f, host_id, None, &[], &unsigned, &[], &keys);
             assert!(
-                matches!(&forged, Outcome::Uncertain(why) if why.contains("--keys")),
+                matches!(&forged, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("--keys")),
                 "{forged:?}"
             );
             let _ = std::fs::remove_dir_all(&f.root);
@@ -4873,12 +4947,17 @@ mod shipping {
             let judged = |last: u64, known: &[Known], trails: &[Exported], shown: &[Shortfall]| {
                 let snapshot = Snapshot {
                     last: SecuritySeq::new(0, last),
-                    known,
+                    known: Some(known),
                     record: &|known, seq| {
                         reconcile::snapshot_record(&f.engine, space(&f), known, seq)
                     },
                 };
-                reconcile::reconcile(space(&f), host_id, &snapshot, trails, shown, &keys)
+                let answers = Answers {
+                    exported: trails,
+                    shortfalls: shown,
+                    ..Answers::default()
+                };
+                reconcile::reconcile(space(&f), host_id, &snapshot, &answers, &keys)
             };
             let whole = |outcome: &Outcome| {
                 assert_eq!(numbers(outcome), vec![], "nothing past the snapshot");
@@ -4909,7 +4988,7 @@ mod shipping {
                 trail: Some(zone_one.clone()),
                 through: Some(through),
                 record: Some(record.clone()),
-                forked: false,
+                finding: Finding::TrailBehind,
                 shown: "stated".to_owned(),
             };
             whole(&judged(3, &known, &start, &[stated(seq, &record)]));
@@ -4926,7 +5005,7 @@ mod shipping {
             for lost in [stated(later, &another), stated(seq, &another)] {
                 let outcome = judged(3, &known, &start, std::slice::from_ref(&lost));
                 assert!(
-                    matches!(&outcome, Outcome::Uncertain(why) if why.contains("after 0.3")),
+                    matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("after 0.3")),
                     "{lost:?}: {outcome:?}"
                 );
             }
@@ -4974,7 +5053,7 @@ mod shipping {
             ] {
                 let outcome = judged(3, &known, &start, &[]);
                 assert!(
-                    matches!(&outcome, Outcome::Uncertain(why) if why.contains(&zone_one)),
+                    matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains(&zone_one)),
                     "{what}: {outcome:?}"
                 );
             }
@@ -5070,7 +5149,7 @@ mod shipping {
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;
             let across = exported_across(&old, &audit);
-            let outcome = judge(space(&f), host_id, None, &[], &across, &[], &keys);
+            let outcome = judge(&f, host_id, None, &[], &across, &[], &keys);
             assert_eq!(
                 numbers(&outcome),
                 vec![(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
@@ -5085,17 +5164,17 @@ mod shipping {
                 "the counter continues from it"
             );
             assert_eq!(
-                judge(space(&f), host_id, None, &[], &across, &[], &keys),
+                judge(&f, host_id, None, &[], &across, &[], &keys),
                 outcome,
                 "run twice, nothing changes"
             );
             // From a snapshot taken before the handover, only what came after it.
             assert_eq!(
                 numbers(&judge(
-                    space(&f),
+                    &f,
                     host_id,
                     SecuritySeq::new(0, 3),
-                    &[],
+                    &known(&f),
                     &across,
                     &[],
                     &keys
@@ -5133,7 +5212,7 @@ mod shipping {
             let host_id = stamp().host_id;
             // Only the active Audit Plane answers.
             let outcome = judge(
-                space(&f),
+                &f,
                 host_id,
                 None,
                 &[],
@@ -5142,9 +5221,29 @@ mod shipping {
                 &keys,
             );
             assert!(
-                matches!(&outcome, Outcome::Uncertain(_)),
+                matches!(&outcome, Outcome::Uncertain { .. }),
                 "never reconciled: {outcome:?}"
             );
+            // Judged while both answered, what stands before the handover is not asked again.
+            let snapshot = Snapshot {
+                last: None,
+                known: Some(&[]),
+                record: &|_, _| Ok(None),
+            };
+            let active = exported(&audit, SUCCESSOR);
+            let judged = |exported: &[Exported]| {
+                let answers = Answers {
+                    exported,
+                    ..Answers::default()
+                };
+                reconcile::judged(host_id, &snapshot, &answers, &keys)
+            };
+            assert!(judged(&active).is_empty());
+            let judged = judged(&exported_across(&old, &audit));
+            let known = after(&[], &judged);
+            let last = SecuritySeq::new(0, 2);
+            let outcome = judge(&f, host_id, last, &known, &active, &[], &keys);
+            assert_eq!(numbers(&outcome), vec![]);
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
@@ -5168,7 +5267,7 @@ mod shipping {
             assert_eq!(trail.acknowledged, Some(0), "what the Host kept of its ack");
             trail.acknowledged = Some(5);
             let rollback = judge(
-                space(&f),
+                &f,
                 host_id,
                 None,
                 &known,
@@ -5177,7 +5276,7 @@ mod shipping {
                 &keys,
             );
             assert!(
-                matches!(&rollback, Outcome::Uncertain(why) if why.contains("audit_rollback")),
+                matches!(&rollback, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("audit_rollback")),
                 "{rollback:?}"
             );
             // A handover from an Audit Plane that did not answer.
@@ -5193,16 +5292,8 @@ mod shipping {
                 )
                 .expect("a handover");
             sealed_and_shipped(&f, &audit);
-            let gone = judge(
-                space(&f),
-                host_id,
-                None,
-                &[],
-                &exported(&audit, AUDIT),
-                &[],
-                &keys,
-            );
-            assert!(matches!(gone, Outcome::Uncertain(_)), "{gone:?}");
+            let gone = judge(&f, host_id, None, &[], &exported(&audit, AUDIT), &[], &keys);
+            assert!(matches!(gone, Outcome::Uncertain { .. }), "{gone:?}");
             // Read at the Audit Plane before it too, the chain is whole again.
             let mut both = exported(&audit, AUDIT);
             for trail in &mut both {
@@ -5211,10 +5302,744 @@ mod shipping {
                 trail.segments.push(old);
             }
             assert_eq!(
-                numbers(&judge(space(&f), host_id, None, &[], &both, &[], &keys)),
+                numbers(&judge(&f, host_id, None, &[], &both, &[], &keys)),
                 vec![(0, 1)]
             );
             let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// The numbers `outcome` holds, with what may be done of each, its finding and the last
+        /// one proved.
+        fn uncertain(outcome: &Outcome) -> (&'static str, Option<String>, Vec<(String, Standing)>) {
+            let Outcome::Uncertain {
+                found,
+                proved,
+                mutations,
+            } = outcome
+            else {
+                panic!("proved: {outcome:?}");
+            };
+            (
+                found.finding.as_str(),
+                proved.map(|seq| seq.to_string()),
+                standings(mutations),
+            )
+        }
+
+        fn standings(mutations: &[reconcile::Numbered]) -> Vec<(String, Standing)> {
+            mutations
+                .iter()
+                .map(|held| (held.seq.to_string(), held.standing))
+                .collect()
+        }
+
+        /// Restore and clone, what accepting a risk gives up (SEC-010): the numbers before the first
+        /// one missing are proved, in order; past it a number a seal covers is held apart from one no
+        /// seal does.
+        #[test]
+        fn sec_010_an_uncertain_space_says_what_is_proved_and_what_is_held_past_it() {
+            use Standing::{Past, Proved, Unsealed};
+
+            let f = fixture("reconcile-prefix");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_TWO, 0, 2);
+            mutation(&f, ZONE_ONE, 0, 4);
+            sealed_and_shipped(&f, &audit);
+            mutation(&f, ZONE_ONE, 0, 5);
+            sealed_and_shipped(&f, &audit);
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let mut trails = exported(&audit, AUDIT);
+            let zone_one = format!("security:{ZONE_ONE}");
+            let one = trails.iter().position(|trail| trail.name == zone_one);
+            let one = one.expect("zone one");
+            trails[one].segments[0].seals.pop();
+            let judged = |trails: &[Exported]| judge(&f, host_id, None, &[], trails, &[], &keys);
+            let of = |numbers: &[(&str, Standing)]| -> Vec<(String, Standing)> {
+                let named = numbers.iter();
+                named
+                    .map(|(seq, held)| ((*seq).to_owned(), *held))
+                    .collect()
+            };
+            let held = [
+                ("0.1", Proved),
+                ("0.2", Proved),
+                ("0.4", Past),
+                ("0.5", Unsealed),
+            ];
+            assert_eq!(
+                uncertain(&judged(&trails)),
+                ("number_missing", Some("0.2".to_owned()), of(&held))
+            );
+
+            // A trail that proves nothing still says what it holds sealed: by the chain back from
+            // each seal, whatever is missing between.
+            let mut holed = exported(&audit, AUDIT);
+            holed[one].segments[0].records.remove(1);
+            let (finding, proved, held) = uncertain(&judged(&holed));
+            assert_eq!((finding, proved), ("trail_gap", None));
+            assert_eq!(held, of(&[("0.1", Unsealed), ("0.2", Past), ("0.5", Past)]));
+            // A record whose bytes no seal covers breaks no other: the seal before it still reaches
+            // all it sealed.
+            let mut forged = exported(&audit, AUDIT);
+            let mut record =
+                record::AuditRecord::decode(&forged[one].segments[0].records[2]).expect("a record");
+            record.principal = "someone else".to_owned();
+            forged[one].segments[0].records[2] = record.encode().expect("bytes");
+            let (finding, proved, held) = uncertain(&judged(&forged));
+            assert_eq!((finding, proved), ("trail_forked", None));
+            let past = [
+                ("0.1", Past),
+                ("0.2", Past),
+                ("0.4", Past),
+                ("0.5", Unsealed),
+            ];
+            assert_eq!(held, of(&past));
+
+            // Nothing known of the snapshot's trails: what is held past it is past what is proved, all
+            // of it, and what it may hold itself is named and never applied.
+            let snapshot = Snapshot {
+                last: SecuritySeq::new(0, 1),
+                known: None,
+                record: &|_, _| Ok(None),
+            };
+            let whole = exported(&audit, AUDIT);
+            let answers = Answers {
+                exported: &whole,
+                ..Answers::default()
+            };
+            let unknown = reconcile::reconcile(space(&f), host_id, &snapshot, &answers, &keys);
+            assert_eq!(
+                uncertain(&unknown),
+                (
+                    "snapshot_unknown",
+                    Some("0.1".to_owned()),
+                    of(&[
+                        ("0.1", Standing::Reached),
+                        ("0.2", Past),
+                        ("0.4", Past),
+                        ("0.5", Past)
+                    ])
+                )
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: at a number the snapshot reached, a record it does not say whether it
+        /// holds, its own trail not reading there, is named, never passed over nor applied; one it
+        /// says it holds is its own.
+        #[test]
+        fn sec_027_a_record_the_snapshot_does_not_say_it_holds_is_named() {
+            let f = fixture("reconcile-untold");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let mut before = known(&f);
+            mutation(&f, ZONE_ONE, 0, 2);
+            let whole = known(&f);
+            mutation(&f, ZONE_ONE, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            let trails = exported(&audit, AUDIT);
+            let keys = keys_of(&f.volume);
+            let from = |known: &[Known]| {
+                let last = SecuritySeq::new(0, 2);
+                judge(&f, stamp().host_id, last, known, &trails, &[], &keys)
+            };
+            assert_eq!(numbers(&from(&whole)), vec![(0, 3)]);
+            // The seal both hold stands, and the snapshot's last record does not read.
+            let zone_one = format!("security:{ZONE_ONE}");
+            for known in before.iter_mut().filter(|known| known.name == zone_one) {
+                assert!(known.checkpoint.is_some());
+                known.last = None;
+            }
+            let outcome = from(&before);
+            let (finding, proved, held) = uncertain(&outcome);
+            assert_eq!(
+                (finding, proved.as_deref()),
+                ("trail_not_shown", Some("0.2"))
+            );
+            let of = |seq: &str, held| (seq.to_owned(), held);
+            assert_eq!(
+                held,
+                [of("0.2", Standing::Reached), of("0.3", Standing::Past)]
+            );
+            // The same when the trail proves nothing, another seal the last of the snapshot's.
+            let mut apart = before.clone();
+            for known in &mut apart {
+                known.checkpoint = Some(Digest::compute(b"another seal"));
+            }
+            let (_, _, held) = uncertain(&from(&apart));
+            assert_eq!(
+                held,
+                [
+                    of("0.1", Standing::Reached),
+                    of("0.2", Standing::Reached),
+                    of("0.3", Standing::Past)
+                ]
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone, a restore after a risk was accepted: from a snapshot older than the
+        /// settlement every number is proved through the epoch it opened, and what was given up then
+        /// is held in its place as past, never a gap; a newer one goes on from the new epoch; one of
+        /// the life given up is of another history. A settlement a crash stopped left an opening of
+        /// its own: the one after it gives that up too.
+        #[test]
+        fn sec_027_a_restore_after_an_accepted_risk_crosses_what_was_given_up() {
+            use Standing::{Past, Proved};
+
+            let f = fixture("reconcile-given-up");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            for (zone, number) in [(ZONE_ONE, 1), (ZONE_ONE, 2), (ZONE_TWO, 4)] {
+                mutation(&f, zone, 0, number);
+            }
+            let opening = |epoch: u64| {
+                let space = space(&f).to_string();
+                f.engine
+                    .append(
+                        &AuditEvent::new(
+                            crate::restore::AUDIT_RISK_ACCEPTED,
+                            Subject::System("restore"),
+                        )
+                        .in_space(f.space)
+                        .with_facts(&[
+                            ("plane_id", Fact::Text(&space)),
+                            ("security_epoch", Fact::Uint(epoch)),
+                            ("security_number", Fact::Uint(1)),
+                            (reconcile::CROSSED_EPOCH, Fact::Uint(0)),
+                            (reconcile::CROSSED_NUMBER, Fact::Uint(2)),
+                            ("reason", Fact::Text("a disk was lost")),
+                        ]),
+                        None,
+                    )
+                    .expect("an opening");
+            };
+            opening(1);
+            let last_opened = |known: Option<&[Known]>| {
+                reconcile::last_opened(&f.engine, space(&f), known).expect("read")
+            };
+            assert_eq!(last_opened(Some(&[])), SecuritySeq::new(1, 1));
+            assert_eq!(last_opened(None), SecuritySeq::new(1, 1));
+            let snapshot = known(&f);
+            assert_eq!(last_opened(Some(&snapshot)), None, "the snapshot's own");
+            opening(2);
+            assert_eq!(last_opened(Some(&snapshot)), SecuritySeq::new(2, 1));
+            mutation(&f, ZONE_ONE, 2, 2);
+            sealed_and_shipped(&f, &audit);
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let trails = exported(&audit, AUDIT);
+            let from = |epoch, number| {
+                let last = SecuritySeq::new(epoch, number);
+                judge(&f, host_id, last, &known(&f), &trails, &[], &keys)
+            };
+            let of = |numbers: &[(&str, Standing)]| -> Vec<(String, Standing)> {
+                let named = numbers.iter();
+                named
+                    .map(|(seq, held)| ((*seq).to_owned(), *held))
+                    .collect()
+            };
+            let Outcome::Proved {
+                mutations,
+                watermark,
+            } = from(0, 1)
+            else {
+                panic!("not proved: {:?}", from(0, 1));
+            };
+            assert_eq!(watermark, SecuritySeq::new(2, 2));
+            assert_eq!(
+                standings(&mutations),
+                of(&[
+                    ("0.2", Proved),
+                    ("0.4", Past),
+                    ("1.1", Past),
+                    ("2.1", Proved),
+                    ("2.2", Proved)
+                ])
+            );
+            // The trail of what was given up proves nothing: no number past the opening is in doubt.
+            let mut apart = known(&f);
+            let zone_two = format!("security:{ZONE_TWO}");
+            let trail = apart.iter_mut().find(|trail| trail.name == zone_two);
+            let trail = trail.expect("zone two");
+            trail.checkpoint = Some(Digest::compute(b"another checkpoint"));
+            trail.last = None;
+            let last = SecuritySeq::new(0, 1);
+            let doubtful = judge(&f, host_id, last, &apart, &trails, &[], &keys);
+            let (finding, proved, _) = uncertain(&doubtful);
+            assert_eq!(
+                (finding, proved),
+                ("trail_not_shown", Some("2.2".to_owned()))
+            );
+            assert_eq!(numbers(&from(2, 1)), vec![(2, 2)], "a newer snapshot");
+            assert_eq!(numbers(&from(2, 2)), vec![]);
+            let (finding, proved, held) = uncertain(&from(0, 4));
+            assert_eq!((finding, proved), ("trail_forked", Some("0.4".to_owned())));
+            assert_eq!(held, of(&[("1.1", Past), ("2.1", Past), ("2.2", Past)]));
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: a trail that proves nothing still shows which numbers are of another
+        /// history, and none from the first of them on is proved, whichever trail holds it.
+        #[test]
+        fn sec_027_a_number_of_another_history_stops_the_proof_in_every_trail() {
+            use Standing::{Past, Proved};
+
+            let f = fixture("reconcile-other-life");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            mutation(&f, ZONE_TWO, 0, 3);
+            for zone in [ZONE_ONE, ZONE_TWO] {
+                mutation(&f, zone, 0, 4);
+            }
+            mutation(&f, ZONE_TWO, 0, 5);
+            sealed_and_shipped(&f, &audit);
+            let zone_one = format!("security:{ZONE_ONE}");
+            let other = Digest::compute(b"another life's");
+            // The snapshot knows ZONE_ONE alone, up to its record `end`, of another life.
+            let judged = |last: u64, end: u64| {
+                let known = [Known {
+                    name: zone_one.clone(),
+                    checkpoint: Some(Digest::compute(b"a seal the Audit Plane never kept")),
+                    acknowledged: None,
+                    last: Some((end, other.clone())),
+                    judged: None,
+                }];
+                let snapshot = Snapshot {
+                    last: SecuritySeq::new(0, last),
+                    known: Some(&known),
+                    record: &|_, seq| {
+                        let own = exported(&audit, AUDIT)
+                            .into_iter()
+                            .find(|trail| trail.name == zone_one)
+                            .map(|trail| {
+                                crate::audit::record::digest_of(
+                                    &trail.segments[0].records
+                                        [usize::try_from(seq).expect("a place")],
+                                )
+                            });
+                        Ok(if seq < end { own } else { Some(other.clone()) })
+                    },
+                };
+                uncertain(&reconcile::reconcile(
+                    space(&f),
+                    stamp().host_id,
+                    &snapshot,
+                    &Answers {
+                        exported: &exported(&audit, AUDIT),
+                        ..Answers::default()
+                    },
+                    &keys_of(&f.volume),
+                ))
+            };
+            let of = |numbers: &[(&str, Standing)]| -> Vec<(String, Standing)> {
+                let named = numbers.iter();
+                named
+                    .map(|(seq, held)| ((*seq).to_owned(), *held))
+                    .collect()
+            };
+            // 0.2 is another record in the snapshot, which reached it.
+            let (_, proved, held) = judged(2, 1);
+            assert_eq!(proved.as_deref(), Some("0.2"));
+            assert_eq!(
+                held,
+                of(&[
+                    ("0.2", Past),
+                    ("0.3", Past),
+                    ("0.4", Past),
+                    ("0.4", Past),
+                    ("0.5", Past)
+                ])
+            );
+            // 0.4 is the first number held apart: 0.3 is proved before it, and neither the 0.4 of the
+            // other trail nor 0.5.
+            let (_, proved, held) = judged(2, 2);
+            assert_eq!(proved.as_deref(), Some("0.3"));
+            assert_eq!(
+                held,
+                of(&[("0.3", Proved), ("0.4", Past), ("0.4", Past), ("0.5", Past)])
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: what an operator accepts follows the numbers, one no seal covers included,
+        /// whatever trail holds the later ones.
+        #[test]
+        fn sec_010_what_is_held_past_a_missing_number_is_in_order() {
+            use Standing::{Past, Proved, Unsealed};
+
+            let f = fixture("reconcile-in-order");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_TWO, 0, 4);
+            sealed_and_shipped(&f, &audit);
+            mutation(&f, ZONE_ONE, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            let mut trails = exported(&audit, AUDIT);
+            let zone_one = format!("security:{ZONE_ONE}");
+            for trail in trails.iter_mut().filter(|trail| trail.name == zone_one) {
+                trail.segments[0].seals.pop();
+            }
+            let keys = keys_of(&f.volume);
+            let outcome = judge(&f, stamp().host_id, None, &[], &trails, &[], &keys);
+            let held = [("0.1", Proved), ("0.3", Unsealed), ("0.4", Past)]
+                .map(|(seq, held)| (seq.to_owned(), held));
+            assert_eq!(
+                uncertain(&outcome),
+                ("number_missing", Some("0.1".to_owned()), held.to_vec())
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// What `restore run` makes of `known`, the snapshot's own trails, and of what the settlement
+        /// its marker records judged.
+        fn after(known: &[Known], judged: &BTreeMap<String, reconcile::Judged>) -> Vec<Known> {
+            let mut known = known.to_vec();
+            for (name, place) in judged {
+                match known.iter_mut().find(|known| known.name == *name) {
+                    Some(known) => known.judged = Some(place.clone()),
+                    None => known.push(Known {
+                        name: name.clone(),
+                        checkpoint: None,
+                        acknowledged: None,
+                        last: None,
+                        judged: Some(place.clone()),
+                    }),
+                }
+            }
+            known
+        }
+
+        fn judged_at(audit_plane: &str, place: reconcile::Place) -> reconcile::Judged {
+            reconcile::Judged {
+                place,
+                audit_plane: audit_plane.to_owned(),
+            }
+        }
+
+        /// SEC-010 (Restore and clone): an Audit Plane that showed the last record a settlement judged,
+        /// answers, and no longer reaches it was restored from before it: `audit_rollback`, and what was
+        /// judged stays lacking at each later restore. Nothing is said of it where the trail reaches that
+        /// record, or where the one that showed it was replaced or does not answer, whole or of that
+        /// trail.
+        #[test]
+        fn sec_010_an_audit_plane_restored_from_before_what_was_judged_is_a_rollback() {
+            let f = fixture("reconcile-judged-lost");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let (zone_one, zone_two) = (
+                format!("security:{ZONE_ONE}"),
+                format!("security:{ZONE_TWO}"),
+            );
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let shorter = exported(&audit, AUDIT);
+            mutation(&f, ZONE_ONE, 0, 2);
+            mutation(&f, ZONE_TWO, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            let whole = exported(&audit, AUDIT);
+
+            let of =
+                |known: &[Known], planes: &[&str], trails: &[Exported], unread: &[Shortfall]| {
+                    let planes: Vec<String> =
+                        planes.iter().map(|name| (*name).to_owned()).collect();
+                    let snapshot = Snapshot {
+                        last: SecuritySeq::new(0, 3),
+                        known: Some(known),
+                        record: &|_, _| Ok(None),
+                    };
+                    let answers = Answers {
+                        audit_planes: &planes,
+                        exported: trails,
+                        shortfalls: unread,
+                    };
+                    (
+                        reconcile::reconcile(space(&f), host_id, &snapshot, &answers, &keys),
+                        reconcile::judged(host_id, &snapshot, &answers, &keys),
+                    )
+                };
+            let (_, judged) = of(&[], &[AUDIT], &whole, &[]);
+            assert_eq!(judged[&zone_one].audit_plane, AUDIT);
+            // Of several, the newest that holds that record.
+            for (newest, shown) in [(&shorter, AUDIT), (&whole, SUCCESSOR)] {
+                let segments = [(SUCCESSOR, newest), (AUDIT, &whole)].map(|(plane, trails)| {
+                    let mut held = trails.iter().filter(|trail| trail.name == zone_one);
+                    let held = &held.next().expect("held").segments[0];
+                    Segment {
+                        audit_plane: plane.to_owned(),
+                        ..held.clone()
+                    }
+                });
+                let trails = [Exported {
+                    name: zone_one.clone(),
+                    segments: segments.into(),
+                }];
+                let (_, judged) = of(&[], &[SUCCESSOR, AUDIT], &trails, &[]);
+                assert_eq!(judged[&zone_one].audit_plane, shown);
+            }
+            let second = after(&[], &judged);
+            let without = |trails: &[Exported], name: &str| -> Vec<Exported> {
+                let kept = trails.iter().filter(|trail| trail.name != name);
+                kept.cloned().collect()
+            };
+            let absent = without(&whole, &zone_two);
+            let short: Vec<Exported> = shorter
+                .iter()
+                .cloned()
+                .chain(whole.iter().filter(|trail| trail.name == zone_two).cloned())
+                .collect();
+
+            // Exactly as far as what was judged, and further.
+            assert_eq!(numbers(&of(&second, &[AUDIT], &whole, &[]).0), vec![]);
+            for (what, name, trails) in [
+                ("absent", &zone_two, &absent),
+                ("shorter", &zone_one, &short),
+                ("nothing held", &zone_one, &Vec::new()),
+            ] {
+                for planes in [&[AUDIT][..], &[SUCCESSOR, AUDIT]] {
+                    let (outcome, kept) = of(&second, planes, trails, &[]);
+                    let (finding, proved, _) = uncertain(&outcome);
+                    assert_eq!(finding, "audit_rollback", "{what}: {outcome:?}");
+                    assert_eq!(proved.as_deref(), Some("0.3"), "{what}");
+                    let Outcome::Uncertain { found, .. } = &outcome else {
+                        unreachable!()
+                    };
+                    assert!(found.why.contains(name.as_str()) && found.why.contains(AUDIT));
+                    // Accepted, it is still what the Audit Plane lacks.
+                    assert_eq!(kept, judged, "{what}");
+                }
+                // Another Audit Plane that does not answer hides none of it; what this one could not
+                // read of the trail is not lost.
+                let unread = |trail: Option<&str>| Shortfall {
+                    trail: trail.map(ToOwned::to_owned),
+                    through: None,
+                    record: None,
+                    finding: Finding::AuditPlaneUnavailable,
+                    shown: "it did not answer".to_owned(),
+                };
+                let finding = |unread| uncertain(&of(&second, &[AUDIT], trails, &[unread]).0).0;
+                assert_eq!(finding(unread(None)), "audit_rollback", "{what}");
+                if what != "nothing held" {
+                    let read = finding(unread(Some(name)));
+                    assert_ne!(read, "audit_rollback", "{what}");
+                }
+            }
+            // Replaced, or not answering: what shows it is not asked.
+            for planes in [&[][..], &[SUCCESSOR]] {
+                assert_eq!(numbers(&of(&second, planes, &absent, &[]).0), vec![]);
+            }
+
+            // Two settlements merged, each trail by the Audit Plane that showed it: the first alone is
+            // rolled back.
+            let mut merged = judged.clone();
+            let moved = judged_at(SUCCESSOR, judged[&zone_two].place.clone());
+            merged.insert(zone_two.clone(), moved);
+            let merged = after(&[], &merged);
+            for (planes, trails, rolled_back) in [
+                (&[AUDIT][..], &absent, false),
+                (&[SUCCESSOR], &absent, true),
+                (&[SUCCESSOR], &without(&whole, &zone_one), false),
+                (&[AUDIT], &without(&whole, &zone_one), true),
+            ] {
+                let (outcome, _) = of(&merged, planes, trails, &[]);
+                let found = matches!(&outcome, Outcome::Uncertain { found, .. }
+                    if found.finding == Finding::AuditRollback);
+                assert_eq!(found, rolled_back, "{planes:?}: {outcome:?}");
+            }
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: the records a settlement judged are at the Audit Plane and in no trail
+        /// of the space, so a snapshot taken after it says how far each was judged. What a trail holds
+        /// up to there is not in doubt at the next restore, nor at the one after it, and what is made
+        /// past it is proved. A snapshot older than the settlement, a trail not read or not verified
+        /// at it, a record sealed only after it, or another one at that place, is judged as if for the
+        /// first time.
+        #[test]
+        fn sec_027_what_a_settlement_judged_is_judged_once() {
+            let f = fixture("reconcile-judged");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let (zone_one, zone_two) = (
+                format!("security:{ZONE_ONE}"),
+                format!("security:{ZONE_TWO}"),
+            );
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let first = known(&f);
+            mutation(&f, ZONE_ONE, 0, 2);
+            mutation(&f, ZONE_TWO, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            let trails = exported(&audit, AUDIT);
+            let from = |last: u64, known: &[Known], trails: &[Exported]| {
+                let last = SecuritySeq::new(0, last);
+                judge(&f, host_id, last, known, trails, &[], &keys)
+            };
+            let settled = |known: &[Known], trails: &[Exported]| {
+                let snapshot = Snapshot {
+                    last: None,
+                    known: Some(known),
+                    record: &|known, seq| {
+                        reconcile::snapshot_record(&f.engine, space(&f), known, seq)
+                    },
+                };
+                let answers = Answers {
+                    exported: trails,
+                    ..Answers::default()
+                };
+                reconcile::judged(host_id, &snapshot, &answers, &keys)
+            };
+            let place = |trail: &str, seq: u64| {
+                let held = trails.iter().find(|held| held.name == trail).expect("held");
+                let at = usize::try_from(seq).expect("a place");
+                let record = &held.segments[0].records[at];
+                let place = (seq, record::digest_of(record));
+                (trail.to_owned(), judged_at(AUDIT, place))
+            };
+            assert_eq!(numbers(&from(1, &first, &trails)), vec![(0, 2), (0, 3)]);
+            let judged = settled(&first, &trails);
+            let places = BTreeMap::from([place(&zone_one, 1), place(&zone_two, 0)]);
+            assert_eq!(judged, places);
+
+            // The second snapshot: the numbers in its counter, their records in none of its trails.
+            assert_eq!(uncertain(&from(3, &first, &trails)).0, "trail_forked");
+            let second = after(&first, &judged);
+            assert_eq!(numbers(&from(3, &second, &trails)), vec![]);
+            // What is made after it is proved, in another trail and in one judged so far.
+            mutation(&f, "plane/control", 0, 4);
+            mutation(&f, ZONE_ONE, 0, 5);
+            sealed_and_shipped(&f, &audit);
+            let later = exported(&audit, AUDIT);
+            assert_eq!(numbers(&from(3, &second, &later)), vec![(0, 4), (0, 5)]);
+            // The settlement of that restore keeps what the one before it judged of a trail it does
+            // not read, and goes further in the others.
+            let without: Vec<Exported> = later
+                .iter()
+                .filter(|trail| trail.name != zone_two)
+                .cloned()
+                .collect();
+            let again = settled(&second, &without);
+            assert_eq!(again.len(), 3);
+            assert_eq!(again[&zone_two], judged[&zone_two]);
+            assert_eq!(again[&zone_one].place.0, 2);
+            assert_eq!(numbers(&from(5, &after(&first, &again), &later)), vec![]);
+
+            // What no settlement judged stays in doubt.
+            let without = |trails: &[Exported], name: &str| -> Vec<Exported> {
+                let kept = trails.iter().filter(|trail| trail.name != name);
+                kept.cloned().collect()
+            };
+            let changed = |name: &str, change: &dyn Fn(&mut Segment)| {
+                let mut trails = trails.clone();
+                for trail in trails.iter_mut().filter(|trail| trail.name == name) {
+                    change(&mut trail.segments[0]);
+                }
+                trails
+            };
+            let forged = |segment: &mut Segment| {
+                let seal = segment.seals.last_mut().expect("a seal");
+                let last = seal.len() - 1;
+                seal[last] ^= 1;
+            };
+            for (what, at, expected) in [
+                ("not read", without(&trails, &zone_two), None),
+                ("not verified", changed(&zone_two, &forged), None),
+                (
+                    "under no seal",
+                    changed(&zone_two, &|segment| segment.seals.clear()),
+                    None,
+                ),
+                (
+                    "sealed further since",
+                    changed(&zone_one, &|segment| drop(segment.seals.pop())),
+                    Some(place(&zone_one, 0).1),
+                ),
+            ] {
+                let judged = settled(&first, &at);
+                let name = if expected.is_some() {
+                    &zone_one
+                } else {
+                    &zone_two
+                };
+                assert_eq!(judged.get(name), expected.as_ref(), "{what}");
+                let (finding, proved, _) = uncertain(&from(3, &after(&first, &judged), &trails));
+                assert_eq!(
+                    (finding, proved.as_deref()),
+                    ("trail_forked", Some("0.3")),
+                    "{what}"
+                );
+            }
+            for another in [
+                (0, Digest::compute(b"another")),
+                (1, judged[&zone_two].place.1.clone()),
+            ] {
+                let mut other = judged.clone();
+                other.insert(zone_two.clone(), judged_at(OLD_AUDIT, another));
+                let outcome = from(3, &after(&first, &other), &trails);
+                assert_eq!(
+                    uncertain(&outcome).0,
+                    "trail_forked",
+                    "another record there"
+                );
+            }
+            // A trail answered without its start is judged only where the snapshot shows what it was.
+            let mut headless = later.clone();
+            for trail in headless.iter_mut().filter(|trail| trail.name == zone_one) {
+                trail.segments[0].records.remove(0);
+                trail.segments[0].seals.remove(0);
+            }
+            assert_eq!(settled(&second, &headless)[&zone_one].place.0, 2);
+            assert!(!settled(&[], &headless).contains_key(&zone_one));
+
+            // The restored Host wrote and sealed in the place of what was replayed: the trail was judged
+            // whole, and nothing is taken of what stands after it, which is not the Host's.
+            let mut apart = second.clone();
+            for known in apart.iter_mut().filter(|known| known.name == zone_one) {
+                known.checkpoint = Some(Digest::compute(b"a seal of its own"));
+                known.last = Some((1, Digest::compute(b"a record of its own")));
+            }
+            assert_eq!(numbers(&from(3, &apart, &trails)), vec![]);
+            let (finding, proved, held) = uncertain(&from(3, &apart, &later));
+            assert_eq!(
+                (finding, proved.as_deref()),
+                ("trail_not_shown", Some("0.4"))
+            );
+            let of = |seq: &str, held| (seq.to_owned(), held);
+            assert_eq!(
+                held,
+                [of("0.4", Standing::Proved), of("0.5", Standing::Past)]
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// What reconcile found keeps a stable code, and words no record refuses: bounded, and never
+        /// of a secret's shape. The numbers not applied are named in ranges, each of them counted
+        /// when they are too many to name.
+        #[test]
+        fn what_reconcile_found_is_recorded_whatever_its_words() {
+            for finding in Finding::ALL {
+                assert_eq!(Finding::parse(finding.as_str()), Some(finding));
+            }
+            assert_eq!(Finding::parse("lost"), None);
+            let long = Found::new(Finding::TrailGap, "é".repeat(reconcile::MAX_WORDS));
+            assert!(long.why.len() <= reconcile::MAX_WORDS && long.why.ends_with('…'));
+            let secret = Found::new(Finding::TrailGap, "Bearer abcdefghijklmnop");
+            assert!(!secret.why.contains("abcdef"), "{secret:?}");
+
+            let number = |epoch, number| SecuritySeq::new(epoch, number).expect("a number");
+            let named = [(0, 9), (0, 11), (0, 12), (0, 14), (1, 1)].map(|(e, n)| number(e, n));
+            assert_eq!(reconcile::in_ranges(&named), "0.9, 0.11-0.12, 0.14, 1.1");
+            assert_eq!(reconcile::in_ranges(&[]), "");
+            let many: Vec<_> = (1..=20_000).map(|n| number(0, 2 * n)).collect();
+            let text = reconcile::in_ranges(&many);
+            assert!(text.len() <= reconcile::MAX_NOT_APPLIED);
+            let rest = text.rsplit(", ").next().expect("the rest");
+            let named = text.split(", ").count() - 1;
+            assert_eq!(
+                rest,
+                format!("{} of 0.{}-0.40000", 20_000 - named, 2 * (named + 1))
+            );
         }
 
         /// Restore and clone (`risk_accepted`): a new epoch's first record crosses where it names
@@ -5247,13 +6072,13 @@ mod shipping {
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;
             let trails = exported(&audit, AUDIT);
-            let outcome = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
+            let outcome = judge(&f, host_id, None, &[], &trails, &[], &keys);
             assert_eq!(numbers(&outcome), vec![(0, 1), (0, 2), (1, 1)]);
             // Without number 2, the crossing names a number the trails lack: a gap.
             let mut without: Vec<Exported> = trails.clone();
             without.retain(|trail| trail.name != format!("security:{ZONE_ONE}"));
             let gap = judge(
-                space(&f),
+                &f,
                 host_id,
                 SecuritySeq::new(0, 0),
                 &[],
@@ -5261,7 +6086,7 @@ mod shipping {
                 &[],
                 &keys,
             );
-            assert!(matches!(gap, Outcome::Uncertain(_)), "{gap:?}");
+            assert!(matches!(gap, Outcome::Uncertain { .. }), "{gap:?}");
             let _ = std::fs::remove_dir_all(&f.root);
         }
     }

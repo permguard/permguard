@@ -1148,21 +1148,50 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
                 .expect("after")
         })
         .collect::<Vec<_>>();
+    let changes: Vec<_> = after
+        .into_iter()
+        .map(|change| {
+            super::registrar::decode_change(
+                serde_json::json!({ "change": "replayed", "after": change })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("decodes")
+        })
+        .collect();
     let mut replayed = super::registrar::Registry::default();
-    for change in after {
-        super::registrar::decode_change(
-            serde_json::json!({ "change": "replayed", "after": change })
-                .to_string()
-                .as_bytes(),
-        )
-        .expect("decodes")
-        .apply(&mut replayed)
-        .expect("applies");
+    for change in &changes {
+        change.apply(&mut replayed).expect("applies");
     }
     let held = coordinator.registrar.registry().expect("read");
     assert_eq!(replayed.hosts, held.hosts);
     assert_eq!(replayed.spaces, held.spaces);
     assert_eq!(replayed.keys, held.keys);
+
+    // Past the last number proved only the revocation is applied (SEC-010): the Host is held
+    // revoked, so it never enrolls again, with none of its spaces or keys.
+    use permguard_core::security::Taken;
+    let mut taken = super::registrar::Registry::default();
+    let mut unproved = super::registrar::Unproved::default();
+    let became: Vec<Taken> = changes
+        .iter()
+        .map(|change| unproved.take(change, &mut taken).expect("taken"))
+        .collect();
+    let (applied, left) = (Taken::Applied(None), Taken::Left(None));
+    assert_eq!(became, [left.clone(), left.clone(), applied, left]);
+    let revoked = |registry: &super::registrar::Registry| {
+        let host = registry.hosts.get(&host.identity.host_id());
+        host.and_then(|host| host.revoked_at)
+    };
+    assert_eq!(revoked(&taken), revoked(&held));
+    assert!(revoked(&taken).is_some());
+    assert!(taken.spaces.is_empty() && taken.keys.is_empty());
+    // One whose enrollment is held nowhere is named, never made up.
+    let never = super::registrar::Unproved::default().take(&changes[2], &mut Default::default());
+    assert!(
+        matches!(&never, Ok(Taken::Left(Some(note))) if note.contains("revoke it again")),
+        "{never:?}"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

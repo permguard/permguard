@@ -1090,6 +1090,17 @@ fn shadows_none(
     }
 }
 
+/// Whether two identities, each by its tenant and its type, may share a key: in `platform`, one of
+/// each type (D-015).
+pub(crate) fn side_by_side(
+    one: (Tenant, Option<TenantType>),
+    other: (Tenant, Option<TenantType>),
+) -> bool {
+    one.0 == Tenant::Platform
+        && other.0 == Tenant::Platform
+        && matches!((one.1, other.1), (Some(one), Some(other)) if one != other)
+}
+
 /// One key, one identity (Identities and permissions, Exact or prefix; D-015): in `platform` at
 /// most two identities share a key, one of each type, with different names; in a tenant named by
 /// an Account ID, and for a key outside a pool, one.
@@ -1104,13 +1115,7 @@ fn one_key_each(identities: &BTreeMap<IdentityRef, &Identity>) -> Result<(), Ref
     for (key, sharing) in by_key {
         let allowed = match sharing.as_slice() {
             [_] => true,
-            [one, other] => {
-                one.tenant == Tenant::Platform
-                    && other.tenant == Tenant::Platform
-                    && one.r#type.is_some()
-                    && other.r#type.is_some()
-                    && one.r#type != other.r#type
-            }
+            [one, other] => side_by_side((one.tenant, one.r#type), (other.tenant, other.r#type)),
             _ => false,
         };
         if !allowed {
@@ -1425,6 +1430,32 @@ mod tests {
                 | Refused::Conflict(code, _),
             ) => code,
             other => panic!("refused, not {other:?}"),
+        }
+    }
+
+    /// D-015: two identities share a key in `platform` alone, each with its type, the two different.
+    #[test]
+    fn two_identities_share_a_key_in_platform_alone_one_of_each_type() {
+        use TenantType::{Administration, Application};
+
+        let account = Tenant::parse("1048293746102938").expect("a tenant");
+        let platform = |r#type| (Tenant::Platform, r#type);
+        let application = platform(Some(Application));
+        let administration = platform(Some(Administration));
+        assert!(side_by_side(application, administration));
+        for (one, other) in [
+            (application, application),
+            (administration, administration),
+            (application, platform(None)),
+            (platform(None), platform(None)),
+            ((account, Some(Application)), administration),
+            (
+                (account, Some(Application)),
+                (account, Some(Administration)),
+            ),
+        ] {
+            assert!(!side_by_side(one, other), "{one:?} {other:?}");
+            assert!(!side_by_side(other, one), "{other:?} {one:?}");
         }
     }
 

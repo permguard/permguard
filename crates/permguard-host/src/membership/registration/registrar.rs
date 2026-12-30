@@ -32,7 +32,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Principal;
 use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid, host_id};
-use permguard_core::security::SecuritySeq;
+use permguard_core::security::{SecuritySeq, Taken};
 use permguard_core::{AccessDenial, ErrorClass, codes};
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -408,6 +408,40 @@ impl Change {
             }
         }
         Ok(())
+    }
+}
+
+/// The Hosts enrolled past the last number proved, which no change of theirs gives.
+#[derive(Default)]
+pub struct Unproved(BTreeMap<HostId, EnrolledHost>);
+
+impl Unproved {
+    /// Applies to `registry` what `change`, past the last number proved, takes away: a Host or a key
+    /// revoked. An enrollment and a registration give, and a report says what the Authority Plane
+    /// was told, which it is told again; but a Host enrolled past that number and then revoked is
+    /// written, revoked, so it never enrolls again. One whose enrollment is held nowhere is named.
+    pub fn take(&mut self, change: &Change, registry: &mut Registry) -> Result<Taken, String> {
+        match change {
+            Change::Enrolled { host_id, host } => {
+                self.0.insert(*host_id, host.clone());
+                Ok(Taken::Left(None))
+            }
+            Change::HostRevoked { host_id, .. } => {
+                if !registry.hosts.contains_key(host_id) {
+                    let Some(host) = self.0.get(host_id) else {
+                        return Ok(Taken::Left(Some(format!(
+                            "the Host {} was revoked, and the restored state never enrolled it: \
+                             revoke it again if it enrolls",
+                            host_id.hyphenated()
+                        ))));
+                    };
+                    registry.hosts.insert(*host_id, host.clone());
+                }
+                change.apply(registry).map(|()| Taken::Applied(None))
+            }
+            Change::KeyRevoked { .. } => change.apply(registry).map(|()| Taken::Applied(None)),
+            Change::Registered { .. } | Change::Reported { .. } => Ok(Taken::Left(None)),
+        }
     }
 }
 

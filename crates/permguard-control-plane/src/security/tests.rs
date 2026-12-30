@@ -8,10 +8,10 @@ use std::sync::Arc;
 use permguard_core::catalog::{ReplayedZone, Selector, TenantTombstone, Tombstone};
 use permguard_core::fence::{Barrier, FenceState};
 use permguard_core::identifier::{HostId, Tenant, ZoneId};
-use permguard_core::security::{Gap, MutationRegistry};
+use permguard_core::security::{Gap, MutationRegistry, Taken};
 use permguard_std::catalog::FileCatalog;
 
-use super::{Fence, Mutation, State, apply, register};
+use super::{Fence, Mutation, State, apply, register, take};
 use crate::fences::{Exclusion, FileFences, Participant};
 
 fn tenant() -> Tenant {
@@ -235,6 +235,97 @@ fn sec_039_a_replayed_fence_drops_no_participant_and_a_replayed_tombstone_refuse
         state.catalog.create_zone("payroll", tenant()),
         Err(permguard_core::catalog::CatalogError::TenantDeleted { .. })
     ));
+}
+
+/// SEC-010, SEC-039: past the last number proved a tenant's fence only tightens, at a generation no
+/// replica has acknowledged, and nothing a replica said of the state given up counts: no
+/// acknowledgement, no exclusion. A fence opened, a zone made or deleted, and a tenant's deletion
+/// are not applied: the deleted tenant is fenced `deleting`.
+#[test]
+fn sec_010_past_what_is_proved_a_fence_only_tightens() {
+    let state = state("take");
+    let zone = state.catalog.create_zone("payroll", tenant());
+    let zone = zone.expect("held by the snapshot");
+    state
+        .fences
+        .update(tenant(), &mut |record| {
+            record.generation = 4;
+            record.participants = vec![replica(1, 4)];
+            Ok(true)
+        })
+        .expect("held by the snapshot");
+    let fence = |state, generation, participants| {
+        Mutation::Fence(Fence {
+            tenant: tenant(),
+            state,
+            generation,
+            changed_at: 8,
+            participants,
+        })
+    };
+    let held = || {
+        let held = state.fences.get(tenant()).expect("read").expect("held");
+        let acknowledged = |of: &Participant| (of.acknowledged, of.exclusion.is_some());
+        let participants: Vec<_> = held.participants.iter().map(acknowledged).collect();
+        (held.state, held.generation, participants)
+    };
+
+    // A generation of the life given up may be one the restored state already used.
+    let suspended = fence(FenceState::Suspended, 3, vec![replica(1, 3), replica(2, 3)]);
+    for _ in 0..2 {
+        assert_eq!(take(&state, &suspended), Ok(Taken::Applied(None)));
+        let expected = (FenceState::Suspended, 5, vec![(4, false), (0, false)]);
+        assert_eq!(held(), expected, "again, nothing more");
+    }
+    let open = fence(FenceState::Open, 9, vec![]);
+    assert_eq!(take(&state, &open), Ok(Taken::Left(None)));
+    assert_eq!(held().0, FenceState::Suspended);
+
+    let mut excluded = replica(2, 3);
+    excluded.exclusion = Some(Exclusion {
+        barrier: Barrier::Stopped,
+        stated_by: "mario".to_owned(),
+        at: 9,
+        approval: None,
+    });
+    let deleting = take(&state, &fence(FenceState::Deleting, 9, vec![excluded]));
+    assert!(
+        matches!(&deleting, Ok(Taken::Left(Some(note))) if note.contains("exclude it again")),
+        "{deleting:?}"
+    );
+    assert_eq!(
+        held(),
+        (FenceState::Deleting, 9, vec![(4, false), (0, false)])
+    );
+
+    let deleted = Mutation::Zone(ReplayedZone::Deleted(Tombstone {
+        id: zone.id.uuid(),
+        zone_id: None,
+        name: zone.name.clone(),
+        deleted_at: 10,
+        revision: zone.revision,
+        operation: None,
+        tenant: tenant(),
+    }));
+    assert_eq!(take(&state, &deleted), Ok(Taken::Left(None)));
+    let selector = Selector::Id(zone.id);
+    assert!(state.catalog.get_zone(tenant(), &selector).is_ok());
+
+    let other = Tenant::parse("2000000000000171").expect("a tenant");
+    let buried = Mutation::Tombstone(TenantTombstone {
+        tenant: other,
+        deleted_at: 10,
+        generation: 3,
+        participants: "[]".to_owned(),
+        operation: None,
+    });
+    let buried = take(&state, &buried);
+    assert!(
+        matches!(&buried, Ok(Taken::Left(Some(note))) if note.contains("deleted again")),
+        "{buried:?}"
+    );
+    let fenced = state.fences.get(other).expect("read").expect("fenced");
+    assert_eq!((fenced.state, fenced.generation), (FenceState::Deleting, 3));
 }
 
 /// A record a Control Plane never writes is a gap, never replayed: a fixed tenant's tombstone, a

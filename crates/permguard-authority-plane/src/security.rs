@@ -11,6 +11,7 @@
 //! | A volume        | The Host's row of the space, raised by its mutation engine's journal       |
 //! | `postgresql-s3` | The space's row of the Host's shared state, raised in the mutation's commit |
 
+use permguard_core::identifier::TenantType;
 use permguard_core::security::SecuritySeq;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::spaces::SecurityCounter;
@@ -46,13 +47,16 @@ pub const SUCCESSIONS: &str = crate::authority::actions::SUCCESSION_RECORDED;
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mutation {
-    /// An identity as the change left it, its assignments with it, `None` when it removed it; the move of its Data Plane the change recorded,
-    /// with its old Control Plane and T, and whether the change ended the move it held (Moving a
-    /// Data Plane to another cluster, steps 2 and 4).
+    /// An identity as the change left it, its assignments with it, `None` when it removed it; the
+    /// move of its Data Plane the change recorded, with its old Control Plane and T, and whether
+    /// the change ended the move it held (Moving a Data Plane to another cluster, steps 2 and 4).
     Identity {
         identity: crate::identities::IdentityRef,
         /// The identity's key, as its record names it in its canonical text.
         identifier: crate::subject::Subject,
+        /// Its type: of a removed one, as it was before; `None` when it has none, or its record does
+        /// not say it.
+        r#type: Option<TenantType>,
         after: Option<Box<crate::identities::Identity>>,
         moved: Option<Box<crate::identities::Move>>,
         move_ended: bool,
@@ -85,9 +89,10 @@ fn after(record: &[u8]) -> Result<Vec<u8>, String> {
 
 /// What an identity's record replays: its `tenant`, `name` and `identifier`, and its `after`, the
 /// identity whole as JSON text, or absent when the change removed it; `moved_from` and `moved_at`
-/// when the change recorded its Data Plane's move, `move_ended` when it ended the one held. The
-/// facts that describe the change rather than carry it (the identity before, the barrier a move
-/// crossed, the plan it ran under) are read and left: the identity after is the mutation.
+/// when the change recorded its Data Plane's move, `move_ended` when it ended the one held. Of the
+/// identity before, only the type of one removed is taken, when it says it: the identity after is the
+/// mutation. The facts that describe the change (the barrier a move crossed, the plan it ran under)
+/// are read and left.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityRecord {
@@ -96,8 +101,8 @@ struct IdentityRecord {
     identifier: String,
     #[serde(default)]
     after: Option<String>,
-    #[serde(default, rename = "before")]
-    _before: Option<String>,
+    #[serde(default)]
+    before: Option<String>,
     #[serde(default, rename = "barrier")]
     _barrier: Option<String>,
     #[serde(default, rename = "expire_after")]
@@ -141,6 +146,10 @@ fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
     }) {
         return Err("the identity recorded is not the one its record names".to_owned());
     }
+    let r#type = match &after {
+        Some(after) => after.r#type,
+        None => read.before.as_deref().and_then(type_of),
+    };
     let moved = match (read.moved_from, read.moved_at) {
         (None, None) => None,
         (Some(from), Some(at)) => {
@@ -168,10 +177,17 @@ fn decode_identity(record: &[u8]) -> Result<Mutation, String> {
     Ok(Mutation::Identity {
         identity,
         identifier,
+        r#type,
         after: after.map(Box::new),
         moved,
         move_ended: read.move_ended,
     })
+}
+
+/// The type the identity recorded as `text` carries.
+fn type_of(text: &str) -> Option<TenantType> {
+    let recorded: serde_json::Value = serde_json::from_str(text).ok()?;
+    crate::identities::tenant_type(recorded["type"].as_str()?)
 }
 
 /// An Identity Source's record: the source whole, its certificates' armour put back.

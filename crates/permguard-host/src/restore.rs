@@ -17,11 +17,18 @@
 //!
 //! ```text
 //! host/RESTORE         view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
-//!                            7? awaiting: [{1 plane_id, 2 epoch, 3 number}],
+//!                            7? awaiting: [{1 plane_id, 2 epoch, 3 number,
+//!                                           4? trails: [{1 trail, 2? checkpoint, 3? acknowledged,
+//!                                                        4? last_seq, 5? last_record,
+//!                                                        6? judged_seq, 7? judged_record,
+//!                                                        8? judged_audit_plane}]}],
 //!                            8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by,
-//!                                          7? reason}],
+//!                                          7? reason, 8? finding, 9? found,
+//!                                          10? judged: [{1 trail, 2 seq, 3 record,
+//!                                                        4 audit_plane}]}],
 //!                            9? plans: [{1 plan_id, 2 plane_id, 3 epoch, 4 number, 5 reason,
-//!                                        6 operator, 7 at}]}
+//!                                        6 operator, 7 at, 8? finding, 9? found}],
+//!                            10? audit_plane}
 //! host/RESTORE-SPENT   view {1 v: 1, 2 plan_id, 3 receipt digest, 4 generation, 5 host_id,
 //!                            6 previous_boot_id, 7 step, 8 resumed, 9 at}
 //! ```
@@ -41,7 +48,11 @@
 //! snapshot holds of each, where `restore reconcile` starts: those Planes start not ready, waiting
 //! on [`RESTORE_NOT_RECONCILED`], until it has run: `restore reconcile` ([`reconcile`]) settles each
 //! space, `reconciled` up to the watermark the Audit Plane proved, or `risk_accepted` on the
-//! operator's confirmation, recorded with its name, never shown as reconciled.
+//! operator's confirmation, recorded with its name and what reconcile found, never shown as
+//! reconciled. A plan or a settlement of a build that did not record what it found names none.
+//! Each settlement names the last sealed record it judged of each trail and the Audit Plane that
+//! showed it, and a restore from a
+//! snapshot taken after it keeps that beside what the snapshot knew of the trail.
 
 use std::collections::BTreeMap;
 
@@ -51,7 +62,7 @@ pub mod reconcile;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_core::codes::iam::RESTORE_NOT_RECONCILED as NOT_RECONCILED;
-use permguard_core::identifier::{HostId, Kind, Uuid};
+use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
 use permguard_core::security::SecuritySeq;
 
 use crate::identity::record::Boot;
@@ -89,10 +100,19 @@ pub const RISK_PLAN: &str = "restore.risk_plan";
 /// opens, naming the last number of the epoch before that the space holds
 /// (`req1-iam-community.md` Restore and clone).
 pub const AUDIT_RISK_ACCEPTED: &str = "host.restore.risk_accepted";
+/// The record a space settled as `reconciled` writes in its own trail when a settlement stopped
+/// before it had opened an epoch: the first of the next one, naming the watermark it goes on from.
+/// No risk is accepted: every number before it is proved.
+pub const AUDIT_EPOCH_OPENED: &str = "host.restore.epoch_opened";
 /// Under `regulated`, an operator's plan to accept the risk of a space reconcile could not prove
 /// complete, which another operator approves (`req1-iam-community.md` Restore and clone:
 /// `operations.dual_control`; D-890).
 pub const AUDIT_RISK_PLANNED: &str = "host.restore.risk_planned";
+/// The most bytes of an operator's reason to accept a risk, and of the name of who confirms it.
+pub const MAX_REASON: usize = 512;
+pub const MAX_OPERATOR: usize = 128;
+/// The most bytes of the reason a space is settled with: an approved plan's names its planner too.
+pub const MAX_ACCEPTED_REASON: usize = MAX_REASON + MAX_OPERATOR + 32;
 /// The record version this build writes and reads.
 const VERSION: i64 = 1;
 /// The receipt a `clone` run spent and the last durable step it reached, in `host/`.
@@ -104,6 +124,11 @@ pub const CLONE: &str = "restore.clone";
 pub const AUDIT_SPENT: &str = "host.restore.spent";
 pub const AUDIT_PROGRESSED: &str = "host.restore.progressed";
 pub const AUDIT_RESUMED: &str = "host.restore.resumed";
+
+/// Whether a record of `action` opens an epoch of its space, and carries no mutation of its own.
+pub fn opens_epoch(action: &str) -> bool {
+    [AUDIT_RISK_ACCEPTED, AUDIT_EPOCH_OPENED].contains(&action)
+}
 
 /// How a snapshot is restored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +183,10 @@ pub struct Marker {
     /// Under `regulated`, the plans to accept a space's risk awaiting another operator's
     /// approval, in plane id order, one a space at most.
     pub plans: Vec<RiskPlan>,
+    /// The Audit Plane the platform record of the snapshot names as active, in a `dr` marker: the
+    /// Host shipped there until the snapshot. `None` when it holds no record that reads, or in the
+    /// marker of a build that did not record it.
+    pub audit_plane: Option<PermguardId>,
 }
 
 /// An operator's plan to settle as `risk_accepted` a space whose completeness reconcile could not
@@ -166,9 +195,12 @@ pub struct Marker {
 pub struct RiskPlan {
     pub plan_id: [u8; 16],
     pub plane_id: PlaneId,
-    /// The last number of the space's `security_seq` it holds, the one the next epoch names.
+    /// The last number of the space's `security_seq` proved, the one the next epoch names.
     pub last: Option<SecuritySeq>,
-    /// Why completeness could not be proved, as the operator said.
+    /// What reconcile found, which an approval compares by its code; `None` in a plan of a build
+    /// that did not record it.
+    pub found: Option<reconcile::Found>,
+    /// Why the risk is taken, as the operator said.
     pub reason: String,
     /// Who planned it, by name: never the one who approves it.
     pub operator: String,
@@ -182,8 +214,12 @@ pub enum Settlement {
     /// Rebuilt up to a watermark the Audit Plane proved.
     Reconciled,
     /// Serving on the operator's confirmation that completeness could not be proved: recorded
-    /// with who confirmed and why, and never shown as reconciled.
-    RiskAccepted { reason: String },
+    /// with who confirmed and why, beside what reconcile found, and never shown as reconciled.
+    RiskAccepted {
+        reason: String,
+        /// `None` in a settlement of a build that did not record it.
+        found: Option<reconcile::Found>,
+    },
 }
 
 impl Settlement {
@@ -208,6 +244,9 @@ pub struct Settled {
     pub at: u64,
     /// Who ran it: the operator, by name.
     pub by: String,
+    /// The last sealed record this settlement, or one before it, judged of each trail of the space
+    /// at the Audit Plane, by name ([`reconcile::judged`]).
+    pub judged: BTreeMap<String, reconcile::Judged>,
 }
 
 /// A space a `dr` restore leaves awaiting `restore reconcile` (`req1-iam-community.md` Restore and
@@ -411,8 +450,14 @@ impl Marker {
                     (Value::Int(5), uint(space.at, "the time it was settled")?),
                     (Value::Int(6), Value::Text(space.by.clone())),
                 ];
-                if let Settlement::RiskAccepted { reason } = &space.settlement {
+                if let Settlement::RiskAccepted { reason, found } = &space.settlement {
                     item.push((Value::Int(7), Value::Text(reason.clone())));
+                    item.extend(found_labels(found.as_ref()));
+                }
+                if !space.judged.is_empty() {
+                    let judged = space.judged.iter().map(judged_value);
+                    let judged = judged.collect::<Result<_, _>>()?;
+                    item.push((Value::Int(10), Value::Array(judged)));
                 }
                 settled.push(Value::Map(item));
             }
@@ -427,7 +472,7 @@ impl Marker {
                 let (epoch, number) = plan
                     .last
                     .map_or((0, 0), |last| (last.epoch(), last.number()));
-                plans.push(Value::Map(vec![
+                let mut item = vec![
                     (Value::Int(1), Value::Bytes(plan.plan_id.to_vec())),
                     (
                         Value::Int(2),
@@ -438,14 +483,22 @@ impl Marker {
                     (Value::Int(5), Value::Text(plan.reason.clone())),
                     (Value::Int(6), Value::Text(plan.operator.clone())),
                     (Value::Int(7), uint(plan.at, "the time it was planned")?),
-                ]));
+                ];
+                item.extend(found_labels(plan.found.as_ref()));
+                plans.push(Value::Map(item));
             }
             pairs.push((Value::Int(9), Value::Array(plans)));
+        }
+        if let Some(audit_plane) = &self.audit_plane {
+            if self.mode != Mode::Dr {
+                return Err("only a `dr` restore names the snapshot's Audit Plane".to_owned());
+            }
+            pairs.push((Value::Int(10), Value::Text(audit_plane.to_string())));
         }
         cbor::encode(&Value::Map(pairs)).map_err(|error| error.to_string())
     }
 
-    /// Reads the canonical bytes, closed: labels 1 to 7, the version first; spaces awaiting
+    /// Reads the canonical bytes, closed: labels 1 to 10, the version first; spaces awaiting
     /// reconcile only in a `dr` marker, each once, in plane id order.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         const WHAT: &str = "a restore marker";
@@ -457,7 +510,7 @@ impl Marker {
         let mut held = BTreeMap::new();
         for (key, value) in pairs {
             match key {
-                Value::Int(label) if (1..=9).contains(&label) => {
+                Value::Int(label) if (1..=10).contains(&label) => {
                     held.insert(label, value);
                 }
                 _ => return Err(format!("{WHAT} holds an unknown label")),
@@ -518,6 +571,14 @@ impl Marker {
                 }
                 Some(_) => return Err(format!("{WHAT}'s risk plans are a non-empty array")),
             },
+            audit_plane: match held.remove(&10) {
+                None => None,
+                Some(Value::Text(text)) => Some(
+                    PermguardId::parse(&text)
+                        .map_err(|error| format!("{WHAT}'s Audit Plane: {error}"))?,
+                ),
+                Some(_) => return Err(format!("{WHAT}'s Audit Plane is text")),
+            },
         };
         if !marker.plans.iter().all(|plan| marker.awaits(plan.plane_id))
             || !marker
@@ -546,6 +607,12 @@ impl Marker {
         if marker.mode != Mode::Dr && !marker.awaiting.is_empty() {
             return Err(format!(
                 "{WHAT} of a `{}` restore names spaces awaiting reconcile",
+                marker.mode.as_str()
+            ));
+        }
+        if marker.mode != Mode::Dr && marker.audit_plane.is_some() {
+            return Err(format!(
+                "{WHAT} of a `{}` restore names the snapshot's Audit Plane",
                 marker.mode.as_str()
             ));
         }
@@ -587,6 +654,21 @@ impl Marker {
     /// How reconcile settled the space `plane_id`, if it did.
     pub fn settled(&self, plane_id: PlaneId) -> Option<&Settled> {
         self.settled.iter().find(|space| space.plane_id == plane_id)
+    }
+
+    /// What the settlements this marker carries judged of the trails of the space `plane_id`, by
+    /// name: that of its own, else those before the restore, which it kept beside each trail.
+    fn judged(&self, plane_id: PlaneId) -> BTreeMap<String, reconcile::Judged> {
+        if let Some(settled) = self.settled(plane_id) {
+            return settled.judged.clone();
+        }
+        let mut awaiting = self.awaiting.iter();
+        let space = awaiting.find(|space| space.plane_id == plane_id);
+        let trails = space.and_then(|space| space.trails.as_deref());
+        let judged = trails.unwrap_or_default().iter();
+        judged
+            .filter_map(|known| Some((known.name.clone(), known.judged.clone()?)))
+            .collect()
     }
 
     /// The marker with `space` settled, in plane id order, replacing how it was settled before.
@@ -633,6 +715,41 @@ impl Marker {
     }
 }
 
+/// What reconcile found, as labels 8 and 9 of a plan or a settlement: both, or neither.
+fn found_labels(found: Option<&reconcile::Found>) -> Vec<(Value, Value)> {
+    let Some(found) = found else {
+        return Vec::new();
+    };
+    vec![
+        (
+            Value::Int(8),
+            Value::Text(found.finding.as_str().to_owned()),
+        ),
+        (Value::Int(9), Value::Text(found.why.clone())),
+    ]
+}
+
+/// Reads what [`found_labels`] writes.
+fn found_of(
+    map: &mut crate::identity::record::Labelled,
+    what: &str,
+) -> Result<Option<reconcile::Found>, String> {
+    let corrupt = |error: crate::identity::record::RecordError| format!("{what}: {error}");
+    let (finding, why) = (
+        map.optional_text(8).map_err(corrupt)?,
+        map.optional_text(9).map_err(corrupt)?,
+    );
+    match (finding, why) {
+        (None, None) => Ok(None),
+        (Some(finding), Some(why)) => reconcile::Finding::parse(&finding)
+            .map(|finding| Some(reconcile::Found::new(finding, why)))
+            .ok_or_else(|| format!("{what}: `{finding}` is no finding this build knows")),
+        _ => Err(format!(
+            "{what} names a finding without its words, or the words alone"
+        )),
+    }
+}
+
 /// One plan of a marker's plans array.
 fn plan_of(value: Value) -> Result<RiskPlan, String> {
     const WHAT: &str = "a plan to accept a space's risk";
@@ -645,6 +762,7 @@ fn plan_of(value: Value) -> Result<RiskPlan, String> {
     let reason = map.text(5).map_err(corrupt)?;
     let operator = map.text(6).map_err(corrupt)?;
     let at = map.uint(7).map_err(corrupt)?;
+    let found = found_of(&mut map, WHAT)?;
     map.finish().map_err(corrupt)?;
     if number == 0 && epoch != 0 {
         return Err(format!("{WHAT} names epoch {epoch} and no number"));
@@ -656,6 +774,7 @@ fn plan_of(value: Value) -> Result<RiskPlan, String> {
         plan_id,
         plane_id,
         last: SecuritySeq::new(epoch, number),
+        found,
         reason,
         operator,
         at,
@@ -674,10 +793,15 @@ fn settled_of(value: Value) -> Result<Settled, String> {
     let at = map.uint(5).map_err(corrupt)?;
     let by = map.text(6).map_err(corrupt)?;
     let reason = map.optional_text(7).map_err(corrupt)?;
+    let found = found_of(&mut map, WHAT)?;
+    let judged = match map.optional_array(10).map_err(corrupt)? {
+        None => BTreeMap::new(),
+        Some(trails) => judged_of(trails)?,
+    };
     map.finish().map_err(corrupt)?;
-    let settlement = match (state.as_str(), reason) {
-        ("reconciled", None) => Settlement::Reconciled,
-        ("risk_accepted", Some(reason)) => Settlement::RiskAccepted { reason },
+    let settlement = match (state.as_str(), reason, found) {
+        ("reconciled", None, None) => Settlement::Reconciled,
+        ("risk_accepted", Some(reason), found) => Settlement::RiskAccepted { reason, found },
         _ => {
             return Err(format!(
                 "{WHAT}: `{state}` is no settlement, or its reason is not as it asks"
@@ -693,11 +817,62 @@ fn settled_of(value: Value) -> Result<Settled, String> {
         watermark: SecuritySeq::new(epoch, number),
         at,
         by,
+        judged,
     })
 }
 
+/// One trail of a settled space, as far as it was judged: `{1 trail, 2 seq, 3 record,
+/// 4 audit_plane}`.
+fn judged_value((trail, judged): (&String, &reconcile::Judged)) -> Result<Value, String> {
+    let (seq, record) = &judged.place;
+    Ok(Value::Map(vec![
+        (Value::Int(1), Value::Text(trail.clone())),
+        (Value::Int(2), uint(*seq, "a judged record")?),
+        (Value::Int(3), Value::Bytes(record.raw().to_vec())),
+        (Value::Int(4), Value::Text(judged.audit_plane.clone())),
+    ]))
+}
+
+/// The Audit Plane a marker names as the one that showed a record.
+fn audit_plane_of(text: String, what: &str) -> Result<String, String> {
+    match PermguardId::parse(&text) {
+        Ok(_) => Ok(text),
+        Err(error) => Err(format!("{what}: `{text}` is no Audit Plane: {error}")),
+    }
+}
+
+/// Reads the array of what [`judged_value`] writes: not empty, each trail once, in name order.
+fn judged_of(trails: Vec<Value>) -> Result<BTreeMap<String, reconcile::Judged>, String> {
+    const WHAT: &str = "a trail reconcile judged";
+    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+    let mut judged = BTreeMap::new();
+    if trails.is_empty() {
+        return Err(format!("{WHAT}: none, in an array"));
+    }
+    for value in trails {
+        let mut map =
+            crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+        let trail = map.text(1).map_err(corrupt)?;
+        let seq = map.uint(2).map_err(corrupt)?;
+        let record = map.fixed::<32>(3).map_err(corrupt)?;
+        let audit_plane = audit_plane_of(map.text(4).map_err(corrupt)?, WHAT)?;
+        map.finish().map_err(corrupt)?;
+        if judged
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= trail)
+        {
+            return Err(format!("{WHAT} is not once, in name order"));
+        }
+        let record = permguard_objects::digest::Digest::from_raw(record);
+        let place = (seq, record);
+        judged.insert(trail, reconcile::Judged { place, audit_plane });
+    }
+    Ok(judged)
+}
+
 /// One trail of a marker's awaiting space: `{1 trail, 2 checkpoint, 3 acknowledged, 4 last_seq,
-/// 5 last_record}`, all but the first only when it has them, the last two together.
+/// 5 last_record, 6 judged_seq, 7 judged_record, 8 judged_audit_plane}`, all but the first only when
+/// it has them, 4 and 5 together, and 6, 7 and 8.
 fn known_value(known: &reconcile::Known) -> Result<Value, String> {
     let mut item = vec![(Value::Int(1), Value::Text(known.name.clone()))];
     if let Some(checkpoint) = &known.checkpoint {
@@ -709,6 +884,12 @@ fn known_value(known: &reconcile::Known) -> Result<Value, String> {
     if let Some((seq, record)) = &known.last {
         item.push((Value::Int(4), uint(*seq, "a last record")?));
         item.push((Value::Int(5), Value::Bytes(record.raw().to_vec())));
+    }
+    if let Some(judged) = &known.judged {
+        let (seq, record) = &judged.place;
+        item.push((Value::Int(6), uint(*seq, "a judged record")?));
+        item.push((Value::Int(7), Value::Bytes(record.raw().to_vec())));
+        item.push((Value::Int(8), Value::Text(judged.audit_plane.clone())));
     }
     Ok(Value::Map(item))
 }
@@ -722,18 +903,37 @@ fn known_of(value: Value) -> Result<reconcile::Known, String> {
         let held = map.optional_fixed::<32>(label).map_err(corrupt)?;
         Ok::<_, String>(held.map(permguard_objects::digest::Digest::from_raw))
     };
-    let (checkpoint, last_record) = (digest(2)?, digest(5)?);
-    let last_seq = map.optional_uint(4).map_err(corrupt)?;
-    if last_seq.is_some() != last_record.is_some() {
-        return Err(format!(
-            "{WHAT} names a last record without its place, or the place alone"
-        ));
-    }
+    let (checkpoint, last_record, judged_record) = (digest(2)?, digest(5)?, digest(7)?);
+    let mut place = |label, record: Option<permguard_objects::digest::Digest>, what: &str| {
+        let seq = map.optional_uint(label).map_err(corrupt)?;
+        if seq.is_some() != record.is_some() {
+            return Err(format!(
+                "{WHAT} names {what} without its place, or the place alone"
+            ));
+        }
+        Ok(seq.zip(record))
+    };
+    let last = place(4, last_record, "a last record")?;
+    let judged = place(6, judged_record, "a judged record")?;
+    let judged = match (judged, map.optional_text(8).map_err(corrupt)?) {
+        (None, None) => None,
+        (Some(place), Some(audit_plane)) => Some(reconcile::Judged {
+            place,
+            audit_plane: audit_plane_of(audit_plane, WHAT)?,
+        }),
+        _ => {
+            return Err(format!(
+                "{WHAT} names a judged record without the Audit Plane that showed it, or the Audit \
+                 Plane alone"
+            ));
+        }
+    };
     let known = reconcile::Known {
         name: map.text(1).map_err(corrupt)?,
         checkpoint,
         acknowledged: map.optional_uint(3).map_err(corrupt)?,
-        last: last_seq.zip(last_record),
+        last,
+        judged,
     };
     map.finish().map_err(corrupt)?;
     Ok(known)
@@ -1045,13 +1245,34 @@ impl Domain for Restores<'_> {
 /// Control Planes', and the Host's own, each with the last number of its `security_seq` the
 /// snapshot holds, as `last` answers it, and its trails, as `known` does, `None` when they do not
 /// read: what the snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and
-/// clone). The volume's mutation journal answers the number, and on `postgresql-s3` the space's row. Only a Plane waits on it at start: the Host's own space, no
+/// clone). `marked` is the marker the snapshot itself holds, of an earlier restore: what its
+/// settlements judged goes with each trail. The volume's mutation journal answers the number, and
+/// on `postgresql-s3` the space's row. Only a Plane waits on it at start: the Host's own space, no
 /// Plane, serves at once, and reconcile replays its records whenever it runs.
 pub fn awaiting(
     spaces: &Spaces,
     last: impl Fn(&PlaneId) -> Option<SecuritySeq>,
     known: impl Fn(PlaneId) -> Option<Vec<reconcile::Known>>,
+    marked: Option<&Marker>,
 ) -> Vec<Awaiting> {
+    let with_judged = |plane_id, mut trails: Vec<reconcile::Known>| {
+        let judged = marked.map(|marked| marked.judged(plane_id));
+        for (name, place) in judged.unwrap_or_default() {
+            match trails.iter_mut().find(|known| known.name == name) {
+                Some(known) => known.judged = Some(place),
+                // A trail the snapshot holds nothing of: what replayed it wrote none of its own.
+                None => trails.push(reconcile::Known {
+                    name,
+                    checkpoint: None,
+                    acknowledged: None,
+                    last: None,
+                    judged: Some(place),
+                }),
+            }
+        }
+        trails.sort_by(|a, b| a.name.cmp(&b.name));
+        trails
+    };
     // In plane id order, as the marker keeps them.
     let mut awaiting: Vec<Awaiting> = spaces
         .iter()
@@ -1061,7 +1282,7 @@ pub fn awaiting(
         .map(|plane_id| Awaiting {
             plane_id,
             last: last(&plane_id),
-            trails: known(plane_id),
+            trails: known(plane_id).map(|trails| with_judged(plane_id, trails)),
         })
         .collect();
     awaiting.sort_by_key(|space| space.plane_id);
@@ -1265,6 +1486,9 @@ mod tests {
     use super::*;
     use crate::operations::mutation::Mutations;
 
+    const AUDIT_PLANE: &str =
+        "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "pg-host-restore-{tag}-{}-{:?}",
@@ -1286,12 +1510,18 @@ mod tests {
             awaiting: Vec::new(),
             settled: Vec::new(),
             plans: Vec::new(),
+            audit_plane: None,
         }
     }
 
+    fn fork() -> reconcile::Found {
+        reconcile::Found::new(reconcile::Finding::TrailForked, "two records 0.8: a fork")
+    }
+
     /// D-890: under `regulated` a plan to accept a space's risk is kept in the marker until a
-    /// second operator approves it: it round trips, names only a space still awaiting, is one a
-    /// space, and goes once the space is settled.
+    /// second operator approves it: it round trips with what reconcile found, names only a space
+    /// still awaiting, is one a space, and goes once the space is settled. One of a build that did
+    /// not record what it found still reads.
     #[test]
     fn a_risk_plan_is_kept_until_its_space_is_settled() {
         let space = PlaneId::from_bytes([0x0c; 16]);
@@ -1307,6 +1537,7 @@ mod tests {
             plan_id,
             plane_id: space,
             last: SecuritySeq::new(1, 7),
+            found: (plan_id != [9; 16]).then(fork),
             reason: "the Audit Plane was lost".to_owned(),
             operator: "mario".to_owned(),
             at: 1_800_000_100,
@@ -1315,6 +1546,9 @@ mod tests {
         let read = Marker::decode(&planned.encode().expect("encodes")).expect("reads");
         assert_eq!(read, planned);
         assert_eq!(read.risk_plan(&[1; 16]), Some(&plan([1; 16])));
+        let older = awaiting.plan(plan([9; 16])).expect("planned");
+        let read_older = Marker::decode(&older.encode().expect("encodes")).expect("reads");
+        assert_eq!(read_older.plans[0].found, None);
         assert!(read.awaits(space), "a plan settles nothing");
         let again = planned.plan(plan([2; 16])).expect("planned again");
         assert_eq!(again.plans.len(), 1, "one plan a space");
@@ -1333,10 +1567,12 @@ mod tests {
                 plane_id: space,
                 settlement: Settlement::RiskAccepted {
                     reason: "the Audit Plane was lost (planned by mario)".to_owned(),
+                    found: Some(fork()),
                 },
                 watermark: SecuritySeq::new(2, 1),
                 at: 1_800_000_200,
                 by: "lucia".to_owned(),
+                judged: BTreeMap::new(),
             })
             .expect("settled");
         assert!(
@@ -1595,8 +1831,9 @@ mod tests {
     /// space twice or out of order, or an epoch without a number, is refused.
     #[test]
     /// SEC-010: reconcile settles a space awaiting it, `reconciled` to a watermark or
-    /// `risk_accepted` by name with its reason, never confused; a settled space serves, another
-    /// still waits; only an awaiting space is settled.
+    /// `risk_accepted` by name with its reason and, beside it, what reconcile found, never confused;
+    /// a settled space serves, another still waits; only an awaiting space is settled. A finding is
+    /// one this build knows, with its words.
     fn sec_010_a_settled_space_serves_and_risk_accepted_is_recorded_apart() {
         let one = PlaneId::from_bytes([1; 16]);
         let two = PlaneId::from_bytes([2; 16]);
@@ -1618,10 +1855,12 @@ mod tests {
                 plane_id: two,
                 settlement: Settlement::RiskAccepted {
                     reason: "the Audit Plane was lost".to_owned(),
+                    found: Some(fork()),
                 },
                 watermark: None,
                 at: 1_800_000_100,
                 by: "mario".to_owned(),
+                judged: BTreeMap::new(),
             })
             .expect("settled")
             .settle(Settled {
@@ -1630,10 +1869,23 @@ mod tests {
                 watermark: SecuritySeq::new(0, 12),
                 at: 1_800_000_200,
                 by: "mario".to_owned(),
+                judged: BTreeMap::new(),
             })
             .expect("settled");
         let read = Marker::decode(&settled.encode().expect("encodes")).expect("reads");
         assert_eq!(read, settled);
+        let bytes = settled.encode().expect("encodes");
+        let named = |from: &str, to: &str| {
+            assert_eq!(from.len(), to.len(), "the same frame");
+            let at = bytes
+                .windows(from.len())
+                .position(|held| held == from.as_bytes())
+                .expect("named");
+            let mut changed = bytes.clone();
+            changed[at..at + to.len()].copy_from_slice(to.as_bytes());
+            Marker::decode(&changed)
+        };
+        assert!(named("trail_forked", "trail_mended").is_err());
         assert!(!read.awaits(one) && !read.awaits(two));
         assert!(held.awaits(one), "the marker before it still waits");
         assert_eq!(
@@ -1652,6 +1904,7 @@ mod tests {
                 watermark: None,
                 at: 1,
                 by: "mario".to_owned(),
+                judged: BTreeMap::new(),
             })
             .is_err(),
             "a space the restore did not leave awaiting"
@@ -1673,12 +1926,14 @@ mod tests {
                         checkpoint: Some(permguard_objects::digest::Digest::compute(b"sealed")),
                         acknowledged: Some(12),
                         last: Some((14, permguard_objects::digest::Digest::compute(b"last"))),
+                        judged: None,
                     },
                     reconcile::Known {
                         name: "operations:plane/control".to_owned(),
                         checkpoint: None,
                         acknowledged: None,
                         last: None,
+                        judged: None,
                     },
                 ]),
             },
@@ -1725,12 +1980,37 @@ mod tests {
             );
         }
         let name = (Value::Int(1), Value::Text("security:host".to_owned()));
-        for alone in [
-            (Value::Int(4), Value::Int(14)),
-            (Value::Int(5), Value::Bytes(vec![7; 32])),
+        for (what, alone) in [
+            ("a last record", (Value::Int(4), Value::Int(14))),
+            ("a last record", (Value::Int(5), Value::Bytes(vec![7; 32]))),
+            ("a judged record", (Value::Int(6), Value::Int(14))),
+            (
+                "a judged record",
+                (Value::Int(7), Value::Bytes(vec![7; 32])),
+            ),
         ] {
             let error = known_of(Value::Map(vec![name.clone(), alone])).expect_err("a half");
-            assert!(error.contains("a last record"), "{error}");
+            assert!(error.contains(what), "{error}");
+        }
+        // A judged record goes with the Audit Plane that showed it, its identifier.
+        let place = [
+            (Value::Int(6), Value::Int(14)),
+            (Value::Int(7), Value::Bytes(vec![7; 32])),
+        ];
+        let shown = (Value::Int(8), Value::Text(AUDIT_PLANE.to_owned()));
+        let of = |fields: &[(Value, Value)]| {
+            known_of(Value::Map([std::slice::from_ref(&name), fields].concat()))
+        };
+        let [seq, record] = place.clone();
+        let whole = of(&[seq.clone(), record.clone(), shown.clone()]).expect("reads");
+        assert_eq!(whole.judged.expect("judged").audit_plane, AUDIT_PLANE);
+        for refused in [
+            place.to_vec(),
+            vec![shown],
+            vec![seq, record, (Value::Int(8), Value::Text("this".to_owned()))],
+        ] {
+            let error = of(&refused).expect_err("no Audit Plane of it");
+            assert!(error.contains("Audit Plane"), "{error}");
         }
     }
 
@@ -1776,11 +2056,13 @@ mod tests {
             checkpoint: None,
             acknowledged: None,
             last: None,
+            judged: None,
         };
         let mut awaiting = super::awaiting(
             &spaces,
             |space| mutations.last_security_seq(space),
             |space| (space != authority).then(|| vec![known(space)]),
+            None,
         );
         awaiting.sort_by_key(|space| space.plane_id);
         let mut expected = vec![
@@ -1803,6 +2085,133 @@ mod tests {
         ];
         expected.sort_by_key(|space| space.plane_id);
         assert_eq!(awaiting, expected);
+    }
+
+    /// Restore and clone: a `dr` from a snapshot taken after a settlement keeps, beside what the
+    /// snapshot knew of each trail, what that settlement judged of it; a space the earlier restore
+    /// left awaiting keeps what the ones before it did. A space whose trails do not read keeps none.
+    #[test]
+    fn a_dr_keeps_what_the_settlements_before_it_judged() {
+        let root = scratch("judged");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let spaces = registered(&volume, &[AUTHORITY, CONTROL]);
+        let control = spaces.of(&space(CONTROL)).expect("held").plane_id();
+        let authority = spaces.of(&space(AUTHORITY)).expect("held").plane_id();
+        let place = |seq: u64| {
+            let record = permguard_objects::digest::Digest::compute(&seq.to_be_bytes());
+            Some((seq, record))
+        };
+        let shown = |seq: u64| {
+            Some(reconcile::Judged {
+                place: place(seq).expect("a place"),
+                audit_plane: AUDIT_PLANE.to_owned(),
+            })
+        };
+        let known = |name: &str, last, judged| reconcile::Known {
+            name: name.to_owned(),
+            checkpoint: None,
+            acknowledged: None,
+            last,
+            judged,
+        };
+        let own = known("security:host", place(4), None);
+        let mut marked = marker(Mode::Dr);
+        marked.awaiting = [control, authority, PlaneId::HOST]
+            .map(|plane_id| Awaiting {
+                plane_id,
+                last: None,
+                trails: Some(vec![
+                    known("security:a", None, shown(3)),
+                    known("security:b", place(5), None),
+                    known("security:host", None, shown(7)),
+                ]),
+            })
+            .into();
+        marked.awaiting.sort_by_key(|space| space.plane_id);
+        let settled = |plane_id| Settled {
+            plane_id,
+            settlement: Settlement::Reconciled,
+            watermark: None,
+            at: 1_800_000_200,
+            by: "mario".to_owned(),
+            judged: [("security:a", shown(9)), ("security:host", shown(8))]
+                .map(|(name, judged)| (name.to_owned(), judged.expect("judged")))
+                .into(),
+        };
+        for plane_id in [control, authority] {
+            marked = marked.settle(settled(plane_id)).expect("settled");
+        }
+        let marked = Marker::decode(&marked.encode().expect("encodes")).expect("reads");
+        let awaiting = super::awaiting(
+            &spaces,
+            |_| None,
+            |space| (space != authority).then(|| vec![own.clone()]),
+            Some(&marked),
+        );
+        let trails = |plane_id| {
+            let mut awaiting = awaiting.iter();
+            let space = awaiting.find(|space| space.plane_id == plane_id);
+            space.expect("awaiting").trails.clone()
+        };
+        let of = |a, host| {
+            Some(vec![
+                known("security:a", None, shown(a)),
+                known("security:host", place(4), shown(host)),
+            ])
+        };
+        assert_eq!(trails(control), of(9, 8), "of its settlement");
+        assert_eq!(trails(PlaneId::HOST), of(3, 7), "of those before");
+        assert_eq!(trails(authority), None);
+
+        // Each trail once, in name order, with the Audit Plane that showed it, and never none of
+        // them.
+        let shown_by = |seq: i64, name: &str, audit_plane: &str| {
+            Value::Map(vec![
+                (Value::Int(1), Value::Text(name.to_owned())),
+                (Value::Int(2), Value::Int(seq)),
+                (Value::Int(3), Value::Bytes(vec![7; 32])),
+                (Value::Int(4), Value::Text(audit_plane.to_owned())),
+            ])
+        };
+        let judged = |seq: i64, name: &str| shown_by(seq, name, AUDIT_PLANE);
+        assert!(judged_of(vec![judged(1, "a"), judged(0, "b")]).is_ok());
+        for refused in [
+            vec![],
+            vec![judged(1, "b"), judged(1, "a")],
+            vec![judged(1, "a"), judged(2, "a")],
+            vec![shown_by(1, "a", "the active one")],
+        ] {
+            assert!(judged_of(refused.clone()).is_err(), "{refused:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Restore and clone: a `dr` marker names the Audit Plane the snapshot's Host shipped to; one of
+    /// another mode names none.
+    #[test]
+    fn a_dr_marker_names_the_audit_plane_of_the_snapshot() {
+        let named = AUDIT_PLANE;
+        let mut held = marker(Mode::Dr);
+        held.audit_plane = Some(PermguardId::parse(named).expect("an identifier"));
+        let bytes = held.encode().expect("encodes");
+        assert_eq!(Marker::decode(&bytes).expect("reads"), held);
+        let Value::Map(mut pairs) = cbor::decode_canonical(&bytes).expect("cbor") else {
+            panic!("a map");
+        };
+        let last = pairs.len() - 1;
+        let decoded = |pairs: &[(Value, Value)]| {
+            Marker::decode(&cbor::encode(&Value::Map(pairs.to_vec())).expect("encodes"))
+        };
+        pairs[1].1 = Value::Text("clone".to_owned());
+        assert!(decoded(&pairs).is_err());
+        pairs[1].1 = Value::Text("dr".to_owned());
+        assert!(decoded(&pairs).is_ok());
+        for refused in [Value::Text("the audit plane".to_owned()), Value::Int(1)] {
+            pairs[last].1 = refused;
+            assert!(decoded(&pairs).is_err());
+        }
+        held.mode = Mode::Clone;
+        assert!(held.encode().is_err());
     }
 
     /// SEC-007 (Restore and clone: `clone` starts no copied space): a clone retires every space

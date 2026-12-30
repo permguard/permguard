@@ -2747,7 +2747,7 @@ Examples:
     /// Each space the restore left awaiting takes its trails' records past the snapshot's
     /// `security_seq`, verified by their seals, and its Plane serves once reconciled.
     #[command(
-        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the others are still settled; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled; under `regulated` --accept-risk records a plan, which another operator approves with `restore reconcile approve <plan> --operator <name>`. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
+        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail not shown to be the snapshot's, or an Audit Plane restored or gone leaves that space `recovery_uncertain`, and the others are still settled; only --accept-risk with --operator settles it, as `risk_accepted`, never as reconciled: what is proved is applied, and past it only the revocations a seal covers, every other number named as not applied. A record no registered type decodes leaves the space not ready, whatever is accepted. Under `regulated` --accept-risk records a plan, which another operator approves with `restore reconcile approve <plan> --operator <name>`. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
 
 Examples:
   permguard restore reconcile --volume /var/lib/permguard --server-config /etc/permguard/config.yml
@@ -2767,7 +2767,8 @@ Examples:
         #[arg(long, value_name = "FILE")]
         keys: Vec<PathBuf>,
         /// Settle a space whose completeness cannot be proved as `risk_accepted`, saying why:
-        /// recorded with the operator's name, never shown as reconciled.
+        /// recorded with the operator's name and what was found, never shown as reconciled. At
+        /// most 512 bytes.
         #[arg(long, value_name = "REASON", requires = "operator")]
         accept_risk: Option<String>,
         /// Who accepts the risk, recorded with it.
@@ -2781,10 +2782,10 @@ Examples:
 pub enum ReconcileAction {
     /// Approve, as a second operator, a plan `--accept-risk` recorded under dual control.
     ///
-    /// The space is settled as `risk_accepted`, both operators recorded, and its next epoch
-    /// opened.
+    /// The space is judged again: one proved by now is reconciled, one still as planned is settled
+    /// as `risk_accepted`, both operators recorded, and its next epoch opened.
     #[command(
-        after_help = "Under `regulated` accepting the risk of a restore takes `operations.dual_control`: the operator who planned it cannot approve it.
+        after_help = "Under `regulated` accepting the risk of a restore takes `operations.dual_control`: the operator who planned it cannot approve it. A plan whose finding or last number proved is no longer the space's, or of a version that recorded neither, is refused `risk_plan_stale`: plan it again.
 
 Examples:
   permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia

@@ -1420,6 +1420,7 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
         awaiting: Vec::new(),
         settled: Vec::new(),
         plans: Vec::new(),
+        audit_plane: None,
     };
     crate::storage::write::replace_view(
         snapshot.volume().host(),
@@ -4463,7 +4464,7 @@ fn operate_on(
 /// takes one number of its space's `security_seq` and records its entries whole, so a side
 /// restored from a snapshot taken before a suspension, a member's rename and a grant's revocation
 /// gets them back from the records, on a volume as on PostgreSQL; replayed twice, nothing more is
-/// written.
+/// written. Of the ones past the last number proved, only what they take away is.
 #[test]
 fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_a_volume()
  {
@@ -4612,10 +4613,11 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
         .iter()
         .map(|(_, bytes)| security::decode_recorded(bytes).expect("a record decodes"))
         .collect();
-    assert_eq!(
-        security::replay_recorded(&snapshot, &past).expect("replayed"),
-        3
-    );
+    let proved: Vec<_> = past.iter().map(|recorded| (recorded, true)).collect();
+    let taken = security::reconcile_recorded(&snapshot, &proved).expect("replayed");
+    assert_eq!(taken, [], "each of them proved");
+    let held = snapshot.entries().expect("reads").len();
+    assert_eq!(held, live.entries().expect("reads").len());
     let after = restored();
     assert_eq!(after.membership(&id), c.store.membership(&id));
     assert_eq!(
@@ -4623,8 +4625,64 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
         grants::GrantStatus::Revoked
     );
     // Run again, from the same watermark: nothing more is written.
-    assert_eq!(
-        security::replay_recorded(&snapshot, &past).expect("replayed"),
-        0
+    security::reconcile_recorded(&snapshot, &proved).expect("replayed");
+    assert_eq!(snapshot.entries().expect("reads").len(), held);
+
+    // Past the last number proved only what each takes away is written (SEC-010): the suspension,
+    // as it was recorded, and the grant's revocation, never the rename.
+    let restored = |space: u8, entries: usize| {
+        let space = crate::spaces::PlaneId::from_bytes([space; 16]);
+        let restored = files::FileMembers::open(&c._volume, space).expect("opens");
+        for (index, entry) in live.entries().expect("reads")[..entries].iter().enumerate() {
+            let entry = permguard_objects::cbor::encode(entry).expect("encodes");
+            restored.append(index as u64 + 1, &entry).expect("kept");
+        }
+        restored
+    };
+    let side = |store: &files::FileMembers| {
+        let side = super::replay(store).expect("the history checks");
+        let membership = side
+            .memberships
+            .get(&id)
+            .map(|held| (held.status, held.held_epoch));
+        let grant = side.grants.get(&grant.grant_id).map(|held| held.status);
+        (membership, grant)
+    };
+    let unproved: Vec<_> = past.iter().map(|recorded| (recorded, false)).collect();
+    let before = restored(0x5B, watermark);
+    for _ in 0..2 {
+        let taken = security::reconcile_recorded(&before, &unproved).expect("taken");
+        let applied = permguard_core::security::Taken::Applied(None);
+        let left = permguard_core::security::Taken::Left(None);
+        assert_eq!(taken, [applied.clone(), left, applied]);
+        let revoked = Some(grants::GrantStatus::Revoked);
+        assert_eq!(side(&before), (Some((Status::Suspended, None)), revoked));
+        assert_eq!(before.entries().expect("reads").len(), watermark + 2);
+    }
+
+    // The suspension lost, what came after it takes no place in the chain: the membership is held
+    // for review, and leases nothing.
+    let gap = restored(0x5C, watermark);
+    let taken = security::reconcile_recorded(&gap, &unproved[1..2]).expect("taken");
+    assert!(
+        matches!(&taken[..], [permguard_core::security::Taken::Applied(Some(note))]
+            if note.contains("held for review")),
+        "{taken:?}"
     );
+    let (membership, _) = side(&gap);
+    assert!(
+        matches!(membership, Some((Status::Active, Some(_)))),
+        "{membership:?}"
+    );
+
+    // A grant, an enrollment and an approval give: none is written.
+    let empty = restored(0x5D, 0);
+    let given: Vec<_> = records[..watermark]
+        .iter()
+        .map(|(_, bytes)| security::decode_recorded(bytes).expect("a record decodes"))
+        .collect();
+    let given: Vec<_> = given.iter().map(|recorded| (recorded, false)).collect();
+    let taken = security::reconcile_recorded(&empty, &given).expect("taken");
+    assert_eq!(taken, vec![permguard_core::security::Taken::Left(None); 3]);
+    assert!(empty.entries().expect("reads").is_empty());
 }

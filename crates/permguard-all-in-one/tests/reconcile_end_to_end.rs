@@ -33,6 +33,9 @@
 //!
 //! From a cold backup, the volume copied once the Host has stopped: what it wrote as it stopped is
 //! in the backup alone, and ships once the restored Host starts.
+//!
+//! From a backup taken after a risk was accepted: what was given up is still at the Audit Plane, at
+//! numbers that backup went past, and is never taken for its own.
 
 #![allow(clippy::expect_used)]
 
@@ -45,6 +48,7 @@ use permguard_audit_plane::store::Store as _;
 use permguard_core::identifier::{HostId, Kind};
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
+use permguard_host::restore::reconcile::Finding;
 use permguard_host::spaces::PlaneId;
 
 #[path = "support/identities.rs"]
@@ -568,24 +572,8 @@ fn volume_entries(dir: &Path) -> Vec<String> {
 /// What the Audit Plane on `shared` keeps of the space `plane_id` of the Host `host_id`: the last
 /// `security_seq` number it holds, once every trail holding a security record is sealed past its
 /// last one, so reconcile counts it.
-///
-/// The store is read from a copy of its directory: opening it removes a batch its trail does not
-/// name yet, which the running Audit Plane may be about to name. A copy torn by a write under way
-/// reads as nothing yet, and the next look copies again.
 fn sealed_number(shared: &Path, host_id: &HostId, plane_id: &[u8; 16]) -> Option<u64> {
-    let space = permguard_host::spaces::space_at(shared, Kind::AuditPlane).ok()??;
-    let data = permguard_host::spaces::state_dir(shared, &space).ok()?;
-    let copy = shared
-        .parent()
-        .expect("the scratch directory")
-        .join("audit-copy");
-    let _ = std::fs::remove_dir_all(&copy);
-    copy_tree_as_found(data.path(), &copy)?;
-    let store = permguard_audit_plane::store::files::FileStore::open(
-        permguard_host::storage::Dir::create_root(&copy).ok()?,
-        permguard_host::storage::journal::Options::default(),
-    )
-    .ok()?;
+    let store = audit_store(shared)?;
     let mut highest = None;
     for trail in store.host_trails(host_id).ok()? {
         if trail.key.plane_id.as_ref() != Some(plane_id) {
@@ -607,6 +595,46 @@ fn sealed_number(shared: &Path, host_id: &HostId, plane_id: &[u8; 16]) -> Option
         highest = highest.max(Some(number));
     }
     highest
+}
+
+/// The trails of the space `plane_id` of the Host `host_id` the Audit Plane on `shared` keeps, once
+/// each is sealed through its last record.
+fn sealed_trails(shared: &Path, host_id: &HostId, plane_id: &[u8; 16]) -> Option<Vec<String>> {
+    let store = audit_store(shared)?;
+    let mut trails = store.host_trails(host_id).ok()?;
+    trails.retain(|trail| trail.key.plane_id.as_ref() == Some(plane_id));
+    trails
+        .into_iter()
+        .map(|trail| {
+            let seals = store.seals(&trail.digest()).ok()?;
+            let sealed = seals.last()?.last_seq >= trail.last_seq;
+            sealed.then_some(trail.key.name)
+        })
+        .collect()
+}
+
+/// Where the Audit Plane on `shared` keeps its data.
+fn audit_data(shared: &Path) -> Option<PathBuf> {
+    let space = permguard_host::spaces::space_at(shared, Kind::AuditPlane).ok()??;
+    let data = permguard_host::spaces::state_dir(shared, &space).ok()?;
+    Some(data.path().to_path_buf())
+}
+
+/// The store of the Audit Plane on `shared`, read from a copy of its directory: opening it removes a
+/// batch its trail does not name yet, which the running Audit Plane may be about to name. `None` when
+/// a write under way tore the copy: the next look copies again.
+fn audit_store(shared: &Path) -> Option<permguard_audit_plane::store::files::FileStore> {
+    let copy = shared
+        .parent()
+        .expect("the scratch directory")
+        .join("audit-copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    copy_tree_as_found(&audit_data(shared)?, &copy)?;
+    permguard_audit_plane::store::files::FileStore::open(
+        permguard_host::storage::Dir::create_root(&copy).ok()?,
+        permguard_host::storage::journal::Options::default(),
+    )
+    .ok()
 }
 
 /// Waits until `done` answers something, at most two minutes, failing with `what` and the logs.
@@ -663,6 +691,8 @@ struct Restored {
     /// The successor Audit Plane's Host and its volume, once the partition changed its Audit Plane.
     _successor: Option<Running>,
     successor_dir: Option<PathBuf>,
+    /// The Audit Plane's data as the snapshot was taken, for [`Taken::Sealed`].
+    audit_before: Option<PathBuf>,
     control_plane: String,
     plane_id: PlaneId,
     /// The last `security_seq` the Control Plane's space took, all of it shipped and sealed.
@@ -719,6 +749,47 @@ impl Restored {
         offline_answer(&self.control_dir, &line)
     }
 
+    /// What `restore reconcile` answered of the Control Plane's space.
+    fn reported(&self, reconciled: &std::process::Output) -> serde_json::Value {
+        let text = String::from_utf8_lossy(&reconciled.stdout);
+        let at = text.find("[\n").expect("the reports");
+        let reports: serde_json::Value = serde_json::Deserializer::from_str(&text[at..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .expect("the reports")
+            .expect("JSON");
+        let mut reports = reports.as_array().expect("a report a space").iter();
+        let of_space = self.plane_id.to_string();
+        let report = reports.find(|report| report["plane_id"] == of_space);
+        report.expect("the Control Plane's").clone()
+    }
+
+    /// The number the Control Plane's space was settled at.
+    fn settled_at(&self) -> Option<SecuritySeq> {
+        let marker = self.marker();
+        marker.settled(self.plane_id).expect("settled").watermark
+    }
+
+    /// The Audit Plane's data put back from `from`, its Host stopped meanwhile: the copy of what it
+    /// held, `replaced`.
+    fn restore_audit_plane(&mut self, from: &Path, replaced: &str) -> PathBuf {
+        self.shared.take().expect("the shared Planes").stop();
+        let data = audit_data(&self.shared_dir).expect("the Audit Plane's data");
+        let kept = self.control_dir.with_file_name(replaced);
+        std::fs::rename(&data, &kept).expect("moved aside");
+        copy_tree(from, &data);
+        self.shared = Some(start(&self.shared_dir, true));
+        kept
+    }
+
+    /// A copy of the stopped volume, beside it.
+    fn back_up_stopped(&self, name: &str) -> PathBuf {
+        let backup = self.control_dir.with_file_name(name);
+        let entries = volume_entries(&self.control_dir);
+        snapshot_inside_barrier(&self.control_dir, &entries, &backup);
+        backup
+    }
+
     fn marker(&self) -> permguard_host::restore::Marker {
         let held =
             permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
@@ -738,6 +809,36 @@ impl Restored {
             .store(&marker)
             .expect("written");
     }
+
+    /// Leaves the settlement of the Control Plane's space at `watermark` open in the journal: what a
+    /// run stopped right before or right after it wrote the marker leaves.
+    fn settlement_left_open(&self, watermark: SecuritySeq) {
+        use permguard_host::operations::journal::Initiator;
+        use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
+        use permguard_host::restore;
+
+        let held =
+            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        let journal = Mutations::open_offline(&held, "test").expect("the journal");
+        let stopped = journal.run::<(), String>(
+            Begin {
+                domain: restore::DOMAIN,
+                operation: restore::RECONCILE,
+                action: restore::AUDIT_RECONCILED,
+                initiator: Initiator::System("test".to_owned()),
+                request: None,
+                target: Some(restore::reconcile_target(self.plane_id)),
+            },
+            |applying| {
+                journal
+                    .continue_security_seq(applying.operation_id(), &self.plane_id, watermark)
+                    .map_err(Failure::Refused)?;
+                Err::<Applied<()>, _>(Failure::Indeterminate("stopped here".to_owned()))
+            },
+        );
+        assert!(stopped.is_err(), "it did not end");
+        assert_eq!(journal.open_intents().len(), 1);
+    }
 }
 
 /// What a test restores.
@@ -745,6 +846,8 @@ impl Restored {
 enum Taken {
     /// A backup of the running Host, changes made past it.
     Running,
+    /// The same, taken once a seal the Audit Plane keeps covers each trail of the Control Plane.
+    Sealed,
     /// The same, the partition changing its Audit Plane between the two.
     BeforeAHandover,
     /// A copy of the volume of the stopped Host, which never starts again.
@@ -752,6 +855,76 @@ enum Taken {
     /// The same, the Host started again and changes made past it, while the last day of its own
     /// ordinary trail does not read: what that trail held as it stopped never ships.
     StoppedThenChanged,
+}
+
+/// Restores the stopped volume `volume` from `snapshot`, for disaster recovery: the previous owner
+/// fenced by a raised claim, then the plan and its run.
+fn restore_dr(volume: &Path, snapshot: &Path) {
+    for name in volume_entries(volume) {
+        let path = volume.join(&name);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).expect("removed");
+        } else {
+            std::fs::remove_file(&path).expect("removed");
+        }
+    }
+    for name in volume_entries(snapshot) {
+        let (from, to) = (snapshot.join(&name), volume.join(&name));
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).expect("copied back");
+        }
+    }
+    let boot = permguard_host::identity::record::Boot::decode(
+        &std::fs::read(volume.join("host/identity/BOOT")).expect("a start recorded"),
+    )
+    .expect("a BOOT");
+    // A snapshot of a Host restored and never started holds a claim past its last start.
+    permguard_host::storage::volume::set_claim(volume, boot.generation + 1)
+        .or_else(|_| permguard_host::storage::volume::advance_claim(volume, false).map(|_| 0))
+        .expect("claimed");
+    let at = volume.display().to_string();
+    let config = volume.join("config.yml").display().to_string();
+    let plan = volume.join("restore.plan");
+    let _ = std::fs::remove_file(&plan);
+    let plan = plan.display().to_string();
+    offline(
+        volume,
+        &[
+            "permguard",
+            "restore",
+            "plan",
+            "--volume",
+            &at,
+            "--server-config",
+            &config,
+            "--mode",
+            "dr",
+            "--reason",
+            "the volume is lost",
+            "--out",
+            &plan,
+        ]
+        .map(str::to_owned),
+    );
+    offline(
+        volume,
+        &[
+            "permguard",
+            "restore",
+            "run",
+            "--volume",
+            &at,
+            "--server-config",
+            &config,
+            "--mode",
+            "dr",
+            "--confirm-file",
+            &plan,
+        ]
+        .map(str::to_owned),
+    );
 }
 
 /// Steps 1 to 4 of the module's documentation, in `name`'s scratch directory.
@@ -883,6 +1056,7 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         control_dir,
         _successor: None,
         successor_dir: None,
+        audit_before: None,
         control_plane,
         plane_id,
         last: SecuritySeq::FIRST,
@@ -910,15 +1084,27 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         .to_owned();
     let shared_dir = world.shared_dir.clone();
     let snapshot_number = shipped(&world, &shared_dir, 1, Duration::from_secs(120));
+    if taken == Taken::Sealed {
+        wait_for(&world.dirs(), "every trail of the space sealed", || {
+            let trails = sealed_trails(&shared_dir, &host_id, plane_id.as_bytes())?;
+            let held = trails.iter().any(|name| name == "security:plane/control");
+            held.then_some(())
+        });
+        let before = world.control_dir.with_file_name("audit-before");
+        wait_for(&world.dirs(), "the Audit Plane's data copied", || {
+            let _ = std::fs::remove_dir_all(&before);
+            copy_tree_as_found(&audit_data(&shared_dir)?, &before)
+        });
+        world.audit_before = Some(before);
+    }
 
     // 2. Backed up while it runs: the barrier raised, the volume copied inside it, the backup
     //    finalized; or copied once it has stopped.
     let snapshot = world.control_dir.join("snapshot");
-    let entries = if cold {
+    if cold {
         control.take().expect("the Host").stop();
         let entries = volume_entries(&world.control_dir);
         snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
-        entries
     } else {
         let operations = format!("https://localhost:{}", ports.control_admin);
         let token = world.control_dir.join("backup.token");
@@ -952,8 +1138,7 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
                 "copy:reconcile",
             ],
         );
-        entries
-    };
+    }
     if taken == Taken::StoppedThenChanged {
         let trail = world
             .control_dir
@@ -1080,69 +1265,8 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         world.last = SecuritySeq::new(0, snapshot_number).expect("a number");
     }
 
-    // 4. The snapshot restored in place of the volume, for disaster recovery: the previous owner
-    //    fenced by a raised claim, then the plan and its run.
-    for name in volume_entries(&world.control_dir) {
-        let path = world.control_dir.join(&name);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).expect("removed");
-        } else {
-            std::fs::remove_file(&path).expect("removed");
-        }
-    }
-    for name in &entries {
-        let from = snapshot.join(name);
-        if from.is_dir() {
-            copy_tree(&from, &world.control_dir.join(name));
-        } else {
-            std::fs::copy(&from, world.control_dir.join(name)).expect("copied back");
-        }
-    }
-    let boot = permguard_host::identity::record::Boot::decode(
-        &std::fs::read(world.control_dir.join("host/identity/BOOT")).expect("a start recorded"),
-    )
-    .expect("a BOOT");
-    permguard_host::storage::volume::set_claim(&world.control_dir, boot.generation + 1)
-        .expect("claimed");
-    let volume = world.control_dir.display().to_string();
-    let config = world.control_dir.join("config.yml").display().to_string();
-    let plan = world.control_dir.join("restore.plan").display().to_string();
-    offline(
-        &world.control_dir,
-        &[
-            "permguard",
-            "restore",
-            "plan",
-            "--volume",
-            &volume,
-            "--server-config",
-            &config,
-            "--mode",
-            "dr",
-            "--reason",
-            "the volume is lost",
-            "--out",
-            &plan,
-        ]
-        .map(str::to_owned),
-    );
-    offline(
-        &world.control_dir,
-        &[
-            "permguard",
-            "restore",
-            "run",
-            "--volume",
-            &volume,
-            "--server-config",
-            &config,
-            "--mode",
-            "dr",
-            "--confirm-file",
-            &plan,
-        ]
-        .map(str::to_owned),
-    );
+    // 4. The snapshot restored in place of the volume, for disaster recovery.
+    restore_dr(&world.control_dir, &snapshot);
     let marker = world.marker();
     let awaiting = marker
         .awaiting
@@ -1570,7 +1694,211 @@ fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_
     assert_eq!(settled.settlement.as_str(), "risk_accepted");
     assert_ne!(settled.settlement.as_str(), "reconciled");
     assert_eq!(settled.by, "mario");
+    assert_eq!(
+        found_of(settled),
+        Some(Finding::AuditPlaneUnavailable),
+        "{settled:?}"
+    );
     assert!(!marker.awaits(world.plane_id));
+}
+
+/// What reconcile found of a space settled `risk_accepted`.
+#[cfg(unix)]
+fn found_of(settled: &permguard_host::restore::Settled) -> Option<Finding> {
+    match &settled.settlement {
+        permguard_host::restore::Settlement::RiskAccepted { found, .. } => {
+            found.as_ref().map(|found| found.finding)
+        }
+        permguard_host::restore::Settlement::Reconciled => None,
+    }
+}
+
+/// SEC-010, SEC-027 (`req1-iam-community.md` Restore and clone): a trail the snapshot knew is gone
+/// from the Audit Plane, every other proved. Accepting that risk gives up only what is not proved:
+/// the zone made past the snapshot is there, the one taken away is not brought back, and the
+/// tenant's fence still stands.
+#[cfg(unix)]
+#[test]
+fn sec_010_accepting_a_risk_applies_what_is_proved_end_to_end() {
+    let world = restored("reconcile-accepts-the-proved");
+    world.rewrite_marker(|marker| {
+        let space = marker
+            .awaiting
+            .iter_mut()
+            .find(|space| space.plane_id == world.plane_id)
+            .expect("the Control Plane awaits");
+        let trails = space.trails.as_mut().expect("read");
+        trails.push(permguard_host::restore::reconcile::Known {
+            name: "security:zone/00000000-0000-7000-8000-000000000001".to_owned(),
+            checkpoint: None,
+            acknowledged: Some(4),
+            last: None,
+            judged: None,
+        });
+        trails.sort_by(|a, b| a.name.cmp(&b.name));
+    });
+
+    let accepted = world.reconcile(&["--accept-risk", "a disk was lost", "--operator", "mario"]);
+    let said = String::from_utf8_lossy(&accepted.stderr).into_owned();
+    assert!(accepted.status.success(), "{said}");
+    let report = world.reported(&accepted);
+    assert_eq!(report["state"], "risk_accepted", "{report}");
+    assert_eq!(report["replayed"], 3, "{report}");
+    assert_eq!(report["finding"], "audit_rollback", "{report}");
+    assert_eq!(report["reason"], "a disk was lost", "{report}");
+    assert!(report["proved"].is_string(), "{report}");
+    assert!(report["not_applied"].is_null(), "{report}");
+    let marker = world.marker();
+    let settled = marker.settled(world.plane_id).expect("settled");
+    assert_eq!(found_of(settled), Some(Finding::AuditRollback));
+
+    // The start finishes a settlement a crash left open, for the space takes no number before.
+    let watermark = settled.watermark.and_then(SecuritySeq::next);
+    world.settlement_left_open(watermark.expect("a number"));
+    let _control = start(&world.control_dir, true);
+    let listed = wait_for(&world.dirs(), "the zones of the settled Plane", || {
+        let listed = world.zones(&["zones", "list"]);
+        (listed.status == 0).then_some(listed.report)
+    });
+    let text = listed.to_string();
+    assert!(text.contains(&world.made), "the zone made past it: {text}");
+    assert!(!text.contains(&world.deleted), "the zone deleted: {text}");
+    let fence = world.zones(&["tenants", "fence", "status", FENCED]);
+    assert_eq!(
+        fence.report["fence"]["state"], "suspended",
+        "{}",
+        fence.said
+    );
+    let made = world.zones(&["zones", "create", "after-the-restore"]);
+    assert_eq!(made.status, 0, "the space takes its numbers: {}", made.said);
+}
+
+/// SEC-027, SEC-010 (`req1-iam-community.md` Restore and clone): a backup taken after a risk was
+/// accepted with the Audit Plane lost, restored once that Audit Plane is back. The snapshot goes on
+/// at 1.1 and holds nothing of the numbers the Audit Plane keeps past 0.1: they are another history,
+/// each one named, never `reconciled` past them. The Plane started meanwhile serves nothing, a
+/// settlement open in its journal and the marker not settled included. Accepted, the tenant fenced
+/// there is fenced, and neither the zone made there nor the change of the other one is applied.
+#[cfg(unix)]
+#[test]
+fn sec_027_a_backup_taken_after_an_accepted_risk_names_what_it_gave_up_end_to_end() {
+    let mut world = restored_through("reconcile-second-life", Taken::Sealed);
+    world.shared.take().expect("the shared Planes").stop();
+    let accepted = world.reconcile(&["--accept-risk", "the disk is lost", "--operator", "mario"]);
+    let said = String::from_utf8_lossy(&accepted.stderr).into_owned();
+    assert!(accepted.status.success(), "{said}");
+    let marker = world.marker();
+    let settled = marker.settled(world.plane_id).expect("settled");
+    let opened = SecuritySeq::new(1, 1);
+    assert_eq!(settled.watermark, opened, "{said}");
+
+    let second = world.back_up_stopped("second-backup");
+    restore_dr(&world.control_dir, &second);
+    world.shared = Some(start(&world.shared_dir, true));
+
+    // A settlement a crash left open before it wrote the marker settles nothing at the start.
+    world.settlement_left_open(SecuritySeq::new(2, 1).expect("a number"));
+    let control = start(&world.control_dir, true);
+    let refused = world.zones(&["zones", "list"]);
+    assert_eq!(refused.code, "restore_not_reconciled", "{}", refused.said);
+    control.stop();
+    assert!(world.marker().awaits(world.plane_id), "still awaiting");
+
+    let uncertain = world.reconcile(&[]);
+    assert!(!uncertain.status.success(), "another history");
+    let said = String::from_utf8_lossy(&uncertain.stderr);
+    assert!(
+        said.contains("recovery_uncertain") && said.contains("another history"),
+        "{said}"
+    );
+    assert!(world.marker().awaits(world.plane_id), "{said}");
+
+    let accepted = world.reconcile(&["--accept-risk", "read each", "--operator", "mario"]);
+    let said = String::from_utf8_lossy(&accepted.stderr).into_owned();
+    assert!(accepted.status.success(), "{said}");
+    let report = world.reported(&accepted);
+    assert_eq!(report["state"], "risk_accepted", "{report}");
+    assert_eq!(report["finding"], "trail_forked", "{report}");
+    assert_eq!(report["proved"], "1.1", "{report}");
+    assert_eq!(report["replayed"], 1, "{report}");
+    let left: Vec<&str> = report["not_applied"]
+        .as_array()
+        .expect("what was left")
+        .iter()
+        .filter_map(|left| left.as_str()?.split(' ').next())
+        .collect();
+    assert_eq!(left, ["0.2", "0.3"], "{report}");
+    let held = world.settled_at();
+
+    // What was read then is judged once: a backup taken after it asks nothing of it again.
+    let third = world.back_up_stopped("third-backup");
+    restore_dr(&world.control_dir, &third);
+    let reconciled = world.reconcile(&[]);
+    let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+    assert!(reconciled.status.success(), "{said}");
+    let report = world.reported(&reconciled);
+    assert_eq!(report["state"], "reconciled", "{report}");
+    assert_eq!(report["replayed"], 0, "{report}");
+    assert_eq!(world.settled_at(), held, "{report}");
+
+    let _control = start(&world.control_dir, true);
+    let listed = wait_for(&world.dirs(), "the zones of the settled Plane", || {
+        let listed = world.zones(&["zones", "list"]);
+        (listed.status == 0).then_some(listed.report)
+    });
+    let text = listed.to_string();
+    assert!(!text.contains(&world.made), "the zone given up: {text}");
+    let fence = world.zones(&["tenants", "fence", "status", FENCED]);
+    let state = &fence.report["fence"]["state"];
+    assert_eq!(state, "suspended", "{}", fence.said);
+}
+
+/// SEC-027 (`req1-iam-community.md` Restore and clone): a space proved once is not in doubt at its
+/// next restore. The records `reconcile` replayed are at the Audit Plane and in no trail of the
+/// restored Host: a backup taken after it is `reconciled` again with nothing left to replay, and so is
+/// one taken after that. Not while the Audit Plane is itself restored from before those records: that
+/// is `audit_rollback`, and `reconciled` once it holds them again.
+#[cfg(unix)]
+#[test]
+fn sec_027_a_backup_taken_after_a_proved_reconcile_is_reconciled_again_end_to_end() {
+    let mut world = restored_through("reconcile-again", Taken::Sealed);
+    let reconciled = |world: &Restored| {
+        let reconciled = world.reconcile(&[]);
+        let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+        let shown = String::from_utf8_lossy(&reconciled.stdout).into_owned();
+        assert!(reconciled.status.success(), "{said}\n{shown}");
+        let report = world.reported(&reconciled);
+        assert_eq!(report["state"], "reconciled", "{report}");
+        (report["replayed"].as_u64(), world.settled_at())
+    };
+    assert_eq!(reconciled(&world), (Some(3), Some(world.last)));
+    for backup in ["second-backup", "third-backup"] {
+        let taken = world.back_up_stopped(backup);
+        restore_dr(&world.control_dir, &taken);
+        assert_eq!(reconciled(&world), (Some(0), Some(world.last)), "{backup}");
+    }
+
+    let taken = world.back_up_stopped("fourth-backup");
+    restore_dr(&world.control_dir, &taken);
+    let before = world.audit_before.clone().expect("copied");
+    let whole = world.restore_audit_plane(&before, "audit-whole");
+    let uncertain = world.reconcile(&[]);
+    assert!(!uncertain.status.success(), "the Audit Plane went back");
+    let report = world.reported(&uncertain);
+    assert_eq!(report["state"], "recovery_uncertain", "{report}");
+    assert_eq!(report["finding"], "audit_rollback", "{report}");
+    assert!(world.marker().awaits(world.plane_id), "{report}");
+    world.restore_audit_plane(&whole, "audit-rolled-back");
+    assert_eq!(reconciled(&world), (Some(0), Some(world.last)));
+
+    let _control = start(&world.control_dir, true);
+    let listed = wait_for(&world.dirs(), "the zones of the settled Plane", || {
+        let listed = world.zones(&["zones", "list"]);
+        (listed.status == 0).then_some(listed.report)
+    });
+    let text = listed.to_string();
+    assert!(text.contains(&world.made), "the zone made: {text}");
+    assert!(!text.contains(&world.deleted), "the zone deleted: {text}");
 }
 
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking

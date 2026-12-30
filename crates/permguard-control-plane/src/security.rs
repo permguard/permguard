@@ -22,6 +22,7 @@ use permguard_core::audit::Fact;
 use permguard_core::catalog::{Catalog, ReplayedZone, TenantTombstone, Tombstone, Write, Zone};
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{Tenant, ZoneId};
+use permguard_core::security::Taken;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 use permguard_host::composition::MutationHandle;
 use permguard_host::operations::mutation::Applying;
@@ -286,15 +287,105 @@ pub fn apply(state: &State, mutation: &Mutation, operation: &str) -> Result<(), 
             .fences
             .update(fence.tenant, &mut |held| Ok(merge(held, fence)))
             .map(|_| ())
-            .map_err(|failed| match failed {
-                Failed::Refused(refused) => format!("replaying a fence: {refused:?}"),
-                Failed::Store(detail) => format!("replaying a fence: {detail}"),
-            }),
+            .map_err(failed_fence),
         Mutation::Tombstone(tombstone) => state
             .catalog
             .delete_tenant_with(tombstone, &write)
             .map(|_| ())
             .map_err(|error| format!("replaying a tenant's tombstone: {error}")),
+    }
+}
+
+/// Applies to `state` what `mutation`, past the last number proved, takes away: a tenant's fence
+/// set to `suspended` or `deleting`, when the one held serves more. A fence opened gives, and so
+/// does a replica excluded, whose acknowledgement a deletion no longer waits for. A zone made,
+/// renamed or deleted takes no one's access: who may reach it is decided elsewhere, and a deletion
+/// destroys what the restored Plane holds. A deleted tenant is fenced `deleting` for the same
+/// reason, and its deletion run again.
+pub fn take(state: &State, mutation: &Mutation) -> Result<Taken, String> {
+    match mutation {
+        Mutation::Zone(_) => Ok(Taken::Left(None)),
+        Mutation::Fence(fence) => {
+            if fence.state == FenceState::Open {
+                return Ok(Taken::Left(None));
+            }
+            let held = tighten(state, fence)?;
+            let excludes = fence.participants.iter().any(|recorded| {
+                recorded.exclusion.is_some()
+                    && !held.participants.iter().any(|participant| {
+                        participant.is(recorded) && participant.exclusion == recorded.exclusion
+                    })
+            });
+            Ok(if excludes {
+                Taken::Left(Some(format!(
+                    "the fence of the tenant {} is {}, no replica excluded: exclude it again",
+                    fence.tenant,
+                    held.state.as_str()
+                )))
+            } else {
+                Taken::Applied(None)
+            })
+        }
+        Mutation::Tombstone(tombstone) => {
+            tighten(
+                state,
+                &Fence {
+                    tenant: tombstone.tenant,
+                    state: FenceState::Deleting,
+                    generation: tombstone.generation,
+                    changed_at: tombstone.deleted_at,
+                    participants: after(&tombstone.participants, "participants")?,
+                },
+            )?;
+            Ok(Taken::Left(Some(format!(
+                "the tenant {} was deleted: it is fenced `deleting`, to be deleted again",
+                tombstone.tenant
+            ))))
+        }
+    }
+}
+
+/// Raises the fence held of `fence.tenant` to `fence.state` when that serves less, at a generation
+/// no replica has acknowledged, and adds the participants it lacks, none of them past the fence:
+/// what one acknowledged, cleaned or was excluded from was of a state not proved. Answers the
+/// fence held then.
+fn tighten(state: &State, fence: &Fence) -> Result<FenceRecord, String> {
+    let updated = state.fences.update(fence.tenant, &mut |held| {
+        let serves_less = matches!(
+            (held.state, fence.state),
+            (
+                FenceState::Open,
+                FenceState::Suspended | FenceState::Deleting
+            ) | (FenceState::Suspended, FenceState::Deleting)
+        );
+        if serves_less {
+            held.state = fence.state;
+            held.generation = fence.generation.max(held.generation + 1);
+            held.changed_at = fence.changed_at;
+        }
+        let mut changed = serves_less;
+        for recorded in &fence.participants {
+            if !held.participants.iter().any(|held| held.is(recorded)) {
+                held.participants.push(Participant {
+                    acknowledged: 0,
+                    cleaned: false,
+                    exclusion: None,
+                    overdue: 0,
+                    ..recorded.clone()
+                });
+                changed = true;
+            }
+        }
+        Ok(changed)
+    });
+    updated.map(|updated| updated.record).map_err(failed_fence)
+}
+
+/// Why a fence was not written back.
+fn failed_fence(failed: Failed) -> String {
+    match failed {
+        Failed::Refused(refused) => format!("replaying a fence: {refused:?}"),
+        Failed::Store(detail) => format!("replaying a fence: {detail}"),
     }
 }
 
@@ -311,9 +402,11 @@ fn merge(held: &mut FenceRecord, fence: &Fence) -> bool {
         changed = true;
     }
     for recorded in &fence.participants {
-        match held.participants.iter_mut().find(|participant| {
-            participant.host_id == recorded.host_id && participant.plane_id == recorded.plane_id
-        }) {
+        match held
+            .participants
+            .iter_mut()
+            .find(|participant| participant.is(recorded))
+        {
             Some(participant) => {
                 let merged = Participant {
                     data_plane: participant.data_plane.clone(),

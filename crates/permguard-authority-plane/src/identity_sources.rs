@@ -286,6 +286,36 @@ fn named_crl(text: &str) -> Option<&str> {
         .map(|named| named.split(';').next().unwrap_or(named))
 }
 
+/// The `thisUpdate` of the CRL `text`: its PEM, or as [`recorded`] names it.
+fn this_update(text: &str) -> Option<u64> {
+    if named_crl(text).is_some() {
+        let mut named = text.split(';');
+        return named
+            .find_map(|part| part.strip_prefix("this_update="))
+            .and_then(|at| at.parse().ok());
+    }
+    let der = permguard_host::x509::pem_crl(text).ok()?;
+    permguard_host::x509::crl_times(&der).map(|(at, _)| at)
+}
+
+/// The material of `sources`, one source at two times, with nothing it proves: only the versions it
+/// had reached, the bundle's sequence and the `thisUpdate` of each CRL read, under which nothing is
+/// taken again (SEC-013).
+pub fn reached(sources: [&IdentitySource; 2]) -> Option<serde_json::Value> {
+    let mut reached = settings::Material::default();
+    for source in sources {
+        let held = settings::Material::of(source).unwrap_or_default();
+        reached.sequence = reached.sequence.max(held.sequence);
+        let read = held.crls.iter();
+        let read = read.filter_map(|(url, crl)| Some((url.clone(), this_update(crl)?)));
+        for (url, at) in read.chain(held.crl_floors.clone()) {
+            let floor = reached.crl_floors.entry(url).or_default();
+            *floor = at.max(*floor);
+        }
+    }
+    reached.kept().ok().flatten()
+}
+
 /// Each CRL an `x509` source's JSON holds: given, each `settings.crl[].pem`, and read, each value
 /// of `material.crls`.
 fn crls_of(value: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
@@ -319,9 +349,9 @@ fn crls_of(value: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
 /// `recorded`, a source as its record carries it, each CRL by its digest, with the bytes of each
 /// taken from `held`, the source the restored state holds, given or read, when it holds a CRL of
 /// that digest (`req1-iam-community.md` Restore and clone). A read CRL `held` lacks is left out:
-/// the source proves no chain under it until the fetcher reads its `url` again. A given one
-/// cannot be rebuilt: the source is written `disabled`, without it, until its tenant gives it
-/// again and enables it; the answer names how many were lost so.
+/// the source proves no chain under it until the fetcher reads its `url` again, never an older one
+/// (SEC-013). A given one cannot be rebuilt: the source is written `disabled`, without it, until its
+/// tenant gives it again and enables it; the answer names how many were lost so.
 pub fn rebuilt(
     recorded: IdentitySource,
     held: Option<&IdentitySource>,
@@ -364,7 +394,8 @@ pub fn rebuilt(
     if let Some(serde_json::Value::Object(material)) = &mut source.material
         && let Some(serde_json::Value::Object(read)) = material.get_mut("crls")
     {
-        read.retain(|_, pem| {
+        let mut floors = serde_json::Map::new();
+        read.retain(|url, pem| {
             let Some(digest) = pem.as_str().and_then(named_crl) else {
                 return true;
             };
@@ -373,9 +404,21 @@ pub fn rebuilt(
                     *pem = serde_json::Value::String(bytes.clone());
                     true
                 }
-                None => false,
+                None => {
+                    let at = pem.as_str().and_then(this_update);
+                    floors.extend(at.map(|at| (url.clone(), at.into())));
+                    false
+                }
             }
         });
+        if !floors.is_empty() {
+            let held = material
+                .entry("crl_floors")
+                .or_insert_with(|| serde_json::json!({}));
+            if let serde_json::Value::Object(held) = held {
+                held.append(&mut floors);
+            }
+        }
     }
     if lost > 0 && source.state == SourceState::Active {
         source.state = SourceState::Disabled;

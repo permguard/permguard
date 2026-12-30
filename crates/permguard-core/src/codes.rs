@@ -376,6 +376,9 @@ pub mod client {
     pub const HEAD_UNVERIFIED: &str = "head_unverified";
     /// A snapshot that differs from its signed manifest, only crash-consistent (TC-3): exit 2.
     pub const BACKUP_UNVERIFIED: &str = "backup_unverified";
+    /// A plan to accept a restored space's risk that no longer says what `restore reconcile` finds,
+    /// or never said it: planned again, never approved (Restore and clone).
+    pub const RISK_PLAN_STALE: &str = "risk_plan_stale";
     pub const EXPORT_TRUNCATED: &str = "export_truncated";
     pub const KEYS_EMPTY: &str = "keys_empty";
     pub const KEYS_MALFORMED: &str = "keys_malformed";
@@ -996,6 +999,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::BACKUP_UNVERIFIED,
         client::DECISIONS_UNVERIFIED,
         client::HEAD_UNVERIFIED,
+        client::RISK_PLAN_STALE,
         client::EXPORT_TRUNCATED,
         client::KEYS_EMPTY,
         client::KEYS_MALFORMED,

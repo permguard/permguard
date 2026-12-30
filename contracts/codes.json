@@ -271,6 +271,12 @@
       "contract": "6-command-line/1-command-line.md",
       "kind": "reason"
     },
+    "client.RISK_PLAN_STALE": {
+      "code": "risk_plan_stale",
+      "contract": "6-command-line/1-command-line.md",
+      "kind": "local",
+      "class": "conflict"
+    },
     "client.RESOLVE_FAILED": {
       "code": "resolve_failed",
       "contract": "6-command-line/1-command-line.md",

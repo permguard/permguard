@@ -28,6 +28,7 @@ use permguard_host::audit::{ActionSchema, Class, Engine, Stamp};
 use permguard_host::authz::Authorization;
 use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::platform::HeldPlatform;
+use permguard_host::restore::reconcile::Found;
 use permguard_host::session::Refusal as LinkRefusal;
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
@@ -3630,7 +3631,7 @@ impl World {
         shortfalls: &[permguard_host::restore::reconcile::Shortfall],
     ) -> permguard_host::restore::reconcile::Outcome {
         use permguard_host::restore::reconcile::{
-            Exported, Segment, Snapshot, reconcile, snapshot_record,
+            Answers, Exported, Segment, Snapshot, reconcile, snapshot_record,
         };
         let segments = planes
             .iter()
@@ -3651,14 +3652,17 @@ impl World {
             self.host_id,
             &Snapshot {
                 last,
-                known,
+                known: Some(known),
                 record: &|known, seq| snapshot_record(&self.engine, space, known, seq),
             },
-            &[Exported {
-                name: format!("security:{ZONE}"),
-                segments,
-            }],
-            shortfalls,
+            &Answers {
+                exported: &[Exported {
+                    name: format!("security:{ZONE}"),
+                    segments,
+                }],
+                shortfalls,
+                ..Answers::default()
+            },
             &keys,
         )
     }
@@ -3789,7 +3793,7 @@ fn sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_a
     // The new one alone cannot prove what came before the handover.
     assert!(matches!(
         w.reconciled(&[&next]),
-        permguard_host::restore::reconcile::Outcome::Uncertain(_)
+        permguard_host::restore::reconcile::Outcome::Uncertain { .. }
     ));
 }
 
@@ -4560,7 +4564,7 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
     for shown in shown {
         let outcome = w.reconciled_with(&[&w.plane], std::slice::from_ref(&shown));
         assert!(
-            matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.3")),
+            matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.3")),
             "{shown:?}: {outcome:?}"
         );
     }
@@ -4584,7 +4588,7 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
     let mut unnamed = w.shown();
     unnamed[0].record = None;
     let outcome = w.reconciled_with(&[&w.plane], &unnamed);
-    assert!(matches!(outcome, Outcome::Uncertain(_)), "{outcome:?}");
+    assert!(matches!(outcome, Outcome::Uncertain { .. }), "{outcome:?}");
 }
 
 /// What a backup of the Host's volume holds of its audit: the trails and the acknowledgements.
@@ -4634,6 +4638,7 @@ impl World {
                 checkpoint: state.last_checkpoint.map(|seal| seal.digest),
                 acknowledged: None,
                 last: Some((state.next_seq - 1, state.previous)),
+                judged: None,
             }],
         }
     }
@@ -4706,17 +4711,17 @@ impl World {
     /// What the Audit Plane shows missing of the zone's trail, as `restore reconcile` reads it from
     /// the Host's view.
     fn shown(&self) -> Vec<permguard_host::restore::reconcile::Shortfall> {
-        use permguard_host::restore::reconcile::Shortfall;
+        use permguard_host::restore::reconcile::{Finding, Shortfall};
         let host = self
             .plane
             .host(&auditor(), &self.host_id.hyphenated())
             .unwrap();
         let zone = self.kept_at(&self.plane).0.digest();
-        let shown = |through, record: Option<&String>, forked, shown: String| Shortfall {
+        let shown = |through, record: Option<&String>, finding, shown: String| Shortfall {
             trail: Some(format!("security:{ZONE}")),
             through,
             record: record.map(|record| Digest::parse(record).unwrap()),
-            forked,
+            finding,
             shown,
         };
         let gaps = host.gaps.iter().filter(|gap| gap.trail == zone);
@@ -4727,20 +4732,22 @@ impl World {
             shown(
                 gap.through_seq,
                 gap.through_record.as_ref(),
-                false,
+                Finding::TrailGap,
                 format!("{gap:?}"),
             )
         })
-        .chain(forks.map(|fork| shown(None, None, true, format!("{fork:?}"))))
+        .chain(forks.map(|fork| shown(None, None, Finding::TrailForked, format!("{fork:?}"))))
         .chain(behind.map(|behind| {
             shown(
                 behind.host_last_seq,
                 behind.host_last_record.as_ref(),
-                false,
+                Finding::TrailBehind,
                 format!("{behind:?}"),
             )
         }))
-        .chain(rolled.map(|rolled| shown(None, None, false, format!("{rolled:?}"))))
+        .chain(
+            rolled.map(|rolled| shown(None, None, Finding::AuditRollback, format!("{rolled:?}"))),
+        )
         .collect()
     }
 
@@ -4804,7 +4811,7 @@ fn a_mutation_made_between_two_restores_from_one_backup_is_never_reconciled_away
         for shown in shown {
             let outcome = w.reconciled_from(&backup, std::slice::from_ref(&shown));
             assert!(
-                matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.5")),
+                matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.5")),
                 "{shown:?}: {outcome:?}"
             );
         }
@@ -4813,10 +4820,11 @@ fn a_mutation_made_between_two_restores_from_one_backup_is_never_reconciled_away
 
 /// A backup taken after a forked life holds a checkpoint the Audit Plane never kept: `Uncertain`,
 /// naming the trail and the fork, for the operator to settle, and the trail alone when no fork is
-/// shown.
+/// shown. What the first life wrote past the fork, sealed, is held past what is proved, numbers the
+/// snapshot's own records took included.
 #[test]
 fn a_backup_taken_after_a_forked_life_is_uncertain_and_names_the_fork() {
-    use permguard_host::restore::reconcile::Outcome;
+    use permguard_host::restore::reconcile::{Finding, Outcome, Standing};
     let record = record_naming(AUDIT, &[]);
     let mut w = world("forked-life", AUDIT, record.clone());
     w.register();
@@ -4834,15 +4842,80 @@ fn a_backup_taken_after_a_forked_life_is_uncertain_and_names_the_fork() {
     let shown = w.shown();
     let outcome = w.reconciled_from(&second, &shown);
     assert!(
-        matches!(&outcome, Outcome::Uncertain(why)
+        matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. }
             if why.contains(&format!("security:{ZONE}")) && why.contains("ForkView")),
         "{outcome:?}"
     );
-    let others: Vec<_> = shown.into_iter().filter(|shown| !shown.forked).collect();
+    let Outcome::Uncertain {
+        found,
+        proved,
+        mutations,
+    } = outcome
+    else {
+        unreachable!()
+    };
+    assert_eq!(found.finding, Finding::TrailForked);
+    assert_eq!(proved.map(|seq| seq.number()), Some(6));
+    let held = mutations.iter();
+    assert_eq!(
+        held.map(|held| (held.seq.number(), held.standing))
+            .collect::<Vec<_>>(),
+        [(4, Standing::Past), (5, Standing::Past)]
+    );
+    let others: Vec<_> = shown
+        .into_iter()
+        .filter(|shown| shown.finding != Finding::TrailForked)
+        .collect();
     let outcome = w.reconciled_from(&second, &others);
     assert!(
-        matches!(&outcome, Outcome::Uncertain(why)
+        matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. }
             if why.contains(&format!("security:{ZONE}")) && !why.contains("ForkView")),
+        "{outcome:?}"
+    );
+}
+
+/// Restore and clone: a backup of a second life taken before its next seal holds the newest
+/// checkpoint the Audit Plane holds too, and numbers it took itself. What the first life recorded
+/// at those numbers is of another history: uncertain, each named, nothing after them proved.
+#[test]
+fn sec_027_a_number_the_snapshot_reached_and_does_not_hold_is_never_passed_over() {
+    use permguard_host::restore::reconcile::{Finding, Outcome, Standing};
+    let record = record_naming(AUDIT, &[]);
+    let mut w = world("reached-number", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass_and_state(&record, None).behind, 0);
+    let first = w.backup("reached-number-first", 3);
+    w.numbered(4..=5);
+    assert_eq!(w.pass_and_state(&record, None).behind, 0);
+    w.restore(&first, &record);
+    w.numbered(4..=4);
+    let second = w.backup("reached-number-second", 4);
+    w.restore(&second, &record);
+
+    let outcome = w.reconciled_from(&second, &w.shown());
+    let Outcome::Uncertain {
+        found,
+        proved,
+        mutations,
+    } = outcome
+    else {
+        panic!("not uncertain: {outcome:?}")
+    };
+    assert_eq!(found.finding, Finding::TrailForked, "{found:?}");
+    assert!(found.why.contains("0.4"), "{found:?}");
+    assert_eq!(proved.map(|seq| seq.number()), Some(4));
+    let held: Vec<_> = mutations
+        .iter()
+        .map(|held| (held.seq.number(), held.standing))
+        .collect();
+    assert_eq!(held, [(4, Standing::Past), (5, Standing::Past)]);
+
+    // The first life's own snapshot at the same number is proved to its end.
+    w.restore(&first, &record);
+    let outcome = w.reconciled_from(&first, &w.shown());
+    assert!(
+        matches!(&outcome, Outcome::Proved { mutations, .. } if mutations.len() == 2),
         "{outcome:?}"
     );
 }
@@ -4896,7 +4969,7 @@ fn a_space_not_reconciled_ships_nothing_that_would_cover_what_it_lost() {
         if !own {
             let outcome = w.reconciled_from(&backup, &w.shown());
             assert!(
-                matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.3")),
+                matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.3")),
                 "{outcome:?}"
             );
         }
@@ -5084,7 +5157,7 @@ fn a_gap_is_covered_by_the_last_record_shown_past_it() {
     while w.pass(&record).shipped > 0 {}
     let outcome = w.reconciled_with(&[&w.plane], &w.shown());
     assert!(
-        matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.4")),
+        matches!(&outcome, Outcome::Uncertain { found: Found { why, .. }, .. } if why.contains("0.4")),
         "{outcome:?}"
     );
     std::fs::write(&followed, rest).expect("put back");

@@ -22,15 +22,25 @@
 //!
 //! A replay states the result, never a step from the state before: run again from the snapshot's
 //! watermark, after a crash between two writes, it leaves the same journal.
+//!
+//! Past the last number proved only what an entry takes away is written: a grant suspended or
+//! revoked, a Host revoked, a membership held for review, and a manifest that ends or suspends its
+//! membership. One whose chain the side lost cannot take a place in it: the membership is held for
+//! review instead, which leases nothing until it is revoked or its chain re-anchored. A grant, an
+//! enrollment, a resume and an active manifest give, and are left: no operation narrows an active
+//! membership.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::HostId;
+use permguard_core::security::Taken;
+use permguard_objects::cose::Sign1;
 use serde::{Deserialize, Serialize};
 
-use super::record::{Entry, Kind, chain};
+use super::grants::GrantStatus;
+use super::record::{Entry, Kind, Manifest, Status, chain, manifest_digest};
 use super::store::MemberStore;
-use super::{MembershipError, State, apply, replay};
+use super::{MembershipError, State, Succession, apply, replay, succession};
 
 /// The record of every journal entry one operation of a coordinating side wrote, whole, with the
 /// space's `security_seq`: what `restore reconcile` replays.
@@ -149,40 +159,169 @@ pub(super) fn revision_after(state: &State, entry: &Entry) -> u64 {
     held_revision(state, entry).unwrap_or(1)
 }
 
-/// Writes `recorded`, in order, back into `store`, the journal of a stopped side that
-/// coordinates: each entry its side does not hold yet, at the next sequence and chained to the
-/// entry before, the history checked as a start reads it. Answers how many it wrote.
-pub fn replay_recorded(store: &dyn MemberStore, recorded: &[Recorded]) -> Result<usize, String> {
+/// Writes `recorded`, in order, back into `store`, the journal of a stopped side that coordinates:
+/// each entry its side does not hold yet, at the next sequence and chained to the entry before, the
+/// history checked as a start reads it. Each says whether it is proved: of one that is not, only
+/// what it takes away is written. Answers what became of each of those.
+pub fn reconcile_recorded(
+    store: &dyn MemberStore,
+    recorded: &[(&Recorded, bool)],
+) -> Result<Vec<Taken>, String> {
     let mut state = replay(store).map_err(|error| error.to_string())?;
-    let mut written = 0;
-    for entry in recorded.iter().flat_map(|recorded| &recorded.entries) {
+    let mut taken = Vec::new();
+    for (recorded, proved) in recorded {
+        if *proved {
+            write_back(store, &mut state, recorded)?;
+        } else {
+            taken.push(take(store, &mut state, recorded)?);
+        }
+    }
+    Ok(taken)
+}
+
+/// Writes every entry of `recorded` the side does not hold yet.
+fn write_back(
+    store: &dyn MemberStore,
+    state: &mut State,
+    recorded: &Recorded,
+) -> Result<(), String> {
+    for entry in &recorded.entries {
         let decoded = entry.decoded()?;
-        let held = held_revision(&state, &decoded);
+        let held = held_revision(state, &decoded);
         let reflected = match decoded.kind {
             Kind::Granted | Kind::Enrolled | Kind::HostRevoked => held.is_some(),
             _ => held.is_some_and(|held| held >= entry.revision),
         };
-        if reflected {
-            continue;
+        if !reflected {
+            write(store, state, decoded)?;
         }
-        let entry = Entry {
-            seq: state.seq + 1,
-            previous: chain(state.last.as_deref()),
-            ..decoded
-        };
-        let bytes = entry.encode().map_err(|error| error.0)?;
-        apply(&mut state, &entry, &bytes).map_err(|error| {
-            format!(
-                "the journal does not take the {} entry recorded: {error}",
-                entry.kind.as_str()
-            )
-        })?;
-        store
-            .append(entry.seq, &bytes)
-            .map_err(|error: MembershipError| error.to_string())?;
-        written += 1;
     }
-    Ok(written)
+    Ok(())
+}
+
+/// Writes `entry` at the next sequence of the journal, chained to the entry before.
+fn write(store: &dyn MemberStore, state: &mut State, entry: Entry) -> Result<(), String> {
+    let entry = Entry {
+        seq: state.seq + 1,
+        previous: chain(state.last.as_deref()),
+        ..entry
+    };
+    let bytes = entry.encode().map_err(|error| error.0)?;
+    apply(state, &entry, &bytes).map_err(|error| {
+        format!(
+            "the journal does not take the {} entry recorded: {error}",
+            entry.kind.as_str()
+        )
+    })?;
+    store
+        .append(entry.seq, &bytes)
+        .map_err(|error: MembershipError| error.to_string())
+}
+
+/// Writes what the entries of `recorded`, past the last number proved, take away.
+fn take(store: &dyn MemberStore, state: &mut State, recorded: &Recorded) -> Result<Taken, String> {
+    let mut whole = true;
+    let mut notes = Vec::new();
+    for entry in &recorded.entries {
+        let entry = entry.decoded()?;
+        let grant = state.grants.get(&entry.subject).map(|held| held.status);
+        let written = match entry.kind {
+            Kind::GrantSuspended => (grant == Some(GrantStatus::Active)).then_some(entry),
+            Kind::GrantRevoked => grant
+                .is_some_and(|status| status != GrantStatus::Revoked)
+                .then_some(entry),
+            Kind::HostRevoked => {
+                let host_id = HostId::from_bytes(entry.subject);
+                (!state.revoked_hosts.contains(&host_id)).then_some(entry)
+            }
+            Kind::Held => holding(state, &entry, entry.epoch.unwrap_or_default()),
+            Kind::Manifest => {
+                let sign1 = Sign1::decode(entry.detail.as_deref().unwrap_or_default())
+                    .map_err(|error| format!("a manifest recorded: {error}"))?;
+                let manifest = Manifest::decode(sign1.payload_unverified())
+                    .map_err(|error| format!("a manifest recorded: {error}"))?;
+                if matches!(manifest.status, Status::Active | Status::Pending) {
+                    whole = false;
+                    None
+                } else {
+                    let (written, taken) = ending(state, entry, &manifest);
+                    whole &= matches!(taken, Taken::Applied(_));
+                    let (Taken::Applied(note) | Taken::Left(note)) = taken;
+                    notes.extend(note);
+                    written
+                }
+            }
+            Kind::Granted | Kind::GrantResumed | Kind::Enrolled | Kind::Joined | Kind::Orphaned => {
+                whole = false;
+                None
+            }
+        };
+        if let Some(written) = written {
+            write(store, state, written)?;
+        }
+    }
+    let notes = (!notes.is_empty()).then(|| notes.join("; "));
+    Ok(if whole {
+        Taken::Applied(notes)
+    } else {
+        Taken::Left(notes)
+    })
+}
+
+/// What is written of `entry`, the `manifest` that suspends or ends its membership, and what became
+/// of it: the entry itself when it succeeds the manifest held, else a hold for review of the epoch
+/// it names. Nothing of one the side does not hold or that ended already, nor of a revision of one
+/// suspended already.
+fn ending(state: &State, entry: Entry, manifest: &Manifest) -> (Option<Entry>, Taken) {
+    let Some(held) = state.memberships.get(&entry.subject) else {
+        return (None, Taken::Applied(None));
+    };
+    if held.status.is_terminal() {
+        return (None, Taken::Applied(None));
+    }
+    let digest = manifest_digest(entry.detail.as_deref().unwrap_or_default());
+    let id = permguard_core::identifier::Uuid::from_bytes(entry.subject);
+    let status = manifest.status.as_str();
+    let Some((current, _, current_digest)) = &held.manifest else {
+        let note = format!("the membership {id} was {status}, and is pending: reject it");
+        return (None, Taken::Left(Some(note)));
+    };
+    if held.status == manifest.status {
+        let taken = match *current_digest == digest {
+            true => Taken::Applied(None),
+            false => Taken::Left(None),
+        };
+        return (None, taken);
+    }
+    if held.status.allows(manifest.status)
+        && matches!(
+            succession(Some((current.epoch, current_digest)), manifest, &digest),
+            Ok(Succession::Successor)
+        )
+    {
+        return (Some(entry), Taken::Applied(None));
+    }
+    let note = format!("the membership {id} was {status}: it is held for review, to be revoked");
+    let hold = Entry {
+        kind: Kind::Held,
+        operation_id: None,
+        detail: None,
+        statements: Vec::new(),
+        ..entry
+    };
+    let seen = manifest.epoch.max(held.epoch() + 1);
+    (holding(state, &hold, seen), Taken::Applied(Some(note)))
+}
+
+/// `entry` as a hold for review of its membership at the epoch `seen`; `None` when the side holds no
+/// membership to hold, or holds it already.
+fn holding(state: &State, entry: &Entry, seen: u64) -> Option<Entry> {
+    let held = state.memberships.get(&entry.subject)?;
+    let already = held.held_epoch.unwrap_or_else(|| held.epoch());
+    (held.manifest.is_some() && !held.status.is_terminal() && seen > already).then(|| Entry {
+        epoch: Some(seen),
+        ..entry.clone()
+    })
 }
 
 /// What tests number a coordinating side with: an engine that applies through another, keeping

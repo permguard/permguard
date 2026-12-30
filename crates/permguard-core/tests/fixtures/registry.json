@@ -210,6 +210,7 @@
     "client.EVENTS_UNVERIFIED": "events_unverified",
     "client.HEAD_UNVERIFIED": "head_unverified",
     "client.HOLDS_UNVERIFIED": "holds_unverified",
+    "client.RISK_PLAN_STALE": "risk_plan_stale",
     "client.BACKUP_UNVERIFIED": "backup_unverified",
     "client.DECISION_EXPORT_MALFORMED": "decision_export_malformed",
     "client.DECISION_EXPORT_TRUNCATED": "decision_export_truncated",

@@ -6,7 +6,8 @@
 //! `security_seq`, the counter that orders them across the space's trails.
 //!
 //! `restore reconcile` replays every registered type and refuses, as a gap, a record whose type or
-//! version it cannot decode. Enterprise registers its own types without a change to it.
+//! version it cannot decode. Enterprise registers its own types without a change to it. Of a
+//! mutation past the last number proved only what it takes away is applied ([`Taken`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -199,6 +200,19 @@ impl<M> MutationRegistry<M> {
             why,
         })
     }
+}
+
+/// What a Plane applied of a mutation past the last number proved: a revocation, and nothing that
+/// gives. The state it is applied to lacks what was not proved, so a revocation of what the state
+/// does not hold is applied, for there is nothing left to take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// It only takes away, and all it takes is taken; in what other form, when it is not as it was
+    /// recorded.
+    Applied(Option<String>),
+    /// It gives something, or changes what cannot be told from giving: its number is not applied.
+    /// What of it was taken away all the same, when some was.
+    Left(Option<String>),
 }
 
 #[cfg(test)]

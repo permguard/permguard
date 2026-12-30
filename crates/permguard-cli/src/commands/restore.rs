@@ -46,7 +46,7 @@
 //! of the restored Host prepared it, as a volume's barrier goes with its process.
 
 use permguard_core::encoding::hex;
-use permguard_core::identifier::read_hex;
+use permguard_core::identifier::{PermguardId, read_hex};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -55,6 +55,7 @@ use serde::Serialize;
 
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::Mutations;
+use permguard_host::platform::VolumePlatform;
 use permguard_host::restore::{self, Marker, Mode, Spent, Step, VolumeRestore};
 use permguard_host::spaces::SpaceStore as _;
 use permguard_host::storage::volume::Volume;
@@ -351,7 +352,7 @@ fn stored_target(
 /// fence, and a forensic one to any mode but `forensic`: it is never served, so never made
 /// servable by a later restore. `again` says how a new fence is raised.
 fn not_restored(
-    marked: Option<Marker>,
+    marked: Option<&Marker>,
     generation: u64,
     mode: Mode,
     again: &str,
@@ -407,17 +408,18 @@ fn resumable(spent: &Spent, mode: Mode, receipt: &[u8], generation: u64) -> Resu
     Ok(())
 }
 
-/// [`not_restored`] for the volume `held`, under its claim.
-fn volume_not_restored(held: &Volume, mode: Mode) -> Result<(), Failure> {
+/// [`not_restored`] for the volume `held`, under its claim: the marker of an earlier restore it holds.
+fn volume_not_restored(held: &Volume, mode: Mode) -> Result<Option<Marker>, Failure> {
     no_clone_under_way(&VolumeRestore(held))?;
     let marked = restore::marked(held)
         .map_err(|error| Failure::unavailable(format!("reading the restore marker: {error}")))?;
     not_restored(
-        marked,
+        marked.as_ref(),
         held.generation(),
         mode,
         "raise the claim with `volume claim`",
-    )
+    )?;
+    Ok(marked)
 }
 
 /// Refuses a plan whose reason is not printable text of 1 to 256 bytes.
@@ -507,6 +509,29 @@ fn known_of(
             })
             .ok()
     }
+}
+
+/// The Audit Plane the platform record in `store`, the snapshot's, names as active, for a `dr` to
+/// record: `None`, said, when it does not read.
+fn shipped_to(
+    store: &dyn permguard_host::platform::PlatformStore,
+    mode: Mode,
+    trace: &Trace,
+) -> Option<PermguardId> {
+    if mode != Mode::Dr {
+        return None;
+    }
+    let record = store
+        .load()
+        .inspect_err(|error| {
+            trace.say(format!(
+                "the platform record of the snapshot does not read, so `restore reconcile` will \
+                 prove nothing while an Audit Plane does not answer: {error}"
+            ));
+        })
+        .ok()
+        .flatten();
+    record.map(|record| record.audit().identifier.clone())
 }
 
 /// The spaces a `dr` leaves awaiting reconcile, `<plane_id> <identifier> after <number>`, and which
@@ -751,7 +776,7 @@ fn run(
         std::mem::forget(held);
         return Ok(());
     }
-    volume_not_restored(&held, mode)?;
+    let marked = volume_not_restored(&held, mode)?;
     // The scan before anything writes: opening the identity, the journal or the plans store does.
     scan(&held, trace)?;
     // The `BOOT` on the volume before this run's open of the identity records its own: the plan's,
@@ -894,6 +919,7 @@ fn run(
                 &spaces,
                 |space| mutations.last_security_seq(space),
                 known_of(&audit, &shipped, trace),
+                marked.as_ref(),
             )
         }
         Mode::Forensic | Mode::Clone => Vec::new(),
@@ -908,6 +934,7 @@ fn run(
         awaiting,
         settled: Vec::new(),
         plans: Vec::new(),
+        audit_plane: shipped_to(&VolumePlatform::new(held.root()), mode, trace),
     };
     let record = || {
         restore::record(
@@ -1245,6 +1272,7 @@ fn finish_clone(
             awaiting: Vec::new(),
             settled: Vec::new(),
             plans: Vec::new(),
+            audit_plane: None,
         },
         Initiator::System(INITIATOR.to_owned()),
     )
@@ -1610,7 +1638,7 @@ fn planned_shared(
         backend.shared.restore.load().map_err(|error| {
             Failure::unavailable(format!("reading the restore marker: {error}"))
         })?;
-    not_restored(marked, fence.generation(), mode, "plan again")?;
+    not_restored(marked.as_ref(), fence.generation(), mode, "plan again")?;
     trace.say(format!(
         "the Host's lease held as the fence, generation {}",
         fence.generation()
@@ -1888,7 +1916,7 @@ fn ran_shared(
         backend.shared.restore.load().map_err(|error| {
             Failure::unavailable(format!("reading the restore marker: {error}"))
         })?;
-    not_restored(marked, fence.generation(), mode, "plan again")?;
+    not_restored(marked.as_ref(), fence.generation(), mode, "plan again")?;
     // No instance started since the plan: its start would have recorded another boot.
     let found = permguard_host_postgres_s3::restore::last_start(&backend.connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
@@ -1950,6 +1978,7 @@ fn ran_shared(
                 &spaces,
                 |space| taken.get(space).copied(),
                 known_of(&host.audit, &shipped, trace),
+                marked.as_ref(),
             )
         }
         Mode::Forensic | Mode::Clone => Vec::new(),
@@ -1964,6 +1993,7 @@ fn ran_shared(
         awaiting,
         settled: Vec::new(),
         plans: Vec::new(),
+        audit_plane: shipped_to(host.shared.platform.as_ref(), mode, trace),
     };
     let store = fence.marker();
     let record = || {
@@ -2173,6 +2203,7 @@ fn finish_shared_clone(
             awaiting: Vec::new(),
             settled: Vec::new(),
             plans: Vec::new(),
+            audit_plane: None,
         },
         Initiator::System(INITIATOR.to_owned()),
     )

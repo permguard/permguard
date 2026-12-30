@@ -149,7 +149,8 @@ pub fn merged(
                     ));
                 }
                 let same_roots = material.roots_der().is_ok_and(|held| held == bundle.roots);
-                if bundle.sequence == sequence {
+                // A bundle dropped leaves its sequence alone: the same one is taken again.
+                if bundle.sequence == sequence && !material.roots.is_empty() {
                     if !same_roots {
                         return Err(format!(
                             "the bundle changed at the spiffe_sequence held, {sequence}: the held \
@@ -197,7 +198,16 @@ pub fn merged(
                     ));
                 }
             }
+            if let Some(floor) = material.crl_floors.get(url)
+                && issued < *floor
+            {
+                return Err(format!(
+                    "the CRL was issued at {issued}, before the last one read there, at {floor}: a \
+                     CRL never goes back"
+                ));
+            }
             material.crls.insert(url.to_owned(), crl_pem(der));
+            material.crl_floors.remove(url);
             Ok(Some(material))
         }
         Read::Jwks {

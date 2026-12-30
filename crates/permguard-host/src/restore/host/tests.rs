@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use permguard_core::KeyManager as _;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::security::{MutationRegistry, SecuritySeq};
+use permguard_core::security::{MutationRegistry, SecuritySeq, Taken};
 use permguard_objects::crypto::suite::Suite;
 
-use super::{Mutation, REVOKED, State, TRUSTED, apply, register};
+use super::{Mutation, REVOKED, State, TRUSTED, apply, register, take};
 use crate::authz::held::files::FileHeld;
 use crate::keys::record::State as KeyState;
 use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring, RingError};
@@ -175,6 +175,72 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
         };
         assert!(notes[0].contains(never.as_str()));
     }
+
+    // Past the last number proved a key is revoked, and nothing else is applied (SEC-010): no
+    // fingerprint is trusted, and no space removed.
+    ring.maintain().expect("another key");
+    let another = ring.view().expect("a view").keys.into_iter();
+    let another = another
+        .filter(|key| ring.check_revocable(&key.kid).is_ok())
+        .map(|key| key.kid)
+        .next()
+        .expect("a key not revoked");
+    let past = [
+        Mutation::Revoked {
+            ring: HOST_OPERATIONS.to_owned(),
+            kid: another.clone(),
+            reason: "key-compromise".to_owned(),
+            compromised_at: None,
+        },
+        Mutation::Trusted {
+            identity: IDENTITY.replace("sha256:0123", "sha256:3210"),
+            issuer: "permguard://cluster.local/global/local-region/platform/authority-plane"
+                .to_owned(),
+        },
+        Mutation::SpaceRemoved {
+            plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
+            identifier: "permguard://cluster.local/global/local-region/platform/data-plane/test"
+                .to_owned(),
+        },
+    ];
+    let state = State {
+        remove_space: Arc::new(|_| panic!("a space removed")),
+        ..state
+    };
+    let mut taken = Vec::new();
+    engine
+        .run(
+            Begin {
+                domain: crate::restore::DOMAIN,
+                operation: crate::restore::RECONCILE,
+                action: crate::restore::AUDIT_RECONCILED,
+                initiator: Initiator::System("test".to_owned()),
+                request: None,
+                target: Some("take".to_owned()),
+            },
+            |applying| {
+                for mutation in &past {
+                    let became = take(&state, applying, mutation);
+                    taken.push(became.map_err(crate::operations::mutation::Failure::Refused)?);
+                }
+                Ok(Applied {
+                    revision: 0,
+                    target: None,
+                    value: (),
+                })
+            },
+        )
+        .expect("taken");
+    assert_eq!(
+        taken,
+        [Taken::Applied(None), Taken::Left(None), Taken::Left(None)]
+    );
+    assert!(matches!(
+        ring.check_revocable(&another),
+        Err(RingError::Revoked(_))
+    ));
+    let trusted = state.held.keys().expect("read").map(|kept| kept.identity);
+    assert_eq!(trusted.as_deref(), Some(IDENTITY), "the one held before");
 
     // A record the Host never writes is a gap.
     assert!(

@@ -96,7 +96,7 @@ pub fn published(
                     Some(held.trust_domain),
                     Some(PublishedBundle {
                         url: endpoint.url.clone(),
-                        sequence: material.sequence,
+                        sequence: material.sequence.filter(|_| !material.roots.is_empty()),
                         fresh_until: material
                             .bundle_at
                             .filter(|_| !material.roots.is_empty())

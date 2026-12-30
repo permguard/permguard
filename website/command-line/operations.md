@@ -944,7 +944,7 @@ It runs with the server stopped, on the volume or, with `--server-config`, on th
 | Flag                     | Meaning                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `--keys <FILE>`          | a `host.operations` key document kept apart from the volume, for seals signed after the snapshot; repeated |
-| `--accept-risk <REASON>` | settle a space whose completeness cannot be proved as `risk_accepted`, saying why                          |
+| `--accept-risk <REASON>` | settle a space whose completeness cannot be proved as `risk_accepted`, saying why, in at most 512 bytes    |
 | `--operator <NAME>`      | who accepts the risk, recorded with it; `approve`: who approves it, never the operator who planned it      |
 
 | Outcome              | The space                                                                                         |
@@ -953,11 +953,16 @@ It runs with the server stopped, on the volume or, with `--server-config`, on th
 | not ready            | a record this version has no decoder for, or a change that could not be applied: run it again     |
 | `recovery_uncertain` | the Audit Plane is gone, or does not prove it holds every change made: `--accept-risk` settles it |
 | `risk_accepted`      | serving on the operator's confirmation, recorded with the name, never shown as reconciled         |
+| `risk_planned`       | under `regulated`, still not serving: another operator approves the plan named in `plan`          |
 
 A space is `recovery_uncertain`, the trail and the number named, when the Audit Plane shows that something may be missing, and neither it nor the snapshot holds the very record it goes to:
 
 - a trail kept less far than the Host stated it, or that the Host could not read;
 - a trail the Host reported in `audit_rollback`, or one with a gap in the quarantine;
+- a trail that ends before the record an earlier settlement judged, at the Audit Plane that showed it: that Audit Plane was itself restored from before it;
+- a record at a number the snapshot reached, which neither its trails nor a settlement it records holds: it is of another history;
+- an Audit Plane before the active one that does not answer, when the snapshot still named it as the active one, or it became so after the snapshot: what it alone holds is not known;
+- a trail whose export fails or does not read: the numbers after what was read are not known;
 - a number missing, two records at one place, or a record or a seal that does not verify: a seal no given key verifies may need the keys kept apart, with `--keys`;
 - a trail not shown to be the snapshot's: it holds neither the last checkpoint of the snapshot nor the last record both would hold;
 - a trail with a fork in the quarantine: the Host wrote other records than the ones kept, and they are not held;
@@ -968,6 +973,22 @@ A space is `recovery_uncertain`, the trail and the number named, when the Audit 
 A snapshot that goes further than the Audit Plane is no such case: a Host writes and seals a last time as it stops, so a copy of its stopped volume holds records nothing shipped.
 The space is `reconciled`, and the restored Host ships them once it starts.
 
+Each settlement, `reconciled` or `risk_accepted`, records the last sealed record it judged of each trail it read and verified.
+A backup taken after it carries that: at the next `dr` restore what a trail holds up to there is judged already, while the Audit Plane still holds the same record at that place.
+What a settlement proved, or gave up, up to there is not judged again.
+A trail that was not read or did not verify then, and a record sealed only after it, are judged as if for the first time.
+
+What the Audit Plane still lacks is found again at each later restore, and the risk is asked again:
+
+- a record it acknowledged, or showed an earlier settlement, and no longer holds;
+- a trail it keeps less far than the Host stated it;
+- a number no seal ever covered.
+
+Back up the Host once its spaces are settled, before it starts: once it ships, the first known limit below may leave a later restore `recovery_uncertain`.
+
+An Audit Plane that does not answer is named in `not_answering`, and one before the active one is a warning too, also when the space is `reconciled` without it.
+When the list of the Audit Planes itself cannot be read, none was asked: `not_answering` is absent, and `why` says what stopped it.
+
 A space is not ready only for what a later run may settle: with the version that wrote the record, or once the cause named is gone.
 
 `restore run` records what the snapshot knew of each trail, and `reconcile` judges by that: a restore run by a version that did not record it leaves every space `recovery_uncertain`.
@@ -975,7 +996,6 @@ A restored Host started by mistake before `reconcile` serves nothing of these sp
 
 The trails are read with the configured credential, which holds `audit.read` on `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored.
 A restored Authority Plane issues no token until it is reconciled, so its own trails are read with the recovery principal's certificate, which the Audit Plane admits for that read alone.
-Under `regulated`, `--accept-risk` records a plan instead, and another operator approves it with `restore reconcile approve <plan> --operator <name>` before the space is settled.
 
 ```sh
 permguard restore reconcile --volume /var/lib/permguard
@@ -1007,6 +1027,78 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
     "state": "reconciled",
     "watermark": "0.9",
     "replayed": 0
+  }
+]
+```
+
+#### Accepting the risk
+
+Run `restore reconcile` without the flag first, and read what it says of each space.
+`--accept-risk` settles every uncertain space at once, under the one reason given: use it once each finding is one you accept.
+
+`--accept-risk` gives up only what is not proved.
+
+- Every number before the first one not proved is applied, in order; `proved` names the last of them, and the space goes on from it in a new epoch.
+- Past it, a record that takes access away is applied when a seal of the Host's covers it: it is named in `applied_past`, and it counts in `replayed`.
+- Every other number is named in `not_applied` with what it recorded: do it again where it is still wanted.
+
+| Record past the last number proved    | What is applied of it                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------- |
+| A token, a key or a Host revoked      | the revocation                                                            |
+| An identity suspended or removed      | the suspension; removed, it is suspended, so it still refuses             |
+| An identity changed                   | the permissions and the sources it lost, never one it gained              |
+| An Identity Source disabled, retired  | the same                                                                  |
+| An Identity Source changed            | it is disabled, or loses the key material withdrawn from it: set it again |
+| A tenant suspended, deleted           | the suspension; deleted, it is left `deleting`: delete it again           |
+| A membership suspended, held, revoked | the same                                                                  |
+| Anything else                         | nothing: what is created, granted, opened, moved or resumed               |
+
+A suspension or a removal of an identity the restored Plane does not hold suspends the one that holds the same key, and the answer names it: the key is what was refused.
+Where two identities of `platform` share the key, one of each type, only the one of the refused type is suspended.
+A removal whose record does not say the type suspends both.
+When none holds the key, a suspended identity is written so, with nothing it was given.
+Where another identity holds its name, it is written as `<name>-suspended`, and the answer says so: delete it once the key is no longer to be refused, with `--allow-widen` where a prefix then speaks for it.
+A revocation is applied whoever it is of: when it leaves the Authority Plane without an administrator, `permguard authority bootstrap` makes one, offline.
+
+What was found is recorded beside the reason given, never in its place, in `finding`, a code, and in `why`, its words:
+
+| `finding`                 | What stands in the way                                                  |
+| ------------------------- | ----------------------------------------------------------------------- |
+| `audit_plane_unavailable` | the Audit Plane, or an export of it, did not answer: `why` names which  |
+| `audit_rollback`          | the Audit Plane keeps less than it acknowledged, or showed before       |
+| `trail_behind`            | a trail is kept less far than the Host stated it, or was never stated   |
+| `trail_gap`               | a trail misses records                                                  |
+| `trail_forked`            | two records at one place, or one of another history than the snapshot's |
+| `trail_unverified`        | a record or a seal does not verify                                      |
+| `trail_not_shown`         | a trail is not shown to be the snapshot's                               |
+| `snapshot_unknown`        | `restore run` could not read the space's trails, or did not record them |
+| `number_missing`          | a number is in no trail                                                 |
+| `number_unsealed`         | a number is past the last seal of its trail                             |
+
+Under `regulated`, `--accept-risk` settles nothing: it records a plan with the space, the finding, the last number proved and the reason, which `restore reconcile` with no flag shows.
+Another operator approves it with `restore reconcile approve <plan> --operator <name>`, which judges the space again before it is settled.
+A space proved by then is `reconciled`; when the finding or the last number proved is no longer the plan's, the approval is refused with `risk_plan_stale`: plan it again.
+
+A captured answer under `-o json`, of a Control Plane one of whose trails is no longer at the Audit Plane:
+
+```json
+[
+  {
+    "plane_id": "00000000-0000-0000-0000-000000000000",
+    "identifier": "host/01a2c5ef-7798-758e-b886-b1b9537a5174",
+    "state": "reconciled",
+    "replayed": 0
+  },
+  {
+    "plane_id": "01a2c5ef-7798-78ed-bf97-efb4782443c3",
+    "identifier": "permguard://cluster.local/global/local-region/platform/control-plane/default",
+    "state": "risk_accepted",
+    "watermark": "1.1",
+    "replayed": 3,
+    "finding": "audit_rollback",
+    "proved": "0.4",
+    "why": "audit_rollback: the Audit Plane no longer holds the record 4 of `security:zone/00000000-0000-7000-8000-000000000001`, which it acknowledged to the Host",
+    "reason": "a disk was lost"
   }
 ]
 ```

@@ -607,6 +607,79 @@ fn sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease() {
     json(&snapshot.run(&["restore", "reconcile"]));
 }
 
+/// SEC-027 on `postgresql-s3` (Restore and clone: a snapshot taken after a settlement carries the
+/// record it judged): the database holds the marker of the restore before, so a later `dr` leaves
+/// each space awaiting with what was judged of its trails then, and names the Audit Plane the
+/// snapshot's platform record held as active.
+#[test]
+fn sec_027_a_dr_carries_what_the_settlement_before_it_judged_on_postgresql_and_s3() {
+    use permguard_host::platform::PlatformStore as _;
+    use permguard_host::restore::RestoreStore as _;
+
+    let test = "sec_027_a_dr_carries_what_the_settlement_before_it_judged_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[CONTROL]);
+    let control = plane(&spaces, CONTROL);
+    let platform = permguard_host::platform::testing::record("https://localhost:9444")
+        .expect("a platform record");
+    let database = snapshot.schema.database.as_ref().clone();
+    permguard_host_postgres::host_state::SharedPlatform::new(database.clone(), "test")
+        .store(&platform)
+        .expect("the platform record kept");
+    let dr = |plan: &str| {
+        let plan = snapshot.dir.join(plan);
+        json(&snapshot.plan("dr", &plan));
+        json(&snapshot.restore("dr", &plan));
+        snapshot.marker().expect("recorded")
+    };
+    let first = dr("first.plan");
+    assert_eq!(
+        first.audit_plane.as_ref(),
+        Some(&platform.audit().identifier)
+    );
+    json(&snapshot.run(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "no Audit Plane in this test",
+        "--operator",
+        "mario",
+    ]));
+
+    // What a settlement records of a trail the Audit Plane showed it.
+    let judged = permguard_host::restore::reconcile::Judged {
+        place: (7, permguard_objects::digest::Digest::compute(b"judged")),
+        audit_plane: platform.audit().identifier.to_string(),
+    };
+    let mut settled = snapshot.marker().expect("recorded");
+    settled
+        .settled
+        .iter_mut()
+        .find(|space| space.plane_id == control)
+        .expect("the Control Plane settled")
+        .judged
+        .insert("security:zone/z".to_owned(), judged.clone());
+    permguard_host_postgres::host_state::SharedRestore::new(database, "test")
+        .store(&settled)
+        .expect("the marker kept");
+
+    let second = dr("second.plan");
+    let awaiting = second
+        .awaiting
+        .iter()
+        .find(|space| space.plane_id == control)
+        .expect("the Control Plane awaits");
+    let known = awaiting
+        .trails
+        .iter()
+        .flatten()
+        .find(|known| known.name == "security:zone/z")
+        .expect("the trail judged is known");
+    assert_eq!(known.judged, Some(judged));
+}
+
 /// SEC-007 on `postgresql-s3` (Restore and clone: `clone` starts no copied space): a clone is a new
 /// Host, its identity reset; every row keyed by a copied space and its objects in the bucket are
 /// retired, the registry emptied with them, while the Host's own rows and objects stay; a start

@@ -364,6 +364,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         awaiting: Vec::new(),
         settled: Vec::new(),
         plans: Vec::new(),
+        audit_plane: None,
     };
     permguard_host_postgres::host_state::SharedRestore::new(database.clone(), "restore")
         .store(&marker)
@@ -515,10 +516,10 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
         .iter()
         .map(|(_, bytes)| membership::security::decode_recorded(bytes).expect("a record decodes"))
         .collect();
-    assert_eq!(
-        membership::security::replay_recorded(&snapshot, &past).expect("replayed"),
-        2
-    );
+    let past: Vec<_> = past.iter().map(|recorded| (recorded, true)).collect();
+    let before = snapshot.entries().expect("reads").len();
+    membership::security::reconcile_recorded(&snapshot, &past).expect("replayed");
+    assert_eq!(snapshot.entries().expect("reads").len(), before + 2);
     let after = restored();
     assert_eq!(
         after.membership(&id).expect("held").status,
@@ -533,8 +534,6 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
         store.membership(&id).expect("held").revision
     );
     // Run again: every entry is held already, nothing is written.
-    assert_eq!(
-        membership::security::replay_recorded(&snapshot, &past).expect("replayed"),
-        0
-    );
+    membership::security::reconcile_recorded(&snapshot, &past).expect("replayed");
+    assert_eq!(snapshot.entries().expect("reads").len(), before + 2);
 }

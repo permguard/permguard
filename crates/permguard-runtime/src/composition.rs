@@ -2490,6 +2490,16 @@ impl Composition {
             .recover(&permguard_host::identity::Identities(&host_identity))
             .map_err(anyhow::Error::msg)
             .context("recovering the identity mutations a crash left open")?;
+        // So is a settlement of `restore reconcile` a crash stopped once its marker was written: a
+        // space takes no number while it stands open.
+        if let Some(volume) = &volume {
+            mutations
+                .recover(&permguard_host::restore::Restores(
+                    &permguard_host::restore::VolumeRestore(volume),
+                ))
+                .map_err(anyhow::Error::msg)
+                .context("recovering the restore a crash left open")?;
+        }
         // The provisioning is recorded by the start that provisions, or, when that start was
         // refused before it could record it, by the next one: a Host identity never goes without
         // its record (BUG-0084). An identity a reset provisioned is recorded by the reset, under

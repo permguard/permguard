@@ -114,6 +114,55 @@ is cut.
 - **`restore reconcile` leaves no space without a way out.**
   A missing number, a fork, a record or a seal that does not verify, or a trail not shown to be the snapshot's makes its space `recovery_uncertain`, the reason named, so `--accept-risk` settles it: before, it was not ready, though nothing the operator could do changed the answer.
   Not ready is left to a record this version has no decoder for, and to a change that could not be applied.
+- **`restore reconcile --accept-risk` keeps what is proved, and records what was found.**
+  The security mutations before the first one not proved are applied, in order, in the operation that settles the space, and the first record of the epoch it opens names the last of them.
+  Past that one, only what takes access away is applied, and only when a seal of the Host's covers its record: a token, a key, a Host or a membership revoked, an identity or a tenant suspended, an Identity Source disabled.
+  Each is named, in `applied_past`, in the answer.
+  A suspension or a removal of an identity the restored Plane does not hold suspends the one of the same type that holds the same key, and names it: the key is what was refused.
+  When none holds it, a suspended identity is written so, as `<name>-suspended` where another holds its name.
+  Every other number is named, in `not_applied`, in the answer and in `host.restore.risk_accepted`.
+  Before, accepting a risk applied nothing past the snapshot, though the Audit Plane held and proved it: a revocation made since the backup was undone.
+- **What `restore reconcile` found of a space is recorded beside the operator's reason.**
+  It is a code, such as `trail_forked` or `number_missing`, and its words: `finding` and `why` in the answer, `finding` and `found` in the restore's marker, in `host.restore.risk_planned` and in `host.restore.risk_accepted`.
+  Before, only the answer said it, and the records held the operator's reason alone.
+  `--accept-risk` takes at most 512 bytes and `--operator` at most 128, refused before anything is done: before, a longer one failed the settlement as it was recorded.
+- **`restore reconcile approve` judges the space again.**
+  A space the Audit Plane proves by then is `reconciled`; one where the finding or the last number proved is no longer the plan's is refused with `risk_plan_stale`, and planned again.
+  A plan recorded by an earlier version says neither, and is refused the same way.
+  `restore reconcile` with no flag shows the plan that awaits approval, who made it and why.
+- **A `restore reconcile` stopped by a crash leaves nothing under way.**
+  The next one, or the next start of the server, first finishes or gives up what it had begun.
+  Before, on a volume, the operation left open refused the next `restore reconcile` of that space and every later security mutation of it.
+- **A restored Authority Plane is reconciled whatever changed since the backup.**
+  Two security mutations of one kind past the snapshot, two Hosts revoked for example, are both applied: before, the second was refused with "this operation already changed the table", and the space was never ready.
+- **`host.restore.risk_accepted` stands in the trail of the space it opens the epoch of.**
+  A later `dr` restore of that space crosses from the epoch given up to the one opened by reading it there, only where the Audit Plane took that record: a trail it refuses, the first of the known limits, leaves that restore `recovery_uncertain`, and `--accept-risk` is asked again.
+  Before, it stood in the Host's own trail for every space, so the later restore missed that number and asked for `--accept-risk` again; it still does for a risk accepted by an earlier version.
+- **`restore reconcile` never passes over a record of another history.**
+  A backup taken after an accepted risk goes on in a new epoch, while the Audit Plane may keep the records that were given up: a record at a number the snapshot reached, which neither its trails nor a settlement it records holds, is `trail_forked`, nothing after it is proved in any trail, and it is named.
+  Before, such a number was taken as already in the snapshot: the space was `reconciled`, and a revocation among those records was lost with no word of it.
+- **What a `restore reconcile` judged is not in doubt at the next restore.**
+  Each settlement, `reconciled` or `risk_accepted`, records the last sealed record it judged of each trail it read and verified and the Audit Plane that showed it, and every backup taken after it carries that.
+  A later `dr` restore takes what a trail holds up to there as judged already, while the Audit Plane still holds the same record at that place: the mutations replayed are proved once, and the ones given up are not asked again.
+  What the Audit Plane still lacks is found and asked again at each restore: a record it acknowledged and no longer holds, a trail kept less far than the Host stated it, or a number never sealed.
+  An Audit Plane that answers and no longer reaches the record it showed was itself restored from before it: the space is `recovery_uncertain`, with `audit_rollback`.
+  A trail not read or not verified at the settlement, and a record sealed only after it, are judged then as if for the first time.
+  The first of the known limits still holds: once the restored Host ships into a trail the Audit Plane keeps further, the fork leaves a later restore `recovery_uncertain`.
+- **An Audit Plane that does not answer `restore reconcile` is named.**
+  It is in `not_answering` in the answer, and one before the active one is a warning too.
+  When the list of the Audit Planes itself cannot be read, `not_answering` is absent, and `why` says what stopped it.
+  Where the snapshot still named it as the active one, or it became so after the snapshot, the space is `recovery_uncertain`: before, a revocation shipped only to a Plane since succeeded and gone was lost, and the space was `reconciled`.
+- **What `restore reconcile` could not read is said trail by trail.**
+  An export that fails or does not parse, or an Audit Plane before the active one that is gone, no longer hides what was read elsewhere: the rest is judged, and the numbers after what was read are said to be not known.
+  Before, one failure answered `audit_plane_unavailable` for every space, and accepting the risk gave up everything.
+- **A space proved after a stopped `--accept-risk` goes on past the epoch that run opened.**
+  The first record of the next epoch, `host.restore.epoch_opened`, names the last number held: it is no accepted risk and carries no reason.
+  Before, the next change took a number of the epoch given up, and the Audit Plane refused the trail.
+- **Material a restored Authority Plane drops leaves its version behind.**
+  A trust bundle or a revocation list withdrawn past the snapshot is dropped, and nothing older than it is taken again.
+- **An earlier version does not read what this one wrote of a restore.**
+  It refuses the marker of a `dr` restore, and an Identity Source that dropped a revocation list: go on with this version.
+  It has no decoder for `host.restore.epoch_opened`: where a trail of a space holds one past the snapshot, its `restore reconcile` answers `not_ready` for that space, and `--accept-risk` does not settle it.
 - **An audit trail that does not say what it is of stops no `dr` restore.**
   Its space is restored without what the snapshot knew of its trails, `restore run` says so, and it is `recovery_uncertain`: before, a damaged `META.cbor` of one trail refused the whole restore.
   A damaged `host/shipped.cbor` is still refused by the scan of the volume, unless the damage hides what the file is; every space is then restored the same way.

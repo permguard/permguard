@@ -653,19 +653,68 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation(crate::restore::AUDIT_PROGRESSED, HOST),
     mutation(crate::restore::AUDIT_RESUMED, HOST),
     mutation(crate::restore::AUDIT_RECONCILED, HOST),
-    // Under `regulated`, a plan to accept a space's risk, which another operator approves.
-    mutation(crate::restore::AUDIT_RISK_PLANNED, HOST),
+    // Under `regulated`, a plan to accept a space's risk, which another operator approves: it
+    // records, inside its operation, what reconcile found and the last number proved.
+    ActionSchema {
+        action: crate::restore::AUDIT_RISK_PLANNED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plan_id", FactType::Text(36)),
+            ("plane_id", FactType::Text(36)),
+            ("proved_epoch", FactType::Uint),
+            ("proved_number", FactType::Uint),
+            ("finding", FactType::Text(64)),
+            (
+                "found",
+                FactType::Text(crate::restore::reconcile::MAX_WORDS),
+            ),
+            ("reason", FactType::Text(crate::restore::MAX_REASON)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
+    // A space's risk accepted: the first record of the epoch it opens, in that space's own trail,
+    // where the next `restore reconcile` crosses to it.
     ActionSchema {
         action: crate::restore::AUDIT_RISK_ACCEPTED,
         class: Class::Security,
-        root: HOST,
+        root: SPACE,
         facts: &[
             ("plane_id", FactType::Text(36)),
             ("security_epoch", FactType::Uint),
             ("security_number", FactType::Uint),
             (crate::restore::reconcile::CROSSED_EPOCH, FactType::Uint),
             (crate::restore::reconcile::CROSSED_NUMBER, FactType::Uint),
-            ("reason", FactType::Text(256)),
+            ("finding", FactType::Text(64)),
+            (
+                "found",
+                FactType::Text(crate::restore::reconcile::MAX_WORDS),
+            ),
+            // Every number held past the last proved and not applied, in ranges.
+            (
+                "not_applied",
+                FactType::Text(crate::restore::reconcile::MAX_NOT_APPLIED),
+            ),
+            (
+                "reason",
+                FactType::Text(crate::restore::MAX_ACCEPTED_REASON),
+            ),
+        ],
+        max_bytes: 64 * 1024,
+        phases: false,
+    },
+    // An epoch opened by a settlement that proved everything, past one a stopped settlement opened.
+    ActionSchema {
+        action: crate::restore::AUDIT_EPOCH_OPENED,
+        class: Class::Security,
+        root: SPACE,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            (crate::restore::reconcile::CROSSED_EPOCH, FactType::Uint),
+            (crate::restore::reconcile::CROSSED_NUMBER, FactType::Uint),
         ],
         max_bytes: 8 * 1024,
         phases: false,
@@ -1890,6 +1939,21 @@ impl Engine {
             previous = Some(record::digest_of(&stored.bytes));
         }
         Ok(digest.filter(|_| previous.as_ref() == Some(&last.1)))
+    }
+
+    /// The records of `held` from `from` on that read, in order: those retention deleted are passed
+    /// over, and one that does not read ends them.
+    pub fn records_from(&self, held: &HeldTrail, from: u64) -> Result<Vec<AuditRecord>, String> {
+        let store = backlog::view(self, held)?;
+        let mut records = Vec::new();
+        for stored in backlog::Records::of(store.as_ref(), None, from, u64::MAX)? {
+            match stored {
+                Ok(stored) => records.push(stored.record),
+                Err(backlog::Unread::Lost { next: Some(_), .. }) => {}
+                Err(_) => break,
+            }
+        }
+        Ok(records)
     }
 
     /// The epoch of the key set that signs the checkpoints now; `None` when nothing signs them.

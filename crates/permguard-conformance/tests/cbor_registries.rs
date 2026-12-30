@@ -1002,12 +1002,25 @@ fn registration_samples() -> Vec<Sample> {
     ]
 }
 
+fn found() -> permguard_host::restore::reconcile::Found {
+    use permguard_host::restore::reconcile::{Finding, Found};
+    Found::new(
+        Finding::NumberMissing,
+        "the security_seq 0.10 is missing: the next record held is 0.11, a gap",
+    )
+}
+
 fn restore_samples() -> Vec<Sample> {
     use permguard_core::security::SecuritySeq;
-    use permguard_host::restore::reconcile::Known;
+    use permguard_host::restore::reconcile::{Judged, Known};
     use permguard_host::restore::{Awaiting, Marker, Mode, Settled, Settlement};
     use permguard_host::spaces::PlaneId;
 
+    let shown = |seq: u64, record: &[u8]| Judged {
+        place: (seq, Digest::compute(record)),
+        audit_plane: "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+            .to_owned(),
+    };
     // A `dr` marker names the spaces awaiting reconcile, one after a number and one after none.
     let awaiting = |mode: Mode| {
         if mode == Mode::Dr {
@@ -1021,12 +1034,14 @@ fn restore_samples() -> Vec<Sample> {
                             checkpoint: Some(Digest::compute(b"a checkpoint")),
                             acknowledged: Some(7),
                             last: Some((9, Digest::compute(b"a record"))),
+                            judged: Some(shown(12, b"a judged record")),
                         },
                         Known {
                             name: "operations:plane/authority/tokens".to_owned(),
                             checkpoint: None,
                             acknowledged: None,
                             last: None,
+                            judged: None,
                         },
                     ]),
                 },
@@ -1039,6 +1054,11 @@ fn restore_samples() -> Vec<Sample> {
         } else {
             Vec::new()
         }
+    };
+    let audit_plane = |mode: Mode| {
+        let named = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
+        let named = permguard_core::identifier::PermguardId::parse(named);
+        (mode == Mode::Dr).then(|| named.expect("an identifier"))
     };
     [Mode::Dr, Mode::Forensic, Mode::Clone]
         .into_iter()
@@ -1054,6 +1074,7 @@ fn restore_samples() -> Vec<Sample> {
                     awaiting: awaiting(mode),
                     settled: Vec::new(),
                     plans: Vec::new(),
+                    audit_plane: audit_plane(mode),
                 }
                 .encode()
                 .expect("encodes"),
@@ -1062,6 +1083,7 @@ fn restore_samples() -> Vec<Sample> {
                         "awaiting_space.trails",
                         "known_trail.checkpoint",
                         "known_trail.acknowledged",
+                        "restore_marker.audit_plane",
                     ]
                 } else {
                     &[]
@@ -1077,6 +1099,12 @@ fn restore_samples() -> Vec<Sample> {
                 watermark: SecuritySeq::new(0, 9),
                 at: 1_800_000_100,
                 by: "mario".to_owned(),
+                judged: [
+                    ("security:plane/authority/zones", 12),
+                    ("security:zone/a", 3),
+                ]
+                .map(|(trail, seq)| (trail.to_owned(), shown(seq, b"judged")))
+                .into(),
             };
             let marker = Marker {
                 mode: Mode::Dr,
@@ -1087,6 +1115,7 @@ fn restore_samples() -> Vec<Sample> {
                 awaiting: awaiting(Mode::Dr),
                 settled: Vec::new(),
                 plans: Vec::new(),
+                audit_plane: audit_plane(Mode::Dr),
             }
             .settle(settled(
                 PlaneId::from_bytes(*ZONE_ID.as_bytes()),
@@ -1097,6 +1126,7 @@ fn restore_samples() -> Vec<Sample> {
                     PlaneId::from_bytes(SCOPE_ID),
                     Settlement::RiskAccepted {
                         reason: "the Audit Plane was lost".to_owned(),
+                        found: Some(found()),
                     },
                 ))
             })
@@ -1104,7 +1134,7 @@ fn restore_samples() -> Vec<Sample> {
             sample(
                 "restore_marker",
                 marker.encode().expect("encodes"),
-                &[],
+                &["settled_space.judged"],
                 Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
             )
         }))
@@ -1119,11 +1149,13 @@ fn restore_samples() -> Vec<Sample> {
                 awaiting: awaiting(Mode::Dr),
                 settled: Vec::new(),
                 plans: Vec::new(),
+                audit_plane: audit_plane(Mode::Dr),
             }
             .plan(permguard_host::restore::RiskPlan {
                 plan_id: SCOPE_ID,
                 plane_id: PlaneId::from_bytes(*ZONE_ID.as_bytes()),
                 last: SecuritySeq::new(0, 9),
+                found: Some(found()),
                 reason: "the Audit Plane was lost".to_owned(),
                 operator: "mario".to_owned(),
                 at: 1_800_000_100,

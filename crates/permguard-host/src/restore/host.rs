@@ -19,7 +19,7 @@
 use std::sync::Arc;
 
 use permguard_core::audit::Fact;
-use permguard_core::security::SecuritySeq;
+use permguard_core::security::{SecuritySeq, Taken};
 use serde::{Deserialize, Serialize};
 
 use crate::authz::held::HeldStore;
@@ -292,6 +292,16 @@ pub fn apply(
                     .map_err(|error| format!("replaying the revocation of `{kid}`: {error}")),
             }
         }
+    }
+}
+
+/// Applies to `state` what `mutation`, past the last number proved, takes away: a key revoked,
+/// which nothing brings back. An Authority Plane's identity trusted gives, and a space removed
+/// deletes what the restored Host holds: neither is applied.
+pub fn take(state: &State, applying: &Applying<'_>, mutation: &Mutation) -> Result<Taken, String> {
+    match mutation {
+        Mutation::Revoked { .. } => apply(state, applying, mutation).map(Taken::Applied),
+        Mutation::Trusted { .. } | Mutation::SpaceRemoved { .. } => Ok(Taken::Left(None)),
     }
 }
 

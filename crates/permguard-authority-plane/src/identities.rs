@@ -75,10 +75,13 @@ pub mod actions {
 /// The longest description, in bytes.
 pub const MAX_DESCRIPTION: usize = 1_024;
 
-/// Checks an identity's name: `[a-z0-9-]`, 1 to 63 characters, not starting with `-`, and never
+/// The longest name of an identity, in characters.
+pub const MAX_NAME: usize = 63;
+
+/// Checks an identity's name: `[a-z0-9-]`, 1 to [`MAX_NAME`] characters, not starting with `-`, and never
 /// `tenants`, which no segment of an identifier is.
 pub fn check_name(name: &str) -> Result<(), String> {
-    let valid = (1..=63).contains(&name.len())
+    let valid = (1..=MAX_NAME).contains(&name.len())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -88,7 +91,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{name}` is not an identity's name: 1 to 63 of a-z, 0-9 and `-`, not starting with \
+            "`{name}` is not an identity's name: 1 to {MAX_NAME} of a-z, 0-9 and `-`, not starting with \
              `-`"
         ))
     }

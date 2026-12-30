@@ -10,7 +10,8 @@
 //!               at the active Audit Plane and at each one of its `history`, through the handovers
 //! judged        restore::reconcile: verified by their seals with the Host's keys, S+1 … S+n proved
 //! applied       one operation of the mutation transaction per space: every mutation once, the
-//!               counter raised to the watermark, the space settled in the marker
+//!               counter raised to the watermark, the space settled in the marker; of a mutation past
+//!               the last number proved, only what it takes away
 //! ```
 //!
 //! | Outcome              | The space                                                              |
@@ -18,6 +19,11 @@
 //! | proved               | `reconciled`: its Plane serves at its next start                        |
 //! | `not_ready`          | still awaiting: a mutation this build does not decode, or that the restored state refuses |
 //! | `recovery_uncertain` | not proved: a missing number, a fork, a trail not shown to be the snapshot's, an Audit Plane that does not answer or shows less of a trail than the Host wrote: still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
+//! | `risk_planned`       | under `regulated`, the same recorded as a plan: another operator approves it, and the space is judged again then |
+//!
+//! Accepting a risk gives up only what is not proved: the numbers proved are applied, the revocations
+//! past them too, and every other number held is named as not applied, in the answer and in the
+//! record, with what reconcile found beside the operator's reason.
 //!
 //! The export is read with the configured credential, which holds `audit.read` on
 //! `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored. A restored
@@ -32,18 +38,22 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
+use permguard_client::audit::AuditClient;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
-use permguard_core::identifier::{HostId, Kind, Tenant, Uuid};
-use permguard_core::security::{Gap, MutationRegistry, SecuritySeq};
+use permguard_core::identifier::{HostId, Kind, PermguardId, Tenant, Uuid};
+use permguard_core::security::{Gap, MutationRegistry, SecuritySeq, Taken};
 use permguard_host::audit::checkpoint::Keys;
-use permguard_host::membership::registration::registrar::{Change, RegistrationStore};
+use permguard_host::membership::registration::registrar::{Change, RegistrationStore, Unproved};
 use permguard_host::membership::security::Recorded;
 use permguard_host::membership::store::MemberStore;
 use permguard_host::operations::journal::Initiator;
-use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure as Refused};
+use permguard_host::operations::mutation::{
+    Applied, Applying, Begin, Engine, Failure as Refused, MutationError,
+};
 use permguard_host::restore::reconcile::{
-    self, Exported, Numbered, Outcome, Segment, Shortfall, Snapshot,
+    self, Answers, Exported, Finding, Found, Numbered, Outcome, Segment, Shortfall, Snapshot,
+    Standing,
 };
 use permguard_host::restore::{
     self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
@@ -59,27 +69,50 @@ use crate::failure::Failure;
 use crate::trace::Trace;
 
 /// What reconcile answers of one space.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct SpaceReport {
     plane_id: String,
     identifier: String,
-    /// `reconciled`, `risk_accepted`, `not_ready` or `recovery_uncertain`.
+    /// `reconciled`, `risk_accepted`, `risk_planned`, `not_ready` or `recovery_uncertain`.
     state: &'static str,
     /// The last `security_seq` it holds once settled, `<epoch>.<number>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     watermark: Option<String>,
-    /// The security mutations replayed.
+    /// The security mutations replayed: those proved, and the revocations past them.
     replayed: usize,
-    /// What reconcile could not replay and why, each named: a rotation or a reset after the
-    /// snapshot, whose private half no trail holds (the operator rotates again), a key revoked
-    /// that the restored Host never held.
+    /// What reconcile found of a space it could not prove whole: its code, and in words in `why`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finding: Option<&'static str>,
+    /// The last number proved of such a space; none when no number is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proved: Option<String>,
+    /// Every number past the last proved applied in what it takes away, each with what it recorded:
+    /// counted in `replayed` with those proved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    applied_past: Vec<String>,
+    /// Every number held past the last proved and not applied, each with what it recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_applied: Vec<String>,
+    /// What reconcile could not write back as it was recorded and why, each named: a rotation or a
+    /// reset after the snapshot, whose private half no trail holds (the operator rotates again), a
+    /// key revoked that the restored Host never held, a deletion applied as a suspension.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unreplayable: Vec<String>,
+    /// Each Audit Plane asked that did not answer, whatever it leaves of the space's state; none is
+    /// when which they are could not be read, and `why` says that.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_answering: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// Why the risk is accepted, as the operator said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     /// Under `regulated`, the plan another operator approves: `restore reconcile approve <plan>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
+    /// Who planned it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planned_by: Option<String>,
 }
 
 /// What the Audit Planes hold of the Host's trails.
@@ -90,6 +123,15 @@ struct Fetched {
     /// What each Audit Plane shows missing of them, by the space that wrote them; `None` for a
     /// trail it names by a digest nothing else it answers has: it may be of any space.
     shortfalls: Vec<(Option<String>, Shortfall)>,
+    /// The Audit Planes that answered which trails they hold.
+    answered: Vec<String>,
+    /// Those that did not.
+    not_answering: Vec<String>,
+    /// Of them, those the Host no longer shipped to when the snapshot was taken: each bears on a
+    /// space only where something else is missing of it.
+    before: Vec<Shortfall>,
+    /// The spaces whose trails were listed and not asked for: none of those awaiting.
+    others: std::collections::BTreeSet<String>,
 }
 
 /// What reconcile does with a space whose completeness cannot be proved, besides reporting it
@@ -99,10 +141,11 @@ pub enum Settling {
     /// why, outside `regulated`.
     Accept { reason: String, operator: String },
     /// The same under `regulated`, whose `operations.dual_control` asks a second operator: a plan
-    /// naming the space, the last number it holds, why and who, which another operator approves.
+    /// naming the space, what reconcile found, the last number proved, why and who, which another
+    /// operator approves.
     Plan { reason: String, operator: String },
-    /// `restore reconcile approve <plan> --operator`: the plan settled as `risk_accepted`, by an
-    /// operator other than the one who planned it.
+    /// `restore reconcile approve <plan> --operator`: the plan's space judged again, and settled as
+    /// `risk_accepted` when it is still as planned, by an operator other than the one who planned it.
     Approve { plan: [u8; 16], operator: String },
 }
 
@@ -127,6 +170,18 @@ pub fn settling(
             ));
         }
     };
+    // Each is recorded whole: one no record holds would refuse the settlement it is given for.
+    for (flag, text, most) in [
+        ("--accept-risk", &reason, restore::MAX_REASON),
+        ("--operator", &operator, restore::MAX_OPERATOR),
+    ] {
+        if text.len() > most {
+            return Err(Failure::usage(format!(
+                "{flag} is {} bytes long: at most {most}",
+                text.len()
+            )));
+        }
+    }
     Ok(Some(
         if config
             .assurance()
@@ -148,6 +203,13 @@ pub fn approving(plan: &str, operator: String) -> Result<Settling, Failure> {
     })?;
     if operator.trim().is_empty() {
         return Err(Failure::usage("--operator names who approves the plan"));
+    }
+    if operator.len() > restore::MAX_OPERATOR {
+        return Err(Failure::usage(format!(
+            "--operator is {} bytes long: at most {}",
+            operator.len(),
+            restore::MAX_OPERATOR
+        )));
     }
     Ok(Settling::Approve {
         plan: *plan.as_bytes(),
@@ -185,9 +247,7 @@ pub fn reconcile_command(
     let volume = volume_of(globals)?;
     let held = hold(&volume, trace)?;
     let store = VolumeRestore(&held);
-    let Some(marker) = awaited(&store, globals, trace)? else {
-        return Ok(());
-    };
+    restored(&store)?;
     let spaces = VolumeSpaces::new(&held)
         .load()
         .map_err(Failure::unavailable)?
@@ -214,6 +274,14 @@ pub fn reconcile_command(
         Arc::clone(&time),
     )
     .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
+    // A settlement a crash stopped is finished or given up first: until then no mutation of its
+    // space takes a number, whether or not the marker shows the space settled.
+    mutations
+        .recover(&restore::Restores(&store))
+        .map_err(|error| Failure::unavailable(format!("recovering the restore: {error}")))?;
+    let Some(marker) = awaited(&store, globals, trace)? else {
+        return Ok(());
+    };
     // The Host's rings, opened as a restore run opens them, a revocation an earlier run stopped
     // inside finished or undone first: the Host's own records revoke keys in them.
     let rings = permguard_offline::volume::rings(
@@ -389,6 +457,17 @@ fn reconciled_shared(
     .map(Some)
 }
 
+/// The `dr` marker `store` holds: refused on a Host not restored as one.
+fn restored(store: &dyn RestoreStore) -> Result<restore::Marker, Failure> {
+    store
+        .load()
+        .map_err(Failure::unavailable)?
+        .filter(|marker| marker.mode == restore::Mode::Dr)
+        .ok_or_else(|| {
+            Failure::usage("the Host was not restored as `dr`: no space awaits reconcile")
+        })
+}
+
 /// The `dr` marker `store` holds, when some space still awaits reconcile: `None`, answered
 /// already, when every space it left awaiting is settled.
 fn awaited(
@@ -396,13 +475,7 @@ fn awaited(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Option<restore::Marker>, Failure> {
-    let marker = store
-        .load()
-        .map_err(Failure::unavailable)?
-        .filter(|marker| marker.mode == restore::Mode::Dr)
-        .ok_or_else(|| {
-            Failure::usage("the Host was not restored as `dr`: no space awaits reconcile")
-        })?;
+    let marker = restored(store)?;
     if !marker
         .awaiting
         .iter()
@@ -442,36 +515,35 @@ fn kept_apart(
     Ok(())
 }
 
+const RECOVERY_UNCERTAIN: &str = "recovery_uncertain";
+const RISK_PLANNED: &str = "risk_planned";
+
 /// Judges and settles every space `host`'s marker leaves awaiting, each on its own: a space whose
 /// records do not prove, or do not replay, is reported and stays awaiting, and the others are
-/// still settled.
+/// still settled. An approval judges its plan's space alone.
 fn settle_all(
     globals: &Globals,
-    host: Restored<'_>,
+    mut host: Restored<'_>,
     settling: Option<&Settling>,
     trace: &Trace,
 ) -> Result<Vec<SpaceReport>, Failure> {
-    let Restored {
-        engine,
-        audit,
-        marker_store,
-        mut marker,
-        spaces,
-        host_id,
-        keys,
-        stores,
-    } = host;
-    if let Some(Settling::Approve { plan, operator }) = settling {
-        return approve(engine, marker_store, &marker, plan, operator).map(|report| vec![report]);
-    }
-    let waiting: Vec<Awaiting> = marker
+    let planned = match settling {
+        Some(Settling::Approve { plan, operator }) => {
+            Some(approvable(&host.marker, plan, operator)?.plane_id)
+        }
+        _ => None,
+    };
+    let waiting: Vec<Awaiting> = host
+        .marker
         .awaiting
         .iter()
-        .filter(|space| marker.awaits(space.plane_id))
+        .filter(|space| host.marker.awaits(space.plane_id))
+        .filter(|space| planned.is_none_or(|planned| planned == space.plane_id))
         .cloned()
         .collect();
     // A restored Authority Plane issues no token until it is reconciled: its space is read by the
     // recovery principal's certificate (D-892), every other space with a token.
+    let spaces = host.spaces.clone();
     let authority = |plane_id: PlaneId| {
         spaces
             .iter()
@@ -481,10 +553,33 @@ fn settle_all(
         .iter()
         .cloned()
         .partition(|space| authority(space.plane_id));
-    let fetched = fetch(globals, &host_id, &tokened, trace);
-    let recovered = (!recovering.is_empty()).then(|| recover(globals, &host_id, trace));
+    let mut fetched = Fetched::default();
+    if !tokened.is_empty() {
+        let active = host.marker.audit_plane.as_ref();
+        fetched = fetch(globals, &host.host_id, &tokened, active, trace);
+    }
+    for other in fetched.others.iter().filter(|other| {
+        let held = |space: &&Space| space.plane_id().to_string() == **other;
+        **other != PlaneId::HOST.to_string() && !spaces.iter().any(|space| held(&space))
+    }) {
+        crate::trace::warn(format!(
+            "the Audit Plane keeps trails of the space {other}, which the restored Host does not \
+             hold: made after the snapshot, or removed since; nothing of it is reconciled"
+        ));
+    }
+    let mut recovered = Fetched::default();
+    if !recovering.is_empty() {
+        let active = host.marker.audit_plane.as_ref();
+        recovered = recover(globals, &host.host_id, active, trace);
+    }
     let mut reports = Vec::new();
     for awaiting in waiting {
+        let read = if authority(awaiting.plane_id) {
+            &recovered
+        } else {
+            &fetched
+        };
+        let outcome = host.judge(&awaiting, read);
         // The Host's own space is in no registry: it is the Host.
         let space = match awaiting.plane_id == PlaneId::HOST {
             true => None,
@@ -492,7 +587,6 @@ fn settle_all(
                 spaces
                     .iter()
                     .find(|space| space.plane_id() == awaiting.plane_id)
-                    .cloned()
                     .ok_or_else(|| {
                         Failure::unavailable(format!(
                             "the space {} awaits reconcile and the registry does not hold it",
@@ -501,275 +595,19 @@ fn settle_all(
                     })?,
             ),
         };
-        let identifier = space.as_ref().map_or_else(
-            || format!("host/{}", host_id.hyphenated()),
-            |space| space.identifier().to_string(),
-        );
-        let read = match &recovered {
-            Some(recovered) if authority(awaiting.plane_id) => recovered,
-            _ => &fetched,
-        };
-        let outcome = match (read, &awaiting.trails) {
-            (Err(why), _) => Outcome::Uncertain(why.clone()),
-            (Ok(_), None) => Outcome::Uncertain(
-                "the restore did not record what the snapshot knew of the space's trails, for \
-                 they did not read or an earlier version ran it: nothing tells the snapshot's \
-                 records from those written since"
-                    .to_owned(),
-            ),
-            (Ok(fetched), Some(known)) => {
-                let of = awaiting.plane_id.to_string();
-                let exported: Vec<Exported> = fetched
-                    .trails
-                    .iter()
-                    .filter(|((plane_id, _), _)| *plane_id == of)
-                    .map(|((_, name), segments)| Exported {
-                        name: name.clone(),
-                        segments: segments.clone(),
-                    })
-                    .collect();
-                let shortfalls: Vec<Shortfall> = fetched
-                    .shortfalls
-                    .iter()
-                    .filter(|(plane_id, _)| plane_id.as_ref().is_none_or(|held| *held == of))
-                    .map(|(_, shortfall)| shortfall.clone())
-                    .collect();
-                reconcile::reconcile(
-                    awaiting.plane_id,
-                    host_id,
-                    &Snapshot {
-                        last: awaiting.last,
-                        known,
-                        record: &|known, seq| {
-                            reconcile::snapshot_record(audit, awaiting.plane_id, known, seq)
-                        },
-                    },
-                    &exported,
-                    &shortfalls,
-                    &keys,
-                )
-            }
-        };
-        let report =
-            |state: &'static str, watermark: Option<SecuritySeq>, replayed, why| SpaceReport {
-                plane_id: awaiting.plane_id.to_string(),
-                identifier: identifier.clone(),
-                state,
-                watermark: watermark.map(|seq| seq.to_string()),
-                replayed,
-                unreplayable: Vec::new(),
-                why,
-                plan: None,
-            };
-        let now = permguard_core::time::unix_now();
-        match outcome {
-            Outcome::Proved {
-                mutations: proved,
-                watermark,
-            } => {
-                // A record no registered type decodes is a gap of this space alone: it stays
-                // awaiting, reported, as a missing number does.
-                let decoded = match decode(space.as_ref(), &proved) {
-                    Ok(decoded) => decoded,
-                    Err(gap) => {
-                        reports.push(report(
-                            codes::client::NOT_READY,
-                            awaiting.last,
-                            0,
-                            Some(gap.to_string()),
-                        ));
-                        continue;
-                    }
-                };
-                let into = stores(space.as_ref())?;
-                let notes = std::cell::RefCell::new(decoded.unreplayable());
-                let settled = Settled {
-                    plane_id: awaiting.plane_id,
-                    settlement: Settlement::Reconciled,
-                    watermark,
-                    at: now,
-                    by: super::host::INITIATOR.to_owned(),
-                };
-                match settle(
-                    engine,
-                    marker_store,
-                    &marker,
-                    settled,
-                    Initiator::System(super::host::INITIATOR.to_owned()),
-                    |applying| {
-                        let noted = decoded.apply(&into, applying, now)?;
-                        notes.borrow_mut().extend(noted);
-                        Ok(())
-                    },
-                    None,
-                ) {
-                    Ok(next) => {
-                        marker = next;
-                        let unreplayable = notes.into_inner();
-                        for note in &unreplayable {
-                            trace.say(format!("{identifier}: not replayed: {note}"));
-                        }
-                        trace.say(format!(
-                            "{identifier}: {} security mutations replayed, reconciled to {}",
-                            proved.len() - unreplayable.len(),
-                            watermark.map_or_else(|| "none".to_owned(), |seq| seq.to_string())
-                        ));
-                        reports.push(SpaceReport {
-                            unreplayable,
-                            ..report("reconciled", watermark, proved.len(), None)
-                        });
-                    }
-                    // A mutation the stopped state refuses: nothing of it was kept.
-                    Err(refused) => reports.push(report(
-                        codes::client::NOT_READY,
-                        awaiting.last,
-                        0,
-                        Some(refused.message),
-                    )),
-                }
-            }
-            Outcome::Uncertain(why) => match settling {
-                None | Some(Settling::Approve { .. }) => {
-                    reports.push(report("recovery_uncertain", awaiting.last, 0, Some(why)));
-                }
-                Some(Settling::Accept { reason, operator }) => {
-                    let (next, opened) = accept_risk(
-                        engine,
-                        marker_store,
-                        &marker,
-                        &awaiting,
-                        reason,
-                        operator,
-                        now,
-                    )?;
-                    marker = next;
-                    reports.push(report("risk_accepted", Some(opened), 0, Some(why)));
-                }
-                Some(Settling::Plan { reason, operator }) => {
-                    let plan = RiskPlan {
-                        plan_id: random_id()?,
-                        plane_id: awaiting.plane_id,
-                        last: awaiting.last,
-                        reason: reason.clone(),
-                        operator: operator.clone(),
-                        at: now,
-                    };
-                    marker = plan_risk(engine, marker_store, &marker, plan.clone())?;
-                    trace.say(format!(
-                        "{identifier}: under `regulated` another operator approves: permguard \
-                         restore reconcile approve {} --operator <name>",
-                        Uuid::from_bytes(plan.plan_id)
-                    ));
-                    reports.push(SpaceReport {
-                        plan: Some(Uuid::from_bytes(plan.plan_id).to_string()),
-                        ..report("risk_planned", awaiting.last, 0, Some(why))
-                    });
-                }
-            },
-        }
+        reports.push(host.settle_space(&awaiting, space, outcome, read, settling, trace)?);
     }
     Ok(reports)
 }
 
-/// A fresh id for a plan.
-fn random_id() -> Result<[u8; 16], Failure> {
-    use ring::rand::SecureRandom as _;
-    let mut bytes = [0u8; 16];
-    ring::rand::SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| Failure::internal("no randomness for the plan's id"))?;
-    Ok(bytes)
-}
-
-/// Settles `awaiting` as `risk_accepted`, on `operator`'s word for `reason`: the next epoch opens
-/// at 1, its first record naming the last number the space holds. Answers the marker and the
-/// epoch opened.
-fn accept_risk(
-    engine: &dyn Engine,
-    store: &dyn RestoreStore,
-    marker: &restore::Marker,
-    awaiting: &Awaiting,
-    reason: &str,
-    operator: &str,
-    now: u64,
-) -> Result<(restore::Marker, SecuritySeq), Failure> {
-    let opened = awaiting
-        .last
-        .unwrap_or(SecuritySeq::FIRST)
-        .next_epoch()
-        .ok_or_else(|| Failure::unavailable("the space's epochs are spent"))?;
-    let crossed = awaiting.last.map_or(0, SecuritySeq::number);
-    let settled = Settled {
-        plane_id: awaiting.plane_id,
-        settlement: Settlement::RiskAccepted {
-            reason: reason.to_owned(),
-        },
-        watermark: Some(opened),
-        at: now,
-        by: operator.to_owned(),
-    };
-    let next = settle(
-        engine,
-        store,
-        marker,
-        settled,
-        Initiator::Principal {
-            name: operator.to_owned(),
-            issuer: None,
-        },
-        |_| Ok(()),
-        Some((opened, crossed, reason)),
-    )?;
-    Ok((next, opened))
-}
-
-/// Records `plan` in the marker, one operation of the mutation transaction, audited
-/// `host.restore.risk_planned` with who planned it: the space stays awaiting until another
-/// operator approves it (D-890).
-fn plan_risk(
-    engine: &dyn Engine,
-    store: &dyn RestoreStore,
-    marker: &restore::Marker,
-    plan: RiskPlan,
-) -> Result<restore::Marker, Failure> {
-    let next = marker.plan(plan.clone()).map_err(Failure::internal)?;
-    let target = Some(restore::risk_plan_target(&plan.plan_id));
-    engine
-        .run(
-            Begin {
-                domain: restore::DOMAIN,
-                operation: restore::RISK_PLAN,
-                action: restore::AUDIT_RISK_PLANNED,
-                initiator: Initiator::Principal {
-                    name: plan.operator.clone(),
-                    issuer: None,
-                },
-                request: None,
-                target: target.clone(),
-            },
-            |_: &Applying<'_>| {
-                store.store(&next).map_err(Refused::Indeterminate)?;
-                Ok(Applied {
-                    revision: plan.at,
-                    target: target.clone(),
-                    value: (),
-                })
-            },
-        )
-        .map_err(|error| Failure::unavailable(format!("recording the plan: {error:?}")))?;
-    Ok(next)
-}
-
-/// `restore reconcile approve`: the plan `plan_id` settled as `risk_accepted` by `operator`, who
-/// is not the operator who planned it (`operations.dual_control`, D-890); both are recorded.
-fn approve(
-    engine: &dyn Engine,
-    store: &dyn RestoreStore,
-    marker: &restore::Marker,
+/// The plan `plan_id` of `marker`, when `operator` may approve it: not who planned it
+/// (`operations.dual_control`, D-890).
+fn approvable<'a>(
+    marker: &'a restore::Marker,
     plan_id: &[u8; 16],
     operator: &str,
-) -> Result<SpaceReport, Failure> {
-    let plan = marker.risk_plan(plan_id).cloned().ok_or_else(|| {
+) -> Result<&'a RiskPlan, Failure> {
+    let plan = marker.risk_plan(plan_id).ok_or_else(|| {
         Failure::usage(format!(
             "no plan `{}` awaits approval: `restore reconcile --accept-risk` under `regulated` \
              records one",
@@ -783,31 +621,417 @@ fn approve(
         ))
         .named("authorization", codes::common::FORBIDDEN));
     }
-    let awaiting = Awaiting {
-        plane_id: plan.plane_id,
-        last: plan.last,
-        trails: None,
+    Ok(plan)
+}
+
+/// Refuses `plan` when the space is no longer as it says: another finding, or another last number
+/// proved, than those now, `found` and `proved`. The words may differ: they name what was read.
+fn still_planned(
+    plan: &RiskPlan,
+    found: &Found,
+    proved: Option<SecuritySeq>,
+) -> Result<(), Failure> {
+    let said = |seq: Option<SecuritySeq>| seq.map_or_else(|| "none".to_owned(), |s| s.to_string());
+    let stale = match &plan.found {
+        None => "it does not say what reconcile found, as a plan of an earlier version".to_owned(),
+        Some(planned) if planned.finding != found.finding => format!(
+            "it was made for `{}`, and reconcile finds `{}` now: {}",
+            planned.finding.as_str(),
+            found.finding.as_str(),
+            found.why
+        ),
+        Some(_) if plan.last != proved => format!(
+            "it was made with {} the last number proved, and it is {} now",
+            said(plan.last),
+            said(proved)
+        ),
+        Some(_) => return Ok(()),
     };
-    let reason = format!("{} (planned by {})", plan.reason, plan.operator);
-    let (_, opened) = accept_risk(
-        engine,
-        store,
-        marker,
-        &awaiting,
-        &reason,
-        operator,
-        permguard_core::time::unix_now(),
-    )?;
-    Ok(SpaceReport {
-        plane_id: plan.plane_id.to_string(),
-        identifier: plan.plane_id.to_string(),
-        state: "risk_accepted",
-        watermark: Some(opened.to_string()),
-        replayed: 0,
-        unreplayable: Vec::new(),
-        why: Some(reason),
-        plan: Some(Uuid::from_bytes(*plan_id).to_string()),
-    })
+    Err(Failure::usage(format!(
+        "the plan `{}` is not approved: {stale}; plan it again with `restore reconcile \
+         --accept-risk`",
+        Uuid::from_bytes(plan.plan_id)
+    ))
+    .named("conflict", codes::client::RISK_PLAN_STALE))
+}
+
+/// An operator's acceptance of a space not proved.
+struct Accepted<'a> {
+    found: &'a Found,
+    reason: String,
+    operator: &'a str,
+}
+
+impl Restored<'_> {
+    /// What the trails `fetched` hold of the space `awaiting` prove of it.
+    fn judge(&self, awaiting: &Awaiting, fetched: &Fetched) -> Outcome {
+        let exported = fetched.of(awaiting.plane_id);
+        let mut shortfalls = fetched.lacking(awaiting.plane_id);
+        let judged = |shortfalls: &[Shortfall]| {
+            self.of_snapshot(awaiting, |snapshot| {
+                let answers = Answers {
+                    audit_planes: &fetched.answered,
+                    exported: &exported,
+                    shortfalls,
+                };
+                let (space, keys) = (awaiting.plane_id, &self.keys);
+                reconcile::reconcile(space, self.host_id, snapshot, &answers, keys)
+            })
+        };
+        let outcome = judged(&shortfalls);
+        if fetched.before.is_empty() || matches!(outcome, Outcome::Proved { .. }) {
+            return outcome;
+        }
+        shortfalls.extend(fetched.before.iter().cloned());
+        judged(&shortfalls)
+    }
+
+    /// What `ask` answers of the space `awaiting` as the snapshot held it.
+    fn of_snapshot<T>(&self, awaiting: &Awaiting, ask: impl FnOnce(&Snapshot<'_>) -> T) -> T {
+        ask(&Snapshot {
+            last: awaiting.last,
+            known: awaiting.trails.as_deref(),
+            record: &|known, seq| {
+                reconcile::snapshot_record(self.audit, awaiting.plane_id, known, seq)
+            },
+        })
+    }
+
+    /// Settles the space `awaiting` by `outcome`, judged of what `fetched` holds, and what `settling`
+    /// asks, or reports it as it stands: the marker keeps what was done.
+    fn settle_space(
+        &mut self,
+        awaiting: &Awaiting,
+        space: Option<&Space>,
+        outcome: Outcome,
+        fetched: &Fetched,
+        settling: Option<&Settling>,
+        trace: &Trace,
+    ) -> Result<SpaceReport, Failure> {
+        let (found, proved, mutations) = match outcome {
+            Outcome::Proved {
+                mutations,
+                watermark,
+            } => (None, watermark, mutations),
+            Outcome::Uncertain {
+                found,
+                proved,
+                mutations,
+            } => (Some(found), proved, mutations),
+        };
+        let mut report = SpaceReport {
+            plane_id: awaiting.plane_id.to_string(),
+            identifier: space.map_or_else(
+                || format!("host/{}", self.host_id.hyphenated()),
+                |space| space.identifier().to_string(),
+            ),
+            state: RECOVERY_UNCERTAIN,
+            watermark: awaiting.last.map(|seq| seq.to_string()),
+            not_answering: fetched.not_answering.clone(),
+            ..SpaceReport::default()
+        };
+        if let Some(found) = &found {
+            report.finding = Some(found.finding.as_str());
+            report.why = Some(found.why.clone());
+            report.proved = proved.map(|seq| seq.to_string());
+        }
+        let now = permguard_core::time::unix_now();
+        let accepted = match (&found, settling) {
+            (None, _) => None,
+            (Some(found), Some(Settling::Accept { reason, operator })) => Some(Accepted {
+                found,
+                reason: reason.clone(),
+                operator,
+            }),
+            (Some(found), Some(Settling::Approve { plan, operator })) => {
+                let plan = approvable(&self.marker, plan, operator)?;
+                still_planned(plan, found, proved)?;
+                report.plan = Some(Uuid::from_bytes(plan.plan_id).to_string());
+                report.planned_by = Some(plan.operator.clone());
+                Some(Accepted {
+                    found,
+                    reason: format!("{} (planned by {})", plan.reason, plan.operator),
+                    operator,
+                })
+            }
+            // A plan awaiting approval is shown to who may approve it.
+            (Some(_), None) => {
+                let of = |plan: &&RiskPlan| plan.plane_id == awaiting.plane_id;
+                if let Some(plan) = self.marker.plans.iter().find(of) {
+                    report.plan = Some(Uuid::from_bytes(plan.plan_id).to_string());
+                    report.planned_by = Some(plan.operator.clone());
+                    report.reason = Some(plan.reason.clone());
+                }
+                return Ok(report);
+            }
+            (Some(_), Some(Settling::Plan { .. })) => None,
+        };
+        // A record no registered type decodes is a gap of this space alone: it stays awaiting,
+        // reported, whatever an operator confirms.
+        let decoded = match decode(space, &mutations) {
+            Ok(decoded) => decoded,
+            Err(gap) => {
+                report.state = codes::client::NOT_READY;
+                report.why = Some(gap.to_string());
+                return Ok(report);
+            }
+        };
+        if let (Some(found), Some(Settling::Plan { reason, operator })) = (&found, settling) {
+            let plan = RiskPlan {
+                plan_id: random_id()?,
+                plane_id: awaiting.plane_id,
+                last: proved,
+                found: Some(found.clone()),
+                reason: reason.clone(),
+                operator: operator.clone(),
+                at: now,
+            };
+            self.marker = plan_risk(self.engine, self.marker_store, &self.marker, &plan)?;
+            let plan_id = Uuid::from_bytes(plan.plan_id).to_string();
+            trace.say(format!(
+                "{}: under `regulated` another operator approves: permguard restore reconcile \
+                 approve {plan_id} --operator <name>",
+                report.identifier
+            ));
+            report.state = RISK_PLANNED;
+            report.reason = Some(plan.reason);
+            report.plan = Some(plan_id);
+            report.planned_by = Some(plan.operator);
+            return Ok(report);
+        }
+        // An epoch a stopped settlement opened stays in the trail: the space goes on past it, whether
+        // or not everything is proved now.
+        let opened =
+            reconcile::last_opened(self.audit, awaiting.plane_id, awaiting.trails.as_deref())
+                .map_err(Failure::unavailable)?;
+        let watermark = match &accepted {
+            None if opened <= proved => proved,
+            _ => Some(next_epoch(proved, opened, &mutations)?),
+        };
+        let into = (self.stores)(space)?;
+        // Written by the operation, each time it is run.
+        let written = std::cell::RefCell::new(Written::default());
+        let settled = Settled {
+            plane_id: awaiting.plane_id,
+            settlement: match &accepted {
+                None => Settlement::Reconciled,
+                Some(accepted) => Settlement::RiskAccepted {
+                    reason: accepted.reason.clone(),
+                    found: Some(accepted.found.clone()),
+                },
+            },
+            watermark,
+            at: now,
+            by: match &accepted {
+                None => super::host::INITIATOR.to_owned(),
+                Some(accepted) => accepted.operator.to_owned(),
+            },
+            judged: self.of_snapshot(awaiting, |snapshot| {
+                let answers = Answers {
+                    audit_planes: &fetched.answered,
+                    exported: &fetched.of(awaiting.plane_id),
+                    shortfalls: &fetched.lacking(awaiting.plane_id),
+                };
+                reconcile::judged(self.host_id, snapshot, &answers, &self.keys)
+            }),
+        };
+        let initiator = match &accepted {
+            None => Initiator::System(super::host::INITIATOR.to_owned()),
+            Some(accepted) => Initiator::Principal {
+                name: accepted.operator.to_owned(),
+                issuer: None,
+            },
+        };
+        let settling = settle(
+            self.engine,
+            self.marker_store,
+            &self.marker,
+            settled,
+            initiator,
+            |applying| {
+                written.replace(decoded.apply(&into, applying, now)?);
+                Ok(())
+            },
+            || match watermark {
+                Some(opened) if watermark != proved => open_epoch(
+                    self.engine,
+                    awaiting.plane_id,
+                    opened,
+                    proved,
+                    accepted.as_ref(),
+                    &written.borrow().not_applied(),
+                ),
+                _ => Ok(()),
+            },
+        );
+        match settling {
+            Ok(next) => self.marker = next,
+            // A volume may keep part of what was written; the marker leaves the space awaiting, and
+            // each change states a result, so the next run writes them again to the same end.
+            Err(refused) => {
+                report.state = codes::client::NOT_READY;
+                report.why = Some(format!(
+                    "{}; the space still awaits reconcile, and part of it may be written: run it \
+                     again, each change is applied once",
+                    refused.message
+                ));
+                return Ok(report);
+            }
+        }
+        let written = written.into_inner();
+        report.state = match accepted {
+            None => "reconciled",
+            Some(_) => "risk_accepted",
+        };
+        report.reason = accepted.map(|accepted| accepted.reason);
+        report.watermark = watermark.map(|seq| seq.to_string());
+        report.replayed = written.applied;
+        let named = |numbers: &std::collections::BTreeSet<(SecuritySeq, String)>| {
+            let numbers = numbers.iter();
+            numbers
+                .map(|(seq, action)| format!("{seq} {action}"))
+                .collect()
+        };
+        report.applied_past = named(&written.past);
+        report.not_applied = named(&written.left);
+        for applied in &report.applied_past {
+            trace.say(format!(
+                "{}: applied past the last number proved: {applied}",
+                report.identifier
+            ));
+        }
+        for left in &report.not_applied {
+            trace.say(format!("{}: not applied: {left}", report.identifier));
+        }
+        for note in &written.notes {
+            trace.say(format!("{}: not replayed: {note}", report.identifier));
+        }
+        report.unreplayable = written.notes;
+        trace.say(format!(
+            "{}: {} security mutations replayed, {} to {}",
+            report.identifier,
+            report.replayed,
+            report.state,
+            report.watermark.as_deref().unwrap_or("none")
+        ));
+        Ok(report)
+    }
+}
+
+/// The epoch a space opens at 1 after `proved`: past every number of `mutations` a seal of the
+/// Host's covers and past `opened`, the last a settlement a crash stopped opened, so none is taken
+/// twice. What no seal covers nobody verified, and it moves nothing.
+fn next_epoch(
+    proved: Option<SecuritySeq>,
+    opened: Option<SecuritySeq>,
+    mutations: &[Numbered],
+) -> Result<SecuritySeq, Failure> {
+    mutations
+        .iter()
+        .filter(|held| matches!(held.standing, Standing::Proved | Standing::Past))
+        .map(|held| held.seq)
+        .chain(proved)
+        .chain(opened)
+        .max()
+        .unwrap_or(SecuritySeq::FIRST)
+        .next_epoch()
+        .ok_or_else(|| Failure::unavailable("the space's epochs are spent"))
+}
+
+/// Why an operation of the restore did not end, in an operator's words.
+fn in_words(error: MutationError<String>) -> String {
+    match error {
+        MutationError::Refused(why) | MutationError::Indeterminate(why) => why,
+        MutationError::AuditUnavailable(why) => {
+            format!("its audit record cannot be written: {why}")
+        }
+        MutationError::Unrecorded(why) => format!("its end cannot be recorded: {why}"),
+        MutationError::Unavailable(why) => format!("the mutation journal cannot be written: {why}"),
+        MutationError::Quiesced(why) => format!("a backup holds every change: {why}"),
+        MutationError::IdempotencyConflict(_) | MutationError::InFlight(_) => {
+            "another run of it is under way".to_owned()
+        }
+    }
+}
+
+/// A fresh id for a plan.
+fn random_id() -> Result<[u8; 16], Failure> {
+    use ring::rand::SecureRandom as _;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Failure::internal("no randomness for the plan's id"))?;
+    Ok(bytes)
+}
+
+/// Records `plan` in the marker, one operation of the mutation transaction, audited
+/// `host.restore.risk_planned` with who planned it, what reconcile found and the last number proved:
+/// the space stays awaiting until another operator approves it (D-890).
+fn plan_risk(
+    engine: &dyn Engine,
+    store: &dyn RestoreStore,
+    marker: &restore::Marker,
+    plan: &RiskPlan,
+) -> Result<restore::Marker, Failure> {
+    use permguard_core::audit::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+
+    let next = marker.plan(plan.clone()).map_err(Failure::internal)?;
+    let target = restore::risk_plan_target(&plan.plan_id);
+    let (plan_id, space) = (
+        Uuid::from_bytes(plan.plan_id).to_string(),
+        plan.plane_id.to_string(),
+    );
+    let mut facts = vec![
+        ("plan_id", Fact::Text(&plan_id)),
+        ("plane_id", Fact::Text(&space)),
+        ("reason", Fact::Text(&plan.reason)),
+    ];
+    if let Some(proved) = plan.last {
+        facts.push(("proved_epoch", Fact::Uint(proved.epoch())));
+        facts.push(("proved_number", Fact::Uint(proved.number())));
+    }
+    if let Some(found) = &plan.found {
+        facts.push(("finding", Fact::Text(found.finding.as_str())));
+        facts.push(("found", Fact::Text(&found.why)));
+    }
+    engine
+        .run(
+            Begin {
+                domain: restore::DOMAIN,
+                operation: restore::RISK_PLAN,
+                action: restore::AUDIT_RISK_PLANNED,
+                initiator: Initiator::Principal {
+                    name: plan.operator.clone(),
+                    issuer: None,
+                },
+                request: None,
+                target: Some(target.clone()),
+            },
+            |applying: &Applying<'_>| {
+                engine
+                    .project(
+                        &AuditEvent::new(
+                            restore::AUDIT_RISK_PLANNED,
+                            Subject::Principal(&plan.operator),
+                        )
+                        .in_operation(applying.operation_id().as_bytes(), AuditPhase::Intent)
+                        .with_outcome(AuditOutcome::Ok)
+                        .on(&target)
+                        .with_facts(&facts),
+                    )
+                    .map_err(Refused::Refused)?;
+                store.store(&next).map_err(Refused::Indeterminate)?;
+                Ok(Applied {
+                    revision: plan.at,
+                    target: Some(target.clone()),
+                    value: (),
+                })
+            },
+        )
+        .map_err(|error| {
+            Failure::unavailable(format!("recording the plan: {}", in_words(error)))
+        })?;
+    Ok(next)
 }
 
 /// Renders `reports`, and refuses `restore_not_reconciled` when a space is left awaiting.
@@ -816,8 +1040,8 @@ fn answer(reports: Vec<SpaceReport>, globals: &Globals, trace: &Trace) -> Result
         .iter()
         .filter(|report| {
             report.state == codes::client::NOT_READY
-                || report.state == "recovery_uncertain"
-                || report.state == "risk_planned"
+                || report.state == RECOVERY_UNCERTAIN
+                || report.state == RISK_PLANNED
         })
         .map(|report| {
             format!(
@@ -839,18 +1063,146 @@ fn answer(reports: Vec<SpaceReport>, globals: &Globals, trace: &Trace) -> Result
     Ok(())
 }
 
+/// How many times in a row an Audit Plane may fail to answer before it is asked no more: what it
+/// lists past there is said not to be read.
+const UNANSWERED: usize = 3;
+
+impl Fetched {
+    /// The trails read of the space `plane_id`.
+    fn of(&self, plane_id: PlaneId) -> Vec<Exported> {
+        let of = plane_id.to_string();
+        let trails = self
+            .trails
+            .iter()
+            .filter(|((plane_id, _), _)| *plane_id == of);
+        trails
+            .map(|((_, name), segments)| Exported {
+                name: name.clone(),
+                segments: segments.clone(),
+            })
+            .collect()
+    }
+
+    /// What is shown missing, or was not read, of the space `plane_id`.
+    fn lacking(&self, plane_id: PlaneId) -> Vec<Shortfall> {
+        let of = plane_id.to_string();
+        let shown = self.shortfalls.iter();
+        shown
+            .filter(|(plane_id, _)| plane_id.as_ref().is_none_or(|held| *held == of))
+            .map(|(_, shortfall)| shortfall.clone())
+            .collect()
+    }
+
+    /// Keeps the `segment` read of `trail`, its space and its name, at the Audit Plane
+    /// `identifier`, or says why it was not.
+    fn keep(
+        &mut self,
+        trail: (String, String),
+        identifier: &str,
+        segment: Result<Segment, String>,
+        trace: &Trace,
+    ) {
+        match segment {
+            Ok(segment) => self.trails.entry(trail).or_default().push(segment),
+            Err(why) => {
+                let why = format!(
+                    "the Audit Plane {identifier} did not answer its trail `{}`: {why}",
+                    trail.1
+                );
+                self.unread(Some(trail), &why, trace);
+            }
+        }
+    }
+
+    /// Says that the Audit Plane `identifier`, the one at `index`, did not answer, `why`. One the
+    /// Host may have shipped to since the snapshot, at `since` or after it, may alone hold what is
+    /// missing. One before that bears on a space only where something else is missing of it: a
+    /// handover names it, and the active one says what it does not hold itself.
+    fn not_answering(
+        &mut self,
+        (index, identifier): (usize, &str),
+        since: Option<usize>,
+        why: &str,
+        trace: &Trace,
+    ) {
+        self.not_answering.push(identifier.to_owned());
+        if index == 0 {
+            let why = format!("the Audit Plane {identifier} did not answer: {why}");
+            return self.unread(None, &why, trace);
+        }
+        let shown =
+            format!("the Audit Plane {identifier}, before the active one, did not answer: {why}");
+        if since.is_none_or(|since| index <= since) {
+            let shown =
+                format!("{shown}; the Host may have shipped to it alone since the snapshot");
+            crate::trace::warn(&shown);
+            self.unread(None, &shown, trace);
+        } else {
+            let shown = format!("{shown}: what it holds is not known");
+            crate::trace::warn(&shown);
+            self.before.push(unread(None, shown));
+        }
+    }
+
+    /// Says that an Audit Plane could not be read of `trail`, or of whatever it holds of any when
+    /// that is not known, `why`: the numbers past what was read of it are not known.
+    fn unread(&mut self, trail: Option<(String, String)>, why: &str, trace: &Trace) {
+        let shown = format!("{why}: what is past what was read of it is not known");
+        trace.say(&shown);
+        let (space, trail) = trail.unzip();
+        self.shortfalls.push((space, unread(trail, shown)));
+    }
+}
+
+fn unread(trail: Option<String>, shown: String) -> Shortfall {
+    Shortfall {
+        trail,
+        through: None,
+        record: None,
+        finding: Finding::AuditPlaneUnavailable,
+        shown,
+    }
+}
+
 /// Every trail of the awaiting spaces the Audit Planes hold, exported whole, and what each shows
-/// missing of the Host's trails: at the active one, then at each of its `history`. The active one
-/// not answering leaves every space uncertain; one of the `history` not answering is judged where a
-/// handover names it.
+/// missing of the Host's trails: at the active one, then at each of its `history`. What could not
+/// be read is said, and what was read is judged. `active` is the one the snapshot names as active.
 fn fetch(
     globals: &Globals,
     host_id: &HostId,
     waiting: &[Awaiting],
+    active: Option<&PermguardId>,
     trace: &Trace,
-) -> Result<Fetched, String> {
-    let planes = super::audit::audit_planes(globals, trace)
-        .map_err(|failure| format!("the Audit Plane cannot be reached: {}", failure.message))?;
+) -> Fetched {
+    match super::audit::audit_planes(globals, trace) {
+        Ok(planes) => fetched_at(&planes, host_id, waiting, active, trace),
+        Err(failure) => {
+            let mut fetched = Fetched::default();
+            let why = format!("the Audit Plane cannot be reached: {}", failure.message);
+            fetched.unread(None, &why, trace);
+            fetched
+        }
+    }
+}
+
+/// Where in `planes`, the newest first, the one the snapshot names as `active` is: the Host shipped
+/// to it, and to each before it in `planes`, since the snapshot. `None` when nothing says it.
+fn shipped_since(planes: &[(String, AuditClient)], active: Option<&PermguardId>) -> Option<usize> {
+    let active = active?.to_string();
+    planes
+        .iter()
+        .position(|(identifier, _)| *identifier == active)
+}
+
+/// [`fetch`] at `planes`, the active one first.
+fn fetched_at(
+    planes: &[(String, AuditClient)],
+    host_id: &HostId,
+    waiting: &[Awaiting],
+    active: Option<&PermguardId>,
+    trace: &Trace,
+) -> Fetched {
+    let since = shipped_since(planes, active);
     let host = host_id.hyphenated();
     let spaces: Vec<String> = waiting
         .iter()
@@ -858,48 +1210,41 @@ fn fetch(
         .collect();
     let mut fetched = Fetched::default();
     for (index, (identifier, client)) in planes.iter().enumerate() {
-        let answered = client.hosts(Some(&host), None).and_then(|view| {
-            let mut trails = Vec::new();
-            for trail in view["trails"].as_array().cloned().unwrap_or_default() {
-                let plane_id = space_of(&trail);
-                if !spaces.contains(&plane_id) {
-                    continue;
-                }
-                let resource = trail["resource"].as_str().unwrap_or_default().to_owned();
-                // Filed as the Audit Plane files it: the tenant the resource names, `platform`
-                // for the Host's and a Plane's own (`Resource::filed_under`).
-                let tenant = Resource::parse(&resource)
-                    .map(|parsed| parsed.filed_under())
-                    .unwrap_or(Tenant::Platform);
-                let digest = trail["digest"].as_str().unwrap_or_default().to_owned();
-                let export = client.export(&tenant.to_string(), &digest)?;
-                trails.push((plane_id, trail, export));
-            }
-            Ok((view, trails))
-        });
-        let (view, trails) = match answered {
-            Ok(answered) => answered,
-            Err(failure) if index == 0 => {
-                return Err(format!(
-                    "the Audit Plane {identifier} did not answer: {}",
-                    failure.detail
-                ));
-            }
+        let view = match client.hosts(Some(&host), None) {
+            Ok(view) => view,
             Err(failure) => {
-                trace.say(format!(
-                    "the Audit Plane {identifier}, before the active one, did not answer: {}",
-                    failure.detail
-                ));
+                fetched.not_answering((index, identifier), since, &failure.detail, trace);
                 continue;
             }
         };
-        for (plane_id, trail, export) in trails {
-            let (name, segment) = segment_of(identifier, &trail, &export)?;
-            fetched
-                .trails
-                .entry((plane_id, name))
-                .or_default()
-                .push(segment);
+        fetched.answered.push(identifier.clone());
+        let listed = view["trails"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut unanswered = 0;
+        for trail in listed {
+            let of = (space_of(trail), name_of(trail));
+            if !spaces.contains(&of.0) {
+                fetched.others.insert(of.0);
+                continue;
+            }
+            if unanswered == UNANSWERED {
+                let why = format!(
+                    "the Audit Plane {identifier} stopped answering before its trail `{}`",
+                    of.1
+                );
+                fetched.unread(Some(of), &why, trace);
+                continue;
+            }
+            // Filed as the Audit Plane files it: the tenant the resource names, `platform`
+            // for the Host's and a Plane's own (`Resource::filed_under`).
+            let tenant = Resource::parse(trail["resource"].as_str().unwrap_or_default())
+                .map(|parsed| parsed.filed_under())
+                .unwrap_or(Tenant::Platform);
+            let digest = trail["digest"].as_str().unwrap_or_default();
+            let export = client.export(&tenant.to_string(), digest);
+            unanswered = if export.is_ok() { 0 } else { unanswered + 1 };
+            let export = export.map_err(|failure| failure.detail);
+            let segment = export.and_then(|export| segment_of(identifier, &export));
+            fetched.keep(of, identifier, segment, trace);
         }
         if index == 0 {
             fetched.shortfalls.extend(never_stated(
@@ -908,12 +1253,11 @@ fn fetch(
                 view["stated"].as_array().map_or(&[][..], Vec::as_slice),
             ));
         }
-        let listed = view["trails"].as_array().map_or(&[][..], Vec::as_slice);
         fetched
             .shortfalls
-            .extend(shortfalls_of(identifier, &view, listed)?);
+            .extend(shortfalls_of(identifier, &view, listed).unwrap_or_else(unsaid));
     }
-    Ok(fetched)
+    fetched
 }
 
 /// The space that wrote `trail`, as an Audit Plane names it: the Host's own names none.
@@ -974,7 +1318,7 @@ fn shortfalls_of(
         let shortfall = Shortfall {
             through: fork["at_seq"].as_u64(),
             record: None,
-            forked: true,
+            finding: Finding::TrailForked,
             shown: format!(
                 "the Audit Plane {audit_plane} refused records of the trail `{}` from {} on, for \
                  another stands there: a fork kept in its quarantine, and what the Host wrote from \
@@ -994,7 +1338,7 @@ fn shortfalls_of(
         let shortfall = Shortfall {
             through: gap["through_seq"].as_u64(),
             record: record_of(&gap["through_record"]),
-            forked: false,
+            finding: Finding::TrailGap,
             shown: format!(
                 "the Audit Plane {audit_plane} refused records of the trail `{}` that follow its \
                  records {} to {}, which it does not hold: a gap kept in its quarantine",
@@ -1015,7 +1359,7 @@ fn shortfalls_of(
                 Shortfall {
                     through: None,
                     record: None,
-                    forked: false,
+                    finding: Finding::TrailBehind,
                     shown: format!(
                         "the Host stated to the Audit Plane {audit_plane} that it could not read \
                          its trail `{name}`, which may go on past what is kept of it"
@@ -1030,7 +1374,7 @@ fn shortfalls_of(
             Shortfall {
                 through: trail["host_last_seq"].as_u64(),
                 record: record_of(&trail["host_last_record"]),
-                forked: false,
+                finding: Finding::TrailBehind,
                 shown: format!(
                     "the trail `{name}` stands behind at the Audit Plane {audit_plane}: the Host \
                      stated it through {} ({}), sealed by {}, and it is kept through {}",
@@ -1051,7 +1395,7 @@ fn shortfalls_of(
                 // It names no record: only a heartbeat that no longer reports it takes it back.
                 through: None,
                 record: None,
-                forked: false,
+                finding: Finding::AuditRollback,
                 shown: format!(
                     "audit_rollback: the Host reported that the Audit Plane {audit_plane} keeps \
                      less of the trail `{name}` than it acknowledged, or refuses what follows"
@@ -1061,6 +1405,19 @@ fn shortfalls_of(
         ));
     }
     Ok(shortfalls)
+}
+
+/// What stands in the way of every space when an Audit Plane does not say what it misses, `why`:
+/// what it keeps still says what was revoked.
+fn unsaid(why: String) -> Vec<(Option<String>, Shortfall)> {
+    let shortfall = Shortfall {
+        trail: None,
+        through: None,
+        record: None,
+        finding: Finding::TrailBehind,
+        shown: why,
+    };
+    vec![(None, shortfall)]
 }
 
 /// What stands in the way of each of `spaces` whose trails the Audit Plane `audit_plane` does not
@@ -1088,7 +1445,7 @@ fn never_stated(
                 trail: None,
                 through: None,
                 record: None,
-                forked: false,
+                finding: Finding::TrailBehind,
                 shown,
             };
             (Some(space.clone()), shortfall)
@@ -1096,14 +1453,8 @@ fn never_stated(
         .collect()
 }
 
-/// The trail `trail` exported as `export` at the Audit Plane `audit_plane`: its name, and the
-/// segment of it that Audit Plane holds.
-fn segment_of(
-    audit_plane: &str,
-    trail: &serde_json::Value,
-    export: &serde_json::Value,
-) -> Result<(String, Segment), String> {
-    let name = name_of(trail);
+/// The segment of a trail the Audit Plane `audit_plane` holds, exported as `export`.
+fn segment_of(audit_plane: &str, export: &serde_json::Value) -> Result<Segment, String> {
     let decode = |items: &serde_json::Value, field: &str| -> Result<Vec<Vec<u8>>, String> {
         items
             .as_array()
@@ -1113,49 +1464,60 @@ fn segment_of(
             .map(|item| {
                 URL_SAFE_NO_PAD
                     .decode(item[field].as_str().unwrap_or_default())
-                    .map_err(|error| format!("an export of `{name}`: {error}"))
+                    .map_err(|error| format!("its export does not read: {error}"))
             })
             .collect()
     };
-    let segment = Segment {
+    Ok(Segment {
         audit_plane: audit_plane.to_owned(),
         records: decode(&export["records"], "record")?,
         seals: decode(&export["checkpoints"], "envelope")?,
-    };
-    Ok((name, segment))
+    })
 }
 
 /// The trails of the Host's Authority Plane space, read whole by the recovery principal's
 /// certificate this command line presents, with no token (D-892): at the active Audit Plane, then
-/// at each of its `history`, as [`fetch`] reads the other spaces. The active one not answering
-/// leaves the space uncertain.
-fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched, String> {
-    let planes = recovery_planes(globals, trace).map_err(|failure| {
-        format!(
-            "the Audit Plane cannot be read by the recovery principal: {}",
-            failure.message
-        )
-    })?;
+/// at each of its `history`, as [`fetch`] reads the other spaces.
+fn recover(
+    globals: &Globals,
+    host_id: &HostId,
+    active: Option<&PermguardId>,
+    trace: &Trace,
+) -> Fetched {
+    match recovery_planes(globals, trace) {
+        Ok(planes) => recovered_at(&planes, host_id, active, trace),
+        Err(failure) => {
+            let mut fetched = Fetched::default();
+            let why = format!(
+                "the Audit Plane cannot be read by the recovery principal: {}",
+                failure.message
+            );
+            fetched.unread(None, &why, trace);
+            fetched
+        }
+    }
+}
+
+/// [`recover`] at `planes`, the active one first.
+fn recovered_at(
+    planes: &[(String, AuditClient)],
+    host_id: &HostId,
+    active: Option<&PermguardId>,
+    trace: &Trace,
+) -> Fetched {
+    let since = shipped_since(planes, active);
     let host = host_id.hyphenated();
     let mut fetched = Fetched::default();
     for (index, (identifier, client)) in planes.iter().enumerate() {
         let export = match client.recovery_export(&host) {
             Ok(export) => export,
-            Err(failure) if index == 0 => {
-                return Err(format!(
-                    "the Audit Plane {identifier} did not answer the recovery principal: {}",
-                    failure.detail
-                ));
-            }
             Err(failure) => {
-                trace.say(format!(
-                    "the Audit Plane {identifier}, before the active one, did not answer the \
-                     recovery principal: {}",
-                    failure.detail
-                ));
+                let why = format!("{}, asked by the recovery principal", failure.detail);
+                fetched.not_answering((index, identifier), since, &why, trace);
                 continue;
             }
         };
+        fetched.answered.push(identifier.clone());
         let plane_id = export["plane_id"].as_str().unwrap_or_default().to_owned();
         if index == 0 {
             let stated = serde_json::json!({
@@ -1168,20 +1530,21 @@ fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched
             ));
         }
         let mut listed = Vec::new();
-        for exported in export["trails"].as_array().cloned().unwrap_or_default() {
-            let (name, segment) = segment_of(identifier, &exported["trail"], &exported)?;
-            listed.push(exported["trail"].clone());
-            fetched
-                .trails
-                .entry((plane_id.clone(), name))
-                .or_default()
-                .push(segment);
+        for exported in export["trails"].as_array().map_or(&[][..], Vec::as_slice) {
+            let trail = &exported["trail"];
+            let segment = segment_of(identifier, exported);
+            fetched.keep(
+                (plane_id.clone(), name_of(trail)),
+                identifier,
+                segment,
+                trace,
+            );
+            listed.push(trail.clone());
         }
-        fetched
-            .shortfalls
-            .extend(shortfalls_of(identifier, &export["completeness"], &listed)?);
+        let said = shortfalls_of(identifier, &export["completeness"], &listed);
+        fetched.shortfalls.extend(said.unwrap_or_else(unsaid));
     }
-    Ok(fetched)
+    fetched
 }
 
 /// Every Audit Plane the platform record names, the active one then each of its `history`, each
@@ -1190,7 +1553,7 @@ fn recover(globals: &Globals, host_id: &HostId, trace: &Trace) -> Result<Fetched
 fn recovery_planes(
     globals: &Globals,
     trace: &Trace,
-) -> Result<Vec<(String, permguard_client::audit::AuditClient)>, Failure> {
+) -> Result<Vec<(String, AuditClient)>, Failure> {
     use permguard_client::tls::ServerTrusted;
     let store = crate::session::open_store(globals, trace)?;
     let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
@@ -1226,20 +1589,63 @@ fn recovery_planes(
         trace.say(format!(
             "the Audit Plane {identifier} at {url}, read by the recovery principal's certificate"
         ));
-        let client = permguard_client::audit::AuditClient::new(
-            &url,
-            &tls,
-            crate::narrator::for_run(globals.verbose),
-        )
-        .map_err(Failure::usage)?;
+        let client = AuditClient::new(&url, &tls, crate::narrator::for_run(globals.verbose))
+            .map_err(Failure::usage)?;
         clients.push((identifier.to_string(), client));
     }
     Ok(clients)
 }
 
+/// Writes the first record of the epoch `opened`, of the space `plane_id`, in that space's own
+/// trail: it names `proved`, the last number applied in order. Of a space settled as
+/// `risk_accepted`, what reconcile found beside the operator's reason and the numbers held past
+/// it that were not applied too; of one `reconciled`, nothing more, for no risk is accepted.
+fn open_epoch(
+    engine: &dyn Engine,
+    plane_id: PlaneId,
+    opened: SecuritySeq,
+    proved: Option<SecuritySeq>,
+    accepted: Option<&Accepted<'_>>,
+    not_applied: &str,
+) -> Result<(), String> {
+    use permguard_core::audit::{AuditEvent, Fact, Subject};
+
+    let space = plane_id.to_string();
+    let mut facts = vec![
+        ("plane_id", Fact::Text(&space)),
+        ("security_epoch", Fact::Uint(opened.epoch())),
+        ("security_number", Fact::Uint(opened.number())),
+        (
+            reconcile::CROSSED_EPOCH,
+            Fact::Uint(proved.map_or(0, SecuritySeq::epoch)),
+        ),
+        (
+            reconcile::CROSSED_NUMBER,
+            Fact::Uint(proved.map_or(0, SecuritySeq::number)),
+        ),
+    ];
+    let mut action = restore::AUDIT_EPOCH_OPENED;
+    if let Some(accepted) = accepted {
+        action = restore::AUDIT_RISK_ACCEPTED;
+        facts.push(("finding", Fact::Text(accepted.found.finding.as_str())));
+        facts.push(("found", Fact::Text(&accepted.found.why)));
+        facts.push(("reason", Fact::Text(&accepted.reason)));
+        if !not_applied.is_empty() {
+            facts.push(("not_applied", Fact::Text(not_applied)));
+        }
+    }
+    let event = AuditEvent::new(action, Subject::System("restore"));
+    // The Host's own space is none its trails run: its records name no space.
+    let event = match plane_id == PlaneId::HOST {
+        true => event,
+        false => event.in_space(*plane_id.as_bytes()),
+    };
+    engine.project(&event.with_facts(&facts))
+}
+
 /// Settles `settled` in one operation of the mutation transaction: `apply` replays the space's
-/// mutations, the space's counter is raised to the watermark, a space settled as `risk_accepted`
-/// writes the first record of the epoch it opens, and the marker records it, last.
+/// mutations, the space's counter is raised to the watermark, `record` writes what the settlement
+/// records of its own, and the marker records it, last.
 fn settle(
     engine: &dyn Engine,
     store: &dyn RestoreStore,
@@ -1247,7 +1653,7 @@ fn settle(
     settled: Settled,
     initiator: Initiator,
     apply: impl Fn(&Applying<'_>) -> Result<(), String>,
-    opening: Option<(SecuritySeq, u64, &str)>,
+    record: impl Fn() -> Result<(), String>,
 ) -> Result<restore::Marker, Failure> {
     let next = marker.settle(settled.clone()).map_err(Failure::internal)?;
     let target = Some(restore::reconcile_target(settled.plane_id));
@@ -1268,39 +1674,7 @@ fn settle(
                         .continue_security_seq(applying, &settled.plane_id, watermark)
                         .map_err(Refused::Refused)?;
                 }
-                if let Some((opened, crossed, reason)) = opening {
-                    let space = settled.plane_id.to_string();
-                    let facts = [
-                        ("plane_id", permguard_core::audit::Fact::Text(&space)),
-                        (
-                            "security_epoch",
-                            permguard_core::audit::Fact::Uint(opened.epoch()),
-                        ),
-                        (
-                            "security_number",
-                            permguard_core::audit::Fact::Uint(opened.number()),
-                        ),
-                        (
-                            reconcile::CROSSED_EPOCH,
-                            permguard_core::audit::Fact::Uint(opened.epoch() - 1),
-                        ),
-                        (
-                            reconcile::CROSSED_NUMBER,
-                            permguard_core::audit::Fact::Uint(crossed),
-                        ),
-                        ("reason", permguard_core::audit::Fact::Text(reason)),
-                    ];
-                    engine
-                        .project(
-                            &permguard_core::audit::AuditEvent::new(
-                                restore::AUDIT_RISK_ACCEPTED,
-                                permguard_core::audit::Subject::System("restore"),
-                            )
-                            .in_space(*settled.plane_id.as_bytes())
-                            .with_facts(&facts),
-                        )
-                        .map_err(Refused::Refused)?;
-                }
+                record().map_err(Refused::Refused)?;
                 store.store(&next).map_err(Refused::Indeterminate)?;
                 Ok(Applied {
                     revision: settled.watermark.map_or(0, SecuritySeq::number),
@@ -1309,7 +1683,9 @@ fn settle(
                 })
             },
         )
-        .map_err(|error| Failure::unavailable(format!("settling the space: {error:?}")))?;
+        .map_err(|error| {
+            Failure::unavailable(format!("settling the space: {}", in_words(error)))
+        })?;
     Ok(next)
 }
 
@@ -1327,22 +1703,69 @@ enum Stores {
     Host(permguard_host::restore::host::State),
 }
 
-/// The mutations of one space, decoded by the types its Plane registers.
-enum Decoded {
-    Authority(Vec<permguard_authority_plane::security::Mutation>),
+/// The mutations of one space, decoded, and the numbers no store is asked for.
+struct Decoded {
+    mutations: Mutations,
+    /// How many numbers are proved.
+    proved: usize,
+    written: Written,
+}
+
+/// The mutations of one space, by the types its Plane registers.
+enum Mutations {
+    Authority(Vec<Placed<permguard_authority_plane::security::Mutation>>),
     /// A Control Plane's space holds three kinds of record: its catalog's and fences', its
     /// registrations' (`host.registration.recorded`) and its memberships'
     /// (`host.membership.recorded`), each decoded by its action.
-    Control(Vec<Control>),
-    Host(Vec<Hosted>),
+    Control(Vec<Placed<Control>>),
+    Host(Vec<Placed<permguard_host::restore::host::Mutation>>),
 }
 
-/// One security mutation of the Host's own space: replayed, or named as what no trail can
-/// replay.
-enum Hosted {
-    Replay(permguard_host::restore::host::Mutation),
-    /// A rotation or a reset after the snapshot: its private half is in no trail.
-    Unreplayable(String),
+/// A mutation with its number, what recorded it, and whether it is proved: of one that is not, only
+/// what it takes away is applied.
+struct Placed<M> {
+    seq: SecuritySeq,
+    action: String,
+    proved: bool,
+    mutation: M,
+}
+
+/// What a settlement wrote back.
+#[derive(Clone, Default)]
+struct Written {
+    /// The numbers applied.
+    applied: usize,
+    /// Of them, those past the last number proved, each with what recorded it.
+    past: std::collections::BTreeSet<(SecuritySeq, String)>,
+    /// The numbers held and not applied, each with what recorded it.
+    left: std::collections::BTreeSet<(SecuritySeq, String)>,
+    /// What was not written back as it was recorded, and why.
+    notes: Vec<String>,
+}
+
+impl Written {
+    /// Counts `placed`, past the last number proved, as its Plane took it.
+    fn count<M>(&mut self, placed: &Placed<M>, taken: Taken) {
+        let note = match taken {
+            Taken::Applied(note) => {
+                self.applied += 1;
+                self.past.insert((placed.seq, placed.action.clone()));
+                note
+            }
+            Taken::Left(note) => {
+                self.left.insert((placed.seq, placed.action.clone()));
+                note
+            }
+        };
+        self.notes.extend(note);
+    }
+
+    /// The numbers not applied, as the record names them.
+    fn not_applied(&self) -> String {
+        let numbers: std::collections::BTreeSet<SecuritySeq> =
+            self.left.iter().map(|(seq, _)| *seq).collect();
+        reconcile::in_ranges(&numbers.into_iter().collect::<Vec<_>>())
+    }
 }
 
 /// One security mutation of a Control Plane's space.
@@ -1352,45 +1775,55 @@ enum Control {
     Membership(Recorded),
 }
 
-/// Decodes `proved` for `space`, every record by the type its action names: the first record of
-/// an epoch a `risk_accepted` opened carries no mutation, the counter crosses it; any other
-/// record no type registered for the space decodes is the gap answered.
-fn decode(space: Option<&Space>, proved: &[Numbered]) -> Result<Decoded, Gap> {
-    let records = proved
-        .iter()
-        .flat_map(|mutation| &mutation.records)
-        .filter(|record| record.action != restore::AUDIT_RISK_ACCEPTED);
-    let Some(space) = space else {
-        let mut registry = MutationRegistry::default();
-        permguard_host::restore::host::register(&mut registry).map_err(registration_failed)?;
-        return records
-            .map(|record| {
-                if permguard_host::restore::host::UNREPLAYABLE.contains(&record.action.as_str()) {
-                    return Ok(Hosted::Unreplayable(format!(
-                        "`{}` numbered {}: its private half is in no trail; rotate again",
-                        record.action,
-                        reconcile::security_seq_of(record)
-                            .map_or_else(|| "?".to_owned(), |seq| seq.to_string())
-                    )));
-                }
-                registry
-                    .decode(&record.action, 1, &reconcile::replay_bytes(record))
-                    .map(Hosted::Replay)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Decoded::Host);
-    };
-    match space.kind() {
-        Kind::AuthorityPlane => {
+/// Decodes `held` for `space`, every record by the type its action names: the first record of an
+/// epoch a settlement opened carries no mutation, the counter crosses it; one no seal covers, or
+/// that may be the snapshot's own, is not read; any other record no type registered for the space
+/// decodes is the gap answered.
+fn decode(space: Option<&Space>, held: &[Numbered]) -> Result<Decoded, Gap> {
+    let mut written = Written::default();
+    let mut placed: Vec<Placed<&permguard_host::audit::record::AuditRecord>> = Vec::new();
+    for number in held {
+        for record in &number.records {
+            let proved = number.standing == Standing::Proved;
+            let opening = restore::opens_epoch(&record.action);
+            let read = matches!(number.standing, Standing::Proved | Standing::Past);
+            let unreplayable = space.is_none()
+                && permguard_host::restore::host::UNREPLAYABLE.contains(&record.action.as_str());
+            if unreplayable && read {
+                written.notes.push(format!(
+                    "`{}` numbered {}: its private half is in no trail; rotate again",
+                    record.action, number.seq
+                ));
+            }
+            if !read || (!proved && (opening || unreplayable)) {
+                written.left.insert((number.seq, record.action.clone()));
+            } else if !opening && !unreplayable {
+                placed.push(Placed {
+                    seq: number.seq,
+                    action: record.action.clone(),
+                    proved,
+                    mutation: record,
+                });
+            }
+        }
+    }
+    let mutations = match space.map(Space::kind) {
+        None => {
+            let mut registry = MutationRegistry::default();
+            permguard_host::restore::host::register(&mut registry).map_err(registration_failed)?;
+            Mutations::Host(each(placed, |action, bytes| {
+                registry.decode(action, 1, bytes)
+            })?)
+        }
+        Some(Kind::AuthorityPlane) => {
             let mut registry = MutationRegistry::default();
             permguard_authority_plane::security::register(&mut registry)
                 .map_err(registration_failed)?;
-            records
-                .map(|record| registry.decode(&record.action, 1, &reconcile::replay_bytes(record)))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Decoded::Authority)
+            Mutations::Authority(each(placed, |action, bytes| {
+                registry.decode(action, 1, bytes)
+            })?)
         }
-        Kind::ControlPlane => {
+        Some(Kind::ControlPlane) => {
             let mut catalog = MutationRegistry::default();
             permguard_control_plane::security::register(&mut catalog)
                 .map_err(registration_failed)?;
@@ -1400,33 +1833,56 @@ fn decode(space: Option<&Space>, proved: &[Numbered]) -> Result<Decoded, Gap> {
             let mut memberships = MutationRegistry::default();
             permguard_host::membership::security::register(&mut memberships)
                 .map_err(registration_failed)?;
-            records
-                .map(|record| {
-                    let bytes = reconcile::replay_bytes(record);
-                    match catalog.decode(&record.action, 1, &bytes) {
-                        Err(Gap::Unregistered { .. }) => {
-                            match registrations.decode(&record.action, 1, &bytes) {
-                                Err(Gap::Unregistered { .. }) => memberships
-                                    .decode(&record.action, 1, &bytes)
-                                    .map(Control::Membership),
-                                decoded => decoded.map(Control::Registration),
-                            }
-                        }
-                        decoded => decoded.map(Control::Catalog),
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(Decoded::Control)
+            Mutations::Control(each(placed, |action, bytes| {
+                match catalog.decode(action, 1, bytes) {
+                    Err(Gap::Unregistered { .. }) => match registrations.decode(action, 1, bytes) {
+                        Err(Gap::Unregistered { .. }) => memberships
+                            .decode(action, 1, bytes)
+                            .map(Control::Membership),
+                        decoded => decoded.map(Control::Registration),
+                    },
+                    decoded => decoded.map(Control::Catalog),
+                }
+            })?)
         }
         // No other kind awaits reconcile (`restore::awaiting`): its records are a gap.
-        _ => match records.into_iter().next() {
-            None => Ok(Decoded::Control(Vec::new())),
-            Some(record) => Err(Gap::Unregistered {
-                name: record.action.clone(),
-                version: 1,
-            }),
+        Some(_) => match placed.first() {
+            None => Mutations::Control(Vec::new()),
+            Some(placed) => {
+                return Err(Gap::Unregistered {
+                    name: placed.action.clone(),
+                    version: 1,
+                });
+            }
         },
-    }
+    };
+    Ok(Decoded {
+        mutations,
+        proved: held
+            .iter()
+            .filter(|number| number.standing == Standing::Proved)
+            .count(),
+        written,
+    })
+}
+
+/// Each record of `placed` as `decode` reads it, by its action and the bytes it replays.
+fn each<M>(
+    placed: Vec<Placed<&permguard_host::audit::record::AuditRecord>>,
+    decode: impl Fn(&str, &[u8]) -> Result<M, Gap>,
+) -> Result<Vec<Placed<M>>, Gap> {
+    placed
+        .into_iter()
+        .map(|placed| {
+            let mutation = decode(&placed.action, &reconcile::replay_bytes(placed.mutation))?;
+            Ok(Placed {
+                seq: placed.seq,
+                action: placed.action,
+                proved: placed.proved,
+                mutation,
+            })
+        })
+        .collect()
 }
 
 /// A registry that refused a type of its own Plane: no record of the space decodes.
@@ -1439,94 +1895,96 @@ fn registration_failed(error: permguard_core::security::RegistryError) -> Gap {
 }
 
 impl Decoded {
-    /// What of it no trail can replay, named.
-    fn unreplayable(&self) -> Vec<String> {
-        match self {
-            Self::Host(mutations) => mutations
-                .iter()
-                .filter_map(|mutation| match mutation {
-                    Hosted::Unreplayable(note) => Some(note.clone()),
-                    Hosted::Replay(_) => None,
-                })
-                .collect(),
-            Self::Authority(_) | Self::Control(_) => Vec::new(),
-        }
-    }
-
-    /// Writes every mutation back into `stores`, in order, inside the operation `applying` names;
-    /// answers what it found nothing to write back for.
-    fn apply(
-        &self,
-        stores: &Stores,
-        applying: &Applying<'_>,
-        now: u64,
-    ) -> Result<Vec<String>, String> {
-        match (self, stores) {
-            (Self::Host(mutations), Stores::Host(state)) => {
-                let mut notes = Vec::new();
-                for mutation in mutations {
-                    if let Hosted::Replay(mutation) = mutation
-                        && let Some(note) =
-                            permguard_host::restore::host::apply(state, applying, mutation)?
-                    {
-                        notes.push(note);
+    /// Writes every mutation back into `stores`, in order, inside the operation `applying` names:
+    /// one proved whole, one past the last proved only in what it takes away.
+    fn apply(&self, stores: &Stores, applying: &Applying<'_>, now: u64) -> Result<Written, String> {
+        let mut written = self.written.clone();
+        written.applied = self.proved;
+        match (&self.mutations, stores) {
+            (Mutations::Host(mutations), Stores::Host(state)) => {
+                use permguard_host::restore::host;
+                for placed in mutations {
+                    if placed.proved {
+                        let note = host::apply(state, applying, &placed.mutation)?;
+                        written.notes.extend(note);
+                    } else {
+                        let taken = host::take(state, applying, &placed.mutation)?;
+                        written.count(placed, taken);
                     }
                 }
-                Ok(notes)
             }
-            (Self::Authority(mutations), Stores::Authority(state)) => {
-                for mutation in mutations {
-                    permguard_authority_plane::replay::apply(
-                        state,
-                        Some(applying),
-                        mutation.clone(),
-                        now,
-                    )?;
+            (Mutations::Authority(mutations), Stores::Authority(state)) => {
+                use permguard_authority_plane::replay;
+                for placed in mutations {
+                    let mutation = placed.mutation.clone();
+                    if placed.proved {
+                        replay::apply(state, mutation, now)?;
+                    } else {
+                        let taken = replay::take(state, mutation, now)?;
+                        written.count(placed, taken);
+                    }
                 }
-                Ok(Vec::new())
             }
             (
-                Self::Control(mutations),
+                Mutations::Control(mutations),
                 Stores::Control {
                     state,
                     registrations,
                     members,
                 },
             ) => {
+                use permguard_control_plane::security;
+                use permguard_host::membership::security::reconcile_recorded;
+
                 let operation = applying.operation_id().to_string();
                 let mut changes = Vec::new();
                 let mut memberships = Vec::new();
-                for mutation in mutations {
-                    match mutation {
-                        Control::Catalog(mutation) => {
-                            permguard_control_plane::security::apply(state, mutation, &operation)?;
+                for placed in mutations {
+                    match &placed.mutation {
+                        Control::Catalog(mutation) if placed.proved => {
+                            security::apply(state, mutation, &operation)?;
                         }
-                        Control::Registration(change) => changes.push(change),
-                        Control::Membership(recorded) => memberships.push(recorded.clone()),
+                        Control::Catalog(mutation) => {
+                            written.count(placed, security::take(state, mutation)?);
+                        }
+                        Control::Registration(change) => changes.push((placed, change)),
+                        Control::Membership(recorded) => memberships.push((placed, recorded)),
                     }
                 }
                 // The memberships it coordinates written back into their journal, each entry
                 // once, in the order the space numbered them.
-                permguard_host::membership::security::replay_recorded(
-                    members.as_ref(),
-                    &memberships,
-                )?;
+                let recorded: Vec<(&Recorded, bool)> = memberships
+                    .iter()
+                    .map(|(placed, recorded)| (*recorded, placed.proved))
+                    .collect();
+                let taken = reconcile_recorded(members.as_ref(), &recorded)?;
+                let unproved = memberships.iter().filter(|(placed, _)| !placed.proved);
+                for ((placed, _), taken) in unproved.zip(taken) {
+                    written.count(placed, taken);
+                }
                 // Registrations are written back in one write of the space's registry, its
                 // revision raised once.
                 if changes.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(written);
                 }
                 let mut registry = registrations.load()?;
-                let expected = registry.revision;
-                for change in changes {
-                    change.apply(&mut registry)?;
+                let held = registry.clone();
+                let mut unproved = Unproved::default();
+                for (placed, change) in changes {
+                    if placed.proved {
+                        change.apply(&mut registry)?;
+                    } else {
+                        written.count(placed, unproved.take(change, &mut registry)?);
+                    }
                 }
-                registry.revision = expected + 1;
-                registrations.store(expected, &registry)?;
-                Ok(Vec::new())
+                if registry != held {
+                    registry.revision = held.revision + 1;
+                    registrations.store(held.revision, &registry)?;
+                }
             }
-            _ => Err("the space's mutations are not its stores'".to_owned()),
+            _ => return Err("the space's mutations are not its stores'".to_owned()),
         }
+        Ok(written)
     }
 }
 
@@ -1662,6 +2120,9 @@ fn authority_state(
 }
 
 #[cfg(test)]
+mod settling_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
@@ -1673,7 +2134,7 @@ mod tests {
 
     use super::*;
 
-    fn record(action: &str, facts: &[(&str, FactValue)]) -> AuditRecord {
+    pub(super) fn record(action: &str, facts: &[(&str, FactValue)]) -> AuditRecord {
         AuditRecord {
             trail: "security:plane/control/tenant/platform".to_owned(),
             seq: 1,
@@ -1720,6 +2181,7 @@ mod tests {
             .enumerate()
             .map(|(index, record)| Numbered {
                 seq: SecuritySeq::new(0, index as u64 + 1).expect("a number"),
+                standing: Standing::Proved,
                 records: vec![record],
             })
             .collect()
@@ -1751,7 +2213,7 @@ mod tests {
         );
         let decoded = decode(Some(&control_plane()), &numbered(vec![recorded.clone()]))
             .expect("a registered type decodes it");
-        assert!(matches!(decoded, Decoded::Control(ref held) if held.len() == 1));
+        assert!(matches!(decoded.mutations, Mutations::Control(ref held) if held.len() == 1));
 
         let phase = record(
             "catalog.zone.created",
@@ -1831,31 +2293,25 @@ mod tests {
             .into_iter()
             .map(|(space, short)| {
                 let named = short.record.is_some_and(|named| named == record);
-                (space, short.trail, short.through, named, short.forked)
+                (space, short.trail, short.through, named, short.finding)
             })
             .collect();
-        let of = |space: &str, name: &str, through, named| {
+        let of = |space: &str, name: &str, through, named, finding| {
             let (space, name) = (Some(space.to_owned()), Some(name.to_owned()));
-            (space, name, through, named, false)
+            (space, name, through, named, finding)
         };
-        let fork = (
-            Some(TWO.to_owned()),
-            Some("security:plane/control".to_owned()),
-            Some(2),
-            false,
-            true,
-        );
+        use Finding::{AuditRollback, TrailBehind, TrailForked, TrailGap};
         assert_eq!(
             found,
             [
-                fork,
-                of(ONE, "security:plane/control", Some(3), true),
-                of(&host, "security:host", Some(4), false),
-                (None, None, Some(5), false, false),
-                of(TWO, "security:zone/z", Some(6), true),
-                of(ONE, "security:zone/y", None, false),
-                of(&host, "security:host", None, false),
-                of(&host, "security:host", None, false),
+                of(TWO, "security:plane/control", Some(2), false, TrailForked),
+                of(ONE, "security:plane/control", Some(3), true, TrailGap),
+                of(&host, "security:host", Some(4), false, TrailGap),
+                (None, None, Some(5), false, TrailGap),
+                of(TWO, "security:zone/z", Some(6), true, TrailBehind),
+                of(ONE, "security:zone/y", None, false, TrailBehind),
+                of(&host, "security:host", None, false, AuditRollback),
+                of(&host, "security:host", None, false, AuditRollback),
             ]
         );
 

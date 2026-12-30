@@ -117,6 +117,13 @@ pub struct Participant {
     pub overdue: u64,
 }
 
+impl Participant {
+    /// Whether it is the replica `other` is, whatever each says of it.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.host_id == other.host_id && self.plane_id == other.plane_id
+    }
+}
+
 /// A replica's exclusion from a deletion: its barrier, who stated it and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exclusion {

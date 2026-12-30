@@ -923,6 +923,9 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
             )
             .expect("a token");
     }
+    let platform = permguard_host::platform::testing::record("https://localhost:9444")
+        .expect("a platform record");
+    permguard_host::platform::testing::keep(&snapshot.volume, &platform).expect("kept");
     let plan = snapshot.dir.join("restore.plan");
     // A copy of the volume, its claim not raised: never restored.
     let refused = snapshot.plan("dr", &plan);
@@ -940,6 +943,11 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     assert_eq!(restored["status_lists_retired"], 1, "{restored}");
     assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
     let marker = snapshot.marker().expect("recorded");
+    assert_eq!(
+        marker.audit_plane.as_ref(),
+        Some(&platform.audit().identifier),
+        "the Audit Plane the snapshot shipped to"
+    );
     let mut awaiting: Vec<_> = marker.awaiting.iter().map(|space| space.plane_id).collect();
     awaiting.sort();
     // The Host's own space too, whose records reconcile replays; no Plane of it waits.
@@ -1516,6 +1524,9 @@ fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_appro
         (held.reason.as_str(), held.operator.as_str()),
         ("the Audit Plane was lost", "mario")
     );
+    let lost = permguard_host::restore::reconcile::Finding::AuditPlaneUnavailable;
+    let found = held.found.as_ref().map(|found| found.finding);
+    assert_eq!(found, Some(lost), "what was found, beside the reason");
     let plan_id = reports
         .iter()
         .find(|space| space["plane_id"] == control.to_string())
@@ -1544,13 +1555,15 @@ fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_appro
         "lucia",
     ]));
     assert_eq!(approved[0]["state"], "risk_accepted", "{approved}");
+    assert_eq!(approved[0]["finding"], lost.as_str(), "{approved}");
     let marker = snapshot.marker().expect("recorded");
     assert!(!marker.awaits(control));
     let settled = marker.settled(control).expect("settled");
     assert_eq!(settled.settlement.as_str(), "risk_accepted");
     assert_eq!(settled.by, "lucia");
     assert!(
-        matches!(&settled.settlement, permguard_host::restore::Settlement::RiskAccepted { reason } if reason.contains("mario")),
+        matches!(&settled.settlement, permguard_host::restore::Settlement::RiskAccepted { reason, found: Some(found) }
+            if reason.contains("mario") && found.finding == lost),
         "{settled:?}"
     );
     assert_eq!(
