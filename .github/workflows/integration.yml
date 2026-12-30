@@ -384,10 +384,10 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,nextest
       # Reported, not gated. A coverage threshold buys tests written to move a number; a number in
       # the summary of every run buys the conversation about the part nobody covered.
       - name: measure
         run: |
-          cargo llvm-cov --workspace --all-features --summary-only \
-            | tee "${GITHUB_STEP_SUMMARY}"
+          ./scripts/check-coverage.sh --measure
+          cargo llvm-cov report --summary-only | tee "${GITHUB_STEP_SUMMARY}"

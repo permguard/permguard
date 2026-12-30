@@ -9,10 +9,14 @@
 # well-tested crate hide an untested one. The floor is a floor — the numbers
 # above it are quality, the number below it is a failure.
 #
-#   scripts/check-coverage.sh            # measure and gate
-#   scripts/check-coverage.sh --report   # gate an existing measurement (fast, CI second step)
+# What is kept on PostgreSQL and S3 is proved against real servers, by tests that skip without one:
+# the measure is the workspace's tests and those too, each server started and removed by its script.
 #
-# Needs `cargo llvm-cov` (cargo install cargo-llvm-cov).
+#   scripts/check-coverage.sh            # measure and gate
+#   scripts/check-coverage.sh --measure  # measure alone, for `cargo llvm-cov report` to read
+#   scripts/check-coverage.sh --report   # gate an existing measurement (fast)
+#
+# Needs `cargo llvm-cov` and `cargo nextest` (cargo install cargo-llvm-cov cargo-nextest), and Docker.
 
 set -euo pipefail
 
@@ -20,11 +24,31 @@ cd "$(git rev-parse --show-toplevel)"
 
 FLOOR=60
 
-if [ "${1:-}" = "--report" ]; then
-  report="$(cargo llvm-cov report 2>/dev/null)"
-else
-  report="$(cargo llvm-cov --workspace 2>/dev/null)"
-fi
+# A subshell: the instrumented build's environment stays out of the report's, and out of the
+# ordinary `target`, which it would build again.
+measure() (
+  export CARGO_TARGET_DIR="${PWD}/target/llvm-cov-target"
+  environment="$(cargo llvm-cov show-env --sh)"
+  eval "${environment}"
+  cargo llvm-cov clean --workspace
+  cargo test --workspace --all-features
+  ./scripts/test-s3.sh --then ./scripts/test-postgres.sh
+)
+
+case "${1:-}" in
+  "") measure ;;
+  --measure)
+    measure
+    exit 0
+    ;;
+  --report) ;;
+  *)
+    echo "usage: scripts/check-coverage.sh [--measure | --report]" >&2
+    exit 2
+    ;;
+esac
+
+report="$(cargo llvm-cov report)"
 
 gate="$(echo "$report" | awk -v floor="$FLOOR" '
   $1 ~ /^permguard-[a-z0-9-]+\// {
