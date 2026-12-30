@@ -486,6 +486,55 @@ fn registered(held: &Volume) -> Result<permguard_host::spaces::Spaces, Failure> 
         .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))
 }
 
+/// What the snapshot knew of the trails of a space, from the restored Host's `audit` and what it
+/// holds acknowledged, `shipped`: `None`, said, for a space whose trails do not read, which is
+/// restored all the same and is `recovery_uncertain` until its risk is accepted.
+fn known_of(
+    audit: &permguard_host::audit::Engine,
+    shipped: &Result<permguard_host::audit::ship::Shipped, String>,
+    trace: &Trace,
+) -> impl Fn(permguard_host::spaces::PlaneId) -> Option<Vec<restore::reconcile::Known>> {
+    move |space| {
+        shipped
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|shipped| restore::reconcile::known_trails(audit, space, shipped))
+            .inspect_err(|error| {
+                trace.say(format!(
+                    "what the snapshot knew of the audit trails of the space {space} does not \
+                     read, so `restore reconcile` will prove nothing of it: {error}"
+                ));
+            })
+            .ok()
+    }
+}
+
+/// The spaces a `dr` leaves awaiting reconcile, `<plane_id> <identifier> after <number>`, and which
+/// of them, the Host's own included, reconcile will prove nothing of.
+fn left_awaiting(
+    awaiting: &[restore::Awaiting],
+    spaces: &permguard_host::spaces::Spaces,
+) -> Vec<String> {
+    let mut left = Vec::new();
+    for space in awaiting {
+        let name = match spaces.get(space.plane_id) {
+            Some(held) => named(held),
+            // The Host's own, no Plane, is said only when something is wrong with it.
+            None if space.trails.is_none() => "the Host's own space".to_owned(),
+            None => continue,
+        };
+        let last = space
+            .last
+            .map_or("none".to_owned(), |last| last.to_string());
+        let unread = match space.trails {
+            Some(_) => "",
+            None => ", its audit trails unread: recovery_uncertain",
+        };
+        left.push(format!("{name} after {last}{unread}"));
+    }
+    left
+}
+
 fn named(space: &permguard_host::spaces::Space) -> String {
     format!("{} {}", space.plane_id(), space.identifier())
 }
@@ -838,29 +887,18 @@ fn run(
     // A `dr` keeps every space and its identifier; its Authority and Control Planes start not
     // ready, awaiting `restore reconcile` from the last `security_seq` the snapshot holds of each.
     let awaiting = match mode {
-        Mode::Dr => restore::awaiting(
-            &spaces,
-            |space| mutations.last_security_seq(space),
-            |space| restore::reconcile::known_trails(held.root(), space),
-        )
-        .map_err(Failure::unavailable)?,
+        Mode::Dr => {
+            use permguard_host::audit::ship::{ShippedStore as _, VolumeShipped};
+            let shipped = VolumeShipped::new(held.root()).load();
+            restore::awaiting(
+                &spaces,
+                |space| mutations.last_security_seq(space),
+                known_of(&audit, &shipped, trace),
+            )
+        }
         Mode::Forensic | Mode::Clone => Vec::new(),
     };
-    let awaiting_reconcile = (mode == Mode::Dr).then(|| {
-        awaiting
-            .iter()
-            .filter_map(|space| {
-                let held = spaces.get(space.plane_id)?;
-                Some(format!(
-                    "{} after {}",
-                    named(held),
-                    space
-                        .last
-                        .map_or_else(|| "none".to_owned(), |last| last.to_string())
-                ))
-            })
-            .collect()
-    });
+    let awaiting_reconcile = (mode == Mode::Dr).then(|| left_awaiting(&awaiting, &spaces));
     let marker = Marker {
         mode,
         at: now,
@@ -1906,30 +1944,17 @@ fn ran_shared(
         Mode::Dr => {
             let taken = permguard_host_postgres_s3::restore::security_seqs(&host.connected)
                 .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+            let shipped = permguard_host_postgres_s3::restore::shipped(&host.connected)
+                .map_err(|error| format!("{error:#}"));
             restore::awaiting(
                 &spaces,
                 |space| taken.get(space).copied(),
-                |space| restore::reconcile::known_in(&host.audit, &spaces, space, None),
+                known_of(&host.audit, &shipped, trace),
             )
-            .map_err(Failure::unavailable)?
         }
         Mode::Forensic | Mode::Clone => Vec::new(),
     };
-    let awaiting_reconcile = (mode == Mode::Dr).then(|| {
-        awaiting
-            .iter()
-            .filter_map(|space| {
-                let held = spaces.get(space.plane_id)?;
-                Some(format!(
-                    "{} after {}",
-                    named(held),
-                    space
-                        .last
-                        .map_or_else(|| "none".to_owned(), |last| last.to_string())
-                ))
-            })
-            .collect()
-    });
+    let awaiting_reconcile = (mode == Mode::Dr).then(|| left_awaiting(&awaiting, &spaces));
     let marker = Marker {
         mode,
         at: now,

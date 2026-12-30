@@ -159,6 +159,8 @@ fn gap(gap: GapView) -> pb::TrailGap {
         from_seq: gap.from_seq,
         to_seq: gap.to_seq,
         to_record: gap.to_record,
+        through_seq: gap.through_seq,
+        through_record: gap.through_record,
     }
 }
 

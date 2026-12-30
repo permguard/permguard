@@ -10,6 +10,7 @@
 //! | `LOCK` held, the claim generation raised     | the Host's lease taken by the restore: [`Fence`]  |
 //! | `host/identity/BOOT`, the last start         | the identity's start record: [`last_start`]       |
 //! | the mutation journal's last `security_seq`s  | `permguard_security_seq`: [`security_seqs`]       |
+//! | `host/shipped.cbor`, what the Audit Plane acknowledged | `permguard_shipped`: [`shipped`]        |
 //! | the layout scan of `spaces/` and `tenants/`  | the registry and the tenant keys: [`layout_findings`] |
 //! | a `clone` removes every directory of `spaces/` | [`Fence::retire_copied_spaces`]                 |
 //! | a backup's barrier goes with the process     | the snapshot's barrier lowered: [`lower_barrier`] |
@@ -23,9 +24,11 @@ use anyhow::{Context, Result};
 use permguard_core::identifier::Uuid;
 
 use permguard_core::security::SecuritySeq;
+use permguard_host::audit::ship::{Shipped, ShippedStore as _};
 use permguard_host::identity::record::Boot;
 use permguard_host::restore::RestoreStore;
 use permguard_host::spaces::PlaneId;
+use permguard_host_postgres::host_state::SharedShipped;
 use permguard_postgres as pg;
 
 use crate::Connected;
@@ -205,6 +208,13 @@ pub fn security_seqs(connected: &Connected) -> Result<BTreeMap<PlaneId, Security
     permguard_host_postgres::host_state::security_seqs(&connected.database)
         .map_err(anyhow::Error::msg)
         .context("reading the spaces' `security_seq`")
+}
+
+/// What the Audit Plane acknowledged of the Host's trails, as the database holds it.
+pub fn shipped(connected: &Connected) -> Result<Shipped> {
+    SharedShipped::new(connected.database.clone(), "restore")
+        .load()
+        .map_err(anyhow::Error::msg)
 }
 
 /// The rings the database holds, by name.

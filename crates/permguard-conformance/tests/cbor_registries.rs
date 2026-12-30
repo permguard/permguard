@@ -1020,11 +1020,13 @@ fn restore_samples() -> Vec<Sample> {
                             name: "security:plane/authority/zones".to_owned(),
                             checkpoint: Some(Digest::compute(b"a checkpoint")),
                             acknowledged: Some(7),
+                            last: Some((9, Digest::compute(b"a record"))),
                         },
                         Known {
                             name: "operations:plane/authority/tokens".to_owned(),
                             checkpoint: None,
                             acknowledged: None,
+                            last: None,
                         },
                     ]),
                 },

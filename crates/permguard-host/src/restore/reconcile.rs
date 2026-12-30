@@ -5,7 +5,7 @@
 //! snapshot replays from its trails at the Audit Plane, and whether that is proved.
 //!
 //! ```text
-//! snapshot      the space's last security_seq S, and the last sealed checkpoint of each trail it knew
+//! snapshot      the space's last security_seq S, and the last checkpoint and record of each trail it knew
 //! Audit Plane   every trail of the space, in every tenant, read as signed exports, through their
 //!               handovers: each verified by its seals with the Host's keys
 //! reconcile     the security records S+1 … S+n, in security_seq order, no number missing
@@ -14,11 +14,15 @@
 //! | Case                                                                    | [`Outcome`]                 |
 //! | ----------------------------------------------------------------------- | --------------------------- |
 //! | every number from S+1 to the last, each in a sealed record of a trail whose chain verifies from the snapshot's checkpoint | [`Outcome::Proved`] |
-//! | a missing number, a fork, a trail the snapshot knew without its checkpoint | [`Outcome::NotReady`]    |
-//! | a trail without that checkpoint, whose own records an Audit Plane refused as a fork | [`Outcome::Uncertain`] |
+//! | the same, a trail the Audit Plane holds only the start of, or nothing: the last record both hold is the same one | [`Outcome::Proved`] |
+//! | a missing number, a fork, a record that does not read, a seal no key given verifies | [`Outcome::Uncertain`] |
+//! | a trail that is not shown to be the snapshot's, by its checkpoint or that record | [`Outcome::Uncertain`] |
 //! | an Audit Plane before a handover that does not answer, or one that holds less than the Host had acknowledged | [`Outcome::Uncertain`] |
 //! | a number past S in a record no seal covers yet                          | [`Outcome::Uncertain`]      |
 //! | a `security` trail shorter than what an Audit Plane was told of it, or refused of it as a gap ([`Shortfall`]) | [`Outcome::Uncertain`] |
+//!
+//! A space that is not settled ships nothing, so what is missing may stay missing for good: what is
+//! not proved is always the operator's to accept as a risk, never a state without a way out.
 //!
 //! The Host ships its mutations in `security_seq` order, so what never left it leaves no number
 //! missing: the numbers end early. Only what the Audit Plane was told shows it, and a position says
@@ -34,16 +38,15 @@
 //! ([`replay_bytes`]) and apply it, and the run records the watermark (`restore::Reconciled`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use permguard_core::identifier::HostId;
 use permguard_core::security::SecuritySeq;
 use permguard_objects::digest::Digest;
 
 use crate::audit::checkpoint::{Keys, envelope_digest, ordered};
-use crate::audit::record::{AuditRecord, FactValue, TrailMeta, digest_of};
-use crate::audit::trail::{CHECKPOINTS, META};
-use crate::audit::{DIRECTORY, TRAILS};
+use crate::audit::record::{AuditRecord, FactValue, digest_of};
+use crate::audit::ship::{Shipped, Shipper};
+use crate::audit::{Engine, HeldTrail, trail_name};
 use crate::spaces::PlaneId;
 
 /// The fact a record of a new epoch's first number names the epoch it crossed from with.
@@ -70,6 +73,26 @@ pub struct Known {
     /// The last record the Audit Plane acknowledged to the Host, as the snapshot kept it: an
     /// Audit Plane that no longer holds it was restored from before it (`audit_rollback`).
     pub acknowledged: Option<u64>,
+    /// The sequence and the digest of its last record; `None` when it held none, or it did not read.
+    pub last: Option<(u64, Digest)>,
+}
+
+/// The digest of a record of a trail the snapshot knew, by its sequence ([`snapshot_record`]).
+pub type RecordOf<'a> = dyn Fn(&Known, u64) -> Result<Option<Digest>, String> + 'a;
+
+/// What the snapshot a space was restored from held of it.
+#[derive(Clone, Copy)]
+pub struct Snapshot<'a> {
+    /// Its last `security_seq`.
+    pub last: Option<SecuritySeq>,
+    pub known: &'a [Known],
+    pub record: &'a RecordOf<'a>,
+}
+
+impl Snapshot<'_> {
+    fn trail(&self, name: &str) -> Option<&Known> {
+        self.known.iter().find(|known| known.name == name)
+    }
 }
 
 /// What one Audit Plane holds of a trail: its records' canonical bytes and its seals' envelopes,
@@ -118,16 +141,21 @@ impl Shortfall {
         })
     }
 
-    /// Whether what `reads` hold covers it: the very record it names, which chains to every one
-    /// before it. Whether a seal covers those that carry a `security_seq` is judged of every trail,
-    /// shown short or not.
-    fn covered(&self, reads: &BTreeMap<&str, Read>) -> bool {
-        let read = self.trail.as_deref().and_then(|trail| reads.get(trail));
-        let held = read
-            .zip(self.through)
-            .and_then(|(read, through)| read.records.get(&through));
-        held.zip(self.record.as_ref())
-            .is_some_and(|((held, _), named)| held == named)
+    /// Whether what `reads` or the snapshot hold covers it: the very record it names, which chains
+    /// to every one before it. What the snapshot's own trail holds, the state restored with it has.
+    /// Whether a seal covers those that carry a `security_seq` is judged of every trail, shown short
+    /// or not.
+    fn covered(&self, reads: &BTreeMap<&str, Read>, snapshot: &Snapshot<'_>) -> bool {
+        let (Some(trail), Some(through), Some(named)) = (&self.trail, self.through, &self.record)
+        else {
+            return false;
+        };
+        let read = reads.get(trail.as_str());
+        let held = read.and_then(|read| read.records.get(&through));
+        held.is_some_and(|(held, _)| held == named)
+            || snapshot.trail(trail).is_some_and(|known| {
+                (snapshot.record)(known, through).is_ok_and(|held| held.as_ref() == Some(named))
+            })
     }
 }
 
@@ -140,11 +168,10 @@ pub enum Outcome {
         mutations: Vec<Numbered>,
         watermark: Option<SecuritySeq>,
     },
-    /// A missing number, a fork or a trail without the snapshot's checkpoint: not ready.
-    NotReady(String),
-    /// Completeness cannot be proved: an Audit Plane that cannot answer, holds less than it
-    /// acknowledged or was told of, or holds a mutation no seal covers. Serves only on the
-    /// operator's confirmation, as `risk_accepted`.
+    /// Completeness cannot be proved: a missing number, a fork, a trail that is not shown to be the
+    /// snapshot's, an Audit Plane that cannot answer, holds less than it acknowledged or was told of,
+    /// or holds a mutation no seal covers. Serves only on the operator's confirmation, as
+    /// `risk_accepted`.
     Uncertain(String),
 }
 
@@ -155,142 +182,77 @@ pub struct Numbered {
     pub records: Vec<AuditRecord>,
 }
 
-/// What the volume at `root` holds of the trails of `space`: each trail under
-/// `spaces/<plane_id>/audit/trails/`, with the digest of its last checkpoint and the last record
-/// the Audit Plane acknowledged of it (`host/shipped.cbor`). `restore run` reads it into its
-/// marker: a Host started since seals what was restored in a chain of its own. Reads only.
-pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
-    use crate::audit::ship::{ShippedStore as _, Shipper, VolumeShipped};
-    let shipped = VolumeShipped::new(root).load()?;
-    // The Host's own space keeps its trails under `host/`, every other under `spaces/`.
-    let (trails, shipper) = if space == PlaneId::HOST {
-        (
-            root.join(crate::storage::volume::HOST)
-                .join(DIRECTORY)
-                .join(TRAILS),
-            Shipper::Host,
-        )
-    } else {
-        (
-            root.join(crate::spaces::DIRECTORY)
-                .join(space.to_string())
-                .join(DIRECTORY)
-                .join(TRAILS),
-            Shipper::Space(*space.as_bytes()),
-        )
-    };
-    let mut known = Vec::new();
-    for class in subdirs(&trails)? {
-        for digest in subdirs(&trails.join(&class))? {
-            let dir = trails.join(&class).join(&digest);
-            let meta = std::fs::read(dir.join(META))
-                .map_err(|error| format!("reading {}: {error}", dir.join(META).display()))?;
-            let meta = TrailMeta::decode(&meta)
-                .map_err(|error| format!("{}: {error}", dir.join(META).display()))?;
-            let checkpoints = dir.join(CHECKPOINTS);
-            let checkpoint = ordered(subfiles(&checkpoints)?)
-                .last()
-                .map(|name| std::fs::read(checkpoints.join(name)))
-                .transpose()
-                .map_err(|error| format!("reading {}: {error}", checkpoints.display()))?
-                .map(|envelope| envelope_digest(&envelope));
-            let name = format!("{}:{}", meta.class, meta.resource);
-            let acknowledged = shipped.of(shipper, &name).and_then(|acked| acked.through);
-            known.push(Known {
-                name,
-                checkpoint,
-                acknowledged,
-            });
-        }
-    }
-    known.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(known)
-}
-
-/// What a Host's audit `engine` holds of the trails of `space`, whatever backend keeps them: each
-/// trail of the space with the digest of its last checkpoint, and what the Audit Plane
-/// acknowledged of it when `shipped` holds that. A trail is the space's when the space keeps it
-/// apart, or when its resource names the Plane of the one space of its kind in
-/// `spaces`. Reads only: what `known_trails` reads from a volume's files, for the shared backend.
-pub fn known_in(
-    engine: &crate::audit::Engine,
-    spaces: &crate::spaces::Spaces,
+/// What the Host's audit `engine` holds of the trails of `space`, on a volume and on the shared
+/// backend, each as its Audit Plane names it, with what `shipped` holds acknowledged of it.
+/// `restore run` reads it into its marker: a Host started since writes and seals past what was
+/// restored. A trail whose name does not read refuses it.
+pub fn known_trails(
+    engine: &Engine,
     space: PlaneId,
-    shipped: Option<&crate::audit::ship::Shipped>,
+    shipped: &Shipped,
 ) -> Result<Vec<Known>, String> {
-    use crate::audit::ship::Shipper;
-    let owner = |resource: &str| -> Option<PlaneId> {
-        let plane = resource.strip_prefix("plane/")?.split('/').next()?;
-        let kind = format!("{plane}-plane");
-        let mut of_kind = spaces.iter().filter(|held| held.kind().as_str() == kind);
-        match (of_kind.next(), of_kind.next()) {
-            (Some(one), None) => Some(one.plane_id()),
-            _ => None,
-        }
+    let trails = engine.shipped_trails().map_err(|error| error.to_string())?;
+    let mut unread = trails.unreadable.iter();
+    if let Some((_, unread)) = unread.find(|(_, unread)| in_space(unread.plane_id) == space) {
+        return Err(format!("the trail `{}`: {}", unread.trail, unread.reason));
+    }
+    let shipper = match space {
+        PlaneId::HOST => Shipper::Host,
+        space => Shipper::Space(*space.as_bytes()),
     };
     let mut known = Vec::new();
-    for (apart, class, resource) in engine.every_trail().map_err(|error| error.to_string())? {
-        // A trail no space keeps apart and whose resource names no space's Plane is the Host's.
-        let of = apart
-            .map(PlaneId::from_bytes)
-            .or_else(|| owner(&resource))
-            .unwrap_or(PlaneId::HOST);
-        if of != space {
+    for held in trails.held.iter().filter(|held| of(engine, held) == space) {
+        let (apart, class, resource) = held;
+        let name = trail_name(*class, resource);
+        let Some(store) = engine.trail_view_in(*apart, *class, resource)? else {
             continue;
-        }
-        let listed = engine
-            .checkpoints_in(apart, class, &resource, None)
-            .map_err(|error| format!("{error:?}"))?;
-        let last = ordered(listed.files.iter().map(|file| file.name.clone())).pop();
-        let checkpoint = last
-            .and_then(|name| listed.files.iter().find(|file| file.name == name))
-            .map(|file| envelope_digest(&file.envelope));
-        let name = format!("{}:{resource}", class.as_str());
-        let shipper = if space == PlaneId::HOST {
-            Shipper::Host
-        } else {
-            Shipper::Space(*space.as_bytes())
         };
-        let acknowledged = shipped
-            .and_then(|shipped| shipped.of(shipper, &name))
-            .and_then(|acked| acked.through);
+        let failed = |error: crate::storage::StorageError| format!("the trail `{name}`: {error}");
+        let newest = ordered(store.checkpoint_names().map_err(failed)?).pop();
+        let checkpoint = match newest {
+            Some(newest) => store.checkpoint(&newest).map_err(failed)?,
+            None => None,
+        };
+        // A day that does not read leaves the last record unknown: only the checkpoint proves then.
+        let state = engine.trail_state(held).ok().flatten();
         known.push(Known {
+            checkpoint: checkpoint.map(|envelope| envelope_digest(&envelope)),
+            acknowledged: shipped.of(shipper, &name).and_then(|acked| acked.through),
+            last: state.and_then(|state| Some((state.next_seq.checked_sub(1)?, state.previous))),
             name,
-            checkpoint,
-            acknowledged,
         });
     }
     known.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(known)
 }
 
-fn subdirs(path: &Path) -> Result<Vec<String>, String> {
-    entries(path, true)
-}
-
-fn subfiles(path: &Path) -> Result<Vec<String>, String> {
-    Ok(entries(path, false)?
-        .into_iter()
-        .filter(|name| name.ends_with(crate::audit::checkpoint::CHECKPOINT_SUFFIX))
-        .filter(|name| !name.ends_with(crate::audit::checkpoint::WITNESS_SUFFIX))
-        .collect())
-}
-
-fn entries(path: &Path, dirs: bool) -> Result<Vec<String>, String> {
-    let read = match std::fs::read_dir(path) {
-        Ok(read) => read,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+/// The digest of the record `seq` of the trail `known` of `space`, as the snapshot held it: read
+/// from what was restored to `engine`, up to the snapshot's last record and never past it. `None`
+/// when the snapshot held no such record.
+pub fn snapshot_record(
+    engine: &Engine,
+    space: PlaneId,
+    known: &Known,
+    seq: u64,
+) -> Result<Option<Digest>, String> {
+    let Some(last) = &known.last else {
+        return Ok(None);
     };
-    let mut names = Vec::new();
-    for entry in read {
-        let entry = entry.map_err(|error| format!("reading {}: {error}", path.display()))?;
-        if entry.path().is_dir() == dirs {
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
+    let trails = engine.shipped_trails().map_err(|error| error.to_string())?;
+    let mut held = trails.held.iter();
+    match held.find(|held| of(engine, held) == space && trail_name(held.1, &held.2) == known.name) {
+        Some(held) => engine.digest_up_to(held, seq, last),
+        None => Ok(None),
     }
-    names.sort();
-    Ok(names)
+}
+
+/// The space the Audit Plane keeps the trail `held` under.
+fn of(engine: &Engine, (apart, _, resource): &HeldTrail) -> PlaneId {
+    in_space(apart.or_else(|| engine.space_of(resource)))
+}
+
+fn in_space(space: Option<[u8; 16]>) -> PlaneId {
+    space.map_or(PlaneId::HOST, PlaneId::from_bytes)
 }
 
 /// The bytes a registered type's decoder reads of `record`: its facts as one JSON object, each
@@ -343,18 +305,62 @@ struct Read {
     sealed_through: Option<u64>,
 }
 
-/// Judges what `exported` proves of the space `space` of the Host `host_id`, restored with `last`
-/// as its last `security_seq` and `known` as its trails, under `keys`, the Host's `host.operations`
-/// keys; `shortfalls` is what the Audit Planes show missing of the space's trails. Reads only.
+/// Whether what `read` holds of the trail `known` is of the same life as the snapshot's, so what it
+/// holds past the snapshot, if anything, is all that is to replay of it; or why that is not shown.
+/// The snapshot's checkpoint shows it, and so does the last record both hold, whichever goes
+/// further: a Host stopped, or lost, before its last pass leaves its Audit Plane the start alone.
+fn continues(known: &Known, read: Option<&Read>, snapshot: &Snapshot<'_>) -> Result<(), String> {
+    let name = &known.name;
+    let end = read.and_then(|read| read.records.last_key_value());
+    if let Some(acknowledged) = known.acknowledged
+        && end.is_none_or(|(last, _)| *last < acknowledged)
+    {
+        return Err(format!(
+            "audit_rollback: the Audit Plane no longer holds the record {acknowledged} of `{name}`, \
+             which it acknowledged to the Host"
+        ));
+    }
+    let (Some(read), Some((end, _))) = (read, end) else {
+        return Ok(());
+    };
+    let unsealed = match &known.checkpoint {
+        Some(checkpoint) if read.seals.contains(checkpoint) => return Ok(()),
+        Some(checkpoint) => {
+            format!("does not hold the checkpoint the snapshot sealed last ({checkpoint})")
+        }
+        None if known.last.is_none() => return Ok(()),
+        None => "had no checkpoint in the snapshot".to_owned(),
+    };
+    let unproved = |why: String| format!("the trail `{name}` {unsealed}, and {why}");
+    let Some((last, _)) = &known.last else {
+        return Err(unproved(
+            "the snapshot's last record is not known".to_owned(),
+        ));
+    };
+    let shared = *last.min(end);
+    let of_snapshot = (snapshot.record)(known, shared)
+        .map_err(|error| unproved(format!("the snapshot's own does not read: {error}")))?;
+    let held = read.records.get(&shared).map(|(digest, _)| digest);
+    if held.is_some() && of_snapshot.as_ref() == held {
+        return Ok(());
+    }
+    Err(unproved(format!(
+        "its record {shared} is not shown to be the snapshot's"
+    )))
+}
+
+/// Judges what `exported` proves of the space `space` of the Host `host_id`, restored from
+/// `snapshot`, under `keys`, the Host's `host.operations` keys; `shortfalls` is what the Audit
+/// Planes show missing of the space's trails. Reads only.
 pub fn reconcile(
     space: PlaneId,
     host_id: HostId,
-    last: Option<SecuritySeq>,
-    known: &[Known],
+    snapshot: &Snapshot<'_>,
     exported: &[Exported],
     shortfalls: &[Shortfall],
     keys: &Keys,
 ) -> Outcome {
+    let last = snapshot.last;
     let mut reads: BTreeMap<&str, Read> = BTreeMap::new();
     let mut security: BTreeMap<SecuritySeq, Vec<AuditRecord>> = BTreeMap::new();
     // The numbers in records no seal covers, each with its trail.
@@ -362,45 +368,8 @@ pub fn reconcile(
     for trail in exported {
         let read = match read_trail(trail, host_id, keys) {
             Ok(read) => read,
-            Err(Verdict::NotReady(why)) => return Outcome::NotReady(why),
-            Err(Verdict::Uncertain(why)) => return Outcome::Uncertain(why),
+            Err(why) => return Outcome::Uncertain(format!("the trail `{}`: {why}", trail.name)),
         };
-        // The snapshot's checkpoint must be one of the trail's seals: the chain verifies from it.
-        if let Some(Some(checkpoint)) = known
-            .iter()
-            .find(|held| held.name == trail.name)
-            .map(|held| &held.checkpoint)
-            && !read.seals.contains(checkpoint)
-        {
-            let missing = format!(
-                "the trail `{}` does not hold the checkpoint the snapshot sealed last ({checkpoint})",
-                trail.name
-            );
-            // The snapshot is of the life the Audit Plane refused: no start will ever bring it.
-            return match shortfalls
-                .iter()
-                .find(|shown| shown.forked && shown.trail.as_ref() == Some(&trail.name))
-            {
-                Some(fork) => Outcome::Uncertain(format!("{missing}: {}", fork.shown)),
-                None => Outcome::NotReady(missing),
-            };
-        }
-        if let Some(acknowledged) = known
-            .iter()
-            .find(|held| held.name == trail.name)
-            .and_then(|held| held.acknowledged)
-            && read
-                .records
-                .keys()
-                .next_back()
-                .is_none_or(|last| *last < acknowledged)
-        {
-            return Outcome::Uncertain(format!(
-                "audit_rollback: the Audit Plane no longer holds the record {acknowledged} of \
-                 `{}`, which it acknowledged to the Host",
-                trail.name
-            ));
-        }
         let read = reads.entry(&trail.name).or_insert(read);
         for (_, record) in read.records.values() {
             // The space whose counter numbered it: its `plane_id` fact, else the trail's own.
@@ -426,19 +395,21 @@ pub fn reconcile(
             }
         }
     }
-    if let Some(missing) = known
-        .iter()
-        .find(|held| !exported.iter().any(|trail| trail.name == held.name))
-    {
-        return Outcome::NotReady(format!(
-            "the trail `{}` the snapshot knew is not at the Audit Plane",
-            missing.name
-        ));
+    for known in snapshot.known {
+        if let Err(mut why) = continues(known, reads.get(known.name.as_str()), snapshot) {
+            let mut shown = shortfalls.iter();
+            if let Some(fork) =
+                shown.find(|shown| shown.forked && shown.trail.as_ref() == Some(&known.name))
+            {
+                why = format!("{why}: {}", fork.shown);
+            }
+            return Outcome::Uncertain(why);
+        }
     }
     // What a hole at `number` is: a mutation held, that no seal covers, or a gap.
     let hole = |number: SecuritySeq, why: String| match unsealed.get(&number) {
         Some(trail) => unsealed_at(trail, number),
-        None => Outcome::NotReady(why),
+        None => Outcome::Uncertain(why),
     };
     let mut mutations = Vec::new();
     let mut expected = match last {
@@ -450,7 +421,7 @@ pub fn reconcile(
             return hole(number, why);
         }
         let Some(next) = expected else {
-            return Outcome::NotReady("the space's security_seq is spent".to_owned());
+            return Outcome::Uncertain("the space's security_seq is spent".to_owned());
         };
         if number != next {
             let crossed = records.first().and_then(|first| {
@@ -483,7 +454,7 @@ pub fn reconcile(
     }
     if let Some(shortfall) = shortfalls
         .iter()
-        .find(|shortfall| shortfall.of_security() && !shortfall.covered(&reads))
+        .find(|shortfall| shortfall.of_security() && !shortfall.covered(&reads, snapshot))
     {
         return Outcome::Uncertain(format!(
             "{}: mutations after {} may be missing",
@@ -569,27 +540,21 @@ fn chained(
     Ok(ordered)
 }
 
-enum Verdict {
-    NotReady(String),
-    Uncertain(String),
-}
-
 /// Reads `trail`'s segments into one chain: every record decoded, of the trail and the Host,
 /// held once whichever segments hold it, each chained to the record before it; every seal
 /// verified under `keys`, chained to the one before it, and naming the record it seals.
-fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Verdict> {
-    let fork = |why: String| Verdict::NotReady(format!("the trail `{}`: {why}", trail.name));
+fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, String> {
     let mut records: BTreeMap<u64, (Digest, AuditRecord)> = BTreeMap::new();
     let mut handed_from = BTreeSet::new();
     for segment in &trail.segments {
         for bytes in &segment.records {
             let record = AuditRecord::decode(bytes)
-                .map_err(|error| fork(format!("a record does not read: {error}")))?;
+                .map_err(|error| format!("a record does not read: {error}"))?;
             if record.trail != trail.name || record.host_id != host_id {
-                return Err(fork(format!(
+                return Err(format!(
                     "the record {} is of another trail or Host",
                     record.seq
-                )));
+                ));
             }
             if record.action == HANDOVER
                 && let Some(FactValue::Text(from)) = record.facts.get("audit_plane")
@@ -599,10 +564,10 @@ fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Ve
             let digest = digest_of(bytes);
             match records.get(&record.seq) {
                 Some((held, _)) if *held != digest => {
-                    return Err(fork(format!(
+                    return Err(format!(
                         "two Audit Planes hold two records {}: a fork",
                         record.seq
-                    )));
+                    ));
                 }
                 Some(_) => {}
                 None => {
@@ -619,26 +584,25 @@ fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Ve
             .iter()
             .any(|segment| &&segment.audit_plane == from)
     }) {
-        return Err(Verdict::Uncertain(format!(
-            "the trail `{}` was handed over from `{from}`, which did not answer",
-            trail.name
-        )));
+        return Err(format!(
+            "it was handed over from `{from}`, which did not answer"
+        ));
     }
     // One chain: each record held names the digest of the one before it, when that one is held.
     let mut previous: Option<(u64, &Digest)> = None;
     for (seq, (digest, record)) in &records {
         if let Some((before, held)) = previous {
             if *seq != before + 1 {
-                return Err(fork(format!(
+                return Err(format!(
                     "the records {} to {} are missing: a gap",
                     before + 1,
                     seq - 1
-                )));
+                ));
             }
             if record.previous != *held {
-                return Err(fork(format!(
+                return Err(format!(
                     "the record {seq} does not chain to the record before it: a fork"
-                )));
+                ));
             }
         }
         previous = Some((*seq, digest));
@@ -647,11 +611,14 @@ fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Ve
     let mut sealed = Vec::new();
     for segment in &trail.segments {
         for envelope in &segment.seals {
-            let signed = keys
-                .verify(envelope)
-                .map_err(|why| fork(format!("a seal verifies by no key of the Host: {why}")))?;
+            let signed = keys.verify(envelope).map_err(|why| {
+                format!(
+                    "a seal verifies by no key of the Host given: {why}; --keys names those \
+                         kept apart"
+                )
+            })?;
             if signed.checkpoint.trail != trail.name || signed.checkpoint.host_id != host_id {
-                return Err(fork("a seal of another trail or Host".to_owned()));
+                return Err("a seal of another trail or Host".to_owned());
             }
             sealed.push((signed, envelope_digest(envelope)));
         }
@@ -661,29 +628,29 @@ fn read_trail(trail: &Exported, host_id: HostId, keys: &Keys) -> Result<Read, Ve
     // the one before it included.
     sealed.sort_by(|a, b| a.1.cmp(&b.1));
     sealed.dedup_by(|a, b| a.1 == b.1);
-    let sealed = chained(sealed).map_err(fork)?;
+    let sealed = chained(sealed)?;
     let mut seals = BTreeSet::new();
     let mut sealed_through = None;
     for (index, (signed, digest)) in sealed.iter().enumerate() {
         if index > 0 && signed.checkpoint.previous_checkpoint != sealed[index - 1].1 {
-            return Err(fork(format!(
+            return Err(format!(
                 "the seal through {} does not chain to the seal before it: a fork",
                 signed.checkpoint.last_seq
-            )));
+            ));
         }
         match records.get(&signed.checkpoint.last_seq) {
             Some((held, _)) if *held == signed.checkpoint.head_digest => {}
             Some(_) => {
-                return Err(fork(format!(
+                return Err(format!(
                     "the seal through {} seals another record: a fork",
                     signed.checkpoint.last_seq
-                )));
+                ));
             }
             None => {
-                return Err(fork(format!(
+                return Err(format!(
                     "the record {} a seal covers is not held",
                     signed.checkpoint.last_seq
-                )));
+                ));
             }
         }
         seals.insert(digest.clone());

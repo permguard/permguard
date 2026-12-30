@@ -514,12 +514,21 @@ impl Store for FileStore {
 
     fn quarantine(&self, entry: &Quarantined, quota: Quota) -> Result<bool, StoreError> {
         let mut state = self.state();
-        if entry.reason.kept_once()
-            && state.quarantine.get(&entry.host_id).is_some_and(|kept| {
-                kept.iter()
-                    .any(|kept| kept.quarantined.reason == entry.reason)
-            })
-        {
+        let mut entries = state
+            .quarantine
+            .get(&entry.host_id)
+            .cloned()
+            .unwrap_or_default();
+        for at in 0..entries.len() {
+            let kept = &mut entries[at].quarantined.reason;
+            let Some(reason) = kept.standing_for(entry) else {
+                continue;
+            };
+            if *kept != reason {
+                *kept = reason;
+                self.save_quarantine(&entry.host_id, &entries)?;
+                state.quarantine.insert(entry.host_id, entries);
+            }
             return Ok(true);
         }
         let (host, total) = usage(&state, &entry.host_id);
@@ -540,11 +549,6 @@ impl Store for FileStore {
         if let Some(bytes) = &entry.bytes {
             publish_batch(&dir, &file, bytes)?;
         }
-        let mut entries = state
-            .quarantine
-            .get(&entry.host_id)
-            .cloned()
-            .unwrap_or_default();
         entries.push(Entry {
             quarantined: Quarantined {
                 bytes: None,

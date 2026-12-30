@@ -6120,6 +6120,7 @@ gate:
       - crates/permguard-host/src/authz/access_tokens.rs::sec_026_a_tenant_s_token_carries_the_tenant_its_sub_names
   "SEC-027":
     tests:
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_a_cold_backup_of_a_stopped_host_is_reconciled_and_ships_its_tail_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end
       - crates/permguard-audit-plane/src/tests.rs::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged
@@ -6137,9 +6138,10 @@ gate:
       - crates/permguard-host/src/api/authority/tests.rs::sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order
       - crates/permguard-host/src/audit/order.rs::sec_027_a_batch_is_cut_before_a_security_record_whose_lower_numbers_are_not_acknowledged
       - crates/permguard-host/src/audit/order.rs::sec_027_a_record_of_a_new_epoch_waits_for_the_numbers_of_the_epoch_before_it
-      - crates/permguard-host/src/audit/tests.rs::sec_027_a_forged_record_or_seal_is_not_ready
-      - crates/permguard-host/src/audit/tests.rs::sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_not_ready
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_forged_record_or_seal_is_uncertain
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_uncertain
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_security_record_leaves_only_after_every_lower_number_of_its_space
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_snapshot_ahead_of_the_audit_plane_is_reconciled_by_the_record_both_hold
       - crates/permguard-host/src/audit/tests.rs::sec_027_an_old_audit_plane_that_does_not_answer_leaves_the_space_recovery_uncertain
       - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_crosses_an_epoch_only_where_its_first_record_says
       - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_reads_before_a_handover_at_the_old_audit_plane

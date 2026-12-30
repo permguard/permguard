@@ -1501,6 +1501,7 @@ fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_
         from_seq: 1,
         to_seq: 1,
         to_record: Some(written[0].clone()),
+        through: Some((2, written[1].clone())),
     }];
     let pass = w.pass(&record);
     assert_eq!((pass.behind, pass.stuck), (1, 1), "{pass:?}");
@@ -3628,7 +3629,9 @@ impl World {
         known: &[permguard_host::restore::reconcile::Known],
         shortfalls: &[permguard_host::restore::reconcile::Shortfall],
     ) -> permguard_host::restore::reconcile::Outcome {
-        use permguard_host::restore::reconcile::{Exported, Segment, reconcile};
+        use permguard_host::restore::reconcile::{
+            Exported, Segment, Snapshot, reconcile, snapshot_record,
+        };
         let segments = planes
             .iter()
             .map(|plane| {
@@ -3642,11 +3645,15 @@ impl World {
             .collect();
         let keys = permguard_host::audit::checkpoint::Keys::from_document(&self.keys_document())
             .expect("the keys");
+        let space = permguard_host::spaces::PlaneId::from_bytes(self.space);
         reconcile(
-            permguard_host::spaces::PlaneId::from_bytes(self.space),
+            space,
             self.host_id,
-            last,
-            known,
+            &Snapshot {
+                last,
+                known,
+                record: &|known, seq| snapshot_record(&self.engine, space, known, seq),
+            },
             &[Exported {
                 name: format!("security:{ZONE}"),
                 segments,
@@ -4571,7 +4578,7 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
     assert_eq!(
         proved(w.reconciled_with(&[&w.plane], &w.shown())),
         (0, 5),
-        "the very record the gap waited for is held"
+        "the last record of the batch refused for the gap is held"
     );
     // The same gap of which nothing says the record: what stands there may be another one.
     let mut unnamed = w.shown();
@@ -4618,13 +4625,15 @@ impl World {
         for held in HELD {
             copied(&self.volume.root().join(held), &aside.join(held));
         }
+        let state = self.zone_state();
         Backup {
             aside,
             last,
             known: vec![permguard_host::restore::reconcile::Known {
                 name: format!("security:{ZONE}"),
-                checkpoint: self.zone_state().last_checkpoint.map(|seal| seal.digest),
+                checkpoint: state.last_checkpoint.map(|seal| seal.digest),
                 acknowledged: None,
+                last: Some((state.next_seq - 1, state.previous)),
             }],
         }
     }
@@ -4716,8 +4725,8 @@ impl World {
         let rolled = host.audit_rollback.iter().filter(|of| of.resource == ZONE);
         gaps.map(|gap| {
             shown(
-                Some(gap.to_seq),
-                gap.to_record.as_ref(),
+                gap.through_seq,
+                gap.through_record.as_ref(),
                 false,
                 format!("{gap:?}"),
             )
@@ -4803,7 +4812,8 @@ fn a_mutation_made_between_two_restores_from_one_backup_is_never_reconciled_away
 }
 
 /// A backup taken after a forked life holds a checkpoint the Audit Plane never kept: `Uncertain`,
-/// naming the trail and the fork, for the operator to settle; not ready when no fork is shown.
+/// naming the trail and the fork, for the operator to settle, and the trail alone when no fork is
+/// shown.
 #[test]
 fn a_backup_taken_after_a_forked_life_is_uncertain_and_names_the_fork() {
     use permguard_host::restore::reconcile::Outcome;
@@ -4830,7 +4840,11 @@ fn a_backup_taken_after_a_forked_life_is_uncertain_and_names_the_fork() {
     );
     let others: Vec<_> = shown.into_iter().filter(|shown| !shown.forked).collect();
     let outcome = w.reconciled_from(&second, &others);
-    assert!(matches!(outcome, Outcome::NotReady(_)), "{outcome:?}");
+    assert!(
+        matches!(&outcome, Outcome::Uncertain(why)
+            if why.contains(&format!("security:{ZONE}")) && !why.contains("ForkView")),
+        "{outcome:?}"
+    );
 }
 
 /// Restore and clone: a space restored and not reconciled ships nothing and is stated by no
@@ -5007,6 +5021,77 @@ fn a_forked_trail_leaves_one_entry_in_the_quarantine() {
     assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
+/// Two lives of a Host restored twice from one backup fork from the trail kept at one sequence: the
+/// quarantine keeps the first batch of each.
+#[test]
+fn two_lives_forking_at_one_sequence_leave_an_entry_each() {
+    let record = record_naming(AUDIT, &[]);
+    let mut w = world("two-forks", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass(&record).behind, 0);
+    let backup = w.backup("two-forks-backup", 3);
+    w.numbered(4..=5);
+    assert_eq!(w.pass(&record).behind, 0);
+    for life in 1..=2 {
+        w.restore(&backup, &record);
+        for _ in 0..3 {
+            w.wall.jump(10);
+            w.unnumbered();
+            assert_eq!(w.pass(&record).stuck, 1);
+        }
+        let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+        assert!(host.forks.iter().all(|fork| fork.at_seq == 3), "{host:?}");
+        assert_eq!(host.forks.len(), life, "{host:?}");
+    }
+}
+
+/// A gap is covered by the last record the trail was seen to go to, not by the one before the batch
+/// refused: the days lost and shipped again on their own leave what followed them missing.
+#[test]
+fn a_gap_is_covered_by_the_last_record_shown_past_it() {
+    use permguard_host::restore::reconcile::Outcome;
+    let record = record_naming(AUDIT, &[]);
+    let mut w = world("gap-through", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass(&record).behind, 0);
+    w.next_day();
+    w.numbered(4..=4);
+    w.engine.sweep().expect("sealed");
+    let lost = w.day_of_the_zone(w.now());
+    let day = std::fs::read(&lost).expect("the day of number 4");
+    std::fs::remove_file(&lost).expect("the day is lost");
+    w.next_day();
+    let mut after = Vec::new();
+    for number in 5..=6 {
+        w.numbered(number..=number);
+        w.engine.sweep().expect("sealed");
+        after.push(w.zone_state().previous.to_string());
+        // A process sends what follows a loss once: each started again shows how far it goes now.
+        w.start(&record);
+        assert_eq!(w.pass(&record).stuck, 1);
+        let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+        assert_eq!(host.gaps.len(), 1, "one entry, the longest: {host:?}");
+        assert_eq!(host.gaps[0].through_record.as_ref(), after.last());
+    }
+
+    // The Host lost what followed, and ships the day put back alone.
+    let followed = w.day_of_the_zone(w.now());
+    let rest = std::fs::read(&followed).expect("the day of 5 and 6");
+    std::fs::remove_file(&followed).expect("lost");
+    std::fs::write(&lost, day).expect("put back");
+    while w.pass(&record).shipped > 0 {}
+    let outcome = w.reconciled_with(&[&w.plane], &w.shown());
+    assert!(
+        matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.4")),
+        "{outcome:?}"
+    );
+    std::fs::write(&followed, rest).expect("put back");
+    while w.pass(&record).shipped > 0 {}
+    assert_eq!(proved(w.reconciled_with(&[&w.plane], &w.shown())), (0, 6));
+}
+
 /// A Host that lost the first day of a trail nothing was ever acknowledged of sends its evidence
 /// alone, once: the Audit Plane that holds nothing of the trail keeps one gap, not one for the
 /// question it never needed too.
@@ -5045,6 +5130,7 @@ fn the_first_day_lost_leaves_one_gap_in_the_quarantine() {
             from_seq: 0,
             to_seq: 0,
             to_record: Some(first.to_string()),
+            through: Some((1, w.zone_state().previous.to_string())),
         }]
     );
 }
@@ -5133,6 +5219,7 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
                 from_seq: u64::from(at),
                 to_seq: u64::from(at),
                 to_record: None,
+                through: None,
             },
             bytes: held.then_some(batch),
         };

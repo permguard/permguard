@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use permguard_core::identifier::{HostId, Tenant};
 use permguard_host::audit::record::{AuditRecord, digest_of, genesis};
+use permguard_host::audit::ship::Batch;
 use permguard_objects::digest::Digest;
 
 use super::{
@@ -62,6 +63,103 @@ fn record(name: &str, resource: &str, seq: u64, at: u64, previous: Digest) -> Ke
         security_seq: None,
         handover: None,
     }
+}
+
+/// One entry for each life of a trail refused at a fork or a gap: a gap's goes as far as the longest
+/// batch refused for it, past any quota and its bytes the first's, and the batch of another life,
+/// or another record refused at the same fork, is evidence of its own.
+fn a_life_of_a_trail_is_one_entry(store: &dyn Store, name: &str) {
+    let host_id = HostId::from_bytes([0x44; 16]);
+    let life = |at: u64| {
+        let mut previous = genesis();
+        let mut records = Vec::new();
+        for seq in 4..8 {
+            let kept = record(name, ZONE, seq, at + seq, previous);
+            previous = Digest::parse(&kept.digest).unwrap();
+            records.push(kept);
+        }
+        records
+    };
+    let entry = |records: &[KeptRecord], arrived_at: u64, reason: Reason| {
+        let batch = Batch {
+            audit_plane: None,
+            trail: name.to_owned(),
+            host_id,
+            plane_id: Some(SPACE),
+            tenant: "platform".to_owned(),
+            zone: None,
+            records: records.iter().map(|record| record.bytes.clone()).collect(),
+            seals: Vec::new(),
+            anchor: None,
+            handover: None,
+        };
+        let bytes = batch.encode().unwrap();
+        Quarantined {
+            host_id,
+            digest: Digest::compute(&bytes).to_string(),
+            size: bytes.len() as u64,
+            arrived_at,
+            reason,
+            bytes: Some(bytes),
+        }
+    };
+    let gap = |records: &[KeptRecord], arrived_at: u64| {
+        let last = records.last().unwrap();
+        let reason = Reason::Gap {
+            trail: name.to_owned(),
+            space: Some(SPACE),
+            from_seq: 2,
+            to_seq: 3,
+            to_record: Some(genesis().to_string()),
+            through: Some((last.seq, last.digest.clone())),
+        };
+        entry(records, arrived_at, reason)
+    };
+    let (one, other) = (life(1000), life(2000));
+    let first = gap(&one[..1], 1);
+    let quota = Quota {
+        host: first.size + gap(&other[..3], 1).size,
+        total: 1 << 20,
+    };
+    let kept = |refused: Quarantined| {
+        assert!(store.quarantine(&refused, quota).unwrap());
+        store.quarantined(&host_id).unwrap()
+    };
+    let shown = |entry: &Quarantined, reason: Reason| Quarantined {
+        reason,
+        bytes: None,
+        ..entry.clone()
+    };
+    assert_eq!(kept(first.clone()), [shown(&first, first.reason.clone())]);
+    let longer = gap(&one[..3], 2);
+    let raised = shown(&first, longer.reason.clone());
+    assert_eq!(kept(longer.clone()), std::slice::from_ref(&raised));
+    assert_eq!(kept(longer), std::slice::from_ref(&raised));
+    // Another life of the trail past the same gap: neither goes as far as the other.
+    let second = gap(&other[..3], 3);
+    assert_eq!(
+        kept(second.clone()),
+        [raised.clone(), shown(&second, second.reason.clone())]
+    );
+    let longest = gap(&other, 4);
+    let both = [raised, shown(&second, longest.reason.clone())];
+    assert_eq!(kept(longest), both);
+    assert_eq!(store.expire_quarantine(5, &|_, _| false).unwrap(), 2);
+
+    let fork = |records: &[KeptRecord], arrived_at: u64| {
+        let reason = Reason::Fork {
+            trail: name.to_owned(),
+            space: Some(SPACE),
+            at_seq: 4,
+            record: Some(records[0].digest.clone()),
+        };
+        entry(records, arrived_at, reason)
+    };
+    assert_eq!(kept(fork(&one[..1], 5)).len(), 3);
+    assert_eq!(kept(fork(&other[..1], 6)).len(), 4, "another life");
+    assert_eq!(kept(fork(&one[..2], 7)).len(), 4);
+    assert_eq!(kept(fork(&other[..2], 8)).len(), 4);
+    assert_eq!(store.expire_quarantine(9, &|_, _| false).unwrap(), 2);
 }
 
 /// A trail of `resource` holding `count` records from `at`, and its keep.
@@ -259,6 +357,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
             trail: zone.trail.key.name.clone(),
             space: Some(SPACE),
             at_seq: arrived_at,
+            record: Some(format!("sha256:{arrived_at:064}")),
         },
         bytes: Some(vec![7; usize::try_from(size).unwrap()]),
     };
@@ -302,6 +401,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         from_seq: 2,
         to_seq,
         to_record: Some(format!("sha256:{to_seq:064}")),
+        through: None,
     };
     let unverified = Reason::Unverified {
         trail: zone.trail.key.name.clone(),
@@ -323,6 +423,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     );
     assert_eq!((kept(4, &unverified), kept(5, &unverified)), (3, 4));
     assert_eq!(store.expire_quarantine(6, &|_, _| false).unwrap(), 4);
+    a_life_of_a_trail_is_one_entry(store, &zone.trail.key.name);
     // A batch a hold keeps keeps its bytes past its retention; once released, it loses them at
     // the next pass, as every other batch past it.
     let held_batch = |host_id: HostId, digest: String| {

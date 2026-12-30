@@ -1298,15 +1298,34 @@
               "string",
               "null"
             ],
-            "description": "The digest of the record `to_seq`, as the record that followed it names it: which record is missing, and what is held at that sequence covers the gap only when it is this one. Absent when none followed, or the gap was kept before the quarantine named it.",
+            "description": "The digest of the record `to_seq`, as the record that followed it names it: which record is missing. Absent when none followed, or the gap was kept before the quarantine named it.",
             "x-grpc-field": "to_record"
+          },
+          "through_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The sequence of the last record of the longest batch refused for the gap: how far the trail went past it. Absent when none followed, or the gap was kept before the quarantine named it.",
+            "x-grpc-field": "through_seq"
+          },
+          "through_record": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the record `through_seq`: what is held of the trail covers the gap only when it holds this very record.",
+            "x-grpc-field": "through_record"
           }
         },
         "required": [
           "trail",
           "from_seq",
           "to_seq",
-          "to_record"
+          "to_record",
+          "through_seq",
+          "through_record"
         ],
         "additionalProperties": false,
         "description": "A gap in a trail: sequences the Audit Plane does not hold.",

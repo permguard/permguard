@@ -30,6 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::Refusal;
 use permguard_core::identifier::{HostId, Tenant, host_id};
+use permguard_host::audit::record::digest_of;
+use permguard_host::audit::ship::Batch;
 use permguard_host::audit::trail::resource_digest;
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +97,10 @@ pub enum Reason {
         #[serde(default)]
         space: Option<[u8; 16]>,
         at_seq: u64,
+        /// The digest of the record refused at `at_seq`: which other life of the trail it is.
+        /// `None` in an entry kept before it named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<String>,
     },
     /// It starts after a sequence the trail does not hold: neither its first record, an anchor,
     /// nor a handover. `space` is the space that shipped it, the nil id for the Host's own; `None`
@@ -109,14 +115,40 @@ pub enum Reason {
         /// it: which record is missing. `None` when the batch does not say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_record: Option<String>,
+        /// The last record of the batch, its sequence and its digest: how far the trail went past
+        /// the gap, as the longest batch refused for it showed. `None` in an entry kept before it
+        /// named one, and for a batch of no record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<(u64, String)>,
     },
 }
 
 impl Reason {
-    /// Whether one batch kept for it stands for every later one: a trail refused at one fork or
-    /// gap is sent again, and longer, at every pass, and shows nothing more.
-    pub fn kept_once(&self) -> bool {
-        matches!(self, Self::Fork { .. } | Self::Gap { .. })
+    /// What an entry kept for this reason keeps once `later`, of the same Host, is refused, or
+    /// `None` when `later` is evidence of its own. A trail refused at one fork or gap is sent
+    /// again, and longer, at every pass: one entry stands for them all, and a gap's goes as far as
+    /// the longest. A batch without the record the gap's went to is of another life of the trail.
+    pub fn standing_for(&self, later: &Quarantined) -> Option<Self> {
+        match (self, &later.reason) {
+            (Self::Unverified { .. }, _) => None,
+            (kept, again) if kept == again => Some(self.clone()),
+            (
+                Self::Gap {
+                    from_seq,
+                    to_seq,
+                    through: Some((_, record)),
+                    ..
+                },
+                Self::Gap {
+                    from_seq: from,
+                    to_seq: to,
+                    ..
+                },
+            ) if (from_seq, to_seq) == (from, to) && later.holds(record) => {
+                Some(later.reason.clone())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -134,6 +166,19 @@ pub struct Quarantined {
     /// The batch's bytes: gone once `audit.quarantine.retention` passed, its digest, size and
     /// arrival left.
     pub bytes: Option<Vec<u8>>,
+}
+
+impl Quarantined {
+    /// Whether the batch holds the record of this digest.
+    fn holds(&self, record: &str) -> bool {
+        self.bytes
+            .as_deref()
+            .and_then(|bytes| Batch::decode(bytes).ok())
+            .is_some_and(|batch| {
+                let mut records = batch.records.iter();
+                records.any(|bytes| digest_of(bytes).to_string() == record)
+            })
+    }
 }
 
 /// The quarantine's bounds, in bytes.
@@ -472,8 +517,8 @@ pub trait Store: Send + Sync {
     ) -> Result<Result<(), Refusal>, StoreError>;
 
     /// Keeps `entry` in the quarantine, unless it would take the Host or every Host past
-    /// `quota`: answers whether it was kept. One of a Host's kept already for the same fork or gap
-    /// ([`Reason::kept_once`]) stands for it, and nothing more is kept.
+    /// `quota`: answers whether it was kept. An entry of the Host's which stands for it
+    /// ([`Reason::standing_for`]) takes what it shows more, and its bytes are not kept.
     fn quarantine(&self, entry: &Quarantined, quota: Quota) -> Result<bool, StoreError>;
 
     /// What the quarantine holds of `host_id`'s batches and of every Host's, in bytes.

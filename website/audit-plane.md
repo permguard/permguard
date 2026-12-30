@@ -163,17 +163,17 @@ permguard audit hosts
     <div class="pgx-section-head"><div><div class="pgx-kicker">Shipping</div><h2>Kept first, never twice, never lost.</h2></div><p>One trail's records and seals, in order, one batch per call, each under that call's token.</p></div>
     <div class="vp-doc pgx-anatomy">
 
-| Rule         | What it means                                                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Tenant       | Every record carries its tenant; a zone only when the event has one: a sign-in, a rotation, a Host start have none                               |
-| Kept first   | The Audit Plane stores a batch before it acknowledges it; the Host keeps the acknowledgement                                                     |
-| Idempotent   | A batch already kept is acknowledged again: a retry never adds a record twice                                                                    |
-| Fork         | A batch whose first record does not continue the last one kept is refused, and the first of each fork is kept as evidence in the quarantine      |
-| Retention    | The Host deletes a trail's day only once the seal that closes it is acknowledged                                                                 |
-| Backpressure | A refused or unanswered batch is sent again later, never dropped                                                                                 |
-| Heartbeat    | After it ships, or with nothing new, the Host sends a heartbeat with each trail's last record and checkpoint: a trail that stopped shows         |
-| Never silent | Each trail is sealed every `audit.checkpoint_interval`, an hour, even with nothing to record, and before a security mutation it holds is shipped |
-| Behind NAT   | The Host opens every connection: an Audit Plane never reaches into a Host                                                                        |
+| Rule         | What it means                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tenant       | Every record carries its tenant; a zone only when the event has one: a sign-in, a rotation, a Host start have none                                                       |
+| Kept first   | The Audit Plane stores a batch before it acknowledges it; the Host keeps the acknowledgement                                                                             |
+| Idempotent   | A batch already kept is acknowledged again: a retry never adds a record twice                                                                                            |
+| Fork         | A batch whose first record does not continue the last one kept is refused, and the first of each fork, told by the record refused, is kept as evidence in the quarantine |
+| Retention    | The Host deletes a trail's day only once the seal that closes it is acknowledged                                                                                         |
+| Backpressure | A refused or unanswered batch is sent again later, never dropped                                                                                                         |
+| Heartbeat    | After it ships, or with nothing new, the Host sends a heartbeat with each trail's last record and checkpoint: a trail that stopped shows                                 |
+| Never silent | Each trail is sealed every `audit.checkpoint_interval`, an hour, even with nothing to record, and before a security mutation it holds is shipped                         |
+| Behind NAT   | The Host opens every connection: an Audit Plane never reaches into a Host                                                                                                |
 
 </div>
     <p class="pgx-anatomy__note">On the wire it is the Peer API alone: <code>POST /host/v1/audit-ship</code> and <code>/host/v1/audit-ship/heartbeat</code>, under <code>audit.ship</code>, at the address the Platform Plane publishes as the Audit Plane's <code>peer</code>.</p>

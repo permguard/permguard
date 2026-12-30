@@ -4495,7 +4495,7 @@ mod shipping {
     mod reconcile {
         use super::*;
         use crate::restore::reconcile::{
-            self, Exported, Outcome, Segment, Shortfall, reconcile as judge,
+            self, Exported, Known, Outcome, Segment, Shortfall, Snapshot,
         };
         use permguard_core::security::SecuritySeq;
 
@@ -4557,6 +4557,30 @@ mod shipping {
 
         fn space(f: &Fixture) -> crate::spaces::PlaneId {
             crate::spaces::PlaneId::from_bytes(f.space)
+        }
+
+        /// What reconcile answers, no record of the snapshot's own trails read.
+        fn judge(
+            space: crate::spaces::PlaneId,
+            host_id: HostId,
+            last: Option<SecuritySeq>,
+            known: &[Known],
+            exported: &[Exported],
+            shortfalls: &[Shortfall],
+            keys: &checkpoint::Keys,
+        ) -> Outcome {
+            let snapshot = Snapshot {
+                last,
+                known,
+                record: &|_, _| Ok(None),
+            };
+            reconcile::reconcile(space, host_id, &snapshot, exported, shortfalls, keys)
+        }
+
+        /// What the Host's volume holds now of the space's trails, as `restore run` reads it.
+        fn known(f: &Fixture) -> Vec<Known> {
+            let shipped = f.shipped.load().expect("the acknowledgements");
+            reconcile::known_trails(&f.engine, space(f), &shipped).expect("known")
         }
 
         fn numbers(outcome: &Outcome) -> Vec<(u64, u64)> {
@@ -4650,7 +4674,7 @@ mod shipping {
         /// an Audit Plane shows missing of a `security` trail leaves the space uncertain, until the
         /// very record it names is held: another at its sequence, or none named, covers nothing, and
         /// nothing covers a fork. An ordinary trail carries no number, and a missing
-        /// number stays a gap, not ready.
+        /// number is said first.
         #[test]
         fn sec_027_a_trail_shown_short_is_uncertain_until_what_is_held_covers_it() {
             let f = fixture("reconcile-short");
@@ -4731,16 +4755,17 @@ mod shipping {
             }
             let gap = judged(&holed, past);
             assert!(
-                matches!(&gap, Outcome::NotReady(why) if why.contains("0.1 is missing")),
+                matches!(&gap, Outcome::Uncertain(why) if why.contains("0.1 is missing")),
                 "{gap:?}"
             );
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
-        /// SEC-027: a missing number, a trail the snapshot knew that the Audit Plane lacks, and a
-        /// trail without the snapshot's checkpoint are each not ready.
+        /// SEC-027: a missing number, a trail that was acknowledged and that the Audit Plane lacks,
+        /// and a trail that nothing shows to be the snapshot's are each uncertain: never reconciled,
+        /// and the operator's to accept.
         #[test]
-        fn sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_not_ready() {
+        fn sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_uncertain() {
             let f = fixture("reconcile-gap");
             let audit = StandIn::new(AUDIT, keys_of(&f.volume));
             mutation(&f, ZONE_TWO, 0, 1);
@@ -4754,13 +4779,17 @@ mod shipping {
             trails.retain(|trail| trail.name != zone_one);
             let gap = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
             assert!(
-                matches!(&gap, Outcome::NotReady(why) if why.contains("0.2 is missing")),
+                matches!(&gap, Outcome::Uncertain(why) if why.contains("0.2 is missing")),
                 "{gap:?}"
             );
-            let known = reconcile::known_trails(f.volume.root(), space(&f)).expect("known");
+            let known = known(&f);
             assert!(known.iter().any(|trail| trail.name == zone_one));
             let lacking = judge(space(&f), host_id, None, &known, &trails, &[], &keys);
-            assert!(matches!(lacking, Outcome::NotReady(_)), "{lacking:?}");
+            assert!(
+                matches!(&lacking, Outcome::Uncertain(why)
+                    if why.contains("audit_rollback") && why.contains(&zone_one)),
+                "{lacking:?}"
+            );
             // The snapshot sealed a checkpoint the Audit Plane does not hold.
             let all = exported(&audit, AUDIT);
             let mut forged = known.clone();
@@ -4769,7 +4798,7 @@ mod shipping {
             }
             let checkpoint = judge(space(&f), host_id, None, &forged, &all, &[], &keys);
             assert!(
-                matches!(&checkpoint, Outcome::NotReady(why) if why.contains("checkpoint")),
+                matches!(&checkpoint, Outcome::Uncertain(why) if why.contains("checkpoint")),
                 "{checkpoint:?}"
             );
             // With the snapshot's own checkpoints, every number is proved.
@@ -4780,10 +4809,10 @@ mod shipping {
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
-        /// SEC-027: a record changed at the Audit Plane, or a seal no key of the Host signs, is a
-        /// fork: not ready.
+        /// SEC-027: a trail whose record changed at the Audit Plane, or whose seal no key given
+        /// verifies, proves nothing.
         #[test]
-        fn sec_027_a_forged_record_or_seal_is_not_ready() {
+        fn sec_027_a_forged_record_or_seal_is_uncertain() {
             let f = fixture("reconcile-fork");
             let audit = StandIn::new(AUDIT, keys_of(&f.volume));
             mutation(&f, ZONE_ONE, 0, 1);
@@ -4803,7 +4832,7 @@ mod shipping {
                 .insert("security_number".to_owned(), FactValue::Uint(7));
             trail.segments[0].records[0] = record.encode().expect("bytes");
             let fork = judge(space(&f), host_id, None, &[], &trails, &[], &keys);
-            assert!(matches!(fork, Outcome::NotReady(_)), "{fork:?}");
+            assert!(matches!(fork, Outcome::Uncertain(_)), "{fork:?}");
             let mut unsigned = exported(&audit, AUDIT);
             for trail in &mut unsigned {
                 for seal in &mut trail.segments[0].seals {
@@ -4812,7 +4841,161 @@ mod shipping {
                 }
             }
             let forged = judge(space(&f), host_id, None, &[], &unsigned, &[], &keys);
-            assert!(matches!(forged, Outcome::NotReady(_)), "{forged:?}");
+            assert!(
+                matches!(&forged, Outcome::Uncertain(why) if why.contains("--keys")),
+                "{forged:?}"
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone, a snapshot ahead of the Audit Plane: a Host stopped before its last
+        /// pass, or lost between a seal and the next one, left the Audit Plane the start of a trail,
+        /// or nothing of it. The last record both hold is the same one, so nothing of that trail is
+        /// to replay, whatever a Host started since wrote after it; the later mutations another trail
+        /// holds are. Nothing else shows it: not a position, not a record that is another one.
+        #[test]
+        fn sec_027_a_snapshot_ahead_of_the_audit_plane_is_reconciled_by_the_record_both_hold() {
+            let f = fixture("reconcile-ahead");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let zone_one = format!("security:{ZONE_ONE}");
+            mutation(&f, ZONE_ONE, 0, 1);
+            plain(&f.engine, ZONE_ONE);
+            sealed_and_shipped(&f, &audit);
+            let start = exported(&audit, AUDIT);
+            // The tail of one trail and the whole of another, sealed and never shipped.
+            mutation(&f, ZONE_ONE, 0, 2);
+            plain(&f.engine, ZONE_ONE);
+            mutation(&f, ZONE_TWO, 0, 3);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            let known = known(&f);
+            let judged = |last: u64, known: &[Known], trails: &[Exported], shown: &[Shortfall]| {
+                let snapshot = Snapshot {
+                    last: SecuritySeq::new(0, last),
+                    known,
+                    record: &|known, seq| {
+                        reconcile::snapshot_record(&f.engine, space(&f), known, seq)
+                    },
+                };
+                reconcile::reconcile(space(&f), host_id, &snapshot, trails, shown, &keys)
+            };
+            let whole = |outcome: &Outcome| {
+                assert_eq!(numbers(outcome), vec![], "nothing past the snapshot");
+                let Outcome::Proved { watermark, .. } = outcome else {
+                    unreachable!()
+                };
+                assert_eq!(*watermark, SecuritySeq::new(0, 3), "the snapshot's");
+            };
+            whole(&judged(3, &known, &start, &[]));
+            // Nothing of the space acknowledged, nothing of it at the Audit Plane: all is here.
+            let unacknowledged: Vec<Known> = known
+                .iter()
+                .cloned()
+                .map(|known| Known {
+                    acknowledged: None,
+                    ..known
+                })
+                .collect();
+            whole(&judged(3, &unacknowledged, &[], &[]));
+
+            // What the Host stated and never shipped, the snapshot holds; what it wrote since, not.
+            let own = known
+                .iter()
+                .find(|known| known.name == zone_one)
+                .expect("known");
+            let (seq, record) = own.last.clone().expect("its last record");
+            let stated = |through, record: &Digest| Shortfall {
+                trail: Some(zone_one.clone()),
+                through: Some(through),
+                record: Some(record.clone()),
+                forked: false,
+                shown: "stated".to_owned(),
+            };
+            whole(&judged(3, &known, &start, &[stated(seq, &record)]));
+            mutation(&f, ZONE_ONE, 0, 4);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            let since = self::known(&f);
+            let since = since
+                .iter()
+                .find(|known| known.name == zone_one)
+                .expect("known");
+            let (later, another) = since.last.clone().expect("its last record");
+            whole(&judged(3, &known, &start, &[]));
+            for lost in [stated(later, &another), stated(seq, &another)] {
+                let outcome = judged(3, &known, &start, std::slice::from_ref(&lost));
+                assert!(
+                    matches!(&outcome, Outcome::Uncertain(why) if why.contains("after 0.3")),
+                    "{lost:?}: {outcome:?}"
+                );
+            }
+
+            // Another trail holds a later mutation: it is replayed, and only it.
+            mutation(&f, ZONE_TWO, 0, 4);
+            sealed_and_shipped(&f, &audit);
+            let mut later = exported(&audit, AUDIT);
+            later.retain(|trail| trail.name != zone_one);
+            later.extend(start.iter().filter(|trail| trail.name == zone_one).cloned());
+            assert_eq!(numbers(&judged(3, &known, &later, &[])), vec![(0, 4)]);
+
+            // The last record shows it where the snapshot had sealed nothing; each of the others,
+            // nothing.
+            let changed = |change: &dyn Fn(&mut Known)| {
+                let mut known = known.clone();
+                change(
+                    known
+                        .iter_mut()
+                        .find(|known| known.name == zone_one)
+                        .expect("known"),
+                );
+                known
+            };
+            let unsealed = changed(&|known| known.checkpoint = None);
+            whole(&judged(3, &unsealed, &start, &[]));
+            for (what, known) in [
+                (
+                    "another life never sealed",
+                    changed(&|known| {
+                        known.checkpoint = None;
+                        known.last = Some((seq, another.clone()));
+                    }),
+                ),
+                (
+                    "another last record",
+                    changed(&|known| known.last = Some((seq, another.clone()))),
+                ),
+                ("no last record", changed(&|known| known.last = None)),
+                (
+                    "a place alone",
+                    changed(&|known| known.last = Some((1, another.clone()))),
+                ),
+                ("a rollback", changed(&|known| known.acknowledged = Some(2))),
+            ] {
+                let outcome = judged(3, &known, &start, &[]);
+                assert!(
+                    matches!(&outcome, Outcome::Uncertain(why) if why.contains(&zone_one)),
+                    "{what}: {outcome:?}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: a trail that does not say what it is of refuses what the snapshot knew
+        /// of its space, and of no other.
+        #[test]
+        fn a_trail_that_does_not_read_leaves_its_space_alone_unknown() {
+            let f = fixture("reconcile-unread");
+            mutation(&f, ZONE_ONE, 0, 1);
+            plain(&f.engine, ZONE_TWO);
+            let dir = f
+                .engine
+                .trail_dir(Class::Security, ZONE_ONE)
+                .expect("the trail");
+            std::fs::write(dir.path().join(trail::META), b"\xff").expect("damaged");
+            let known = |space| reconcile::known_trails(&f.engine, space, &Shipped::default());
+            assert!(known(space(&f)).is_err());
+            assert!(known(crate::spaces::PlaneId::HOST).is_ok());
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
@@ -4976,7 +5159,7 @@ mod shipping {
             sealed_and_shipped(&f, &audit);
             let keys = keys_of(&f.volume);
             let host_id = stamp().host_id;
-            let mut known = reconcile::known_trails(f.volume.root(), space(&f)).expect("known");
+            let mut known = known(&f);
             let zone_one = format!("security:{ZONE_ONE}");
             let trail = known
                 .iter_mut()
@@ -5078,7 +5261,7 @@ mod shipping {
                 &[],
                 &keys,
             );
-            assert!(matches!(gap, Outcome::NotReady(_)), "{gap:?}");
+            assert!(matches!(gap, Outcome::Uncertain(_)), "{gap:?}");
             let _ = std::fs::remove_dir_all(&f.root);
         }
     }

@@ -356,15 +356,29 @@ impl Store for PostgresStore {
         let total_quota = signed(quota.total)?;
         let reason = json(&entry.reason)?;
         let answer = self.database.transaction(|unit| {
-            if entry.reason.kept_once()
-                && unit
-                    .query_opt(
-                        "SELECT 1 FROM permguard_audit_plane_quarantine WHERE plane_id = $1 \
-                         AND host_id = $2 AND reason = $3 LIMIT 1",
-                        &[&self.plane(), &entry.host_id.as_bytes().as_slice(), &reason],
-                    )?
-                    .is_some()
-            {
+            for row in unit.query(
+                "SELECT arrived_at, digest, reason FROM permguard_audit_plane_quarantine \
+                 WHERE plane_id = $1 AND host_id = $2 ORDER BY arrived_at, digest FOR UPDATE",
+                &[&self.plane(), &entry.host_id.as_bytes().as_slice()],
+            )? {
+                let unread = |error| Failure::Refused(Halt::Unread(error));
+                let kept: super::Reason = from_json(&row.get::<_, String>(2)).map_err(unread)?;
+                let Some(reason) = kept.standing_for(entry) else {
+                    continue;
+                };
+                if kept != reason {
+                    unit.execute(
+                        "UPDATE permguard_audit_plane_quarantine SET reason = $5 WHERE \
+                         plane_id = $1 AND host_id = $2 AND arrived_at = $3 AND digest = $4",
+                        &[
+                            &self.plane(),
+                            &entry.host_id.as_bytes().as_slice(),
+                            &row.get::<_, i64>(0),
+                            &row.get::<_, String>(1),
+                            &json(&reason).map_err(unread)?,
+                        ],
+                    )?;
+                }
                 return Ok(true);
             }
             let row = unit.query_one(
@@ -393,7 +407,10 @@ impl Store for PostgresStore {
             )?;
             Ok::<_, Failure<Halt>>(true)
         })?;
-        answer.map_err(|_| StoreError::Unavailable("the quarantine refused".to_owned()))
+        answer.map_err(|halt| match halt {
+            Halt::Unread(error) => error,
+            _ => StoreError::Unavailable("the quarantine refused".to_owned()),
+        })
     }
 
     fn quarantine_usage(&self, host_id: &HostId) -> Result<(u64, u64), StoreError> {

@@ -82,14 +82,14 @@ is cut.
   Before, everything stopped shipping with only a line in the log.
 - **A security mutation leaves the Host under a seal.**
   A pass of `audit.ship` first seals each trail that holds a record with a `security_seq` past its last seal, once a pass, so the record and the seal that proves it leave together; when the signing key cannot be reached the records still ship, and the next pass seals them.
-  The seal of a pass does not read the day again when this process wrote or read all of it: on a day of 100,000 records it takes some 9 ms, not 600; the hourly seal and the one at the stop still read and verify the whole day.
+  The seal of a pass does not read the day again when this process wrote or read all of it: on a day of 100,000 records it takes some 9 ms, not 600; the hourly seal and the one at the stop still read the whole day.
   Each such seal is a checkpoint file of some 430 bytes, at most one a trail a pass, and no checkpoint is ever deleted: a trail that takes a mutation in every pass gains 1,440 files a day at the default interval of 60 seconds, and under `regulated`, where a mutation asks for a pass within a second, up to 86,400, 37 MB of them and about 350 MB on a disk of 4 KiB blocks.
   Under `regulated`, a mutation is witnessed only once the Audit Plane acknowledged a seal over it.
   Before, a mutation waited for the hourly seal, and `restore reconcile` dropped in silence those the Audit Plane held without one: up to an hour of revocations.
 - **`restore reconcile` never answers `reconciled` when the Audit Plane shows that a trail is short.**
-  A `security` trail of the space that the Audit Plane keeps less of than the Host stated, that the Host could not read, that the Host reported in `audit_rollback`, or that has a gap in the quarantine, leaves the space `recovery_uncertain`, naming the trail, unless the Audit Plane now holds the very record the trail was said to go to.
+  A `security` trail of the space that the Audit Plane keeps less of than the Host stated, that the Host could not read, that the Host reported in `audit_rollback`, or that has a gap in the quarantine, leaves the space `recovery_uncertain`, naming the trail, unless the Audit Plane or the snapshot holds the very record the trail was said to go to; for a gap, the last record the Host sent past it.
   So does a trail with a fork in the quarantine, for what the Host wrote from there on is not held: a mutation made between two restores from one backup is no longer passed over because another record stands at its sequence.
-  The Host states the digest of the last record of each trail for this, in its heartbeat, and `permguard audit hosts` shows a trail `behind` when the record kept there is another one; `host_last_record` and a gap's `to_record` name them.
+  The Host states the digest of the last record of each trail for this, in its heartbeat, and `permguard audit hosts` shows a trail `behind` when the record kept there is another one; `host_last_record` and a gap's `through_record` name them.
   So does a mutation past the last seal of its trail, named with its number, and a space whose trails the Host never stated to the active Audit Plane.
   Before, the numbers of such a space ended early with no hole, and it was `reconciled` without its later mutations, revocations included.
   The recovery export of a restored Authority Plane carries this in a new member, `completeness`, over REST and gRPC: the `gaps`, `forks`, `behind` and `audit_rollback` of that space alone, and `stated_at`, when the Host last stated its trails; a Host's view carries the same for each space in `stated`.
@@ -103,15 +103,23 @@ is cut.
   A heartbeat now follows each pass that leaves nothing to ship, not only one that had nothing to ship: a Host that wrote a record at every interval never stated its trails, so a restore of it could not be proved whole.
   Each trail is stated as the pass read it, so what the Host wrote while the pass ran does not show it `behind` with nothing missing.
   Before, a restored Host started by mistake before `restore reconcile` stated its older trails as whole, or shipped records of its own that covered what was missing, and the space was then `reconciled` without it.
-  Such a Host also sealed what was restored to it, which left `restore reconcile` answering not ready for good: `restore run` now records in its marker the last checkpoint the snapshot held of each trail, and `restore reconcile` reads it there.
+  Such a Host also sealed what was restored to it, which left `restore reconcile` answering not ready for good: `restore run` now records in its marker the last checkpoint and the last record the snapshot held of each trail, and `restore reconcile` reads them there.
   A Host restored by an earlier version and not reconciled yet has no such record: its spaces are `recovery_uncertain`, and need `--accept-risk`; an earlier version does not read the marker of this one.
 - **Upgrade the Audit Plane before the Hosts that ship to it.**
   An Audit Plane of an earlier version refuses every heartbeat of a Host of this one that holds a record, since each states the digest of its last record, and every heartbeat of a restored Host, which says when it was restored.
   It still takes the batches, but shows a Host with nothing to ship `stale`, then `dead`, and what it knows missing of any Host is no longer brought up to date.
-- **A backup taken after the Audit Plane refused a trail as a fork can be settled.**
-  `restore reconcile` answers `recovery_uncertain` for its space, naming the trail and the fork, so `--accept-risk` settles it: before, it was not ready, for a checkpoint the Audit Plane will never hold.
+- **A Host restored as `dr` from a copy of its stopped volume is reconciled.**
+  A Host writes and seals a last time as it stops, so such a copy goes further than the Audit Plane: `restore reconcile` proves the two are one trail by the last record both hold, its sequence and its digest, and the restored Host ships the rest once it starts.
+  Before, the space was not ready for good, for a checkpoint the Audit Plane did not hold and the Host could not ship.
+- **`restore reconcile` leaves no space without a way out.**
+  A missing number, a fork, a record or a seal that does not verify, or a trail not shown to be the snapshot's makes its space `recovery_uncertain`, the reason named, so `--accept-risk` settles it: before, it was not ready, though nothing the operator could do changed the answer.
+  Not ready is left to a record this version has no decoder for, and to a change that could not be applied.
+- **An audit trail that does not say what it is of stops no `dr` restore.**
+  Its space is restored without what the snapshot knew of its trails, `restore run` says so, and it is `recovery_uncertain`: before, a damaged `META.cbor` of one trail refused the whole restore.
+  A damaged `host/shipped.cbor` is still refused by the scan of the volume, unless the damage hides what the file is; every space is then restored the same way.
 - **A batch refused at every pass fills the quarantine no longer.**
-  The Audit Plane keeps the first batch of a Host's for each fork or gap, and refuses the later ones the same way without keeping them.
+  The Audit Plane keeps the first batch of a Host's for each fork or gap, and refuses the later ones the same way without keeping them; the entry of a gap names the last record the longest of them held, `through_seq` and `through_record`.
+  Two lives of a Host restored twice from one backup are two pieces of evidence, though they fork at one sequence: each fork is told by the record refused.
   Before, each pass left another one, until the Host was over its quota and every batch of it was refused.
 - **One trail that cannot be read stops the sealing of no other.**
   A pass of `audit.ship` and the stop of the process go on past it, and end only when the signing key does not answer.
@@ -135,6 +143,10 @@ is cut.
 - **A trail restored `dr` stops shipping when the Audit Plane keeps it further than the backup.**
   The restored Host goes on from the backup's last record, so what it writes next is another record at a sequence the Audit Plane keeps already: every batch from there on is refused with `stream_forked`, and `permguard audit hosts` shows the trail in `forks` and `behind`.
   The security mutations of that space no longer leave the Host, whichever of its trails holds them, and its volume holds the only copy of those made since the restore: keep the volume and the backup from before the restore.
+  The Command Line page of the operations says what to look at, under `restore reconcile`.
+- **A Host restored `dr` from a backup older than its last registration ships nothing.**
+  A Host registers again at each start, key rotation and renewed credential, and each registration names the one before it: the restored Host names the one its backup holds, and the Audit Plane refuses it with `registration_stale` once the original Host registered after the backup.
+  A copy of a Host that was stopped, and not started since, is not affected.
   The Command Line page of the operations says what to look at, under `restore reconcile`.
 
 ## [0.4.3] - 2026-12-29

@@ -973,6 +973,67 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     );
 }
 
+/// Restore and clone, `recovery_uncertain`: an audit trail, or acknowledgements, that do not read
+/// stop no `dr`. The spaces they are of are restored with what the snapshot knew of their trails
+/// unknown, said, for their risk to be accepted, and the others keep theirs. Acknowledgements whose
+/// header says what they are, and whose bytes are damaged, the scan refuses.
+#[test]
+fn a_dr_restores_a_space_whose_audit_does_not_read() {
+    use permguard_host::audit::ship::{Shipped, ShippedStore as _, VolumeShipped};
+    use permguard_host::spaces::PlaneId;
+
+    for unread in ["META.cbor", "shipped.cbor"] {
+        let snapshot = Snapshot::new(&format!("dr-unread-{unread}"), "");
+        let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL]);
+        let at = |identifier: &str| {
+            let parsed = permguard_core::identifier::PermguardId::parse(identifier);
+            let space = spaces.of(&parsed.expect("parses")).expect("held");
+            space.plane_id()
+        };
+        let (authority, control) = (at(AUTHORITY), at(CONTROL));
+        let shipped = snapshot.volume.join("host/shipped.cbor");
+        let plan = snapshot.dir.join("restore.plan");
+        snapshot.claim(snapshot.boot().generation + 1);
+        let mut lost = vec![control];
+        if unread == "META.cbor" {
+            let trail = snapshot
+                .volume
+                .join(format!("spaces/{control}/audit/trails/security"))
+                .join("a".repeat(64));
+            std::fs::create_dir_all(&trail).expect("the trail");
+            std::fs::write(trail.join(unread), b"damaged").expect("written");
+        } else {
+            VolumeShipped::new(&snapshot.volume)
+                .store(&Shipped::default())
+                .expect("stored");
+            let mut bytes = std::fs::read(&shipped).expect("read");
+            *bytes.last_mut().expect("a byte") ^= 0xff;
+            std::fs::write(&shipped, bytes).expect("written");
+            let refused = snapshot.plan("dr", &plan);
+            assert!(!refused.status.success());
+            assert!(stderr(&refused).contains(unread), "{refused:?}");
+            std::fs::write(&shipped, b"damaged").expect("written");
+            lost.extend([authority, PlaneId::HOST]);
+        }
+
+        json(&snapshot.plan("dr", &plan));
+        let restored = json(&snapshot.restore("dr", &plan));
+        let marker = snapshot.marker().expect("recorded");
+        assert_eq!(marker.awaiting.len(), 3);
+        for space in &marker.awaiting {
+            let known = !lost.contains(&space.plane_id);
+            assert_eq!(space.trails.is_some(), known, "{unread} {}", space.plane_id);
+        }
+        let said = restored["awaiting_reconcile"].to_string();
+        assert_eq!(
+            said.matches("recovery_uncertain").count(),
+            lost.len(),
+            "{said}"
+        );
+        assert!(said.contains(&format!("{control} ")), "{said}");
+    }
+}
+
 /// SEC-007 (Restore and clone: `clone` starts no copied space): a clone retires every space of the
 /// snapshot, from the registry and the volume, and says which.
 #[test]
@@ -1163,6 +1224,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
                         trail: keep.trail.digest(),
                         space: None,
                         at_seq: 1,
+                        record: None,
                     },
                     bytes: Some(refused),
                 },

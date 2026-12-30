@@ -1053,7 +1053,8 @@ fn a_recovery_export_says_what_is_missing_of_the_space() {
         "trails": [],
         "completeness": {
             "gaps": [{
-                "trail": "sha256:5b7e", "from_seq": 5, "to_seq": 6, "to_record": "sha256:9a11"
+                "trail": "sha256:5b7e", "from_seq": 5, "to_seq": 6, "to_record": "sha256:9a11",
+                "through_seq": 8, "through_record": "sha256:9a12"
             }],
             "forks": [{ "trail": "sha256:5b7e", "at_seq": 7, "batch": "sha256:77aa" }],
             "behind": [{

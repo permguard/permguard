@@ -349,7 +349,7 @@ pub(crate) fn judge(
         Some(trail) => trail.clone(),
         None => {
             let Some(first) = read.first() else {
-                return Ok(gap(batch, 0, 0, None));
+                return Ok(gap(batch, 0, 0, None, None));
             };
             let start = if let Some(anchor) = &batch.anchor {
                 let decoded = match Anchor::decode(anchor) {
@@ -371,6 +371,7 @@ pub(crate) fn judge(
                         decoded.low_watermark,
                         first.record.seq.saturating_sub(1),
                         Some(first),
+                        read.last(),
                     ));
                 }
                 Start::Anchor {
@@ -422,6 +423,7 @@ pub(crate) fn judge(
                     0,
                     first.record.seq.saturating_sub(1),
                     Some(first),
+                    read.last(),
                 ));
             };
             Trail {
@@ -522,7 +524,7 @@ pub(crate) fn judge(
             {
                 Some(kept) if kept.digest == item.digest => continue,
                 _ => {
-                    return Ok(fork(batch, item.record.seq));
+                    return Ok(fork(batch, item));
                 }
             }
         }
@@ -534,10 +536,11 @@ pub(crate) fn judge(
                     trail.last_seq + 1,
                     item.record.seq - 1,
                     Some(item),
+                    read.last(),
                 ));
             }
             if item.record.previous.to_string() != trail.last_record {
-                return Ok(fork(batch, item.record.seq));
+                return Ok(fork(batch, item));
             }
         }
         if let Start::Handover {
@@ -547,7 +550,7 @@ pub(crate) fn judge(
             && item.record.seq == *seq
             && item.digest != *digest
         {
-            return Ok(fork(batch, item.record.seq));
+            return Ok(fork(batch, item));
         }
         fresh.push(KeptRecord {
             seq: item.record.seq,
@@ -781,12 +784,15 @@ fn space_of(batch: &Batch) -> Option<[u8; 16]> {
     Some(batch.plane_id.unwrap_or(*PlaneId::HOST.as_bytes()))
 }
 
-fn fork(batch: &Batch, at_seq: u64) -> Judged {
+/// `batch` refused for `refused`, a record the trail kept does not continue with.
+fn fork(batch: &Batch, refused: &Read) -> Judged {
+    let at_seq = refused.record.seq;
     Judged::Quarantine(
         Reason::Fork {
             trail: batch.trail.clone(),
             space: space_of(batch),
             at_seq,
+            record: Some(refused.digest.clone()),
         },
         conflict(
             codes::stream::STREAM_FORKED,
@@ -795,8 +801,15 @@ fn fork(batch: &Batch, at_seq: u64) -> Judged {
     )
 }
 
-/// `batch` refused for the records `from_seq` to `to_seq` missing before `next`, its first new one.
-fn gap(batch: &Batch, from_seq: u64, to_seq: u64, next: Option<&Read>) -> Judged {
+/// `batch` refused for the records `from_seq` to `to_seq` missing before `next`, its first new one,
+/// `last` its last.
+fn gap(
+    batch: &Batch,
+    from_seq: u64,
+    to_seq: u64,
+    next: Option<&Read>,
+    last: Option<&Read>,
+) -> Judged {
     Judged::Quarantine(
         Reason::Gap {
             trail: batch.trail.clone(),
@@ -804,6 +817,7 @@ fn gap(batch: &Batch, from_seq: u64, to_seq: u64, next: Option<&Read>) -> Judged
             from_seq,
             to_seq,
             to_record: next.map(|next| next.record.previous.to_string()),
+            through: last.map(|last| (last.record.seq, last.digest.clone())),
         },
         conflict(
             codes::common::CONFLICT,

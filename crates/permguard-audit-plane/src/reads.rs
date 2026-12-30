@@ -160,6 +160,10 @@ pub struct GapView {
     /// The digest of the record `to_seq`, as the record that followed it names it; absent when none
     /// did.
     pub to_record: Option<String>,
+    /// The last record the trail was seen to go to past the gap: its sequence, and its digest.
+    /// Absent when none followed.
+    pub through_seq: Option<u64>,
+    pub through_record: Option<String>,
 }
 
 /// A fork a Host's trail showed: the batch kept in the quarantine.
@@ -675,6 +679,7 @@ impl AuditPlane {
                     trail,
                     space,
                     at_seq,
+                    record: _,
                 } => {
                     let fork = ForkView {
                         trail: digest_of(space, trail),
@@ -689,12 +694,16 @@ impl AuditPlane {
                     from_seq,
                     to_seq,
                     to_record,
+                    through,
                 } => {
+                    let (through_seq, through_record) = through.unzip();
                     let gap = GapView {
                         trail: digest_of(space, trail),
                         from_seq,
                         to_seq,
                         to_record,
+                        through_seq,
+                        through_record,
                     };
                     evidence.gaps.push((space, gap));
                 }
@@ -703,12 +712,11 @@ impl AuditPlane {
         }
         // Each store lists its quarantine in an order of its own: the answer has one.
         evidence.gaps.sort_by(|(_, a), (_, b)| {
-            (&a.trail, a.from_seq, a.to_seq, &a.to_record).cmp(&(
-                &b.trail,
-                b.from_seq,
-                b.to_seq,
-                &b.to_record,
-            ))
+            let order = |gap: &GapView| {
+                let records = (gap.to_record.clone(), gap.through_record.clone());
+                (gap.trail.clone(), gap.from_seq, gap.to_seq, records)
+            };
+            order(a).cmp(&order(b))
         });
         evidence.forks.sort_by(|(_, a), (_, b)| {
             (&a.trail, a.at_seq, &a.batch).cmp(&(&b.trail, b.at_seq, &b.batch))

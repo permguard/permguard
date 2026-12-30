@@ -1265,7 +1265,7 @@ pub struct ShippedTrails {
 }
 
 /// A trail by its name, `<class>:<resource>`.
-fn trail_name(class: Class, resource: &str) -> String {
+pub(crate) fn trail_name(class: Class, resource: &str) -> String {
     format!("{}:{resource}", class.as_str())
 }
 
@@ -1864,6 +1864,32 @@ impl Engine {
         self.inner
             .trails_in(*space)
             .state(*class, resource, self.inner.retention_of(*class))
+    }
+
+    /// The digest of the record `seq` of `held`, as the records after it chain to it up to `last`, the
+    /// sequence and the digest of one known: what stands past `last` counts for nothing. `None` when
+    /// `last` comes before it, or what is held does not lead to `last`.
+    pub fn digest_up_to(
+        &self,
+        held: &HeldTrail,
+        seq: u64,
+        last: &(u64, Digest),
+    ) -> Result<Option<Digest>, String> {
+        if seq >= last.0 {
+            return Ok((seq == last.0).then(|| last.1.clone()));
+        }
+        let store = backlog::view(self, held)?;
+        let (mut digest, mut previous) = (None, None);
+        for stored in backlog::Records::of(store.as_ref(), None, seq + 1, last.0 + 1)? {
+            let stored = stored?;
+            let names = stored.record.previous;
+            if previous.as_ref().is_some_and(|previous| *previous != names) {
+                return Ok(None);
+            }
+            digest.get_or_insert(names);
+            previous = Some(record::digest_of(&stored.bytes));
+        }
+        Ok(digest.filter(|_| previous.as_ref() == Some(&last.1)))
     }
 
     /// The epoch of the key set that signs the checkpoints now; `None` when nothing signs them.

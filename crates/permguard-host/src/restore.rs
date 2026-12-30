@@ -219,7 +219,8 @@ pub struct Awaiting {
     /// took none before it.
     pub last: Option<SecuritySeq>,
     /// What the snapshot knew of each trail of the space, by name, read before the restored Host
-    /// wrote or sealed anything of its own; `None` in the marker of a build that did not record it.
+    /// wrote or sealed anything of its own; `None` when it did not read, or in the marker of a build
+    /// that did not record it: nothing is proved then.
     pub trails: Option<Vec<reconcile::Known>>,
 }
 
@@ -695,8 +696,8 @@ fn settled_of(value: Value) -> Result<Settled, String> {
     })
 }
 
-/// One trail of a marker's awaiting space: `{1 trail, 2 checkpoint, 3 acknowledged}`, the last two
-/// only when it has them.
+/// One trail of a marker's awaiting space: `{1 trail, 2 checkpoint, 3 acknowledged, 4 last_seq,
+/// 5 last_record}`, all but the first only when it has them, the last two together.
 fn known_value(known: &reconcile::Known) -> Result<Value, String> {
     let mut item = vec![(Value::Int(1), Value::Text(known.name.clone()))];
     if let Some(checkpoint) = &known.checkpoint {
@@ -704,6 +705,10 @@ fn known_value(known: &reconcile::Known) -> Result<Value, String> {
     }
     if let Some(acknowledged) = known.acknowledged {
         item.push((Value::Int(3), uint(acknowledged, "an acknowledged record")?));
+    }
+    if let Some((seq, record)) = &known.last {
+        item.push((Value::Int(4), uint(*seq, "a last record")?));
+        item.push((Value::Int(5), Value::Bytes(record.raw().to_vec())));
     }
     Ok(Value::Map(item))
 }
@@ -713,13 +718,22 @@ fn known_of(value: Value) -> Result<reconcile::Known, String> {
     const WHAT: &str = "a trail of a space awaiting reconcile";
     let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
     let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let mut digest = |label| {
+        let held = map.optional_fixed::<32>(label).map_err(corrupt)?;
+        Ok::<_, String>(held.map(permguard_objects::digest::Digest::from_raw))
+    };
+    let (checkpoint, last_record) = (digest(2)?, digest(5)?);
+    let last_seq = map.optional_uint(4).map_err(corrupt)?;
+    if last_seq.is_some() != last_record.is_some() {
+        return Err(format!(
+            "{WHAT} names a last record without its place, or the place alone"
+        ));
+    }
     let known = reconcile::Known {
         name: map.text(1).map_err(corrupt)?,
-        checkpoint: map
-            .optional_fixed::<32>(2)
-            .map_err(corrupt)?
-            .map(permguard_objects::digest::Digest::from_raw),
+        checkpoint,
         acknowledged: map.optional_uint(3).map_err(corrupt)?,
+        last: last_seq.zip(last_record),
     };
     map.finish().map_err(corrupt)?;
     Ok(known)
@@ -1029,31 +1043,29 @@ impl Domain for Restores<'_> {
 
 /// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, the Authority and
 /// Control Planes', and the Host's own, each with the last number of its `security_seq` the
-/// snapshot holds, as `last` answers it, and its trails, as `known` does: what the snapshot knew,
-/// where reconcile starts (`req1-iam-community.md` Restore and clone). The volume's mutation journal answers it, and on
-/// `postgresql-s3` the space's row. Only a Plane waits on it at start: the Host's own space, no
+/// snapshot holds, as `last` answers it, and its trails, as `known` does, `None` when they do not
+/// read: what the snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and
+/// clone). The volume's mutation journal answers the number, and on `postgresql-s3` the space's row. Only a Plane waits on it at start: the Host's own space, no
 /// Plane, serves at once, and reconcile replays its records whenever it runs.
 pub fn awaiting(
     spaces: &Spaces,
     last: impl Fn(&PlaneId) -> Option<SecuritySeq>,
-    known: impl Fn(PlaneId) -> Result<Vec<reconcile::Known>, String>,
-) -> Result<Vec<Awaiting>, String> {
+    known: impl Fn(PlaneId) -> Option<Vec<reconcile::Known>>,
+) -> Vec<Awaiting> {
     // In plane id order, as the marker keeps them.
     let mut awaiting: Vec<Awaiting> = spaces
         .iter()
         .filter(|space| matches!(space.kind(), Kind::AuthorityPlane | Kind::ControlPlane))
         .map(|space| space.plane_id())
         .chain(std::iter::once(PlaneId::HOST))
-        .map(|plane_id| {
-            Ok(Awaiting {
-                plane_id,
-                last: last(&plane_id),
-                trails: Some(known(plane_id)?),
-            })
+        .map(|plane_id| Awaiting {
+            plane_id,
+            last: last(&plane_id),
+            trails: known(plane_id),
         })
-        .collect::<Result<_, String>>()?;
+        .collect();
     awaiting.sort_by_key(|space| space.plane_id);
-    Ok(awaiting)
+    awaiting
 }
 
 /// What a `clone` restore does to the snapshot's spaces: none of them starts on the new Host
@@ -1660,11 +1672,13 @@ mod tests {
                         name: "security:plane/control/zones".to_owned(),
                         checkpoint: Some(permguard_objects::digest::Digest::compute(b"sealed")),
                         acknowledged: Some(12),
+                        last: Some((14, permguard_objects::digest::Digest::compute(b"last"))),
                     },
                     reconcile::Known {
                         name: "operations:plane/control".to_owned(),
                         checkpoint: None,
                         acknowledged: None,
+                        last: None,
                     },
                 ]),
             },
@@ -1710,6 +1724,14 @@ mod tests {
                 "{awaiting:?}"
             );
         }
+        let name = (Value::Int(1), Value::Text("security:host".to_owned()));
+        for alone in [
+            (Value::Int(4), Value::Int(14)),
+            (Value::Int(5), Value::Bytes(vec![7; 32])),
+        ] {
+            let error = known_of(Value::Map(vec![name.clone(), alone])).expect_err("a half");
+            assert!(error.contains("a last record"), "{error}");
+        }
     }
 
     /// WP-18 (Restore and clone): the spaces a `dr` leaves awaiting reconcile are the Authority
@@ -1747,18 +1769,19 @@ mod tests {
                 )
                 .expect("numbered");
         }
-        // What the snapshot knew of each space's trails goes into the marker with its number.
+        // What the snapshot knew of each space's trails goes into the marker with its number; that
+        // one space's do not read keeps none of the others from it, nor the space.
         let known = |space: PlaneId| reconcile::Known {
             name: format!("security:{space}"),
             checkpoint: None,
             acknowledged: None,
+            last: None,
         };
         let mut awaiting = super::awaiting(
             &spaces,
             |space| mutations.last_security_seq(space),
-            |space| Ok(vec![known(space)]),
-        )
-        .expect("the spaces awaiting");
+            |space| (space != authority).then(|| vec![known(space)]),
+        );
         awaiting.sort_by_key(|space| space.plane_id);
         let mut expected = vec![
             Awaiting {
@@ -1769,7 +1792,7 @@ mod tests {
             Awaiting {
                 plane_id: authority,
                 last: None,
-                trails: Some(vec![known(authority)]),
+                trails: None,
             },
             // The Host's own space, from which reconcile replays its records; no Plane waits on it.
             Awaiting {

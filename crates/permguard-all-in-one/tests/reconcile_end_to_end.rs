@@ -30,6 +30,9 @@
 //! past the cutover barrier the Host hands each trail over to the successor and ships there what
 //! it spooled. Reconcile then reads each trail before its handover at the old Audit Plane and after
 //! it at the new one.
+//!
+//! From a cold backup, the volume copied once the Host has stopped: what it wrote as it stopped is
+//! in the backup alone, and ships once the restored Host starts.
 
 #![allow(clippy::expect_used)]
 
@@ -131,8 +134,10 @@ struct Ports {
     successor_peer: u16,
 }
 
-/// What every Host's configuration starts with: the Platform Plane it reads, and its trails
-/// sealed and shipped every two seconds.
+/// What every Host's configuration starts with: the Platform Plane it reads, its trails sealed and
+/// shipped every two seconds, and a stop with the time to end its sessions on a loaded machine: cut
+/// short, the next start is held as a clone until they expire (`registration_clone`), another
+/// test's subject.
 fn common(ports: Ports) -> String {
     format!(
         "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
@@ -142,6 +147,7 @@ fn common(ports: Ports) -> String {
          audit:\n  ship_interval: 2s\n  checkpoint_interval: 2s\n\
          inventory:\n  report_interval: 2s\n\
          revocation:\n  refresh: 2s\n\
+         shutdown:\n  timeout: 120s\n  drain_timeout: 25s\n\
          operations:\n\
          \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
          \x20 secrets: {{ provider: directory }}\n",
@@ -734,16 +740,31 @@ impl Restored {
     }
 }
 
+/// What a test restores.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// A backup of the running Host, changes made past it.
+    Running,
+    /// The same, the partition changing its Audit Plane between the two.
+    BeforeAHandover,
+    /// A copy of the volume of the stopped Host, which never starts again.
+    Stopped,
+    /// The same, the Host started again and changes made past it, while the last day of its own
+    /// ordinary trail does not read: what that trail held as it stopped never ships.
+    StoppedThenChanged,
+}
+
 /// Steps 1 to 4 of the module's documentation, in `name`'s scratch directory.
 #[cfg(unix)]
 fn restored(name: &str) -> Restored {
-    restored_through(name, false)
+    restored_through(name, Taken::Running)
 }
 
-/// [`restored`], the partition changing its Audit Plane between the snapshot and the changes past
-/// it when `handover`.
+/// [`restored`], from what `taken` says.
 #[cfg(unix)]
-fn restored_through(name: &str, handover: bool) -> Restored {
+fn restored_through(name: &str, taken: Taken) -> Restored {
+    let handover = taken == Taken::BeforeAHandover;
+    let cold = matches!(taken, Taken::Stopped | Taken::StoppedThenChanged);
     let root = std::env::temp_dir().join(format!("permguard-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let scratch = Scratch(root.clone());
@@ -844,7 +865,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         );
     }
 
-    let control = start(&control_dir, true);
+    let mut control = Some(start(&control_dir, true));
     let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
         .expect("the Host's credential");
     let host_id =
@@ -891,40 +912,58 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     let snapshot_number = shipped(&world, &shared_dir, 1, Duration::from_secs(120));
 
     // 2. Backed up while it runs: the barrier raised, the volume copied inside it, the backup
-    //    finalized.
-    let operations = format!("https://localhost:{}", ports.control_admin);
-    let token = world.control_dir.join("backup.token");
-    ok(
-        &world.shared_dir,
-        ports,
-        &[
-            "--host-endpoint",
-            &operations,
-            "host",
-            "backup",
-            "prepare",
-            "--token-out",
-            token.to_str().expect("UTF-8"),
-        ],
-    );
+    //    finalized; or copied once it has stopped.
     let snapshot = world.control_dir.join("snapshot");
-    let entries = volume_entries(&world.control_dir);
-    snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
-    ok(
-        &world.shared_dir,
-        ports,
-        &[
-            "--host-endpoint",
-            &operations,
-            "host",
-            "backup",
-            "finalize",
-            "--backup-token-file",
-            token.to_str().expect("UTF-8"),
-            "--snapshot-id",
-            "copy:reconcile",
-        ],
-    );
+    let entries = if cold {
+        control.take().expect("the Host").stop();
+        let entries = volume_entries(&world.control_dir);
+        snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
+        entries
+    } else {
+        let operations = format!("https://localhost:{}", ports.control_admin);
+        let token = world.control_dir.join("backup.token");
+        ok(
+            &world.shared_dir,
+            ports,
+            &[
+                "--host-endpoint",
+                &operations,
+                "host",
+                "backup",
+                "prepare",
+                "--token-out",
+                token.to_str().expect("UTF-8"),
+            ],
+        );
+        let entries = volume_entries(&world.control_dir);
+        snapshot_inside_barrier(&world.control_dir, &entries, &snapshot);
+        ok(
+            &world.shared_dir,
+            ports,
+            &[
+                "--host-endpoint",
+                &operations,
+                "host",
+                "backup",
+                "finalize",
+                "--backup-token-file",
+                token.to_str().expect("UTF-8"),
+                "--snapshot-id",
+                "copy:reconcile",
+            ],
+        );
+        entries
+    };
+    if taken == Taken::StoppedThenChanged {
+        let trail = world
+            .control_dir
+            .join("host/audit/trails/operations")
+            .join(permguard_host::audit::trail::resource_digest("host"));
+        let (day, mut bytes) = day_files(&trail).pop().expect("the day it stopped");
+        bytes[0] ^= 0xff;
+        std::fs::write(day, bytes).expect("damaged");
+        control = Some(start(&world.control_dir, true));
+    }
 
     // Through a handover: the successor deployed, given the permissions the first one has, then named
     // by the Platform Plane deployed again, the first one at the head of its `history`; the
@@ -1006,36 +1045,40 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     };
 
     // 3. Past the snapshot: the zone taken away, another made, a tenant fenced; each shipped.
-    let deleted = world.zones(&["zones", "delete", &world.deleted.clone()]);
-    assert_eq!(deleted.status, 0, "{}", deleted.said);
-    let made = world.zones(&["zones", "create", "after"]);
-    assert_eq!(made.status, 0, "{}", made.said);
-    world.made = made.report["zone"]["id"]
-        .as_str()
-        .or_else(|| made.report["id"].as_str())
-        .expect("the zone's id")
-        .to_owned();
-    let fenced = world.zones(&["tenants", "fence", FENCED, "--state", "suspended"]);
-    assert_eq!(fenced.status, 0, "{}", fenced.said);
-    let shipped_number = shipped(
-        &world,
-        &audit_dir,
-        snapshot_number + 3,
-        Duration::from_secs(if handover { 1_200 } else { 120 }),
-    );
-    control.stop();
+    if let Some(control) = control {
+        let deleted = world.zones(&["zones", "delete", &world.deleted.clone()]);
+        assert_eq!(deleted.status, 0, "{}", deleted.said);
+        let made = world.zones(&["zones", "create", "after"]);
+        assert_eq!(made.status, 0, "{}", made.said);
+        world.made = made.report["zone"]["id"]
+            .as_str()
+            .or_else(|| made.report["id"].as_str())
+            .expect("the zone's id")
+            .to_owned();
+        let fenced = world.zones(&["tenants", "fence", FENCED, "--state", "suspended"]);
+        assert_eq!(fenced.status, 0, "{}", fenced.said);
+        let shipped_number = shipped(
+            &world,
+            &audit_dir,
+            snapshot_number + 3,
+            Duration::from_secs(if handover { 1_200 } else { 120 }),
+        );
+        control.stop();
 
-    // Everything the space took is at the Audit Plane, sealed: the last number it holds.
-    let last = {
-        let held =
-            permguard_host::storage::volume::hold(&world.control_dir).expect("the volume is held");
-        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-            .expect("the journal")
-            .last_security_seq(&plane_id)
-            .expect("the space took numbers")
-    };
-    assert_eq!(last.number(), shipped_number, "every number shipped");
-    world.last = last;
+        // Everything the space took is at the Audit Plane, sealed: the last number it holds.
+        let last = {
+            let held = permguard_host::storage::volume::hold(&world.control_dir)
+                .expect("the volume is held");
+            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
+                .expect("the journal")
+                .last_security_seq(&plane_id)
+                .expect("the space took numbers")
+        };
+        assert_eq!(last.number(), shipped_number, "every number shipped");
+        world.last = last;
+    } else {
+        world.last = SecuritySeq::new(0, snapshot_number).expect("a number");
+    }
 
     // 4. The snapshot restored in place of the volume, for disaster recovery: the previous owner
     //    fenced by a raised claim, then the plan and its run.
@@ -1214,7 +1257,7 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
 #[cfg(unix)]
 #[test]
 fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end() {
-    let world = restored_through("reconcile-through-handover", true);
+    let world = restored_through("reconcile-through-handover", Taken::BeforeAHandover);
     let successor_dir = world.successor_dir.clone().expect("the successor");
 
     // At the successor, each trail of the space the first Audit Plane holds starts with a handover
@@ -1382,6 +1425,101 @@ fn sec_027_a_restored_host_started_before_reconcile_is_still_reconciled_end_to_e
     );
 }
 
+/// SEC-027 (`req1-iam-community.md` Restore and clone): a Host that stopped cleanly holds what it
+/// wrote as it stopped, its Audit Plane the start of it. Restored `dr` from a copy taken then, every
+/// space settles `reconciled`, the changes made past the copy replayed while the Host's own ordinary
+/// trail stays short of it. Started, it ships what the copy held and nothing stands behind; past
+/// changes replayed, its trails and the ones kept are two, and it ships nothing (the known limit).
+#[cfg(unix)]
+#[test]
+fn sec_027_a_cold_backup_of_a_stopped_host_is_reconciled_and_ships_its_tail_end_to_end() {
+    for taken in [Taken::Stopped, Taken::StoppedThenChanged] {
+        let changed = taken == Taken::StoppedThenChanged;
+        let world = restored_through(&format!("reconcile-cold-{changed}"), taken);
+        let host =
+            permguard_host::credential::identifier_of(&world.control_dir.join("tls/host.pem"))
+                .expect("the Host's credential");
+        let host = host.name().expect("a Host's name").as_str().to_owned();
+        let host_id = HostId::parse_hyphenated(&host).expect("a host_id");
+        // The trails the copy holds more of than the Audit Plane, by the space that wrote them.
+        let marker = world.marker();
+        let held: Vec<(Option<[u8; 16]>, String, u64)> = marker
+            .awaiting
+            .iter()
+            .flat_map(|space| {
+                let id = Some(*space.plane_id.as_bytes());
+                let id = id.filter(|_| space.plane_id != PlaneId::HOST);
+                let known = space.trails.as_ref().expect("read").iter();
+                known.map(move |known| {
+                    let last = known.last.as_ref().expect("a record").0;
+                    (id, known.name.clone(), last)
+                })
+            })
+            .collect();
+        let short = || {
+            let kept = kept_trails(&world.shared_dir, &host_id);
+            let mut held = held.clone();
+            held.retain(|(space, name, last)| {
+                !kept
+                    .iter()
+                    .any(|kept| kept.0 == *space && kept.1 == *name && kept.2 >= *last)
+            });
+            held
+        };
+        assert!(
+            short()
+                .iter()
+                .any(|(space, name, _)| space.is_none() && name == "operations:host"),
+            "what the Host wrote as it stopped is in the copy alone: {held:?}"
+        );
+
+        let reconciled = world.reconcile(&[]);
+        let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+        assert!(
+            reconciled.status.success(),
+            "{said}\n{}",
+            String::from_utf8_lossy(&reconciled.stdout)
+        );
+        let marker = world.marker();
+        for space in [world.plane_id, PlaneId::HOST] {
+            let settled = marker.settled(space).expect("settled");
+            assert_eq!(settled.settlement.as_str(), "reconciled", "{said}");
+        }
+        let settled = marker.settled(world.plane_id).expect("settled");
+        assert_eq!(settled.watermark, Some(world.last), "{said}");
+
+        let _control = start(&world.control_dir, true);
+        let zones = wait_for(&world.dirs(), "the zones of the reconciled Plane", || {
+            let listed = world.zones(&["zones", "list"]);
+            (listed.status == 0).then(|| listed.report.to_string())
+        });
+        assert_eq!(zones.contains(&world.deleted), !changed, "{zones}");
+        assert_eq!(
+            changed,
+            !world.made.is_empty() && zones.contains(&world.made)
+        );
+        if changed {
+            continue;
+        }
+        wait_saying(
+            &world.dirs(),
+            "every trail the copy held at the Audit Plane, and nothing behind",
+            Duration::from_secs(120),
+            || {
+                let shown = cli(&world.shared_dir, world.ports, &["audit", "hosts", &host]);
+                let short = short();
+                let clear = ["behind", "gaps", "forks", "audit_rollback"]
+                    .iter()
+                    .all(|member| shown.report[member].as_array().is_some_and(Vec::is_empty));
+                if short.is_empty() && clear {
+                    return Ok(());
+                }
+                Err(format!("{short:?}, {}", shown.report))
+            },
+        );
+    }
+}
+
 /// SEC-010 (`req1-iam-community.md` Restore and clone, the case table): with the Audit Plane that
 /// holds the trails lost, nothing is proved: `restore reconcile` answers `restore_not_reconciled`,
 /// `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation,
@@ -1438,8 +1576,6 @@ fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking
 /// for a credential, its Audit Plane admitting each certificate of `recovery` as a recovery
 /// principal of `host` for that Host's Authority Plane's export (D-892).
-/// Its stop gets the time to end its sessions on a loaded machine: cut short, the next start is
-/// held as a clone until they expire (`registration_clone`), another test's subject.
 fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     let recovery = if recovery.is_empty() {
         String::new()
@@ -1455,8 +1591,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     write(
         dir,
         &format!(
-            "{common}shutdown:\n  timeout: 120s\n  drain_timeout: 25s\n\
-             host:\n  addr: 127.0.0.1:{host}\n\
+            "{common}host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
              tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
@@ -2037,7 +2172,8 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
             .map(|gap| {
                 serde_json::json!({
                     "trail": gap.trail, "from_seq": gap.from_seq, "to_seq": gap.to_seq,
-                    "to_record": gap.to_record,
+                    "to_record": gap.to_record, "through_seq": gap.through_seq,
+                    "through_record": gap.through_record,
                 })
             })
             .collect(),

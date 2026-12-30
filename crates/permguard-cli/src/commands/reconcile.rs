@@ -16,8 +16,8 @@
 //! | Outcome              | The space                                                              |
 //! | -------------------- | ---------------------------------------------------------------------- |
 //! | proved               | `reconciled`: its Plane serves at its next start                        |
-//! | not proved           | still awaiting: a missing number, a fork, a trail without its checkpoint |
-//! | `recovery_uncertain` | the Audit Plane does not answer, or shows less of a trail than the Host wrote: still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
+//! | `not_ready`          | still awaiting: a mutation this build does not decode, or that the restored state refuses |
+//! | `recovery_uncertain` | not proved: a missing number, a fork, a trail not shown to be the snapshot's, an Audit Plane that does not answer or shows less of a trail than the Host wrote: still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
 //!
 //! The export is read with the configured credential, which holds `audit.read` on
 //! `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored. A restored
@@ -42,7 +42,9 @@ use permguard_host::membership::security::Recorded;
 use permguard_host::membership::store::MemberStore;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure as Refused};
-use permguard_host::restore::reconcile::{self, Exported, Numbered, Outcome, Segment, Shortfall};
+use permguard_host::restore::reconcile::{
+    self, Exported, Numbered, Outcome, Segment, Shortfall, Snapshot,
+};
 use permguard_host::restore::{
     self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
 };
@@ -157,6 +159,8 @@ pub fn approving(plan: &str, operator: String) -> Result<Settling, Failure> {
 /// awaiting space with, the same on a volume and on `postgresql-s3`.
 struct Restored<'a> {
     engine: &'a dyn Engine,
+    /// The trails restored with it.
+    audit: &'a permguard_host::audit::Engine,
     marker_store: &'a dyn RestoreStore,
     marker: restore::Marker,
     spaces: Spaces,
@@ -245,6 +249,7 @@ pub fn reconcile_command(
         globals,
         Restored {
             engine: &mutations,
+            audit: &audit,
             marker_store: &store,
             marker,
             spaces,
@@ -370,6 +375,7 @@ fn reconciled_shared(
         globals,
         Restored {
             engine: host.mutations.as_ref(),
+            audit: &host.audit,
             marker_store: marker_store.as_ref(),
             marker,
             spaces: spaces.clone(),
@@ -447,6 +453,7 @@ fn settle_all(
 ) -> Result<Vec<SpaceReport>, Failure> {
     let Restored {
         engine,
+        audit,
         marker_store,
         mut marker,
         spaces,
@@ -505,8 +512,9 @@ fn settle_all(
         let outcome = match (read, &awaiting.trails) {
             (Err(why), _) => Outcome::Uncertain(why.clone()),
             (Ok(_), None) => Outcome::Uncertain(
-                "the restore ran before it recorded what the snapshot knew of the space's trails: \
-                 nothing tells the snapshot's checkpoints from those sealed since"
+                "the restore did not record what the snapshot knew of the space's trails, for \
+                 they did not read or an earlier version ran it: nothing tells the snapshot's \
+                 records from those written since"
                     .to_owned(),
             ),
             (Ok(fetched), Some(known)) => {
@@ -529,8 +537,13 @@ fn settle_all(
                 reconcile::reconcile(
                     awaiting.plane_id,
                     host_id,
-                    awaiting.last,
-                    known,
+                    &Snapshot {
+                        last: awaiting.last,
+                        known,
+                        record: &|known, seq| {
+                            reconcile::snapshot_record(audit, awaiting.plane_id, known, seq)
+                        },
+                    },
                     &exported,
                     &shortfalls,
                     &keys,
@@ -614,14 +627,6 @@ fn settle_all(
                         Some(refused.message),
                     )),
                 }
-            }
-            Outcome::NotReady(why) => {
-                reports.push(report(
-                    codes::client::NOT_READY,
-                    awaiting.last,
-                    0,
-                    Some(why),
-                ));
             }
             Outcome::Uncertain(why) => match settling {
                 None | Some(Settling::Approve { .. }) => {
@@ -987,8 +992,8 @@ fn shortfalls_of(
         let trail = trail_of(gap);
         let name = trail.map(name_of);
         let shortfall = Shortfall {
-            through: gap["to_seq"].as_u64(),
-            record: record_of(&gap["to_record"]),
+            through: gap["through_seq"].as_u64(),
+            record: record_of(&gap["through_record"]),
             forked: false,
             shown: format!(
                 "the Audit Plane {audit_plane} refused records of the trail `{}` that follow its \
@@ -1791,9 +1796,10 @@ mod tests {
             trail(None, "host", "sha256:host", none()),
         ];
         let record = Digest::compute(b"a record");
-        let gap = |digest: &str, to: u64, record| {
+        let gap = |digest: &str, through: u64, record| {
             serde_json::json!({
-                "trail": digest, "from_seq": 1, "to_seq": to, "to_record": record,
+                "trail": digest, "from_seq": 1, "to_seq": 1, "to_record": "sha256:missing",
+                "through_seq": through, "through_record": record,
             })
         };
         let shown = serde_json::json!({

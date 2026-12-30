@@ -181,9 +181,13 @@ message TrailGap {
   uint64 from_seq = 2;
   uint64 to_seq = 3;
   // The digest of the record `to_seq`, as the record that followed it names it: which record is
-  // missing, and what is held at that sequence covers the gap only when it is this one. Absent when
-  // none followed, or the gap was kept before the quarantine named it.
+  // missing. Absent when none followed, or the gap was kept before the quarantine named it.
   optional string to_record = 4;
+  // The last record of the longest batch refused for the gap, its sequence and its digest: how far
+  // the trail went past it. What is held of the trail covers the gap only when it holds this very
+  // record. Absent when none followed, or the gap was kept before the quarantine named it.
+  optional uint64 through_seq = 5;
+  optional string through_record = 6;
 }
 
 // A fork of a trail: a batch whose first record does not continue the last kept, kept in the

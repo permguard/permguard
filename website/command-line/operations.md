@@ -186,6 +186,7 @@ A Host's own trails, and a Plane's that touched no tenant, are `platform`'s, rea
 | `audit_rollback` | each trail the Host reported this Audit Plane keeping less of than it acknowledged                                                                    |
 | `stated`         | when the Host last stated the trails of each of its spaces; a space it never stated is not listed                                                     |
 
+A gap names the last record the Host sent past it, `through_seq` and `through_record`: what is kept later covers the gap once it holds that very record.
 What a Host stated of a trail stands until a later heartbeat states that trail again: a heartbeat that leaves a trail out takes nothing back.
 After a restore, what it stated of a space before is replaced whole by the first heartbeat that states the space again, once it is reconciled or its risk accepted.
 
@@ -946,20 +947,28 @@ It runs with the server stopped, on the volume or, with `--server-config`, on th
 | `--accept-risk <REASON>` | settle a space whose completeness cannot be proved as `risk_accepted`, saying why                          |
 | `--operator <NAME>`      | who accepts the risk, recorded with it; `approve`: who approves it, never the operator who planned it      |
 
-| Outcome              | The space                                                                                                   |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `reconciled`         | every number past the snapshot proved and applied: its Plane serves at its next start                       |
-| not ready            | a missing number, a fork, a trail without the snapshot's checkpoint, or a record no registered type decodes |
-| `recovery_uncertain` | the Audit Plane is gone, or does not prove it holds every trail whole: `--accept-risk` settles it           |
-| `risk_accepted`      | serving on the operator's confirmation, recorded with the name, never shown as reconciled                   |
+| Outcome              | The space                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `reconciled`         | every number past the snapshot proved and applied: its Plane serves at its next start             |
+| not ready            | a record this version has no decoder for, or a change that could not be applied: run it again     |
+| `recovery_uncertain` | the Audit Plane is gone, or does not prove it holds every change made: `--accept-risk` settles it |
+| `risk_accepted`      | serving on the operator's confirmation, recorded with the name, never shown as reconciled         |
 
-A space is `recovery_uncertain`, the trail and the number named, when the Audit Plane shows that something may be missing and does not hold the very record it goes to:
+A space is `recovery_uncertain`, the trail and the number named, when the Audit Plane shows that something may be missing, and neither it nor the snapshot holds the very record it goes to:
 
 - a trail kept less far than the Host stated it, or that the Host could not read;
 - a trail the Host reported in `audit_rollback`, or one with a gap in the quarantine;
+- a number missing, two records at one place, or a record or a seal that does not verify: a seal no given key verifies may need the keys kept apart, with `--keys`;
+- a trail not shown to be the snapshot's: it holds neither the last checkpoint of the snapshot nor the last record both would hold;
 - a trail with a fork in the quarantine: the Host wrote other records than the ones kept, and they are not held;
 - a security mutation past the last seal of its trail, which nothing signed proves whole;
-- a space the Host never stated to the active Audit Plane.
+- a space the Host never stated to the active Audit Plane;
+- a space whose audit trails, or the acknowledgements of the Host, `restore run` could not read: its output says so.
+
+A snapshot that goes further than the Audit Plane is no such case: a Host writes and seals a last time as it stops, so a copy of its stopped volume holds records nothing shipped.
+The space is `reconciled`, and the restored Host ships them once it starts.
+
+A space is not ready only for what a later run may settle: with the version that wrote the record, or once the cause named is gone.
 
 `restore run` records what the snapshot knew of each trail, and `reconcile` judges by that: a restore run by a version that did not record it leaves every space `recovery_uncertain`.
 A restored Host started by mistake before `reconcile` serves nothing of these spaces, and neither ships their trails to the Audit Plane nor states them: stop it and run `reconcile`.
@@ -1012,6 +1021,16 @@ Where the Audit Plane keeps records past that one, the mutations `reconcile` rep
 - The Host's volume, or its database and bucket, then holds the only copy of the mutations made since the restore: a later restore of that space is `recovery_uncertain`, and `--accept-risk` settles it without them.
 
 Keep the volume and the backup from before the restore, and back up the restored Host often: nothing starts such a trail anew yet.
+
+#### Known limit: a backup older than the Host's last registration
+
+A Host registers its keys again at each start, key rotation and renewed credential, and each registration names the one before it.
+Where the original Host registered after the backup, the restored one names an older registration, and the Audit Plane refuses it at every pass with `registration_stale`: none of its trails ships.
+
+- The Host's log says `registration_stale`, and `permguard audit hosts` shows the Host `stale`, then `dead`.
+- A copy of a Host that was stopped, and not started since, is not affected.
+
+Its records stay on its volume, or in its database and bucket, as above: nothing registers such a Host again yet.
 
 ## migrate
 
