@@ -706,7 +706,7 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
 /// is never left behind a success.
 #[cfg(unix)]
 #[test]
-fn every_cat_view_fails_when_its_output_does_not_take_it() {
+fn an_answer_its_output_does_not_take_fails_the_command() {
     let dir = scratch("objects-refused-output");
     write_sources(&dir);
     assert!(run(&dir, &["init", "cli-test"]).status.success());
@@ -723,13 +723,18 @@ fn every_cat_view_fails_when_its_output_does_not_take_it() {
         .expect("a digest")
         .to_owned();
 
-    for view in ["--raw", "--content", "--human", "--inspect"] {
+    let cat = |view| vec!["objects", "cat", &blob, view];
+    let views = ["--raw", "--content", "--human", "--inspect"].map(cat);
+    for args in views
+        .into_iter()
+        .chain([vec!["--help"], vec!["help", "zones"], vec![]])
+    {
         // A datagram socket with no peer: every write to it fails, and none as a closed pipe.
         let refusing = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
         let output = permguard()
             .arg("-w")
             .arg(&dir)
-            .args(["objects", "cat", &blob, view])
+            .args(&args)
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
             .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 refusing,
@@ -739,12 +744,12 @@ fn every_cat_view_fails_when_its_output_does_not_take_it() {
         assert_eq!(
             output.status.code(),
             Some(70),
-            "{view}: {}",
+            "{args:?}: {}",
             stderr(&output)
         );
         assert!(
             stderr(&output).contains("writing the output"),
-            "{view}: {}",
+            "{args:?}: {}",
             stderr(&output)
         );
     }

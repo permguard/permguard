@@ -518,12 +518,7 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
     let matches = match extensions.tree().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) => {
-            let requested = !error.use_stderr();
-            print_clap(&error, asked);
-
-            // `--help` and `--version` are errors only in clap's plumbing: the user asked, and got
-            // what they asked for.
-            return ExitCode::from(if requested { EXIT_READY } else { EXIT_USAGE });
+            return print_clap(&error, asked);
         }
     };
 
@@ -563,12 +558,7 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
     let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => {
-            let requested = !error.use_stderr();
-            print_clap(&error, asked);
-
-            // `--help` and `--version` are errors only in clap's plumbing: the user asked, and got
-            // what they asked for.
-            return ExitCode::from(if requested { EXIT_READY } else { EXIT_USAGE });
+            return print_clap(&error, asked);
         }
     };
 
@@ -729,10 +719,13 @@ fn removed_command(words: &[&str]) -> Option<String> {
 /// command line on the diagnostics, coloured by the stream it is written to (BUG-0247). Under
 /// `-o json` or `-o yaml` a wrong command line is the same `{class, code, message}` document every
 /// other refusal is (BUG-0294); help and version stay what they are.
-fn print_clap(error: &clap::Error, asked: OutputFormat) {
+///
+/// Answers the exit status: a wrong command line is a usage error. `--help` and `--version` are
+/// errors only in clap's plumbing: the user asked, and got what they asked for once it is written.
+fn print_clap(error: &clap::Error, asked: OutputFormat) -> ExitCode {
     if error.use_stderr() && asked != OutputFormat::Terminal {
         let _ = Failure::usage(clap_message(error)).report(asked);
-        return;
+        return ExitCode::from(EXIT_USAGE);
     }
     let rendered = error.render();
     let text = if clap_coloured(error.use_stderr()) {
@@ -740,11 +733,20 @@ fn print_clap(error: &clap::Error, asked: OutputFormat) {
     } else {
         rendered.to_string()
     };
-    let _ = if error.use_stderr() {
-        crate::streams::err(|out| std::io::Write::write_all(out, text.as_bytes()))
-    } else {
-        crate::streams::out(|out| std::io::Write::write_all(out, text.as_bytes()))
-    };
+    if error.use_stderr() {
+        let _ = crate::streams::err(|out| std::io::Write::write_all(out, text.as_bytes()));
+        return ExitCode::from(EXIT_USAGE);
+    }
+    match print_text(&text, &Trace::new(false)) {
+        Ok(()) => ExitCode::from(EXIT_READY),
+        Err(failure) => ExitCode::from(failure.report(asked)),
+    }
+}
+
+/// Writes `text`, a help or a version, on the output.
+fn print_text(text: &str, trace: &Trace) -> Result<(), Failure> {
+    let written = crate::streams::out(|out| std::io::Write::write_all(out, text.as_bytes()));
+    crate::session::written(written, trace)
 }
 
 /// Clap's refusal as one sentence: its first paragraph, without the `error: ` it starts with and
@@ -826,14 +828,14 @@ fn clap_coloured(on_stderr: bool) -> bool {
 }
 
 /// A command's help, on the output, coloured as clap colours `--help`.
-fn print_command_help(command: &mut clap::Command) -> std::io::Result<()> {
+fn print_command_help(command: &mut clap::Command, trace: &Trace) -> Result<(), Failure> {
     let rendered = command.render_help();
     let text = if clap_coloured(false) {
         rendered.ansi().to_string()
     } else {
         rendered.to_string()
     };
-    crate::streams::out(|out| std::io::Write::write_all(out, text.as_bytes()))
+    print_text(&text, trace)
 }
 
 /// Answers `permguard help [COMMAND]...` with the help the named command answers `-h` with: the
@@ -850,23 +852,21 @@ fn print_help(path: &[String], extensions: &Extensions, asked: OutputFormat) -> 
 
     for name in path {
         let Some(found) = current.find_subcommand(name) else {
-            print_clap(
+            return print_clap(
                 &current.clone().error(
                     clap::error::ErrorKind::InvalidSubcommand,
                     format!("unrecognized subcommand '{name}'"),
                 ),
                 asked,
             );
-
-            return ExitCode::from(EXIT_USAGE);
         };
 
         current = found;
     }
 
-    match print_command_help(&mut current.clone()) {
+    match print_command_help(&mut current.clone(), &Trace::new(false)) {
         Ok(()) => ExitCode::from(EXIT_READY),
-        Err(error) => ExitCode::from(Failure::internal(error).report(OutputFormat::Terminal)),
+        Err(failure) => ExitCode::from(failure.report(asked)),
     }
 }
 
@@ -886,7 +886,7 @@ fn dispatch(cli: Cli, extensions: &Extensions) -> Result<ExitCode, Failure> {
         // `print_help`, not `write_help`: clap styles the former like `--help` and renders the
         // latter plain, and the bare command must not be the one place the banner goes white.
         (false, None) => {
-            print_command_help(&mut extensions.tree()).map_err(Failure::internal)?;
+            print_command_help(&mut extensions.tree(), &trace)?;
 
             return Ok(ExitCode::from(EXIT_READY));
         }
