@@ -1234,7 +1234,8 @@ fn a_record_named_by_no_id_is_refused() {
     let directory = tenant.join("zones").join("delivery");
     std::fs::create_dir_all(&directory).expect("the directory");
     let refused = catalog.export().expect_err("a zone's directory of no id");
-    assert!(refused.to_string().contains("zones/delivery"), "{refused}");
+    let named = directory.display().to_string();
+    assert!(refused.to_string().contains(&named), "{refused}");
     std::fs::remove_dir(&directory).expect("removed");
 
     catalog
@@ -1250,4 +1251,5 @@ fn a_record_named_by_no_id_is_refused() {
         let refused = refused.expect_err("a tombstone of no id");
         assert!(refused.to_string().contains("delivery.json"), "{refused}");
     }
+    let _ = std::fs::remove_dir_all(root);
 }
