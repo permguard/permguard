@@ -5579,6 +5579,73 @@ mod shipping {
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
+        /// Restore and clone, a settlement a crash stopped: the epoch it opened is found again, and a
+        /// trail that does not read is refused, never taken for one that opened none.
+        #[test]
+        fn sec_027_an_opening_that_does_not_read_is_never_taken_for_none() {
+            let f = fixture("reconcile-unread-opening");
+            mutation(&f, ZONE_ONE, 0, 1);
+            let snapshot = known(&f);
+            let space_id = space(&f).to_string();
+            f.engine
+                .append(
+                    &AuditEvent::new(
+                        crate::restore::AUDIT_RISK_ACCEPTED,
+                        Subject::System("restore"),
+                    )
+                    .in_space(f.space)
+                    .with_facts(&[
+                        ("plane_id", Fact::Text(&space_id)),
+                        ("security_epoch", Fact::Uint(1)),
+                        ("security_number", Fact::Uint(1)),
+                        ("reason", Fact::Text("a disk was lost")),
+                    ]),
+                    None,
+                )
+                .expect("an opening");
+            let last_opened = || reconcile::last_opened(&f.engine, space(&f), Some(&snapshot));
+            assert_eq!(last_opened(), Ok(SecuritySeq::new(1, 1)));
+
+            let day = holding(&f.root, crate::restore::AUDIT_RISK_ACCEPTED.as_bytes());
+            let whole = std::fs::read(&day).expect("read");
+            std::fs::write(&day, &whole[..whole.len() - 5]).expect("cut");
+            assert!(last_opened().is_err(), "a day file cut inside a record");
+
+            std::fs::write(&day, vec![0xff; whole.len()]).expect("damaged");
+            assert!(last_opened().is_err(), "a day file that does not read");
+
+            std::fs::remove_file(&day).expect("removed");
+            assert!(
+                last_opened().is_err(),
+                "a day no anchor says retention took"
+            );
+
+            std::fs::write(&day, &whole).expect("put back");
+            assert_eq!(last_opened(), Ok(SecuritySeq::new(1, 1)));
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// The one day file under `directory` that holds `text`.
+        fn holding(directory: &std::path::Path, text: &[u8]) -> std::path::PathBuf {
+            let mut found = Vec::new();
+            let mut left = vec![directory.to_path_buf()];
+            while let Some(path) = left.pop() {
+                if path.is_dir() {
+                    let entries = std::fs::read_dir(&path).expect("listed");
+                    left.extend(entries.map(|entry| entry.expect("an entry").path()));
+                } else if path.to_string_lossy().ends_with(trail::DAY_SUFFIX)
+                    && std::fs::read(&path)
+                        .expect("read")
+                        .windows(text.len())
+                        .any(|held| held == text)
+                {
+                    found.push(path);
+                }
+            }
+            assert_eq!(found.len(), 1, "{found:?}");
+            found.remove(0)
+        }
+
         /// Restore and clone: a trail that proves nothing still shows which numbers are of another
         /// history, and none from the first of them on is proved, whichever trail holds it.
         #[test]

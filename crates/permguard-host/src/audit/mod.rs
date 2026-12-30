@@ -1941,19 +1941,19 @@ impl Engine {
         Ok(digest.filter(|_| previous.as_ref() == Some(&last.1)))
     }
 
-    /// The records of `held` from `from` on that read, in order: those retention deleted are passed
-    /// over, and one that does not read ends them.
+    /// The records of `held` from `from` on, in order, up to where the trail continues now. Those
+    /// retention deleted, which its anchor says, are passed over; any other that is missing or does
+    /// not read is refused, never the end of the trail: whoever looks for the last record of a kind
+    /// would take it for none.
     pub fn records_from(&self, held: &HeldTrail, from: u64) -> Result<Vec<AuditRecord>, String> {
         let store = backlog::view(self, held)?;
-        let mut records = Vec::new();
-        for stored in backlog::Records::of(store.as_ref(), None, from, u64::MAX)? {
-            match stored {
-                Ok(stored) => records.push(stored.record),
-                Err(backlog::Unread::Lost { next: Some(_), .. }) => {}
-                Err(_) => break,
-            }
-        }
-        Ok(records)
+        let end = self.trail_state(held)?.map_or(0, |state| state.next_seq);
+        let retained = trail::anchor(store.as_ref())
+            .map_err(|error| error.to_string())?
+            .map_or(0, |anchor| anchor.low_watermark);
+        backlog::Records::of(store.as_ref(), None, from.max(retained), end)?
+            .map(|stored| Ok(stored?.record))
+            .collect()
     }
 
     /// The epoch of the key set that signs the checkpoints now; `None` when nothing signs them.
