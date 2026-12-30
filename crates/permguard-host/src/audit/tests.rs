@@ -5630,6 +5630,21 @@ mod shipping {
             let reopened = Engine::with_registry(&f.volume, REGISTRY, stamp(), time, None);
             let reopened = reopened.expect("opens");
             assert!(reconcile::last_opened(&reopened, space(&f), Some(&after)).is_err());
+
+            // The trail that no longer says what it is of, and the one gone whole.
+            let trail = day.parent().expect("a trail").to_path_buf();
+            let named = trail.join("META.cbor");
+            let meta = std::fs::read(&named).expect("read");
+            std::fs::write(&named, [0xff; 8]).expect("damaged");
+            for known in [Some(&snapshot[..]), Some(&after[..]), None] {
+                let unread = reconcile::last_opened(&reopened, space(&f), known);
+                let why = unread.expect_err("a trail that does not say what it is of");
+                assert!(why.contains("the trail `security:plane/control`"), "{why}");
+            }
+            std::fs::write(&named, meta).expect("put back");
+            std::fs::remove_dir_all(&trail).expect("removed");
+            let gone = reconcile::last_opened(&reopened, space(&f), Some(&after));
+            assert!(gone.expect_err("gone").contains("it is gone"));
             let _ = std::fs::remove_dir_all(&f.root);
         }
 

@@ -1764,6 +1764,12 @@ impl Engine {
         }
     }
 
+    /// The resource the records of the space `plane_id` itself are kept under, `plane/<plane>`;
+    /// `None` for one the trails do not run.
+    pub fn root_of(&self, plane_id: &[u8; 16]) -> Option<String> {
+        self.inner.trails.root_of(plane_id)
+    }
+
     /// The space whose trails keep the records of `resource`: `None` for the Host's own.
     pub fn space_of(&self, resource: &str) -> Option<[u8; 16]> {
         self.inner.trails.space_of(resource)

@@ -810,7 +810,8 @@ impl Restored<'_> {
                 report.state = codes::client::NOT_READY;
                 report.why = Some(format!(
                     "whether an earlier settlement opened an epoch is not known, {unread}; put \
-                     the trail's files back as they were, then run it again"
+                     that trail's files back as they stood before the damage, not as the snapshot \
+                     holds them, or restore the snapshot again, and run it again"
                 ));
                 return Ok(report);
             }
@@ -819,7 +820,14 @@ impl Restored<'_> {
             None if opened <= proved => proved,
             _ => Some(next_epoch(proved, opened, &mutations)?),
         };
-        let into = (self.stores)(space)?;
+        let into = match (self.stores)(space) {
+            Ok(into) => into,
+            Err(refused) => {
+                report.state = codes::client::NOT_READY;
+                report.why = Some(refused.message);
+                return Ok(report);
+            }
+        };
         // Written by the operation, each time it is run.
         let written = std::cell::RefCell::new(Written::default());
         let settled = Settled {

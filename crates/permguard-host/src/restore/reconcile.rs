@@ -470,23 +470,50 @@ pub fn snapshot_record(
 /// stopped before the marker recorded it wrote its record, and the next one opens another. `known`
 /// is where each trail ended in the snapshot; `None` when it was not recorded, and all of it is read.
 ///
-/// Only the trail an opening is written in is read, the space's own root: another of the space's
-/// trails that does not read says nothing of it. That one not reading is refused.
+/// Only the trails an opening is written in are read: another of the space's that does not read
+/// says nothing of it. One of them that does not read, or that the snapshot held and is gone, is
+/// refused.
 pub fn last_opened(
     engine: &Engine,
     space: PlaneId,
     known: Option<&[Known]>,
 ) -> Result<Option<SecuritySeq>, String> {
+    // The space's own root; `host` is the Host's own, and where an earlier version wrote the
+    // openings of a space kept apart, among that space's trails.
+    let mut roots = vec![crate::audit::HOST.to_owned()];
+    if space != PlaneId::HOST {
+        roots.extend(engine.root_of(space.as_bytes()));
+    }
     let trails = engine.shipped_trails().map_err(|error| error.to_string())?;
     let mut opened = None;
-    let root = |held: &&HeldTrail| {
-        held.1 == Class::Security && of(engine, held) == space && is_root(space, &held.2)
-    };
-    for held in trails.held.iter().filter(root) {
-        let name = trail_name(held.1, &held.2);
+    for root in roots {
+        let name = trail_name(Class::Security, &root);
+        // One that does not say what it is of is named by the digest it is kept under.
+        let unnamed = trail_name(
+            Class::Security,
+            &crate::audit::trail::resource_digest(&root),
+        );
+        let mut unread = trails.unreadable.iter().map(|(_, unread)| unread);
+        if let Some(unread) =
+            unread.find(|unread| in_space(unread.plane_id) == space && unread.trail == unnamed)
+        {
+            return Err(format!("the trail `{name}`: {}", unread.reason));
+        }
         let ended = known
             .and_then(|known| known.iter().find(|known| known.name == name))
             .and_then(|known| known.last.as_ref());
+        let held = trails
+            .held
+            .iter()
+            .find(|held| held.1 == Class::Security && held.2 == root && of(engine, held) == space);
+        let Some(held) = held else {
+            if ended.is_some() {
+                return Err(format!(
+                    "the trail `{name}`: the snapshot held it, and it is gone"
+                ));
+            }
+            continue;
+        };
         let from = ended.map_or(0, |(last, _)| last + 1);
         let records = engine
             .records_from(held, from)
@@ -498,17 +525,6 @@ pub fn last_opened(
         }
     }
     Ok(opened)
-}
-
-/// Whether `resource` is the root of `space`, which the records of the space itself are written
-/// under: `plane/<plane>`, and `host` for the Host's own.
-fn is_root(space: PlaneId, resource: &str) -> bool {
-    match space {
-        PlaneId::HOST => resource == crate::audit::HOST,
-        _ => resource
-            .strip_prefix("plane/")
-            .is_some_and(|plane| !plane.is_empty() && !plane.contains('/')),
-    }
 }
 
 /// The space the Audit Plane keeps the trail `held` under.
