@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 
+use permguard_core::encoding::hex;
 use permguard_host::membership::MembershipError;
 use permguard_host::membership::store::{Change, Doc, Listed, Listing, MemberStore};
 use permguard_host::spaces::PlaneId;
@@ -183,10 +184,6 @@ impl PostgresMembers {
             Ok(())
         })
     }
-}
-
-fn hex(bytes: &[u8; 16]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The scope every instance's change of the memberships takes shared, and an identity reset takes

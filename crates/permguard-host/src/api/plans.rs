@@ -448,11 +448,7 @@ pub fn held_plan(
             format!("`receipt` is not a plan receipt: {error}"),
         )
     })?;
-    let plan_id: String = receipt
-        .plan_id
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let plan_id = permguard_core::encoding::hex(&receipt.plan_id);
     let plan = replay.plan_of(principal, &plan_id, now)?;
     // A receipt is its Host identity's: one made before an identity reset names the identity that
     // was retired, and runs nothing on the one that took its place, whether the run is the Host

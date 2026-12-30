@@ -29,7 +29,6 @@
 //! RFC 8785 canonical JSON of the descriptor, a closed object with exactly the members above.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -249,13 +248,7 @@ impl Descriptor {
         hasher.update(&canonical);
         let digest = hasher.finalize();
 
-        let mut text = String::with_capacity(7 + 64);
-        text.push_str("sha256:");
-        for byte in digest {
-            // Writing to a `String` cannot fail.
-            let _ = write!(text, "{byte:02x}");
-        }
-        text
+        format!("sha256:{}", permguard_core::encoding::hex(&digest))
     }
 }
 

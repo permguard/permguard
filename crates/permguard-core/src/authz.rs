@@ -1465,13 +1465,7 @@ impl TokenGrant {
         TokenStatusRef {
             uri: self.list_uri.clone(),
             iat: self.list_iat,
-            digest: format!(
-                "sha256:{}",
-                self.list_digest
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            ),
+            digest: format!("sha256:{}", crate::encoding::hex(&self.list_digest)),
         }
     }
 }

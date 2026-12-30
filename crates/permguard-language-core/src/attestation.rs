@@ -343,11 +343,7 @@ fn digest(domain: &str, value: &Value) -> Result<String, DigestError> {
     hasher.update(&canonical);
     Ok(format!(
         "sha256:{}",
-        hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        permguard_core::encoding::hex(&hasher.finalize())
     ))
 }
 

@@ -830,11 +830,7 @@ pub fn normalized(issuer: &str) -> String {
 pub fn kept_keys(issuer: &str, sets: &KeySets, document: Option<&PublishedDocument>) -> KeptKeys {
     let set = |bound: &published::BoundSet| KeptSet {
         epoch: bound.epoch,
-        digest: bound
-            .digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        digest: permguard_core::encoding::hex(&bound.digest),
     };
     KeptKeys {
         issuer: issuer.to_owned(),

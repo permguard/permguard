@@ -6,12 +6,8 @@
 //! body. The secret never leaves this module in any form but the signature.
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use permguard_core::encoding::hex;
 use sha2::{Digest as _, Sha256};
-
-/// Lowercase hexadecimal.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 
 /// The SHA-256 of `bytes`, in hexadecimal: how a request names its body.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

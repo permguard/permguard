@@ -65,8 +65,6 @@ impl RequestId {
     /// not need a dependency to meet. Sixteen hex characters from the system's generator is far more
     /// than enough to make a collision uninteresting.
     fn generated() -> Self {
-        use std::fmt::Write;
-
         let mut material = [0_u8; 8];
         // A failure here would mean the system has no randomness, which is not a reason to refuse a
         // request — it is a reason for this one request to be named less distinctly.
@@ -75,11 +73,7 @@ impl RequestId {
             return Self("unnamed".to_owned());
         }
 
-        Self(material.iter().fold(String::new(), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-
-            out
-        }))
+        Self(permguard_core::encoding::hex(&material))
     }
 }
 

@@ -91,11 +91,10 @@ pub fn temp_name() -> String {
     hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_be_bytes());
     hasher.update(format!("{:?}", std::thread::current().id()).as_bytes());
     let digest = hasher.finalize();
-    let mut name = String::from(TEMP_PREFIX);
-    for byte in &digest[..8] {
-        name.push_str(&format!("{byte:02x}"));
-    }
-    name
+    format!(
+        "{TEMP_PREFIX}{}",
+        permguard_core::encoding::hex(&digest[..8])
+    )
 }
 
 impl Dir {

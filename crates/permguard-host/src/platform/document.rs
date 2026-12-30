@@ -133,11 +133,10 @@ fn canonical(body: &Body) -> Result<Vec<u8>, String> {
 
 /// `sha256:` and the hex SHA-256 of `body` without its digest.
 fn digest_of(body: &Body) -> Result<String, String> {
-    let hex: String = Sha256::digest(canonical(body)?)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("sha256:{hex}"))
+    Ok(format!(
+        "sha256:{}",
+        permguard_core::encoding::hex(&Sha256::digest(canonical(body)?))
+    ))
 }
 
 /// The document the Platform Plane `own`, as its credential states it, publishes from its

@@ -158,7 +158,7 @@ impl Volume {
 
     /// The volume's identity as 32 lowercase hex characters.
     pub fn id_hex(&self) -> String {
-        self.id.iter().map(|byte| format!("{byte:02x}")).collect()
+        permguard_core::encoding::hex(&self.id)
     }
 
     /// The lease generation this process holds the volume under: every frame it appends carries it.

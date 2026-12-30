@@ -40,6 +40,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::dpop::PROOF_TYPE;
 use permguard_core::codes;
 use permguard_core::{Metric, Metrics};
+use permguard_objects::crypto::thumbprint::JwkMembers;
 use sha2::{Digest as _, Sha256};
 
 /// The most bytes a proof takes, checked before it is split.
@@ -169,28 +170,7 @@ pub fn url_of(public_url: &str, path: &str) -> String {
 /// The thumbprint (RFC 7638) of a public `jwk`: the SHA-256 of its required members, in that
 /// order and with no spaces, in unpadded base64url. `None` for a key of no type this module reads.
 pub fn thumbprint(jwk: &serde_json::Value) -> Option<String> {
-    let text = |name: &str| jwk.get(name)?.as_str().map(str::to_owned);
-    let quoted = |value: String| serde_json::to_string(&value).ok();
-    let members = match jwk.get("kty")?.as_str()? {
-        "EC" => format!(
-            "{{\"crv\":{},\"kty\":\"EC\",\"x\":{},\"y\":{}}}",
-            quoted(text("crv")?)?,
-            quoted(text("x")?)?,
-            quoted(text("y")?)?
-        ),
-        "OKP" => format!(
-            "{{\"crv\":{},\"kty\":\"OKP\",\"x\":{}}}",
-            quoted(text("crv")?)?,
-            quoted(text("x")?)?
-        ),
-        "RSA" => format!(
-            "{{\"e\":{},\"kty\":\"RSA\",\"n\":{}}}",
-            quoted(text("e")?)?,
-            quoted(text("n")?)?
-        ),
-        _ => return None,
-    };
-    Some(URL_SAFE_NO_PAD.encode(Sha256::digest(members.as_bytes())))
+    JwkMembers::of(jwk).map(|members| members.thumbprint())
 }
 
 /// The SHA-256 of an access token, as a proof's `ath` carries it.

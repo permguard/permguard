@@ -120,10 +120,7 @@ pub fn check_zone_key_version(
             &Uuid::from_bytes([0; 16]),
             &[permguard_core::domains::digest::SECRET_WITNESS.as_bytes()],
         )
-        .map_or_else(
-            || "-".to_owned(),
-            |tag| tag.iter().map(|byte| format!("{byte:02x}")).collect(),
-        );
+        .map_or_else(|| "-".to_owned(), |tag| permguard_core::encoding::hex(&tag));
     let path = zone_keys_path(data, tenant);
     // Nothing is recorded on a refusal (after the review).
     let held = read_witness(&path)?.unwrap_or_default();

@@ -70,12 +70,7 @@ pub struct Claims {
 /// The digest a proof names for a ring statement: `sha256:` and the hex of its bytes.
 pub fn ring_digest(statement: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, statement);
-    let hex: String = digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("sha256:{hex}")
+    format!("sha256:{}", permguard_core::encoding::hex(digest.as_ref()))
 }
 
 /// Checks a challenge as it travels: unpadded base64url of 16 to 64 bytes.

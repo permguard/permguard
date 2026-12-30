@@ -71,12 +71,68 @@ impl fmt::Display for ThumbprintError {
 
 impl std::error::Error for ThumbprintError {}
 
+/// The required members of a public key's JWK (RFC 7638 §3.2), each value as the JWK spells it: the
+/// one place a thumbprint is computed, whatever the key was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JwkMembers {
+    /// A key on a NIST curve.
+    Ec { crv: String, x: String, y: String },
+    /// An Edwards key.
+    Okp { crv: String, x: String },
+    /// An RSA key.
+    Rsa { e: String, n: String },
+}
+
+impl JwkMembers {
+    /// Those of `jwk`; `None` for a key of another type, or one that lacks a member as text.
+    pub fn of(jwk: &serde_json::Value) -> Option<Self> {
+        let text = |name: &str| jwk.get(name)?.as_str().map(str::to_owned);
+        Some(match jwk.get("kty")?.as_str()? {
+            "EC" => Self::Ec {
+                crv: text("crv")?,
+                x: text("x")?,
+                y: text("y")?,
+            },
+            "OKP" => Self::Okp {
+                crv: text("crv")?,
+                x: text("x")?,
+            },
+            "RSA" => Self::Rsa {
+                e: text("e")?,
+                n: text("n")?,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The JWK of these members alone, in lexicographic order and with no whitespace: what RFC 7638
+    /// hashes.
+    pub fn canonical(&self) -> String {
+        let quoted = |text: &str| serde_json::Value::from(text).to_string();
+        match self {
+            Self::Ec { crv, x, y } => format!(
+                r#"{{"crv":{},"kty":"EC","x":{},"y":{}}}"#,
+                quoted(crv),
+                quoted(x),
+                quoted(y)
+            ),
+            Self::Okp { crv, x } => {
+                format!(r#"{{"crv":{},"kty":"OKP","x":{}}}"#, quoted(crv), quoted(x))
+            }
+            Self::Rsa { e, n } => format!(r#"{{"e":{},"kty":"RSA","n":{}}}"#, quoted(e), quoted(n)),
+        }
+    }
+
+    /// The RFC 7638 thumbprint: base64url of the SHA-256 of [`Self::canonical`].
+    pub fn thumbprint(&self) -> String {
+        B64.encode(Sha256::digest(self.canonical().as_bytes()))
+    }
+}
+
 /// The RFC 7638 thumbprint of a public key: base64url of the SHA-256 over the required JWK members
 /// in lexicographic order, serialised without whitespace.
 ///
 /// For an Edwards key the members are `crv`, `kty`, `x`; for a NIST curve `crv`, `kty`, `x`, `y`.
-/// The values are base64url and the names are plain ASCII, so the JSON is written directly and is
-/// already its own canonical form.
 pub fn jwk_thumbprint(suite: Suite, public_key: &[u8]) -> Result<String, ThumbprintError> {
     let malformed = || ThumbprintError::KeyMalformed {
         suite,
@@ -85,26 +141,24 @@ pub fn jwk_thumbprint(suite: Suite, public_key: &[u8]) -> Result<String, Thumbpr
     if public_key.len() != suite.public_key_len() {
         return Err(malformed());
     }
-    let json = match suite {
-        Suite::Ed25519Sha256V1 => {
-            format!(
-                r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
-                B64.encode(public_key)
-            )
-        }
+    let members = match suite {
+        Suite::Ed25519Sha256V1 => JwkMembers::Okp {
+            crv: "Ed25519".to_owned(),
+            x: B64.encode(public_key),
+        },
         Suite::P256Sha256V1 => {
             if public_key[0] != 0x04 {
                 return Err(malformed());
             }
-            format!(
-                r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
-                B64.encode(&public_key[1..33]),
-                B64.encode(&public_key[33..65])
-            )
+            JwkMembers::Ec {
+                crv: "P-256".to_owned(),
+                x: B64.encode(&public_key[1..33]),
+                y: B64.encode(&public_key[33..65]),
+            }
         }
     };
 
-    Ok(B64.encode(Sha256::digest(json.as_bytes())))
+    Ok(members.thumbprint())
 }
 
 /// The `kid` a signature carries: the ring's name, a colon, the thumbprint.
@@ -332,6 +386,50 @@ mod tests {
         assert_eq!(split_kid(&format!(":{thumbprint}")), None);
         assert_eq!(split_kid("ring:"), None);
         assert_eq!(split_kid("ring:abc_DEF-123"), None, "not a thumbprint");
+    }
+
+    /// The example of RFC 7638 §3.1, with the optional members it leaves out.
+    #[test]
+    fn the_example_of_rfc_7638_has_its_thumbprint() {
+        let jwk = serde_json::json!({
+            "kty": "RSA",
+            "n": "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw",
+            "e": "AQAB",
+            "alg": "RS256",
+            "kid": "2011-04-29",
+        });
+
+        let members = JwkMembers::of(&jwk).expect("an RSA key");
+
+        assert_eq!(
+            members.thumbprint(),
+            "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+        );
+    }
+
+    #[test]
+    fn a_key_of_another_type_or_without_a_member_has_none() {
+        for jwk in [
+            serde_json::json!({"kty": "oct", "k": "AA"}),
+            serde_json::json!({"kty": "EC", "crv": "P-256", "x": "AA"}),
+            serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": 1}),
+            serde_json::json!({"crv": "Ed25519", "x": "AA"}),
+        ] {
+            assert_eq!(JwkMembers::of(&jwk), None, "{jwk}");
+        }
+    }
+
+    #[test]
+    fn a_member_is_hashed_as_json_text() {
+        let members = JwkMembers::Okp {
+            crv: "a\"b".to_owned(),
+            x: "AA".to_owned(),
+        };
+
+        assert_eq!(
+            members.canonical(),
+            r#"{"crv":"a\"b","kty":"OKP","x":"AA"}"#
+        );
     }
 
     #[test]

@@ -749,10 +749,6 @@ pub fn digest(root: &Path) -> std::io::Result<String> {
     }
     Ok(format!(
         "sha256:{}",
-        hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        permguard_core::encoding::hex(&hasher.finalize())
     ))
 }

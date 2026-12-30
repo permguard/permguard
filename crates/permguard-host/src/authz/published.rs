@@ -233,11 +233,10 @@ pub fn payload(document: &IdentitySources) -> Result<Vec<u8>, String> {
 pub fn digest_of(identity_sources: &serde_json::Value) -> Result<String, String> {
     let canonical = permguard_canonical::jcs::canonicalize(identity_sources)
         .map_err(|error| error.to_string())?;
-    let hex: String = Sha256::digest(&canonical)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("sha256:{hex}"))
+    Ok(format!(
+        "sha256:{}",
+        permguard_core::encoding::hex(&Sha256::digest(&canonical))
+    ))
 }
 
 /// A published document a Plane verified.

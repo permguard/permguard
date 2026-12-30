@@ -30,6 +30,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::PermguardId;
+use permguard_objects::crypto::thumbprint::JwkMembers;
 use sha2::Digest as _;
 
 use crate::spiffe::SpiffeId;
@@ -1060,25 +1061,23 @@ fn not_revoked(
 /// another type. What a coordinator reports of a key a call proved by its certificate.
 pub fn key_jwk(der: &[u8]) -> Option<serde_json::Value> {
     let (_, certificate) = X509Certificate::from_der(der).ok()?;
-    serde_json::from_str(&jwk_members(&certificate)?).ok()
+    serde_json::from_str(&jwk_members(&certificate)?.canonical()).ok()
 }
 
 /// The RFC 7638 thumbprint of `certificate`'s public key: P-256, P-384, Ed25519 and RSA.
 fn key_thumbprint(certificate: &X509Certificate<'_>) -> Option<String> {
-    let jwk = jwk_members(certificate)?;
-    Some(URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(jwk.as_bytes())))
+    jwk_members(certificate).map(|members| members.thumbprint())
 }
 
-/// The required members of `certificate`'s public key as a JWK, in the order and form RFC 7638
-/// hashes them.
-fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
+/// The required members of `certificate`'s public key as a JWK.
+fn jwk_members(certificate: &X509Certificate<'_>) -> Option<JwkMembers> {
     let spki = certificate.public_key();
     let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
-    let jwk = if spki.algorithm.algorithm.to_id_string() == ED25519 {
-        format!(
-            r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
-            encode(&spki.subject_public_key.data)
-        )
+    if spki.algorithm.algorithm.to_id_string() == ED25519 {
+        Some(JwkMembers::Okp {
+            crv: "Ed25519".to_owned(),
+            x: encode(&spki.subject_public_key.data),
+        })
     } else {
         match spki.parsed().ok()? {
             PublicKey::EC(point) => {
@@ -1097,11 +1096,11 @@ fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
                 if data.len() != 1 + 2 * size || data[0] != 4 {
                     return None;
                 }
-                format!(
-                    r#"{{"crv":"{name}","kty":"EC","x":"{}","y":"{}"}}"#,
-                    encode(&data[1..=size]),
-                    encode(&data[1 + size..])
-                )
+                Some(JwkMembers::Ec {
+                    crv: name.to_owned(),
+                    x: encode(&data[1..=size]),
+                    y: encode(&data[1 + size..]),
+                })
             }
             PublicKey::RSA(rsa) => {
                 let trim = |bytes: &[u8]| {
@@ -1111,16 +1110,14 @@ fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
                         .unwrap_or(bytes.len());
                     bytes[start..].to_vec()
                 };
-                format!(
-                    r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
-                    encode(&trim(rsa.exponent)),
-                    encode(&trim(rsa.modulus))
-                )
+                Some(JwkMembers::Rsa {
+                    e: encode(&trim(rsa.exponent)),
+                    n: encode(&trim(rsa.modulus)),
+                })
             }
-            _ => return None,
+            _ => None,
         }
-    };
-    Some(jwk)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

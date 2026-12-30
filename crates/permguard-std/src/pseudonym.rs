@@ -69,11 +69,7 @@ impl Pseudonymizer for HmacPseudonymizer {
         mac.update(value.as_bytes());
 
         let digest = mac.finalize().into_bytes();
-        let token: String = digest
-            .iter()
-            .take(TOKEN_BYTES)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let token = permguard_core::encoding::hex(&digest[..TOKEN_BYTES]);
 
         format!("{}:{token}", self.key_version)
     }

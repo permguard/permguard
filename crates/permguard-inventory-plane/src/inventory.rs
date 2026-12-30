@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::codes;
+use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, Kind, Name, PermguardId, Segment, Tenant, Uuid};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Refusal};
@@ -805,10 +806,6 @@ fn address(text: &str, what: &str) -> Result<(), Refusal> {
         return Err(invalid(format!("{what} is an `https` URL")));
     }
     Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn unhex(text: &str) -> [u8; 32] {

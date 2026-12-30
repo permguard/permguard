@@ -562,11 +562,7 @@ impl ZoneReceiptView {
             confirmed_at: rfc3339(receipt.confirmed_at),
             transcript_digest: format!(
                 "sha256:{}",
-                receipt
-                    .transcript_digest
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
+                permguard_core::encoding::hex(&receipt.transcript_digest)
             ),
             keys: receipt
                 .tuples
@@ -587,11 +583,7 @@ impl MemberReportedView {
         Self {
             report_seq: report.report_seq,
             manifest_epoch: report.manifest_epoch,
-            member_boot_id: report
-                .member_boot_id
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            member_boot_id: permguard_core::encoding::hex(&report.member_boot_id),
             reported_at: rfc3339(report.reported_at),
             received_at: rfc3339(received_at),
             resources: report

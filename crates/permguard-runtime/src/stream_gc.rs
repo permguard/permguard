@@ -37,9 +37,9 @@ impl Drop for Pruning {
 
 /// The record of `pruned`, written into `engine`'s trail.
 pub fn record(engine: &Engine, pruned: &Pruned) -> Result<(), String> {
-    let run: String = pruned
+    let run = pruned
         .run
-        .map(|run| run.iter().map(|byte| format!("{byte:02x}")).collect())
+        .map(|run| permguard_core::encoding::hex(&run))
         .unwrap_or_default();
     engine
         .append(

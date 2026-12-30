@@ -31,10 +31,7 @@ impl Migration {
     /// the build was made on.
     pub fn checksum(&self) -> String {
         let normalised = self.statements.replace("\r\n", "\n");
-        Sha256::digest(normalised.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        permguard_core::encoding::hex(&Sha256::digest(normalised.as_bytes()))
     }
 }
 

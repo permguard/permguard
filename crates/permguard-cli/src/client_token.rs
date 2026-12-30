@@ -690,10 +690,8 @@ pub fn forget_refused(_globals: &Globals, code: &str) {
 /// the destination, the scope, the profile and the confirmation, so one credential's token is
 /// never another's.
 fn cache_name(named: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, named.as_bytes()).as_ref()[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let digest = ring::digest::digest(&ring::digest::SHA256, named.as_bytes());
+    permguard_core::encoding::hex(&digest.as_ref()[..16])
 }
 
 /// Why a file is refused by its owner, its mode, the reader's user and whether the path named a
@@ -900,13 +898,7 @@ fn write_private(path: &Path, body: &[u8]) -> bool {
     if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut suffix).is_err() {
         return false;
     }
-    let aside = directory.join(format!(
-        ".{}.part",
-        suffix
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ));
+    let aside = directory.join(format!(".{}.part", permguard_core::encoding::hex(&suffix)));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

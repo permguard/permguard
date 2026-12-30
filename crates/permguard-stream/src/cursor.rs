@@ -29,8 +29,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use hmac::{Hmac, KeyInit, Mac};
+use permguard_core::domains::digest::{STREAM_CURSOR_V2, STREAM_WATERMARK_V1};
 use permguard_core::encoding::hex;
+use permguard_objects::crypto::mac;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -133,19 +134,15 @@ impl CursorKey {
         self.keys.first().map(Vec::as_slice).unwrap_or_default()
     }
 
-    fn tag(key: &[u8], body: &[u8]) -> Vec<u8> {
-        let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
-            Ok(mac) => mac,
-            // Unreachable: `Hmac` accepts any key length, and the constructor already refused a
-            // short one. Answering with an empty tag rather than panicking keeps a malformed key
-            // from taking the process down, and an empty tag verifies against nothing.
-            Err(_) => return Vec::new(),
-        };
-        mac.update(body);
-
-        mac.finalize().into_bytes().to_vec()
+    /// The MAC of `payload` under `key` and `domain`; empty, which verifies against nothing, for a
+    /// key the MAC refuses. None is: HMAC takes a key of any length.
+    fn tag(key: &[u8], domain: &str, payload: &[u8]) -> Vec<u8> {
+        mac::tag(key, domain, payload).map_or_else(|_| Vec::new(), |tag| tag.to_vec())
     }
 }
+
+/// A version 1 token's MAC is over its body alone, as it was issued: it has no domain.
+const NO_DOMAIN: &str = "";
 
 /// The signed form: what a consumer holds.
 #[derive(Debug, Serialize, Deserialize)]
@@ -184,7 +181,7 @@ impl Cursor {
     pub fn seal(&self, key: &CursorKey) -> Result<String, CursorError> {
         let body = serde_json::to_vec(self).map_err(|_| CursorError::Malformed)?;
         let encoded = B64.encode(&body);
-        let tag = CursorKey::tag(key.issuing(), encoded.as_bytes());
+        let tag = CursorKey::tag(key.issuing(), NO_DOMAIN, encoded.as_bytes());
         let sealed = Sealed {
             c: encoded,
             m: B64.encode(tag),
@@ -217,7 +214,7 @@ impl Cursor {
         let authentic = key
             .keys
             .iter()
-            .any(|held| constant_time_eq(&CursorKey::tag(held, sealed.c.as_bytes()), &presented));
+            .any(|held| mac::verify(held, NO_DOMAIN, sealed.c.as_bytes(), &presented));
         if !authentic {
             return Err(CursorError::Forged);
         }
@@ -271,21 +268,8 @@ impl CursorKey {
     /// under it over the domain alone, one-way, so a rotation's keys are told apart and none is
     /// shown.
     fn key_id(key: &[u8]) -> String {
-        let tag = Self::tag(
-            key,
-            permguard_core::domains::digest::STREAM_CURSOR_V2.as_bytes(),
-        );
+        let tag = Self::tag(key, STREAM_CURSOR_V2, &[]);
         hex(&tag[..8.min(tag.len())])
-    }
-
-    /// The MAC of a version 2 payload under `key`.
-    fn tag_v2(key: &[u8], payload: &[u8]) -> Vec<u8> {
-        let mut message = Vec::with_capacity(
-            permguard_core::domains::digest::STREAM_CURSOR_V2.len() + payload.len(),
-        );
-        message.extend_from_slice(permguard_core::domains::digest::STREAM_CURSOR_V2.as_bytes());
-        message.extend_from_slice(payload);
-        Self::tag(key, &message)
     }
 }
 
@@ -311,7 +295,7 @@ impl Cursor {
         };
         let value = serde_json::to_value(&payload).map_err(|_| CursorError::Malformed)?;
         let canonical = crate::jcs::canonicalize(&value).map_err(|_| CursorError::Malformed)?;
-        let tag = CursorKey::tag_v2(key.issuing(), &canonical);
+        let tag = CursorKey::tag(key.issuing(), STREAM_CURSOR_V2, &canonical);
 
         Ok(format!(
             "{V2_PREFIX}{}.{}",
@@ -362,7 +346,7 @@ impl Cursor {
             .iter()
             .find(|held| CursorKey::key_id(held) == parsed.issued_key_id)
             .ok_or(CursorError::Forged)?;
-        if !constant_time_eq(&CursorKey::tag_v2(held, &payload), &presented) {
+        if !mac::verify(held, STREAM_CURSOR_V2, &payload, &presented) {
             return Err(CursorError::Forged);
         }
         // Authentic: the canonical form the issuer wrote, nothing else.
@@ -414,17 +398,6 @@ struct WatermarkPayload {
     issued_key_id: String,
 }
 
-impl CursorKey {
-    /// The MAC of a watermark payload under `key`, under its own domain: never a cursor's.
-    fn tag_watermark(key: &[u8], payload: &[u8]) -> Vec<u8> {
-        let domain = permguard_core::domains::digest::STREAM_WATERMARK_V1;
-        let mut message = Vec::with_capacity(domain.len() + payload.len());
-        message.extend_from_slice(domain.as_bytes());
-        message.extend_from_slice(payload);
-        Self::tag(key, &message)
-    }
-}
-
 /// The `high_watermark` a page answers: `frontier`, sealed under the issuing key and bound to
 /// `api`, `scope` and `filters`, so an export echoing it as `until` presents a bound this server
 /// issued for exactly this read (BUG-0490).
@@ -445,7 +418,7 @@ pub fn seal_watermark(
     };
     let value = serde_json::to_value(&payload).map_err(|_| CursorError::Malformed)?;
     let canonical = crate::jcs::canonicalize(&value).map_err(|_| CursorError::Malformed)?;
-    let tag = CursorKey::tag_watermark(key.issuing(), &canonical);
+    let tag = CursorKey::tag(key.issuing(), STREAM_WATERMARK_V1, &canonical);
 
     Ok(format!(
         "{WATERMARK_PREFIX}{}.{}",
@@ -496,7 +469,7 @@ pub fn open_watermark(
         .iter()
         .find(|held| CursorKey::key_id(held) == parsed.issued_key_id)
         .ok_or(refused)?;
-    if !constant_time_eq(&CursorKey::tag_watermark(held, &payload), &presented) {
+    if !mac::verify(held, STREAM_WATERMARK_V1, &payload, &presented) {
         return Err(refused);
     }
     // Authentic: the canonical form the issuer wrote, nothing else.
@@ -548,19 +521,6 @@ pub fn filter_digest(normalized: &serde_json::Value) -> String {
     let digest = hasher.finalize();
 
     format!("sha256:{}", hex(&digest))
-}
-
-/// Compares two tags without leaking where they first differ.
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() || left.is_empty() {
-        return false;
-    }
-    let mut differing = 0u8;
-    for (held, other) in left.iter().zip(right) {
-        differing |= held ^ other;
-    }
-
-    differing == 0
 }
 
 /// Why a cursor was refused.
@@ -903,7 +863,7 @@ mod tests {
             .expect("a payload");
         let payload = B64.decode(body).expect("base64url");
         let signed = |payload: &[u8]| {
-            let tag = CursorKey::tag_v2(key().issuing(), payload);
+            let tag = CursorKey::tag(key().issuing(), STREAM_CURSOR_V2, payload);
             format!("{V2_PREFIX}{}.{}", B64.encode(payload), B64.encode(tag))
         };
         // Re-signed unchanged: it opens, so the refusals below are the form's.

@@ -444,11 +444,7 @@ pub fn digest_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
 
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    permguard_core::encoding::hex(&hasher.finalize())
 }
 
 /// The digest bytes as lowercase hex.
@@ -457,11 +453,7 @@ pub fn digest_hex(bytes: &[u8]) -> String {
 /// `LowerHex` — so the rendering is explicit rather than a format specifier that silently stopped
 /// existing.
 fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    permguard_core::encoding::hex(bytes.as_ref())
 }
 
 fn domain_digest(domain: &str, value: &Value) -> Result<String, DigestError> {

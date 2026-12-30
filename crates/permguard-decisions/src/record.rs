@@ -514,11 +514,7 @@ impl std::error::Error for DigestError {}
 /// `LowerHex` — so the rendering is explicit rather than a format specifier that silently stopped
 /// existing.
 fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    permguard_core::encoding::hex(bytes.as_ref())
 }
 
 pub fn digest_of(value: &Value) -> Result<String, DigestError> {

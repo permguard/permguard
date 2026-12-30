@@ -95,10 +95,7 @@ impl PostgresSessions {
     }
 
     fn scope(&self, membership_id: &[u8; 16]) -> String {
-        let hex: String = membership_id
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = permguard_core::encoding::hex(membership_id);
         format!("task-sessions/{}/{hex}", self.plane_id)
     }
 }

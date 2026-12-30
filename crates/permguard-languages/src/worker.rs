@@ -1215,14 +1215,7 @@ fn int(frame: &Cbor, name: &str) -> Option<i64> {
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
+    permguard_core::encoding::hex(&Sha256::digest(bytes))
 }
 
 // ─── payloads ────────────────────────────────────────────────────────────────────────────────────

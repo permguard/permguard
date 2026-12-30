@@ -264,10 +264,7 @@ fn lock(unit: &Unit, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         &[&format!(
             "permguard_authority_assertions {} {what}",
-            plane
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>(),
+            permguard_core::encoding::hex(plane),
         )],
     )?;
     Ok(())

@@ -461,11 +461,7 @@ fn claim_volume(root: &Path, generation: u64, out: &mut dyn Write) -> Result<()>
 fn advance_volume_claim(root: &Path, create: bool, out: &mut dyn Write) -> Result<()> {
     let advanced = permguard_host::storage::volume::advance_claim(root, create)
         .with_context(|| format!("claiming the volume at {}", root.display()))?;
-    let id: String = advanced
-        .volume_id
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let id = permguard_core::encoding::hex(&advanced.volume_id);
 
     // The volume's id is printed too: a drain receipt names it, and the drain controller binds the
     // receipt to the volume this line says was claimed (TD-2).

@@ -2135,7 +2135,7 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
     serde_json::to_string_pretty(&serde_json::json!({
         "ring": ring,
         "epoch": state.epoch,
-        "digest": digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        "digest": permguard_core::encoding::hex(&digest),
         "keys": keys,
         "retained": retained,
         "revoked": revoked,

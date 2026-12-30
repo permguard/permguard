@@ -124,12 +124,11 @@ impl Commitment {
             return Ok(format!("hmac-sha256:{}:unavailable", self.version));
         };
 
-        let mut rendered = format!("hmac-sha256:{}:", self.version);
-        for byte in tag {
-            rendered.push_str(&format!("{byte:02x}"));
-        }
-
-        Ok(rendered)
+        Ok(format!(
+            "hmac-sha256:{}:{}",
+            self.version,
+            permguard_core::encoding::hex(&tag)
+        ))
     }
 
     /// The fingerprint of the key `scope` commits under: hex of the first 16 bytes of HMAC-SHA256
@@ -141,7 +140,7 @@ impl Commitment {
             scope,
             &[permguard_core::domains::digest::KEY_FINGERPRINT.as_bytes()],
         )?;
-        Some(tag[..16].iter().map(|byte| format!("{byte:02x}")).collect())
+        Some(permguard_core::encoding::hex(&tag[..16]))
     }
 }
 

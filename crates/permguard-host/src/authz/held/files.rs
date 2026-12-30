@@ -38,13 +38,7 @@ impl From<StorageError> for HeldError {
 /// The name a list is kept under.
 fn file_of(issuer: &str, uri: &str) -> String {
     let digest = Sha256::digest(format!("{issuer}\n{uri}").as_bytes());
-    format!(
-        "{}.jwt",
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
+    format!("{}.jwt", permguard_core::encoding::hex(&digest))
 }
 
 /// What one volume holds of the Authority Plane.

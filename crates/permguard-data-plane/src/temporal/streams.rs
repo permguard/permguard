@@ -303,13 +303,7 @@ impl Streams {
     pub fn producer(&self) -> Producer {
         Producer {
             class: PRODUCER_CLASS_DATA_PLANE.to_owned(),
-            id: self
-                .host
-                .host_id
-                .as_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            id: permguard_core::encoding::hex(self.host.host_id.as_bytes()),
             instance: String::new(),
         }
     }
