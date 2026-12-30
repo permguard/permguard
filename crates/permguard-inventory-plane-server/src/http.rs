@@ -131,21 +131,15 @@ mod tests {
 
     use http_body_util::BodyExt as _;
     use permguard_core::Refusal;
-    use permguard_core::authz::{Resource, Selector};
     use permguard_core::identifier::HostId;
-    use permguard_host::authz::{Authorization, PublicGrant};
     use permguard_host::blocking::{Blocking, Store};
     use permguard_host::inventory::Ack;
     use permguard_host::listed::Listed;
-    use permguard_host::membership::registration::testing::registrar_on;
-    use permguard_host::platform::HeldPlatform;
-    use permguard_host::spaces::PlaneId;
-    use permguard_host::time::TimeGuard;
     use permguard_inventory_plane::hosts::{Change, HostStore, Kept, StoreError};
-    use permguard_inventory_plane::{Inventory, Liveness};
     use tower::ServiceExt as _;
 
     use super::{PARTITION_PATH, Served, routes};
+    use crate::testing::Volume;
 
     /// Hosts kept where every call answers after its delay, none kept.
     struct SlowHosts(Duration);
@@ -178,31 +172,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slow_hosts_hold_the_pool_and_never_the_workers() {
         const SLOW: Duration = Duration::from_millis(1500);
-        let record = permguard_host::platform::testing::record("https://localhost:8443")
-            .expect("a platform record");
-        let platform = HeldPlatform::in_memory(record.platform().clone());
-        let own = record.inventory().identifier.clone();
-        platform.offer(record);
-        let registrations =
-            std::env::temp_dir().join(format!("pg-inventory-slow-hosts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&registrations);
-        let inventory = Inventory::new(
-            own,
-            Arc::new(SlowHosts(SLOW)),
-            // `inventory.read` public on the Inventory Plane: this test is about the pool.
-            Arc::new(Authorization::public_only(&[PublicGrant::new(
-                &[permguard_core::authz::operations::INVENTORY_READ],
-                Selector::under(Resource::plane(permguard_inventory_plane::SELECTOR_PLANE)),
-            )])),
-            Arc::new(platform),
-            Arc::new(TimeGuard::system(Duration::from_secs(5))),
-            Liveness {
-                report_interval: Duration::from_secs(60),
-                host_dead_after: Duration::from_secs(900),
-            },
-            registrar_on(&registrations, PlaneId::from_bytes([0x10; 16])),
-            Duration::from_secs(300),
-        );
+        let volume = Volume::new("slow-hosts");
+        let inventory = volume.inventory(Arc::new(SlowHosts(SLOW)));
         let pool = Blocking::store(
             Store::InventoryPlane,
             3,
@@ -250,6 +221,5 @@ mod tests {
             ask,
         )
         .await;
-        let _ = std::fs::remove_dir_all(&registrations);
     }
 }

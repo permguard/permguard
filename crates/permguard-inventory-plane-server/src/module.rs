@@ -237,3 +237,129 @@ impl PlaneModule for InventoryPlaneModule {
         grpc.routes().into_axum_router()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use axum::extract::State;
+    use axum::response::Response;
+    use http_body_util::BodyExt as _;
+    use permguard_core::lifecycle::{Kind, Phase, ServiceState};
+    use permguard_core::{Health, PlaneHealth};
+    use serde_json::{Value, json};
+    use tonic::Request;
+
+    use super::{PLANE, PlaneInfo};
+    use crate::grpc::Documents;
+    use crate::v1;
+    use crate::v1::inventory_plane_server::InventoryPlane as _;
+
+    async fn body(answer: Response) -> Value {
+        assert_eq!(answer.status().as_u16(), 200);
+        let bytes = answer
+            .into_body()
+            .collect()
+            .await
+            .expect("reads")
+            .to_bytes();
+        serde_json::from_slice(&bytes).expect("JSON")
+    }
+
+    /// A gRPC message as REST writes it: a member that says nothing is absent, never `null`.
+    fn written(message: impl serde::Serialize) -> Value {
+        fn present(value: Value) -> Value {
+            match value {
+                Value::Object(members) => members
+                    .into_iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .map(|(name, value)| (name, present(value)))
+                    .collect(),
+                Value::Array(items) => items.into_iter().map(present).collect(),
+                other => other,
+            }
+        }
+        present(serde_json::to_value(message).expect("JSON"))
+    }
+
+    /// The Plane's own documents say over gRPC what REST says, a Plane that waits and is degraded
+    /// included: a caller on either transport reads the same readiness, for the same reason.
+    #[tokio::test]
+    async fn the_documents_answer_over_grpc_what_rest_answers() {
+        let health = Health::new();
+        let lifecycle = health.lifecycle();
+        lifecycle.enter(PLANE, Kind::Plane, true, Phase::Load);
+        lifecycle.service(
+            "inventory.revocations",
+            ServiceState::Backoff,
+            Some(SystemTime::now()),
+            Some(SystemTime::now()),
+            Some("the Authority Plane did not answer".to_owned()),
+        );
+        let plane = Arc::new(PlaneInfo {
+            product: "Permguard".to_owned(),
+            version: "1.2.3".to_owned(),
+            commit: "abc1234".to_owned(),
+            health: PlaneHealth::new(health.clone(), PLANE),
+            rest: "\"transports\":{\"http\":true,\"grpc\":true}}".to_owned(),
+        });
+        plane.health.wait(
+            "platform-record",
+            "the Platform Plane did not answer",
+            SystemTime::now(),
+        );
+        plane
+            .health
+            .degrade("reports", "the revocations are older than allowed");
+        let documents = Documents(Arc::clone(&plane));
+
+        let info = documents
+            .get_info(Request::new(v1::GetInfoRequest {}))
+            .await
+            .expect("answered")
+            .into_inner();
+        assert_eq!(
+            written(&info),
+            body(super::info(State(plane.clone())).await).await
+        );
+        assert_eq!(info.plane, PLANE);
+
+        let waiting = documents
+            .get_health(Request::new(v1::GetHealthRequest {}))
+            .await
+            .expect("answered")
+            .into_inner();
+        assert_eq!(
+            written(&waiting),
+            body(super::health(State(plane.clone())).await).await
+        );
+        assert!(waiting.live && !waiting.ready, "{waiting:?}");
+        assert!(
+            waiting
+                .degraded
+                .iter()
+                .any(|item| item.capability == "reports"),
+            "{waiting:?}"
+        );
+        assert!(!waiting.components.is_empty(), "{waiting:?}");
+
+        let configuration = documents
+            .get_server_configuration(Request::new(v1::GetServerConfigurationRequest {}))
+            .await
+            .expect("answered")
+            .into_inner();
+        let document: Value =
+            serde_json::from_str(&configuration.document_json).expect("a document");
+        assert_eq!(
+            document,
+            body(super::configuration(State(plane)).await).await
+        );
+        assert_eq!(
+            document["transports"],
+            json!({ "http": true, "grpc": true })
+        );
+    }
+}

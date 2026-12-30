@@ -17,6 +17,8 @@ mod in_process;
 mod measure;
 mod module;
 mod revocations;
+#[cfg(test)]
+mod testing;
 
 #[allow(clippy::all, clippy::pedantic, missing_docs)]
 mod v1 {
