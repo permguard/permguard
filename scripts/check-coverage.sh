@@ -69,7 +69,7 @@ gate="$(echo "$report" | awk -v floor="$FLOOR" '
 
 echo "$gate" | sort -k2
 
-if echo "$gate" | grep -q '^FAIL'; then
+if grep -q '^FAIL' <<<"$gate"; then
   echo "coverage: at least one crate is under the ${FLOOR}% line floor" >&2
   exit 1
 fi
