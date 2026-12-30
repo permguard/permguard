@@ -772,6 +772,7 @@ impl Restored {
 
     /// The Audit Plane's data put back from `from`, its Host stopped meanwhile: the copy of what it
     /// held, `replaced`.
+    #[cfg(unix)]
     fn restore_audit_plane(&mut self, from: &Path, replaced: &str) -> PathBuf {
         self.shared.take().expect("the shared Planes").stop();
         let data = audit_data(&self.shared_dir).expect("the Audit Plane's data");
