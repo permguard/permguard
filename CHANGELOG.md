@@ -60,6 +60,8 @@ is cut.
 - **For Rust callers, `TlsOptions::client_config` of `permguard-client` checks the server's certificate against `server_name` itself.**
   Before, it ignored the name, which the client's own connections asked for in the handshake: a caller that gave the configuration to another connector, asking for the URL's host, was refused a certificate of the right name and accepted one of the wrong name.
   A name that does not parse is refused before anything connects.
+- **A time is read only as RFC 3339 writes it, each field in its width and with no sign of its own.**
+  Before, `2026-12-29T+9:30:00Z` or an offset of `++1:+1` read as a time.
 - **A Host restored as a clone on `postgresql-s3` seals its audit-query cursors under a key of its own.**
   Before, the key stayed sealed for the identity the clone was copied from, and could not be opened under the clone's.
 - **A Host whose Audit Plane is away no longer spends memory and CPU in proportion to what it has not shipped.**

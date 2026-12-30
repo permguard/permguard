@@ -97,9 +97,9 @@ impl Date {
     /// Reads a date written as `YYYY-MM-DD`, or nothing when it is not one.
     pub fn from_iso(text: &str) -> Option<Self> {
         let mut parts = text.split('-');
-        let year = parts.next()?.parse().ok()?;
-        let month = parts.next()?.parse().ok()?;
-        let day = parts.next()?.parse().ok()?;
+        let year = digits(parts.next()?, 4)?;
+        let month = u32::try_from(digits(parts.next()?, 2)?).ok()?;
+        let day = u32::try_from(digits(parts.next()?, 2)?).ok()?;
 
         if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
             return None;
@@ -107,6 +107,14 @@ impl Date {
 
         Some(Self { year, month, day })
     }
+}
+
+/// The number `text` spells in exactly `width` digits: RFC 3339 gives each field a width, and a
+/// sign or a digit more is another spelling.
+fn digits(text: &str, width: usize) -> Option<i64> {
+    (text.len() == width && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// Seconds since the Unix epoch, now: what every record and token is stamped and checked with.
@@ -283,9 +291,9 @@ fn instant(text: &str) -> Option<Instant> {
 
     let (clock, rest) = rest.split_at_checked(8)?;
     let mut parts = clock.split(':');
-    let hour: i64 = parts.next()?.parse().ok()?;
-    let minute: i64 = parts.next()?.parse().ok()?;
-    let second: i64 = parts.next()?.parse().ok()?;
+    let hour = digits(parts.next()?, 2)?;
+    let minute = digits(parts.next()?, 2)?;
+    let second = digits(parts.next()?, 2)?;
     if parts.next().is_some() || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
@@ -319,11 +327,8 @@ fn instant(text: &str) -> Option<Instant> {
                 _ => return None,
             };
             let (hours, minutes) = signed.get(1..)?.split_once(':')?;
-            if hours.len() != 2 || minutes.len() != 2 {
-                return None;
-            }
-            let hours: i64 = hours.parse().ok()?;
-            let minutes: i64 = minutes.parse().ok()?;
+            let hours = digits(hours, 2)?;
+            let minutes = digits(minutes, 2)?;
             if hours > 23 || minutes > 59 {
                 return None;
             }
@@ -437,6 +442,13 @@ mod tests {
             "2026-02-29T00:00:00.5Z",
             "9999-12-31T23:59:60.5Z",
             "0000-01-01T00:00:00.5+00:01",
+            // Each field has its width, and no sign of its own.
+            "2026-12-29T+9:30:00Z",
+            "2026-12-29T9:030:00Z",
+            "2026-12-29T09:30:-0Z",
+            "2026-12-29T09:30:00++1:+1",
+            "2026-1-029T09:30:00Z",
+            "+026-12-29T09:30:00Z",
         ] {
             assert_eq!(from_rfc3339(refused), None, "{refused}");
             assert_eq!(from_rfc3339_millis(refused), None, "{refused}");
