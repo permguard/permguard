@@ -838,7 +838,12 @@ fn run(
     // A `dr` keeps every space and its identifier; its Authority and Control Planes start not
     // ready, awaiting `restore reconcile` from the last `security_seq` the snapshot holds of each.
     let awaiting = match mode {
-        Mode::Dr => restore::awaiting(&spaces, |space| mutations.last_security_seq(space)),
+        Mode::Dr => restore::awaiting(
+            &spaces,
+            |space| mutations.last_security_seq(space),
+            |space| restore::reconcile::known_trails(held.root(), space),
+        )
+        .map_err(Failure::unavailable)?,
         Mode::Forensic | Mode::Clone => Vec::new(),
     };
     let awaiting_reconcile = (mode == Mode::Dr).then(|| {
@@ -1901,7 +1906,12 @@ fn ran_shared(
         Mode::Dr => {
             let taken = permguard_host_postgres_s3::restore::security_seqs(&host.connected)
                 .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
-            restore::awaiting(&spaces, |space| taken.get(space).copied())
+            restore::awaiting(
+                &spaces,
+                |space| taken.get(space).copied(),
+                |space| restore::reconcile::known_in(&host.audit, &spaces, space, None),
+            )
+            .map_err(Failure::unavailable)?
         }
         Mode::Forensic | Mode::Clone => Vec::new(),
     };

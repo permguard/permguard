@@ -517,6 +517,7 @@ impl AuditPlane {
             ));
         }
         let now = self.now();
+        let text = |digest| permguard_objects::digest::Digest::from_raw(digest).to_string();
         let stated = Stated {
             host_id: heartbeat.host_id,
             boot_id: heartbeat.boot_id,
@@ -528,9 +529,11 @@ impl AuditPlane {
                     trail: head.trail.clone(),
                     plane_id: head.plane_id,
                     last_seq: head.last_seq,
-                    checkpoint: head.checkpoint.map(|digest| {
-                        permguard_objects::digest::Digest::from_raw(digest).to_string()
-                    }),
+                    last_record: head.last_record.map(text),
+                    checkpoint: head.checkpoint.map(text),
+                    unreadable: head.unreadable,
+                    at: None,
+                    restored_at: heartbeat.restored_at,
                 })
                 .collect(),
             audit_rollback: heartbeat
@@ -541,6 +544,8 @@ impl AuditPlane {
                     plane_id: rolled.plane_id,
                     acknowledged: rolled.acknowledged,
                     kept: rolled.kept,
+                    at: None,
+                    restored_at: heartbeat.restored_at,
                 })
                 .collect(),
         };
@@ -756,7 +761,7 @@ impl AuditPlane {
             batch = %entry.digest,
             kept,
             error.code = refusal.code(),
-            "a batch was refused and kept in the quarantine as evidence"
+            "a batch was refused, and the quarantine keeps the first of its fork or gap as evidence"
         );
         if kept {
             Err(refusal)

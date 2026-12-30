@@ -15,17 +15,20 @@
 //! | ----------------------------------------------------------------------- | --------------------------- |
 //! | every number from S+1 to the last, each in a sealed record of a trail whose chain verifies from the snapshot's checkpoint | [`Outcome::Proved`] |
 //! | a missing number, a fork, a trail the snapshot knew without its checkpoint | [`Outcome::NotReady`]    |
+//! | a trail without that checkpoint, whose own records an Audit Plane refused as a fork | [`Outcome::Uncertain`] |
 //! | an Audit Plane before a handover that does not answer, or one that holds less than the Host had acknowledged | [`Outcome::Uncertain`] |
+//! | a number past S in a record no seal covers yet                          | [`Outcome::Uncertain`]      |
 //! | a `security` trail shorter than what an Audit Plane was told of it, or refused of it as a gap ([`Shortfall`]) | [`Outcome::Uncertain`] |
 //!
 //! The Host ships its mutations in `security_seq` order, so what never left it leaves no number
-//! missing: the numbers end early. Only what the Audit Plane was told shows it.
+//! missing: the numbers end early. Only what the Audit Plane was told shows it, and a position says
+//! nothing of which record stands there: a Host restored twice from one backup wrote two of them.
 //!
-//! Only a sealed record counts: one past a trail's last seal verifies by no key. One security
-//! mutation takes one number and may write its record in parts (`part`, `parts`): a number is
-//! replayed only with every part. A record of a new epoch, number 1, opens it where it names
-//! (`crossed_epoch`, `crossed_number`) the last number of the epoch before that the space held: a
-//! number missing before it is a gap.
+//! Only a sealed record is replayed: one past a trail's last seal verifies by no key, and is said,
+//! never dropped. One security mutation takes one number and may write its record in parts (`part`,
+//! `parts`): a number is replayed only with every part. A record of a new epoch, number 1, opens it
+//! where it names (`crossed_epoch`, `crossed_number`) the last number of the epoch before that the
+//! space held: a number missing before it is a gap.
 //!
 //! This module reads and judges; the Planes decode each record with their registered types
 //! ([`replay_bytes`]) and apply it, and the run records the watermark (`restore::Reconciled`).
@@ -88,16 +91,18 @@ pub struct Exported {
 }
 
 /// What an Audit Plane shows of a trail of the space it may hold less of than the Host wrote: the
-/// Host stated more of it, reported it lost there, or shipped records past ones it no longer held.
-/// It stands until the records held, and the seals over their `security_seq`, cover what it names.
+/// Host stated more of it or another record at its end, reported it lost there, or shipped records
+/// that do not continue it. It stands until the very record it names is held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortfall {
     /// `<class>:<resource>`; `None` when the Audit Plane names a trail by a digest alone.
     pub trail: Option<String>,
     /// The record the trail goes to at least; `None` when that is not known.
     pub through: Option<u64>,
-    /// The checkpoint the Host sealed last on it, when it stated one.
-    pub checkpoint: Option<String>,
+    /// The digest of that record; `None` when it is not known, and nothing held covers it.
+    pub record: Option<Digest>,
+    /// Whether it is a fork: records of the trail refused, for another stands where they start.
+    pub forked: bool,
     /// What the Audit Plane shows, in words.
     pub shown: String,
 }
@@ -113,24 +118,16 @@ impl Shortfall {
         })
     }
 
-    /// Whether what `reads` hold covers it: every record of the trail and, when the Host stated a
-    /// checkpoint, one over each of them that carries a `security_seq`.
+    /// Whether what `reads` hold covers it: the very record it names, which chains to every one
+    /// before it. Whether a seal covers those that carry a `security_seq` is judged of every trail,
+    /// shown short or not.
     fn covered(&self, reads: &BTreeMap<&str, Read>) -> bool {
-        let Some(read) = self.trail.as_deref().and_then(|trail| reads.get(trail)) else {
-            return false;
-        };
-        let reaches = |last: Option<u64>| self.through.is_some() && last >= self.through;
-        reaches(read.records.keys().next_back().copied())
-            && self.checkpoint.as_ref().is_none_or(|checkpoint| {
-                reaches(read.sealed_through)
-                    || read
-                        .seals
-                        .iter()
-                        .any(|seal| seal.to_string() == *checkpoint)
-                    || !read.records.iter().rev().any(|(seq, (_, record))| {
-                        Some(*seq) > read.sealed_through && security_seq_of(record).is_some()
-                    })
-            })
+        let read = self.trail.as_deref().and_then(|trail| reads.get(trail));
+        let held = read
+            .zip(self.through)
+            .and_then(|(read, through)| read.records.get(&through));
+        held.zip(self.record.as_ref())
+            .is_some_and(|((held, _), named)| held == named)
     }
 }
 
@@ -145,8 +142,9 @@ pub enum Outcome {
     },
     /// A missing number, a fork or a trail without the snapshot's checkpoint: not ready.
     NotReady(String),
-    /// Completeness cannot be proved: an Audit Plane that cannot answer, or holds less than it
-    /// acknowledged or was told of. Serves only on the operator's confirmation, as `risk_accepted`.
+    /// Completeness cannot be proved: an Audit Plane that cannot answer, holds less than it
+    /// acknowledged or was told of, or holds a mutation no seal covers. Serves only on the
+    /// operator's confirmation, as `risk_accepted`.
     Uncertain(String),
 }
 
@@ -157,9 +155,10 @@ pub struct Numbered {
     pub records: Vec<AuditRecord>,
 }
 
-/// What the snapshot of the volume at `root` knows of the trails of `space`: each trail under
+/// What the volume at `root` holds of the trails of `space`: each trail under
 /// `spaces/<plane_id>/audit/trails/`, with the digest of its last checkpoint and the last record
-/// the Audit Plane acknowledged of it (`host/shipped.cbor`). Reads only.
+/// the Audit Plane acknowledged of it (`host/shipped.cbor`). `restore run` reads it into its
+/// marker: a Host started since seals what was restored in a chain of its own. Reads only.
 pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
     use crate::audit::ship::{ShippedStore as _, Shipper, VolumeShipped};
     let shipped = VolumeShipped::new(root).load()?;
@@ -189,15 +188,12 @@ pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
             let meta = TrailMeta::decode(&meta)
                 .map_err(|error| format!("{}: {error}", dir.join(META).display()))?;
             let checkpoints = dir.join(CHECKPOINTS);
-            let names = subfiles(&checkpoints)?;
-            let checkpoint = match ordered(names).last() {
-                None => None,
-                Some(name) => {
-                    let envelope = std::fs::read(checkpoints.join(name))
-                        .map_err(|error| format!("reading checkpoint {name}: {error}"))?;
-                    Some(envelope_digest(&envelope))
-                }
-            };
+            let checkpoint = ordered(subfiles(&checkpoints)?)
+                .last()
+                .map(|name| std::fs::read(checkpoints.join(name)))
+                .transpose()
+                .map_err(|error| format!("reading {}: {error}", checkpoints.display()))?
+                .map(|envelope| envelope_digest(&envelope));
             let name = format!("{}:{}", meta.class, meta.resource);
             let acknowledged = shipped.of(shipper, &name).and_then(|acked| acked.through);
             known.push(Known {
@@ -211,10 +207,10 @@ pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
     Ok(known)
 }
 
-/// What the snapshot of a Host its audit `engine` keeps knows of the trails of `space`, whatever
-/// backend keeps them: each trail of the space with the digest of its last checkpoint, and what
-/// the Audit Plane acknowledged of it when `shipped` holds that. A trail is the space's when the
-/// space keeps it apart, or when its resource names the Plane of the one space of its kind in
+/// What a Host's audit `engine` holds of the trails of `space`, whatever backend keeps them: each
+/// trail of the space with the digest of its last checkpoint, and what the Audit Plane
+/// acknowledged of it when `shipped` holds that. A trail is the space's when the space keeps it
+/// apart, or when its resource names the Plane of the one space of its kind in
 /// `spaces`. Reads only: what `known_trails` reads from a volume's files, for the shared backend.
 pub fn known_in(
     engine: &crate::audit::Engine,
@@ -245,16 +241,10 @@ pub fn known_in(
         let listed = engine
             .checkpoints_in(apart, class, &resource, None)
             .map_err(|error| format!("{error:?}"))?;
-        let last = ordered(listed.files.iter().map(|file| file.name.clone()))
-            .last()
-            .cloned();
-        let checkpoint = last.and_then(|name| {
-            listed
-                .files
-                .iter()
-                .find(|file| file.name == name)
-                .map(|file| envelope_digest(&file.envelope))
-        });
+        let last = ordered(listed.files.iter().map(|file| file.name.clone())).pop();
+        let checkpoint = last
+            .and_then(|name| listed.files.iter().find(|file| file.name == name))
+            .map(|file| envelope_digest(&file.envelope));
         let name = format!("{}:{resource}", class.as_str());
         let shipper = if space == PlaneId::HOST {
             Shipper::Host
@@ -367,6 +357,8 @@ pub fn reconcile(
 ) -> Outcome {
     let mut reads: BTreeMap<&str, Read> = BTreeMap::new();
     let mut security: BTreeMap<SecuritySeq, Vec<AuditRecord>> = BTreeMap::new();
+    // The numbers in records no seal covers, each with its trail.
+    let mut unsealed: BTreeMap<SecuritySeq, &str> = BTreeMap::new();
     for trail in exported {
         let read = match read_trail(trail, host_id, keys) {
             Ok(read) => read,
@@ -380,10 +372,18 @@ pub fn reconcile(
             .map(|held| &held.checkpoint)
             && !read.seals.contains(checkpoint)
         {
-            return Outcome::NotReady(format!(
+            let missing = format!(
                 "the trail `{}` does not hold the checkpoint the snapshot sealed last ({checkpoint})",
                 trail.name
-            ));
+            );
+            // The snapshot is of the life the Audit Plane refused: no start will ever bring it.
+            return match shortfalls
+                .iter()
+                .find(|shown| shown.forked && shown.trail.as_ref() == Some(&trail.name))
+            {
+                Some(fork) => Outcome::Uncertain(format!("{missing}: {}", fork.shown)),
+                None => Outcome::NotReady(missing),
+            };
         }
         if let Some(acknowledged) = known
             .iter()
@@ -402,14 +402,7 @@ pub fn reconcile(
             ));
         }
         let read = reads.entry(&trail.name).or_insert(read);
-        let Some(through) = read.sealed_through else {
-            continue;
-        };
-        for (_, record) in read
-            .records
-            .values()
-            .take_while(|(_, record)| record.seq <= through)
-        {
+        for (_, record) in read.records.values() {
             // The space whose counter numbered it: its `plane_id` fact, else the trail's own.
             let numbered_by = match record.facts.get("plane_id") {
                 Some(FactValue::Text(text)) => Some(text.clone()),
@@ -426,7 +419,11 @@ pub fn reconcile(
             if last.is_some_and(|last| number <= last) {
                 continue;
             }
-            security.entry(number).or_default().push(record.clone());
+            if Some(record.seq) <= read.sealed_through {
+                security.entry(number).or_default().push(record.clone());
+            } else {
+                unsealed.entry(number).or_insert(&trail.name);
+            }
         }
     }
     if let Some(missing) = known
@@ -438,6 +435,11 @@ pub fn reconcile(
             missing.name
         ));
     }
+    // What a hole at `number` is: a mutation held, that no seal covers, or a gap.
+    let hole = |number: SecuritySeq, why: String| match unsealed.get(&number) {
+        Some(trail) => unsealed_at(trail, number),
+        None => Outcome::NotReady(why),
+    };
     let mut mutations = Vec::new();
     let mut expected = match last {
         None => Some(SecuritySeq::FIRST),
@@ -445,7 +447,7 @@ pub fn reconcile(
     };
     for (number, mut records) in security {
         if let Err(why) = whole(number, &mut records) {
-            return Outcome::NotReady(why);
+            return hole(number, why);
         }
         let Some(next) = expected else {
             return Outcome::NotReady("the space's security_seq is spent".to_owned());
@@ -461,9 +463,13 @@ pub fn reconcile(
                 && number.epoch() == next.epoch() + 1
                 && crossed == Some((next.epoch(), next.number() - 1));
             if !crosses {
-                return Outcome::NotReady(format!(
-                    "the security_seq {next} is missing: the next record held is {number}, a gap"
-                ));
+                return hole(
+                    next,
+                    format!(
+                        "the security_seq {next} is missing: the next record held is {number}, a \
+                         gap"
+                    ),
+                );
             }
         }
         expected = number.next();
@@ -471,6 +477,9 @@ pub fn reconcile(
             seq: number,
             records,
         });
+    }
+    if let Some((number, trail)) = unsealed.first_key_value() {
+        return unsealed_at(trail, *number);
     }
     if let Some(shortfall) = shortfalls
         .iter()
@@ -491,6 +500,14 @@ pub fn reconcile(
         mutations,
         watermark,
     }
+}
+
+/// The mutation `number`, held in `trail` past its last seal: it was made, and cannot be replayed.
+fn unsealed_at(trail: &str, number: SecuritySeq) -> Outcome {
+    Outcome::Uncertain(format!(
+        "the trail `{trail}` holds the security_seq {number} past its last seal, where no key \
+         verifies it: that mutation, and those after it, cannot be replayed"
+    ))
 }
 
 /// A mutation's records, every part once, in part order: one record, or `parts` records numbered

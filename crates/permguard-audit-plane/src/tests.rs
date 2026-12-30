@@ -7,6 +7,7 @@
 //! `host.operations` ring, and its shipper (`permguard_host::audit::ship`) ships them through the
 //! contract's bytes to the Audit Plane, which judges every batch against the token of its call.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -649,16 +650,22 @@ impl World {
             trails,
             audit_rollback: Vec::new(),
             stopping: false,
+            restored_at: None,
         }
     }
 
-    fn write(&self) {
+    /// A record of the zone's trail that carries no number.
+    fn unnumbered(&self) {
         self.engine
             .append(
                 &AuditEvent::new("zone.created", Subject::System("catalog")).in_resource(ZONE),
                 None,
             )
             .expect("a record");
+    }
+
+    fn write(&self) {
+        self.unnumbered();
         self.engine
             .append(
                 &AuditEvent::new("server.start", Subject::System("host")),
@@ -1459,9 +1466,13 @@ fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_
     w.register();
     w.write();
     assert_eq!(w.pass(&record).behind, 0);
+    let mut written = Vec::new();
     for _ in 0..2 {
         w.wall.jump(86_400);
         w.write();
+        let own = (None, Class::Operations, "host".to_owned());
+        let state = w.engine.trail_state(&own).unwrap().expect("written");
+        written.push(state.previous.to_string());
     }
     w.plane
         .learn(&Revoked::default(), &initiator())
@@ -1486,8 +1497,10 @@ fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_
     };
     let expected = [crate::store::Reason::Gap {
         trail: own.clone(),
+        space: Some([0; 16]),
         from_seq: 1,
         to_seq: 1,
+        to_record: Some(written[0].clone()),
     }];
     let pass = w.pass(&record);
     assert_eq!((pass.behind, pass.stuck), (1, 1), "{pass:?}");
@@ -1503,6 +1516,8 @@ fn a_day_the_host_lost_goes_to_the_quarantine_as_a_gap_and_its_heartbeat_states_
         trail: own.clone(),
         plane_id: None,
         last_seq: Some(2),
+        last_record: None,
+        unreadable: false,
         checkpoint: None,
     };
     w.heartbeat_as(&Heartbeat {
@@ -3105,6 +3120,8 @@ fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped() {
             trail: format!("{}:{}", trail.class, trail.resource),
             plane_id: trail.plane_id.as_ref().map(|_| w.space),
             last_seq: Some(trail.last_seq),
+            last_record: None,
+            unreadable: false,
             checkpoint: trail
                 .last_checkpoint
                 .as_ref()
@@ -3126,6 +3143,26 @@ fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped() {
         .iter()
         .position(|head| head.trail == format!("{}:{}", shipped.class, shipped.resource))
         .expect("the trail stated");
+    // One it cannot read is not known to be complete, whatever is kept of it, until it is read.
+    let mut unread = trails.clone();
+    unread[stopped] = TrailHead {
+        last_seq: None,
+        last_record: None,
+        checkpoint: None,
+        unreadable: true,
+        ..unread[stopped].clone()
+    };
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, unread))
+        .expect("heard");
+    let behind = w.plane.host(&auditor(), &host_id).unwrap().behind;
+    assert_eq!(behind.len(), 1, "{behind:?}");
+    assert!(behind[0].unreadable && behind[0].trail == shipped.digest);
+    assert_eq!(behind[0].host_last_seq, behind[0].kept_last_seq);
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, trails.clone()))
+        .expect("heard");
+    let read = w.plane.host(&auditor(), &host_id).unwrap().behind;
+    assert!(read.is_empty(), "{read:?}");
+
     trails[stopped].last_seq = Some(shipped.last_seq + 5);
     w.wall.jump(61);
     w.heartbeat_as(&w.heartbeat_of(AUDIT, trails.clone()))
@@ -3151,6 +3188,57 @@ fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped() {
     let back = w.plane.host(&auditor(), &host_id).unwrap();
     assert_eq!(back.state, "live");
     assert!(back.behind.is_empty(), "{:?}", back.behind);
+
+    // A trail stated further than it is kept, which the Host no longer holds once restored: it is
+    // waited for until the Host states the space again.
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, vec![trails[stopped].clone()]))
+        .expect("heard");
+    let anew = TrailHead {
+        trail: "security:plane/anew".to_owned(),
+        last_seq: None,
+        last_record: None,
+        checkpoint: None,
+        ..trails[stopped].clone()
+    };
+    for (restored_at, behind) in [(None, 1), (Some(7), 0)] {
+        w.heartbeat_as(&Heartbeat {
+            restored_at,
+            ..w.heartbeat_of(AUDIT, vec![anew.clone()])
+        })
+        .expect("heard");
+        let shown = w.plane.host(&auditor(), &host_id).unwrap().behind;
+        assert_eq!(shown.len(), behind, "{shown:?}");
+    }
+}
+
+/// A trail stated with another last record than the one kept at its sequence stands behind, the last
+/// kept or one before it, and with the very one does not; one stated without it is told by its
+/// position, as a Host that does not state it writes.
+#[test]
+fn a_trail_whose_last_record_is_another_stands_behind() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("another-record", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass(&record).behind, 0);
+    let (trail, records, _) = w.kept_at(&w.plane);
+    for (seq, bytes) in (0..).zip(&records) {
+        let own = *permguard_host::audit::record::digest_of(bytes).raw();
+        for (last_record, behind) in [(Some(own), 0), (Some([9; 32]), 1), (None, 0)] {
+            let head = TrailHead {
+                trail: trail.key.name.clone(),
+                plane_id: Some(w.space),
+                last_seq: Some(seq),
+                last_record,
+                unreadable: false,
+                checkpoint: None,
+            };
+            w.heartbeat_as(&w.heartbeat_of(AUDIT, vec![head]))
+                .expect("heard");
+            let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
+            assert_eq!(host.behind.len(), behind, "{seq}: {:?}", host.behind);
+        }
+    }
 }
 
 fn caught_up_sorted(mut trails: Vec<TrailHead>) -> Vec<TrailHead> {
@@ -3462,22 +3550,27 @@ impl World {
     /// The security mutations `numbers` of the space `control-plane/billing`, recorded in its
     /// zone's trail as a numbered mutation's record is, unsealed.
     fn numbered(&self, numbers: std::ops::RangeInclusive<u64>) {
-        let space = permguard_host::spaces::PlaneId::from_bytes(self.space).to_string();
         for number in numbers {
-            let facts = [
-                ("plane_id", permguard_core::Fact::Text(&space)),
-                ("security_epoch", permguard_core::Fact::Uint(0)),
-                ("security_number", permguard_core::Fact::Uint(number)),
-            ];
-            self.engine
-                .append(
-                    &AuditEvent::new("zone.fenced", Subject::System("catalog"))
-                        .in_resource(ZONE)
-                        .with_facts(&facts),
-                    None,
-                )
-                .expect("a record");
+            self.numbered_in(ZONE, number);
         }
+    }
+
+    /// The security mutation `number` of the space, in the trail of `zone`.
+    fn numbered_in(&self, zone: &str, number: u64) {
+        let space = permguard_host::spaces::PlaneId::from_bytes(self.space).to_string();
+        let facts = [
+            ("plane_id", permguard_core::Fact::Text(&space)),
+            ("security_epoch", permguard_core::Fact::Uint(0)),
+            ("security_number", permguard_core::Fact::Uint(number)),
+        ];
+        self.engine
+            .append(
+                &AuditEvent::new("zone.fenced", Subject::System("catalog"))
+                    .in_resource(zone)
+                    .with_facts(&facts),
+                None,
+            )
+            .expect("a record");
     }
 
     /// The zone's trail as `plane` keeps it: its record, and its records' and seals' bytes.
@@ -3524,6 +3617,17 @@ impl World {
         planes: &[&Arc<AuditPlane>],
         shortfalls: &[permguard_host::restore::reconcile::Shortfall],
     ) -> permguard_host::restore::reconcile::Outcome {
+        self.judged(planes, None, &[], shortfalls)
+    }
+
+    /// [`World::reconciled_with`], the snapshot holding `last` and knowing `known`.
+    fn judged(
+        &self,
+        planes: &[&Arc<AuditPlane>],
+        last: Option<permguard_core::security::SecuritySeq>,
+        known: &[permguard_host::restore::reconcile::Known],
+        shortfalls: &[permguard_host::restore::reconcile::Shortfall],
+    ) -> permguard_host::restore::reconcile::Outcome {
         use permguard_host::restore::reconcile::{Exported, Segment, reconcile};
         let segments = planes
             .iter()
@@ -3541,8 +3645,8 @@ impl World {
         reconcile(
             permguard_host::spaces::PlaneId::from_bytes(self.space),
             self.host_id,
-            None,
-            &[],
+            last,
+            known,
             &[Exported {
                 name: format!("security:{ZONE}"),
                 segments,
@@ -3607,8 +3711,11 @@ fn sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_a
     w.write();
     let pass = w.pass(&record);
     assert_eq!(pass.behind, 0, "{pass:?}");
-    // Records past the checkpoint, the old one acknowledging them unsealed.
+    // Records past the checkpoint: the numbered ones leave under a seal of their own, the one after
+    // them carries no number, and the old one acknowledges it unsealed.
     w.numbered(4..=5);
+    assert_eq!(w.pass(&record).behind, 0);
+    w.unnumbered();
     let pass = w.pass(&record);
     assert_eq!(pass.behind, 0, "{pass:?}");
     let (old_trail, ..) = w.kept_at(&w.plane);
@@ -3829,6 +3936,8 @@ fn a_heartbeats_answer_says_what_is_kept_and_a_reported_rollback_shows_on_the_ho
             trail: format!("{}:{}", trail.class, trail.resource),
             plane_id: trail.plane_id.as_ref().map(|_| w.space),
             last_seq: Some(trail.last_seq),
+            last_record: None,
+            unreadable: false,
             checkpoint: None,
         })
         .collect();
@@ -3836,6 +3945,8 @@ fn a_heartbeats_answer_says_what_is_kept_and_a_reported_rollback_shows_on_the_ho
         trail: "operations:plane/control/tenant/platform".to_owned(),
         plane_id: Some(w.space),
         last_seq: Some(3),
+        last_record: None,
+        unreadable: false,
         checkpoint: None,
     });
     let heads = caught_up_sorted(heads);
@@ -4389,7 +4500,7 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
 /// at the Audit Plane, the space reconciles through its last number, the gap kept as evidence.
 #[test]
 fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole() {
-    use permguard_host::restore::reconcile::{Outcome, Shortfall};
+    use permguard_host::restore::reconcile::Outcome;
     let record = record_naming(AUDIT, &[]);
     let w = world("reconcile-short", AUDIT, record.clone());
     w.register();
@@ -4414,6 +4525,8 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
         trail: zone.clone(),
         plane_id: Some(w.space),
         last_seq: Some(4),
+        last_record: Some(*w.zone_state().previous.raw()),
+        unreadable: false,
         checkpoint: None,
     };
     w.heartbeat_as(&Heartbeat {
@@ -4426,12 +4539,6 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
         (0, 3),
         "from the records alone, nothing shows that 4 and 5 were made"
     );
-    let shown = |through| Shortfall {
-        trail: Some(zone.clone()),
-        through,
-        checkpoint: None,
-        shown: "shown".to_owned(),
-    };
     let host = w.plane.host(&auditor(), &w.host_id.hyphenated()).unwrap();
     let digest = w.kept_at(&w.plane).0.digest();
     assert_eq!(host.gaps.len(), 1, "{host:?}");
@@ -4441,15 +4548,13 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
     assert_eq!(host.behind[0].host_last_seq, Some(4));
     assert_eq!(host.audit_rollback.len(), 1, "{host:?}");
     assert_eq!(host.audit_rollback[0].acknowledged, Some(2));
-    for through in [
-        host.gaps[0].to_seq,
-        host.behind[0].host_last_seq.unwrap(),
-        host.audit_rollback[0].acknowledged.unwrap() + 1,
-    ] {
-        let outcome = w.reconciled_with(&[&w.plane], &[shown(Some(through))]);
+    let shown = w.shown();
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    for shown in shown {
+        let outcome = w.reconciled_with(&[&w.plane], std::slice::from_ref(&shown));
         assert!(
             matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.3")),
-            "{through}: {outcome:?}"
+            "{shown:?}: {outcome:?}"
         );
     }
 
@@ -4464,9 +4569,442 @@ fn sec_027_a_space_whose_trail_lost_its_last_days_is_uncertain_until_it_is_whole
     );
     assert_eq!(host.gaps.len(), 1, "the evidence stays: {host:?}");
     assert_eq!(
-        proved(w.reconciled_with(&[&w.plane], &[shown(Some(host.gaps[0].to_seq))])),
-        (0, 5)
+        proved(w.reconciled_with(&[&w.plane], &w.shown())),
+        (0, 5),
+        "the very record the gap waited for is held"
     );
+    // The same gap of which nothing says the record: what stands there may be another one.
+    let mut unnamed = w.shown();
+    unnamed[0].record = None;
+    let outcome = w.reconciled_with(&[&w.plane], &unnamed);
+    assert!(matches!(outcome, Outcome::Uncertain(_)), "{outcome:?}");
+}
+
+/// What a backup of the Host's volume holds of its audit: the trails and the acknowledgements.
+struct Backup {
+    aside: std::path::PathBuf,
+    /// The last number of the space, and its trail, as the snapshot knows them.
+    last: u64,
+    known: Vec<permguard_host::restore::reconcile::Known>,
+}
+
+const HELD: [&str; 3] = ["host/audit", "spaces", "host/shipped.cbor"];
+
+fn copied(from: &std::path::Path, to: &std::path::Path) {
+    if from.is_dir() {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            copied(&entry.path(), &to.join(entry.file_name()));
+        }
+    } else if from.is_file() {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+impl World {
+    /// The zone's trail as the Host holds it.
+    fn zone_state(&self) -> permguard_host::audit::trail::State {
+        self.engine
+            .trail_state(&(None, Class::Security, ZONE.to_owned()))
+            .expect("read")
+            .expect("written")
+    }
+
+    /// A backup of the Host taken now, `last` the last number of its space.
+    fn backup(&self, name: &str, last: u64) -> Backup {
+        let aside = scratch(name);
+        for held in HELD {
+            copied(&self.volume.root().join(held), &aside.join(held));
+        }
+        Backup {
+            aside,
+            last,
+            known: vec![permguard_host::restore::reconcile::Known {
+                name: format!("security:{ZONE}"),
+                checkpoint: self.zone_state().last_checkpoint.map(|seal| seal.digest),
+                acknowledged: None,
+            }],
+        }
+    }
+
+    /// The Host restored from `backup` and started again.
+    fn restore(&mut self, backup: &Backup, record: &PlatformRecord) {
+        for held in HELD {
+            let held = self.volume.root().join(held);
+            if held.is_dir() {
+                std::fs::remove_dir_all(held).unwrap();
+            } else if held.is_file() {
+                std::fs::remove_file(held).unwrap();
+            }
+        }
+        for held in HELD {
+            copied(&backup.aside.join(held), &self.volume.root().join(held));
+        }
+        self.start(record);
+    }
+
+    /// The Host's audit opened again, as a start opens it.
+    fn start(&mut self, record: &PlatformRecord) {
+        self.engine = Arc::new(
+            Engine::with_registry(
+                &self.volume,
+                REGISTRY,
+                Stamp {
+                    host_id: self.host_id,
+                    boot_id: [3; 16],
+                    build: "9.9.9".to_owned(),
+                    config_revision: Digest::compute(b"settings"),
+                },
+                Arc::clone(&self.time),
+                None,
+            )
+            .expect("opens"),
+        );
+        self.engine
+            .seal_with(Arc::clone(&self.ring)
+                as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
+        self.engine
+            .name_audit_plane(record.audit().identifier.to_string());
+        self.shipping = self.shipping_now();
+    }
+
+    /// The shipping of the Host as its volume stands.
+    fn shipping_now(&self) -> Shipping {
+        Shipping::new(
+            Arc::clone(&self.engine),
+            Arc::new(VolumeShipped::new(self.volume.root())) as Arc<dyn ShippedStore>,
+            self.host_id,
+        )
+    }
+
+    /// A pass, then the heartbeat that follows it: every trail as the pass read it.
+    fn pass_and_state(
+        &self,
+        record: &PlatformRecord,
+        restored_at: Option<u64>,
+    ) -> permguard_host::audit::ship::Pass {
+        let pass = self.pass(record);
+        self.heartbeat_as(&Heartbeat {
+            restored_at,
+            ..self.heartbeat_of(AUDIT, pass.heads.clone())
+        })
+        .expect("heard");
+        pass
+    }
+
+    /// What the Audit Plane shows missing of the zone's trail, as `restore reconcile` reads it from
+    /// the Host's view.
+    fn shown(&self) -> Vec<permguard_host::restore::reconcile::Shortfall> {
+        use permguard_host::restore::reconcile::Shortfall;
+        let host = self
+            .plane
+            .host(&auditor(), &self.host_id.hyphenated())
+            .unwrap();
+        let zone = self.kept_at(&self.plane).0.digest();
+        let shown = |through, record: Option<&String>, forked, shown: String| Shortfall {
+            trail: Some(format!("security:{ZONE}")),
+            through,
+            record: record.map(|record| Digest::parse(record).unwrap()),
+            forked,
+            shown,
+        };
+        let gaps = host.gaps.iter().filter(|gap| gap.trail == zone);
+        let forks = host.forks.iter().filter(|fork| fork.trail == zone);
+        let behind = host.behind.iter().filter(|behind| behind.trail == zone);
+        let rolled = host.audit_rollback.iter().filter(|of| of.resource == ZONE);
+        gaps.map(|gap| {
+            shown(
+                Some(gap.to_seq),
+                gap.to_record.as_ref(),
+                false,
+                format!("{gap:?}"),
+            )
+        })
+        .chain(forks.map(|fork| shown(None, None, true, format!("{fork:?}"))))
+        .chain(behind.map(|behind| {
+            shown(
+                behind.host_last_seq,
+                behind.host_last_record.as_ref(),
+                false,
+                format!("{behind:?}"),
+            )
+        }))
+        .chain(rolled.map(|rolled| shown(None, None, false, format!("{rolled:?}"))))
+        .collect()
+    }
+
+    /// What `restore reconcile` answers for the Host restored from `backup`, the Audit Plane
+    /// showing `shortfalls`.
+    fn reconciled_from(
+        &self,
+        backup: &Backup,
+        shortfalls: &[permguard_host::restore::reconcile::Shortfall],
+    ) -> permguard_host::restore::reconcile::Outcome {
+        self.judged(
+            &[&self.plane],
+            permguard_core::security::SecuritySeq::new(0, backup.last),
+            &backup.known,
+            shortfalls,
+        )
+    }
+}
+
+/// Restore and clone: a Host restored twice from one backup. The mutation made between the two is
+/// refused as a fork of the first life, which goes on past it; lost with the volume, it is never
+/// answered `reconciled`, whether the second life was shorter than the first or longer, by what the
+/// Host stated last alone and by the fork alone.
+#[test]
+fn a_mutation_made_between_two_restores_from_one_backup_is_never_reconciled_away() {
+    use permguard_host::restore::reconcile::Outcome;
+    let record = record_naming(AUDIT, &[]);
+    for longer in [false, true] {
+        let mut w = world(&format!("restored-twice-{longer}"), AUDIT, record.clone());
+        w.register();
+        w.numbered(1..=3);
+        assert_eq!(w.pass_and_state(&record, None).behind, 0);
+        let backup = w.backup(&format!("restored-twice-{longer}-backup"), 3);
+        w.numbered(4..=5);
+        w.unnumbered();
+        assert_eq!(w.pass_and_state(&record, None).behind, 0);
+
+        w.restore(&backup, &record);
+        assert!(
+            matches!(
+                w.reconciled_from(&backup, &w.shown()),
+                Outcome::Proved { ref mutations, .. } if mutations.len() == 2
+            ),
+            "the first restore reconciles to 5"
+        );
+        // Settled, the Host serves again, and what it writes is refused as a fork.
+        w.numbered(6..=6);
+        for _ in 0..if longer { 5 } else { 0 } {
+            w.unnumbered();
+        }
+        let pass = w.pass_and_state(&record, Some(START as u64 + 1));
+        assert_eq!((pass.shipped, pass.stuck), (0, 1), "{pass:?}");
+
+        w.restore(&backup, &record);
+        let shown = w.shown();
+        assert_eq!(
+            shown.len(),
+            2,
+            "the fork, and what the Host stated: {shown:?}"
+        );
+        for shown in shown {
+            let outcome = w.reconciled_from(&backup, std::slice::from_ref(&shown));
+            assert!(
+                matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.5")),
+                "{shown:?}: {outcome:?}"
+            );
+        }
+    }
+}
+
+/// A backup taken after a forked life holds a checkpoint the Audit Plane never kept: `Uncertain`,
+/// naming the trail and the fork, for the operator to settle; not ready when no fork is shown.
+#[test]
+fn a_backup_taken_after_a_forked_life_is_uncertain_and_names_the_fork() {
+    use permguard_host::restore::reconcile::Outcome;
+    let record = record_naming(AUDIT, &[]);
+    let mut w = world("forked-life", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass_and_state(&record, None).behind, 0);
+    let first = w.backup("forked-life-first", 3);
+    w.numbered(4..=5);
+    assert_eq!(w.pass_and_state(&record, None).behind, 0);
+    w.restore(&first, &record);
+    w.numbered(6..=6);
+    assert_eq!(w.pass_and_state(&record, Some(START as u64 + 1)).stuck, 1);
+    let second = w.backup("forked-life-second", 6);
+    w.restore(&second, &record);
+
+    let shown = w.shown();
+    let outcome = w.reconciled_from(&second, &shown);
+    assert!(
+        matches!(&outcome, Outcome::Uncertain(why)
+            if why.contains(&format!("security:{ZONE}")) && why.contains("ForkView")),
+        "{outcome:?}"
+    );
+    let others: Vec<_> = shown.into_iter().filter(|shown| !shown.forked).collect();
+    let outcome = w.reconciled_from(&second, &others);
+    assert!(matches!(outcome, Outcome::NotReady(_)), "{outcome:?}");
+}
+
+/// Restore and clone: a space restored and not reconciled ships nothing and is stated by no
+/// heartbeat, so nothing it writes covers what the Audit Plane was told of it before, the Host's
+/// other space and its own trail going on; once settled, everything it holds ships.
+#[test]
+fn a_space_not_reconciled_ships_nothing_that_would_cover_what_it_lost() {
+    use permguard_host::restore::reconcile::Outcome;
+    let record = record_naming(AUDIT, &[]);
+    for settling in [Shipper::Space([0; 16]), Shipper::Host] {
+        let own = settling == Shipper::Host;
+        let mut w = world(&format!("unreconciled-{own}"), AUDIT, record.clone());
+        let settling = if own {
+            settling
+        } else {
+            Shipper::Space(w.space)
+        };
+        w.register();
+        w.numbered(1..=3);
+        w.write();
+        assert_eq!(w.pass_and_state(&record, None).behind, 0);
+        let backup = w.backup(&format!("unreconciled-{own}-backup"), 3);
+        // Number 4 is stated and never kept: the Audit Plane was down, and the volume is lost.
+        w.numbered(4..=4);
+        w.heartbeat_as(&w.heartbeat_of(AUDIT, w.shipping.heads().expect("the heads")))
+            .expect("heard");
+        w.restore(&backup, &record);
+        w.shipping = w.shipping_now().unreconciled(BTreeSet::from([settling]));
+        // Started before its reconcile, it writes more than what was lost, and a day passes.
+        w.next_day();
+        w.unnumbered();
+        w.write();
+        let pass = w.pass_and_state(&record, Some(START as u64 + 1));
+        assert_eq!(pass.behind, 0, "{pass:?}");
+        let went: BTreeSet<Shipper> = pass
+            .acknowledged
+            .iter()
+            .map(|(space, _)| space.map_or(Shipper::Host, Shipper::Space))
+            .collect();
+        let all = BTreeSet::from([Shipper::Host, Shipper::Space(w.space)]);
+        let others: BTreeSet<Shipper> = all.iter().copied().filter(|of| *of != settling).collect();
+        assert_eq!(went, others, "{pass:?}");
+        assert!(
+            pass.heads
+                .iter()
+                .all(|head| head.plane_id.map_or(Shipper::Host, Shipper::Space) != settling),
+            "{pass:?}"
+        );
+        if !own {
+            let outcome = w.reconciled_from(&backup, &w.shown());
+            assert!(
+                matches!(&outcome, Outcome::Uncertain(why) if why.contains("0.3")),
+                "{outcome:?}"
+            );
+        }
+
+        w.start(&record);
+        let pass = w.pass(&record);
+        assert_eq!(pass.behind, 0, "settled, it ships: {pass:?}");
+        let went: Vec<bool> = pass
+            .acknowledged
+            .iter()
+            .map(|(space, _)| space.map_or(Shipper::Host, Shipper::Space) == settling)
+            .collect();
+        assert!(
+            !went.is_empty() && went.iter().all(|settled| *settled),
+            "{pass:?}"
+        );
+    }
+}
+
+/// Audit Plane, Heartbeat: what the Host writes and seals while a pass runs is not in what the
+/// heartbeat after it states, so nothing shows missing of a Host that shipped all it had, nor
+/// while the next pass has shipped it and its heartbeat is not heard yet.
+#[test]
+fn a_record_or_a_seal_made_during_a_pass_leaves_nothing_behind() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("busy", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    let pass = w.pass(&record);
+    assert_eq!(pass.behind, 0, "{pass:?}");
+    w.unnumbered();
+    w.engine.sweep().expect("sealed");
+    let state = |heads: Vec<TrailHead>| {
+        w.heartbeat_as(&w.heartbeat_of(AUDIT, heads))
+            .expect("heard");
+    };
+    state(pass.heads);
+    assert_eq!(proved(w.reconciled_with(&[&w.plane], &w.shown())), (0, 3));
+
+    // The next pass ships them, and its heartbeat is not heard yet.
+    let pass = w.pass(&record);
+    assert!(pass.shipped > 0 && pass.behind == 0, "{pass:?}");
+    assert_eq!(proved(w.reconciled_with(&[&w.plane], &w.shown())), (0, 3));
+    state(pass.heads);
+
+    // What the Host holds and has not shipped, stated as it is, is what the test above excludes.
+    w.unnumbered();
+    state(w.shipping.heads().expect("the heads"));
+    let shown = w.shown();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+}
+
+/// The numbers a pass ships are sealed in every trail that reads: a trail whose day is damaged
+/// stops the sealing of none of the others, in a pass and as the process stops.
+#[test]
+fn a_damaged_trail_stops_the_sealing_of_no_other() {
+    const OTHER: &str = "plane/control/tenant/platform/profile/native/zone/z2";
+    let record = record_naming(AUDIT, &[]);
+    for (at, damaged) in [ZONE, OTHER].into_iter().enumerate() {
+        for stopping in [false, true] {
+            let w = world(&format!("damaged-{at}-{stopping}"), AUDIT, record.clone());
+            w.register();
+            w.numbered_in(ZONE, 1);
+            w.numbered_in(OTHER, 2);
+            assert_eq!(w.pass(&record).behind, 0);
+            let digest = permguard_host::audit::trail::resource_digest(damaged);
+            let day = w.day_of_the_zone(w.now());
+            let day = day
+                .parent()
+                .and_then(std::path::Path::parent)
+                .unwrap()
+                .join(digest)
+                .join(day.file_name().unwrap());
+            let mut bytes = std::fs::read(&day).expect("the day");
+            bytes[0] ^= 0xff;
+            std::fs::write(&day, bytes).expect("damaged");
+            let whole = if damaged == ZONE { OTHER } else { ZONE };
+            w.numbered_in(ZONE, 3);
+            w.numbered_in(OTHER, 4);
+            if stopping {
+                w.engine.seal_on_stop();
+            } else {
+                w.pass(&record);
+            }
+            let state = w
+                .engine
+                .trail_state(&(None, Class::Security, whole.to_owned()))
+                .expect("read")
+                .expect("written");
+            let sealed = state.last_checkpoint.expect("sealed").last_seq;
+            assert_eq!(sealed + 1, state.next_seq, "{damaged} {stopping}");
+        }
+    }
+}
+
+/// A trail refused at one fork is sent again, and longer, at every pass: the quarantine keeps the
+/// first batch of it, so the Host's quota is left to its other trails, and every later one is
+/// refused the same way.
+#[test]
+fn a_forked_trail_leaves_one_entry_in_the_quarantine() {
+    let record = record_naming(AUDIT, &[]);
+    let mut w = world("one-fork", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    assert_eq!(w.pass(&record).behind, 0);
+    let backup = w.backup("one-fork-backup", 3);
+    w.numbered(4..=5);
+    assert_eq!(w.pass(&record).behind, 0);
+    w.restore(&backup, &record);
+    for _ in 0..4 {
+        w.unnumbered();
+        w.wall.jump(10);
+        let pass = w.pass(&record);
+        let codes: Vec<&str> = pass
+            .refused
+            .iter()
+            .map(|(_, refusal)| refusal.code)
+            .collect();
+        assert_eq!(codes, [codes::stream::STREAM_FORKED]);
+    }
+    let kept = w.plane.store().quarantined(&w.host_id).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
 /// A Host that lost the first day of a trail nothing was ever acknowledged of sends its evidence
@@ -4479,6 +5017,7 @@ fn the_first_day_lost_leaves_one_gap_in_the_quarantine() {
     w.register();
     w.numbered(1..=1);
     w.engine.sweep().expect("sealed");
+    let first = w.zone_state().previous;
     std::fs::remove_file({
         let lost = w.day_of_the_zone(w.now());
         w.next_day();
@@ -4502,16 +5041,19 @@ fn the_first_day_lost_leaves_one_gap_in_the_quarantine() {
         kept,
         [crate::store::Reason::Gap {
             trail: format!("security:{ZONE}"),
+            space: Some(w.space),
             from_seq: 0,
             to_seq: 0,
+            to_record: Some(first.to_string()),
         }]
     );
 }
 
 /// D-892, the `completeness` of a restored Authority Plane's export: the gaps, the trails behind
 /// and the rollbacks of its own space, as the Host's view shows them, and nothing of another
-/// space of the Host or of the Host's own trails; a gap whose batch is gone, in a trail nothing is
-/// kept of, is known by the Plane its trail names. An export that cannot say it is refused.
+/// space of the Host or of the Host's own trails; a gap whose batch is gone is of the space its
+/// entry names, and one whose entry was kept before entries named one is every space's. A space the
+/// Host never stated says so. An export that cannot say it is refused.
 #[test]
 fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
     use crate::store::{Quarantined, Reason, Stated, StatedHead, StatedRollback};
@@ -4587,8 +5129,10 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
             arrived_at: w.now(),
             reason: Reason::Gap {
                 trail: trail.to_owned(),
+                space: Some(plane_id.unwrap_or_default()),
                 from_seq: u64::from(at),
                 to_seq: u64::from(at),
+                to_record: None,
             },
             bytes: held.then_some(batch),
         };
@@ -4604,7 +5148,11 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
                 trail: (*trail).to_owned(),
                 plane_id: *plane_id,
                 last_seq: Some(9),
+                last_record: None,
                 checkpoint: None,
+                unreadable: false,
+                at: None,
+                restored_at: None,
             })
             .collect(),
         audit_rollback: gaps[..3]
@@ -4614,17 +5162,23 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
                 plane_id: *plane_id,
                 acknowledged: Some(3),
                 kept: None,
+                at: None,
+                restored_at: None,
             })
             .collect(),
     };
-    assert!(w.plane.store().heard(&stated, &|| Ok(())).unwrap().is_ok());
-
     let recovering = crate::recovery::Recovering {
         fingerprint: "ab".repeat(32),
         host_id: w.host_id,
     };
     let export = w.plane.recovery_export(&recovering).expect("the export");
+    assert_eq!(export.completeness.stated_at, None, "never stated");
+    assert_eq!(export.completeness.behind, []);
+
+    assert!(w.plane.store().heard(&stated, &|| Ok(())).unwrap().is_ok());
+    let export = w.plane.recovery_export(&recovering).expect("the export");
     let shown = &export.completeness;
+    assert!(shown.stated_at.is_some(), "{shown:?}");
     let at: Vec<u64> = shown.gaps.iter().map(|gap| gap.from_seq).collect();
     assert_eq!(at, [4, 7], "{shown:?}");
     let own = Some(authority.plane_id.to_string());
@@ -4653,6 +5207,42 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
             .any(|gap| gap.from_seq == 5 && gap.trail == zone_shown.trail),
         "each gap in the trail of its own space: {host:?}"
     );
+
+    // An entry kept before entries named their space: any space may be the one with the gap.
+    let unnamed = Quarantined {
+        host_id: w.host_id,
+        digest: Digest::compute(b"unnamed").to_string(),
+        size: 1,
+        arrived_at: w.now(),
+        reason: serde_json::from_value(serde_json::json!({
+            "Gap": { "trail": "security:plane/control", "from_seq": 10, "to_seq": 10 }
+        }))
+        .expect("an entry kept by an older Audit Plane"),
+        bytes: None,
+    };
+    assert!(w.plane.store().quarantine(&unnamed, quota).unwrap());
+    // And the trail, no longer readable on the Host, is not complete whatever is kept of it.
+    let mut unreadable = stated.clone();
+    unreadable.audit_rollback.clear();
+    for head in &mut unreadable.heads {
+        (head.unreadable, head.last_seq) = (true, None);
+    }
+    assert!(
+        w.plane
+            .store()
+            .heard(&unreadable, &|| Ok(()))
+            .unwrap()
+            .is_ok()
+    );
+    let shown = w
+        .plane
+        .recovery_export(&recovering)
+        .expect("the export")
+        .completeness;
+    assert!(shown.gaps.iter().any(|gap| gap.from_seq == 10), "{shown:?}");
+    assert_eq!(shown.behind.len(), 1, "{shown:?}");
+    assert!(shown.behind[0].unreadable);
+    assert_eq!(shown.behind[0].host_last_seq, Some(9), "as stated before");
 
     for what in ["quarantined", "stated"] {
         *unread.lock().unwrap() = Some(what);

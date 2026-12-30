@@ -1161,6 +1161,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
                     arrived_at: 1_800_000_001,
                     reason: Reason::Fork {
                         trail: keep.trail.digest(),
+                        space: None,
                         at_seq: 1,
                     },
                     bytes: Some(refused),

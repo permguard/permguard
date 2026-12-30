@@ -180,6 +180,10 @@ message TrailGap {
   string trail = 1;
   uint64 from_seq = 2;
   uint64 to_seq = 3;
+  // The digest of the record `to_seq`, as the record that followed it names it: which record is
+  // missing, and what is held at that sequence covers the gap only when it is this one. Absent when
+  // none followed, or the gap was kept before the quarantine named it.
+  optional string to_record = 4;
 }
 
 // A fork of a trail: a batch whose first record does not continue the last kept, kept in the
@@ -202,14 +206,25 @@ message AuditHost {
   repeated Trail trails = 4;
   repeated TrailGap gaps = 5;
   repeated TrailFork forks = 6;
-  // The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.
+  // The trails it stated beyond what this Audit Plane keeps: a trail that stopped, or one the Host
+  // could not read. What a heartbeat stated of a trail stands until a later one states it again.
   repeated TrailBehind behind = 7;
-  // The trails its last heartbeat reported this Audit Plane keeping less of than it acknowledged
+  // The trails it reported this Audit Plane keeping less of than it acknowledged
   // (`audit_rollback`): this Audit Plane restored from an older backup.
   repeated TrailRollback audit_rollback = 8;
+  // When it last stated the trails of each of its spaces; one it never stated is not listed.
+  repeated SpaceStated stated = 9;
 }
 
-// A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to
+// When a Host last stated the trails of one of its spaces.
+message SpaceStated {
+  // Absent for the Host's own space.
+  optional string plane_id = 1;
+  // RFC 3339: when the last heartbeat that stated any trail of it was heard.
+  string stated_at = 2;
+}
+
+// A trail a Host reported this Audit Plane keeping less of than it acknowledged to
 // it (`audit_rollback`).
 message TrailRollback {
   // The trail's digest, as the trail list names it.
@@ -225,8 +240,9 @@ message TrailRollback {
   string stated_at = 7;
 }
 
-// A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or
-// a checkpoint the Host holds and has not shipped.
+// A trail of a Host stated beyond what this Audit Plane keeps: records or a checkpoint the Host
+// holds and has not shipped, a last record that is not the one kept at its sequence, or a trail it
+// could not read.
 message TrailBehind {
   // The trail's digest, as the trail list names it.
   string trail = 1;
@@ -241,6 +257,12 @@ message TrailBehind {
   optional uint64 kept_last_seq = 7;
   // RFC 3339: when the heartbeat that stated it was heard.
   string stated_at = 8;
+  // The Host could not read the trail then: how far it goes is not known, `host_last_seq` and
+  // `host_checkpoint` what an earlier heartbeat stated.
+  bool unreadable = 9;
+  // The digest of the record `host_last_seq`, as the heartbeat stated it; absent from a Host that
+  // does not state it.
+  optional string host_last_record = 10;
 }
 
 message ListHostsRequest {
@@ -275,15 +297,23 @@ message RecoveryExport {
   Completeness completeness = 5;
 }
 
-// What the Audit Plane shows missing of the trails of the space exported, and of no other: with
-// every list empty, the trails it keeps are all the Host stated of them.
+// What the Audit Plane shows missing of the trails of the space exported: with every list empty and
+// `stated_at` present, the trails it keeps are all the Host stated of them.
 message Completeness {
   // Kept in the quarantine: the records the Host shipped past ones this Audit Plane does not hold.
+  // One kept before the quarantine named the space is shown for every space.
   repeated TrailGap gaps = 1;
-  // As of the Host's last heartbeat.
+  // As the Host last stated each.
   repeated TrailBehind behind = 2;
-  // As of the Host's last heartbeat.
+  // As the Host last stated each.
   repeated TrailRollback audit_rollback = 3;
+  // RFC 3339: when the Host last stated the space's trails. Absent, it never did, and the trails are
+  // not known to be complete.
+  optional string stated_at = 4;
+  // Kept in the quarantine: the records the Host shipped where this Audit Plane holds others. What it
+  // wrote from there on is not held. One kept before the quarantine named the space is shown for
+  // every space.
+  repeated TrailFork forks = 5;
 }
 
 message GetInfoRequest {}

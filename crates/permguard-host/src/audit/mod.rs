@@ -76,7 +76,7 @@ use record::{AuditRecord, FactValue};
 #[cfg(test)]
 use store::FileTrails;
 use store::{Listed, Trails};
-use trail::Trail;
+use trail::{Trail, Unsealed};
 
 /// The directory below `host/`, and below each `spaces/<plane_id>/`, the trails live in.
 pub const DIRECTORY: &str = "audit";
@@ -1139,6 +1139,12 @@ pub enum Refused {
     Storage(String),
 }
 
+impl From<Unsealed> for Refused {
+    fn from(error: Unsealed) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1235,6 +1241,9 @@ struct Inner {
     shared_cursors: OnceLock<CursorKey>,
     /// The trails whose last seal failed: `audit_checkpoint` is restored once none is left.
     unsealed: Mutex<std::collections::BTreeSet<(Class, String)>>,
+    /// The last day of each trail of which this process wrote or read whole every record, and the
+    /// digest of the last of them.
+    whole: Mutex<BTreeMap<HeldTrail, (String, Digest)>>,
     /// The trails the witness left a checkpoint of unanswered: `audit_witness` likewise.
     unwitnessed: Mutex<std::collections::BTreeSet<(Class, String)>>,
     /// The spaces whose trails the Host keeps and never ships: the Audit Plane's own.
@@ -1463,6 +1472,7 @@ impl Engine {
             })?,
             shared_cursors: OnceLock::new(),
             unsealed: Mutex::new(std::collections::BTreeSet::new()),
+            whole: Mutex::default(),
             unwitnessed: Mutex::new(std::collections::BTreeSet::new()),
             unshipped: std::sync::RwLock::new(std::collections::BTreeSet::new()),
         });
@@ -1556,8 +1566,9 @@ impl Engine {
         let today = trail::day_name(self.inner.time.now_secs());
         let mut written = Vec::new();
         let mut visited = Vec::new();
-        for (space, (class, digest, resource)) in self.trails()? {
-            let resource = match resource {
+        for (space, listed) in self.trails()? {
+            let Listed { class, digest, .. } = listed;
+            let resource = match listed.resource {
                 Ok(resource) => resource,
                 Err(error) => {
                     tracing::error!(
@@ -1621,14 +1632,7 @@ impl Engine {
         self.trails()?
             .into_iter()
             .filter(|(space, _)| space.is_none())
-            .map(|(_, (class, digest, resource))| {
-                resource.map(|resource| (class, resource)).map_err(|error| {
-                    Refused::Storage(format!(
-                        "the {} trail {digest} cannot be read: {error}",
-                        class.as_str()
-                    ))
-                })
-            })
+            .map(|(_, listed)| Ok((listed.class, listed.readable()?)))
             .collect()
     }
 
@@ -1645,7 +1649,8 @@ impl Engine {
 
     /// What the Host ships to its Audit Plane (`req1-iam-community.md` Audit Plane, One per Host):
     /// every trail it holds but those of a space that keeps its own ([`Engine::keep_unshipped`]).
-    /// One whose `META.cbor` cannot be read is said beside the others: it stops none of them.
+    /// One whose `META.cbor` cannot be read is said beside the others, with its space: it stops
+    /// none of them.
     pub fn shipped_trails(&self) -> Result<ShippedTrails, Refused> {
         let unshipped = self
             .inner
@@ -1655,21 +1660,22 @@ impl Engine {
             .clone();
         let ships = |space: Option<[u8; 16]>| space.is_none_or(|space| !unshipped.contains(&space));
         let mut trails = ShippedTrails::default();
-        for (apart, (class, digest, resource)) in self.trails()? {
-            match resource {
+        for (apart, listed) in self.trails()? {
+            match listed.resource {
                 Ok(resource) => {
                     if ships(apart.or_else(|| self.space_of(&resource))) {
-                        trails.held.push((apart, class, resource));
+                        trails.held.push((apart, listed.class, resource));
                     }
                 }
-                Err(error) => {
-                    if ships(apart) {
+                Err(reason) => {
+                    let plane_id = apart.or(listed.space);
+                    if ships(plane_id) {
                         let unreadable = ship::Unreadable {
-                            trail: trail_name(class, &digest),
-                            plane_id: apart,
-                            reason: error,
+                            trail: trail_name(listed.class, &listed.digest),
+                            plane_id,
+                            reason,
                         };
-                        trails.unreadable.push((class, unreadable));
+                        trails.unreadable.push((listed.class, unreadable));
                     }
                 }
             }
@@ -1683,16 +1689,7 @@ impl Engine {
     pub fn every_trail(&self) -> Result<Vec<HeldTrail>, Refused> {
         self.trails()?
             .into_iter()
-            .map(|(space, (class, digest, resource))| {
-                resource
-                    .map(|resource| (space, class, resource))
-                    .map_err(|error| {
-                        Refused::Storage(format!(
-                            "the {} trail {digest} cannot be read: {error}",
-                            class.as_str()
-                        ))
-                    })
-            })
+            .map(|(space, listed)| Ok((space, listed.class, listed.readable()?)))
             .collect()
     }
 
@@ -1740,18 +1737,12 @@ impl Engine {
 
     /// Checkpoints every trail on the volume now, as [`Engine::checkpoint`] does one (WP-4.9: the
     /// evidence an identity reset seals before its rings retire); answers the newest checkpoint
-    /// of each trail holding records. Refused at the first trail that cannot be checkpointed, a
-    /// trail whose `META.cbor` cannot be read included: nothing is skipped. The trails sealed
-    /// before it keep their checkpoints, which only add to what a trail proves.
+    /// of each trail holding records. Refused at the first trail that cannot be checkpointed, and
+    /// before any when a `META.cbor` cannot be read: nothing is skipped. The trails sealed before
+    /// it keep their checkpoints, which only add to what a trail proves.
     pub fn checkpoint_all(&self) -> Result<Vec<String>, Refused> {
         let mut written = Vec::new();
-        for (space, (class, digest, resource)) in self.trails()? {
-            let resource = resource.map_err(|error| {
-                Refused::Storage(format!(
-                    "the {} trail {digest} cannot be checkpointed: {error}",
-                    class.as_str()
-                ))
-            })?;
+        for (space, class, resource) in self.every_trail()? {
             written.extend(self.checkpoint_in(space, class, &resource)?);
         }
         Ok(written)
@@ -1761,7 +1752,7 @@ impl Engine {
     /// its last record; answers the newest checkpoint's file name, `None` when the trail holds
     /// no record. Refused when no signer is registered or the trail does not exist.
     pub fn checkpoint(&self, class: Class, resource: &str) -> Result<Option<String>, Refused> {
-        self.checkpoint_in(None, class, resource)
+        Ok(self.checkpoint_in(None, class, resource)?)
     }
 
     /// [`Engine::checkpoint`] of the trail of `(class, resource)` the space `space` keeps apart,
@@ -1771,55 +1762,78 @@ impl Engine {
         space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
-    ) -> Result<Option<String>, Refused> {
+    ) -> Result<Option<String>, Unsealed> {
+        let sealed = self.seal_in(space, class, resource, true)?;
+        self.inner
+            .ask_witness(&[(space, class, resource.to_owned())]);
+        Ok(sealed.last_checkpoint.map(|newest| newest.name))
+    }
+
+    /// The seal of [`Engine::checkpoint_in`], its co-signature left to the next sweep: answers
+    /// where the trail stands then, every record it holds sealed. With `verify` the last day is read
+    /// again whole; without it only when this process neither wrote nor read all of it.
+    pub(super) fn seal_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        verify: bool,
+    ) -> Result<trail::State, Unsealed> {
         let trails = self.inner.trails_in(space);
         let signer = self.inner.signer.get().ok_or_else(|| {
-            Refused::Storage("no checkpoint signer is registered in this process".to_owned())
+            Unsealed::Signer("no checkpoint signer is registered in this process".to_owned())
         })?;
         // A checkpoint is of a trail that exists: asking for one never creates it.
         if trails
             .view(class, resource)
-            .map_err(Refused::Storage)?
+            .map_err(Unsealed::Trail)?
             .is_none()
         {
-            return Err(Refused::Storage(format!(
+            return Err(Unsealed::Trail(format!(
                 "the Host holds no {} trail of {resource}",
                 class.as_str()
             )));
         }
         let today = trail::day_name(self.inner.time.now_secs());
-        let mut sealed = Err("the trail was not held".to_owned());
+        let mut sealed = Err(Unsealed::Trail("the trail was not held".to_owned()));
         trails
             .hold(
                 class,
                 resource,
                 self.inner.retention_of(class),
                 &mut |trail| {
-                    sealed = trail
-                        .checkpoint_now(
-                            &today,
-                            signer.as_ref(),
-                            self.inner.stamp.host_id,
-                            self.inner.time.now_secs(),
-                        )
-                        .map(|_| trail.newest_checkpoint().map(ToOwned::to_owned));
+                    let (host_id, now) = (self.inner.stamp.host_id, self.inner.time.now_secs());
+                    let key = (space, class, resource.to_owned());
+                    let written = if !verify && self.inner.knows(&key, trail) {
+                        trail.checkpoint_unread(&today, signer.as_ref(), host_id, now)
+                    } else {
+                        trail.checkpoint_now(&today, signer.as_ref(), host_id, now)
+                    };
+                    sealed = written.map(|_| {
+                        let state = trail.state();
+                        if state
+                            .last_checkpoint
+                            .as_ref()
+                            .is_some_and(|newest| newest.head == state.previous)
+                        {
+                            self.inner.known(key, trail);
+                        }
+                        state
+                    });
                     true
                 },
             )
-            .map_err(Refused::Storage)?;
-        let newest = match sealed {
-            Ok(newest) => {
+            .map_err(Unsealed::Trail)?;
+        match sealed {
+            Ok(state) => {
                 self.inner.sealed(class, resource);
-                newest
+                Ok(state)
             }
             Err(error) => {
                 self.inner.seal_failed(class, resource, &error);
-                return Err(Refused::Storage(error));
+                Err(error)
             }
-        };
-        self.inner
-            .ask_witness(&[(space, class, resource.to_owned())]);
-        Ok(newest)
+        }
     }
 
     /// What the trail of `(class, resource)` is kept in, to read from where a reader stopped:
@@ -2108,25 +2122,51 @@ impl Engine {
     /// Checkpoints every trail up to its last record as the process stops, when it seals: a
     /// stopped volume's last day is then covered rather than left open to a rewrite, and a day
     /// that ended while the Host was stopped is still proved by the checkpoint taken at the stop
-    /// (BUG-0082). A trail that fails is logged; the stop goes on.
+    /// (BUG-0082). A trail that cannot be read is logged and the others are sealed; a signer that does
+    /// not answer ends it, since it would hold the stop for every trail.
     pub fn seal_on_stop(&self) {
         if !self.seals() {
             return;
         }
-        match self.checkpoint_all() {
-            Ok(written) if !written.is_empty() => tracing::info!(
-                event.name = "audit.sealed_on_stop",
-                component = "host",
-                checkpoints = written.len(),
-                "audit trails checkpointed as the process stops"
-            ),
-            Ok(_) => {}
-            Err(error) => tracing::error!(
+        let failed = |error: &dyn std::fmt::Display| {
+            tracing::error!(
                 event.name = "audit.seal_on_stop_failed",
                 component = "host",
                 error = %error,
                 "the audit trails could not all be checkpointed as the process stops"
-            ),
+            );
+        };
+        let trails = match self.trails() {
+            Ok(trails) => trails,
+            Err(error) => return failed(&error),
+        };
+        let mut written = 0;
+        for (space, listed) in trails {
+            let class = listed.class;
+            let resource = match listed.readable() {
+                Ok(resource) => resource,
+                Err(error) => {
+                    failed(&error);
+                    continue;
+                }
+            };
+            match self.checkpoint_in(space, class, &resource) {
+                Ok(sealed) => written += usize::from(sealed.is_some()),
+                Err(error) => {
+                    failed(&error);
+                    if matches!(error, Unsealed::Signer(_)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if written > 0 {
+            tracing::info!(
+                event.name = "audit.sealed_on_stop",
+                component = "host",
+                checkpoints = written,
+                "audit trails checkpointed as the process stops"
+            );
         }
     }
 }
@@ -2374,30 +2414,62 @@ impl Inner {
         // What the last run of the work answered is the answer: a backend may run it again
         // when it could not keep what the first run did.
         let mut outcome = Err("the trail was not held".to_owned());
+        let key = (self.apart_of(record.plane_id), class, resource.clone());
         self.trails_in(record.plane_id).hold(
             class,
             &resource,
             self.retention_of(class),
-            &mut |trail| match trail.append(record.clone()) {
-                Ok(new_day) => {
-                    let recorded = Recorded {
-                        trail: name.clone(),
-                        seq: trail.next_seq().saturating_sub(1),
-                        digest: trail.head().clone(),
-                    };
-                    if new_day && let Some(today) = trail.last_day().map(ToOwned::to_owned) {
-                        self.maintain(trail, record.plane_id, class, &resource, &today, false);
+            &mut |trail| {
+                let known = self.knows(&key, trail);
+                match trail.append(record.clone()) {
+                    Ok(new_day) => {
+                        if known || new_day {
+                            self.known(key.clone(), trail);
+                        }
+                        let recorded = Recorded {
+                            trail: name.clone(),
+                            seq: trail.next_seq().saturating_sub(1),
+                            digest: trail.head().clone(),
+                        };
+                        if new_day && let Some(today) = trail.last_day().map(ToOwned::to_owned) {
+                            self.maintain(trail, record.plane_id, class, &resource, &today, false);
+                        }
+                        outcome = Ok(recorded);
+                        true
                     }
-                    outcome = Ok(recorded);
-                    true
-                }
-                Err(error) => {
-                    outcome = Err(error.to_string());
-                    false
+                    Err(error) => {
+                        outcome = Err(error.to_string());
+                        false
+                    }
                 }
             },
         )?;
         outcome
+    }
+
+    /// Whether this process wrote or read whole every record of the last day of `trail`, up to the
+    /// one it continues from.
+    fn knows(&self, key: &HeldTrail, trail: &Trail) -> bool {
+        self.whole
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|(day, head)| trail.last_day() == Some(day) && trail.head() == head)
+    }
+
+    /// Notes that [`Inner::knows`] holds of `trail` as it is.
+    fn known(&self, key: HeldTrail, trail: &Trail) {
+        if let Some(day) = trail.last_day() {
+            self.whole
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, (day.to_owned(), trail.head().clone()));
+        }
+    }
+
+    /// The space `space`, when its trails are kept apart beside another Plane of its kind.
+    fn apart_of(&self, space: Option<[u8; 16]>) -> Option<[u8; 16]> {
+        space.filter(|space| self.apart.contains_key(space))
     }
 
     /// Seals the days of `trail` before the day file `today`, and with `interval` takes the
@@ -2430,7 +2502,7 @@ impl Inner {
                 Err(error) => self.seal_failed(class, resource, &error),
             }
         }
-        let apart = space.filter(|space| self.apart.contains_key(space));
+        let apart = self.apart_of(space);
         let egress = self
             .egress
             .get()
@@ -2460,17 +2532,22 @@ impl Inner {
         }
     }
 
-    fn seal_failed(&self, class: Class, resource: &str, error: &str) {
-        self.unsealed
+    /// Said once in the log until the trail is sealed again: a shipping pass retries it too.
+    fn seal_failed(&self, class: Class, resource: &str, error: &Unsealed) {
+        let newly = self
+            .unsealed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((class, resource.to_owned()));
-        tracing::error!(
-            event.name = "audit.checkpoint_unsealed",
-            component = "host",
-            error = %error,
-            "an audit checkpoint could not be sealed; the next sweep retries"
-        );
+        if newly {
+            tracing::error!(
+                event.name = "audit.checkpoint_unsealed",
+                component = "host",
+                trail = %trail_name(class, resource),
+                error = %error,
+                "an audit checkpoint could not be sealed; the next sweep retries"
+            );
+        }
         if let Some(health) = self.health.get() {
             health.lifecycle().degrade(
                 permguard_core::lifecycle::HOST,

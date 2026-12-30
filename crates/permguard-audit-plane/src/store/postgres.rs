@@ -39,6 +39,8 @@ const NO_SPACE: [u8; 16] = [0; 16];
 enum Halt {
     Refused(Refusal),
     Moved,
+    /// What the write reads first does not read.
+    Unread(StoreError),
 }
 
 fn signed(value: u64) -> Result<i64, StoreError> {
@@ -343,6 +345,7 @@ impl Store for PostgresStore {
             Ok(()) => Ok(Ok(())),
             Err(Halt::Refused(refusal)) => Ok(Err(refusal)),
             Err(Halt::Moved) => Err(StoreError::Moved),
+            Err(Halt::Unread(error)) => Err(error),
         }
     }
 
@@ -353,6 +356,17 @@ impl Store for PostgresStore {
         let total_quota = signed(quota.total)?;
         let reason = json(&entry.reason)?;
         let answer = self.database.transaction(|unit| {
+            if entry.reason.kept_once()
+                && unit
+                    .query_opt(
+                        "SELECT 1 FROM permguard_audit_plane_quarantine WHERE plane_id = $1 \
+                         AND host_id = $2 AND reason = $3 LIMIT 1",
+                        &[&self.plane(), &entry.host_id.as_bytes().as_slice(), &reason],
+                    )?
+                    .is_some()
+            {
+                return Ok(true);
+            }
             let row = unit.query_one(
                 "SELECT COALESCE(SUM(size) FILTER (WHERE host_id = $2), 0)::bigint, \
                  COALESCE(SUM(size), 0)::bigint FROM permguard_audit_plane_quarantine \
@@ -546,6 +560,7 @@ impl Store for PostgresStore {
             Ok(()) => Ok(Ok(())),
             Err(Halt::Refused(refusal)) => Ok(Err(refusal)),
             Err(Halt::Moved) => Err(StoreError::Moved),
+            Err(Halt::Unread(error)) => Err(error),
         }
     }
 
@@ -615,9 +630,19 @@ impl Store for PostgresStore {
         stated: &Stated,
         commit: &dyn Fn() -> Result<(), Refusal>,
     ) -> Result<Result<(), Refusal>, StoreError> {
-        let text = json(stated)?;
         let answer = self.database.transaction(|unit| {
             commit().map_err(|refusal| Failure::Refused(Halt::Refused(refusal)))?;
+            let before = unit
+                .query_opt(
+                    "SELECT stated FROM permguard_audit_plane_stated WHERE plane_id = $1 AND \
+                     host_id = $2 FOR UPDATE",
+                    &[&self.plane(), &stated.host_id.as_bytes().as_slice()],
+                )?
+                .map(|row| from_json(&row.get::<_, String>(0)))
+                .transpose()
+                .map_err(|error| Failure::Refused(Halt::Unread(error)))?;
+            let text = json(&stated.clone().after(before))
+                .map_err(|error| Failure::Refused(Halt::Unread(error)))?;
             unit.execute(
                 "INSERT INTO permguard_audit_plane_stated (plane_id, host_id, stated) VALUES ($1, \
                  $2, $3) ON CONFLICT (plane_id, host_id) DO UPDATE SET stated = $3",
@@ -629,6 +654,7 @@ impl Store for PostgresStore {
             Ok(()) => Ok(Ok(())),
             Err(Halt::Refused(refusal)) => Ok(Err(refusal)),
             Err(Halt::Moved) => Err(StoreError::Moved),
+            Err(Halt::Unread(error)) => Err(error),
         }
     }
 

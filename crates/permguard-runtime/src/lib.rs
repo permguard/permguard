@@ -19,7 +19,7 @@
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
 //! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |
 //! | [`registering`] | the Host's registrations, its shipping and its reports, under one job         |
-//! | [`audit_ship`]  | the Host's trails shipped to its Audit Plane, else a heartbeat                |
+//! | [`audit_ship`]  | the Host's trails shipped to its Audit Plane, then a heartbeat                |
 //! | [`reporting`]   | the Host's report to its Inventory Plane, else a heartbeat                    |
 //! | [`memberships`] | the member side's pass: sync, shipping and import                             |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |

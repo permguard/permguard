@@ -33,6 +33,7 @@ use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::membership::registration::keys::CredentialKey;
+use permguard_host::spaces::PlaneId;
 
 use crate::plane::AuditPlane;
 use crate::store::{Keep, Reason, Store, StoreError};
@@ -348,7 +349,7 @@ pub(crate) fn judge(
         Some(trail) => trail.clone(),
         None => {
             let Some(first) = read.first() else {
-                return Ok(gap(&batch.trail, 0, 0));
+                return Ok(gap(batch, 0, 0, None));
             };
             let start = if let Some(anchor) = &batch.anchor {
                 let decoded = match Anchor::decode(anchor) {
@@ -366,9 +367,10 @@ pub(crate) fn judge(
                 };
                 if first.record.seq != decoded.low_watermark {
                     return Ok(gap(
-                        &batch.trail,
+                        batch,
                         decoded.low_watermark,
                         first.record.seq.saturating_sub(1),
+                        Some(first),
                     ));
                 }
                 Start::Anchor {
@@ -415,7 +417,12 @@ pub(crate) fn judge(
             } else if first.record.seq == 0 && first.record.previous == genesis() {
                 Start::First
             } else {
-                return Ok(gap(&batch.trail, 0, first.record.seq.saturating_sub(1)));
+                return Ok(gap(
+                    batch,
+                    0,
+                    first.record.seq.saturating_sub(1),
+                    Some(first),
+                ));
             };
             Trail {
                 key: key.clone(),
@@ -515,17 +522,22 @@ pub(crate) fn judge(
             {
                 Some(kept) if kept.digest == item.digest => continue,
                 _ => {
-                    return Ok(fork(&batch.trail, item.record.seq));
+                    return Ok(fork(batch, item.record.seq));
                 }
             }
         }
         let first_new = fresh.is_empty();
         if first_new && held.is_some() {
             if item.record.seq > trail.last_seq + 1 {
-                return Ok(gap(&batch.trail, trail.last_seq + 1, item.record.seq - 1));
+                return Ok(gap(
+                    batch,
+                    trail.last_seq + 1,
+                    item.record.seq - 1,
+                    Some(item),
+                ));
             }
             if item.record.previous.to_string() != trail.last_record {
-                return Ok(fork(&batch.trail, item.record.seq));
+                return Ok(fork(batch, item.record.seq));
             }
         }
         if let Start::Handover {
@@ -535,7 +547,7 @@ pub(crate) fn judge(
             && item.record.seq == *seq
             && item.digest != *digest
         {
-            return Ok(fork(&batch.trail, item.record.seq));
+            return Ok(fork(batch, item.record.seq));
         }
         fresh.push(KeptRecord {
             seq: item.record.seq,
@@ -764,10 +776,16 @@ fn first_previous(
         .map(|record| record.previous.to_string()))
 }
 
-fn fork(trail: &str, at_seq: u64) -> Judged {
+/// The space that shipped `batch`, as the quarantine names it.
+fn space_of(batch: &Batch) -> Option<[u8; 16]> {
+    Some(batch.plane_id.unwrap_or(*PlaneId::HOST.as_bytes()))
+}
+
+fn fork(batch: &Batch, at_seq: u64) -> Judged {
     Judged::Quarantine(
         Reason::Fork {
-            trail: trail.to_owned(),
+            trail: batch.trail.clone(),
+            space: space_of(batch),
             at_seq,
         },
         conflict(
@@ -777,12 +795,15 @@ fn fork(trail: &str, at_seq: u64) -> Judged {
     )
 }
 
-fn gap(trail: &str, from_seq: u64, to_seq: u64) -> Judged {
+/// `batch` refused for the records `from_seq` to `to_seq` missing before `next`, its first new one.
+fn gap(batch: &Batch, from_seq: u64, to_seq: u64, next: Option<&Read>) -> Judged {
     Judged::Quarantine(
         Reason::Gap {
-            trail: trail.to_owned(),
+            trail: batch.trail.clone(),
+            space: space_of(batch),
             from_seq,
             to_seq,
+            to_record: next.map(|next| next.record.previous.to_string()),
         },
         conflict(
             codes::common::CONFLICT,

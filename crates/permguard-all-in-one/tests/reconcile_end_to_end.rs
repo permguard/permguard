@@ -615,14 +615,27 @@ fn wait_within<T>(
     within: Duration,
     mut done: impl FnMut() -> Option<T>,
 ) -> T {
+    wait_saying(dirs, what, within, || {
+        done().ok_or_else(|| "not yet".to_owned())
+    })
+}
+
+/// [`wait_within`], failing with what `done` said was missing at the last look too.
+fn wait_saying<T>(
+    dirs: &[&Path],
+    what: &str,
+    within: Duration,
+    mut done: impl FnMut() -> Result<T, String>,
+) -> T {
     let deadline = Instant::now() + within;
     loop {
-        if let Some(found) = done() {
-            return found;
-        }
+        let missing = match done() {
+            Ok(found) => return found,
+            Err(missing) => missing,
+        };
         assert!(
             Instant::now() < deadline,
-            "{what}, never seen:\n{}",
+            "{what}, never seen: {missing}:\n{}",
             dirs.iter()
                 .map(|dir| logged(dir))
                 .collect::<Vec<_>>()
@@ -707,6 +720,17 @@ impl Restored {
             .load()
             .expect("reads")
             .expect("restored")
+    }
+
+    /// The restore marker, changed by `change` and written back.
+    fn rewrite_marker(&self, change: impl FnOnce(&mut permguard_host::restore::Marker)) {
+        let mut marker = self.marker();
+        change(&mut marker);
+        let held =
+            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        permguard_host::restore::VolumeRestore(&held)
+            .store(&marker)
+            .expect("written");
     }
 }
 
@@ -1269,6 +1293,95 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
     );
 }
 
+/// SEC-027, SEC-010 (`req1-iam-community.md` Restore and clone): a restored Host started by mistake
+/// before `restore reconcile`, then stopped, takes nothing from what the Audit Plane was told of
+/// it, nor from its reconcile: the space settles `reconciled` at the last number shipped.
+#[cfg(unix)]
+#[test]
+fn sec_027_a_restored_host_started_before_reconcile_is_still_reconciled_end_to_end() {
+    let world = restored("reconcile-started-first");
+
+    let host = permguard_host::credential::identifier_of(&world.control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
+    let host = host.name().expect("a Host's name").as_str();
+    // Each trail of the Control Plane as the Host last stated it, and when it stated the space.
+    let stated = || {
+        let shown = cli(&world.shared_dir, world.ports, &["audit", "hosts", host]);
+        assert_eq!(shown.status, 0, "{}", shown.said);
+        let of_space = |of: &serde_json::Value| of["plane_id"] == world.plane_id.to_string();
+        let at = shown.report["stated"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|stated| of_space(stated))
+            .map(|stated| stated["stated_at"].as_str().unwrap_or_default().to_owned())
+            .expect("the space stated");
+        let behind: Vec<serde_json::Value> = shown.report["behind"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter(|behind| of_space(behind))
+            .cloned()
+            .collect();
+        (at, behind)
+    };
+    let before = stated();
+    // The restore ran on a clock a day ahead: no time tells the snapshot's seals from those to come.
+    world.rewrite_marker(|marker| marker.at += 86_400);
+
+    let control = start(&world.control_dir, true);
+    let refused = world.zones(&["zones", "list"]);
+    assert_eq!(refused.code, "restore_not_reconciled", "{}", refused.said);
+    // Long enough for its passes and its heartbeats, each every two seconds.
+    std::thread::sleep(Duration::from_secs(12));
+    control.stop();
+    assert_eq!(stated(), before, "it states nothing of the space");
+
+    // Restored by a build that did not record what the snapshot knew, nothing is proved.
+    let marker = world.marker();
+    world.rewrite_marker(|marker| {
+        for space in &mut marker.awaiting {
+            space.trails = None;
+        }
+    });
+    let older = world.reconcile(&[]);
+    assert!(!older.status.success(), "nothing is proved");
+    let said = String::from_utf8_lossy(&older.stderr);
+    assert!(said.contains("recovery_uncertain"), "{said}");
+    world.rewrite_marker(|held| *held = marker.clone());
+
+    let reconciled = world.reconcile(&[]);
+    let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+    assert!(
+        reconciled.status.success(),
+        "{said}\n{}",
+        String::from_utf8_lossy(&reconciled.stdout)
+    );
+    let marker = world.marker();
+    let settled = marker
+        .settled(world.plane_id)
+        .expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "reconciled", "{said}");
+    assert_eq!(
+        settled.watermark,
+        Some(world.last),
+        "the last number shipped"
+    );
+    let own = marker
+        .settled(permguard_host::spaces::PlaneId::HOST)
+        .expect("the Host's own space settled");
+    assert_eq!(own.settlement.as_str(), "reconciled", "{said}");
+
+    let _control = start(&world.control_dir, true);
+    let (at, behind) = wait_for(&world.dirs(), "the reconciled space stated again", || {
+        Some(stated()).filter(|(at, _)| *at > before.0)
+    });
+    assert!(
+        behind.iter().all(|behind| behind["stated_at"] == *at),
+        "nothing stated before the restore stands: {behind:?}"
+    );
+}
+
 /// SEC-010 (`req1-iam-community.md` Restore and clone, the case table): with the Audit Plane that
 /// holds the trails lost, nothing is proved: `restore reconcile` answers `restore_not_reconciled`,
 /// `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation,
@@ -1779,11 +1892,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     for (day, _) in &lost {
         std::fs::remove_file(day).expect("the day is lost");
     }
-    // Sealed less often than shipped: a heartbeat, which states what the Host holds, leaves only
-    // when a pass has nothing to ship.
-    let shipped = config.replace("checkpoint_interval: 2s", "checkpoint_interval: 10s");
-    assert_ne!(shipped, config);
-    std::fs::write(whole_dir.join("config.yml"), &shipped).expect("the config writes");
+    std::fs::write(whole_dir.join("config.yml"), &config).expect("the config writes");
     whole = start(&whole_dir, true);
     revoke();
     let tls = permguard_client::tls::TlsOptions {
@@ -1928,10 +2037,24 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
             .map(|gap| {
                 serde_json::json!({
                     "trail": gap.trail, "from_seq": gap.from_seq, "to_seq": gap.to_seq,
+                    "to_record": gap.to_record,
                 })
             })
             .collect(),
         "gaps",
+    );
+    same(
+        &rest["forks"],
+        completeness
+            .forks
+            .iter()
+            .map(|fork| {
+                serde_json::json!({
+                    "trail": fork.trail, "at_seq": fork.at_seq, "batch": fork.batch,
+                })
+            })
+            .collect(),
+        "forks",
     );
     same(
         &rest["behind"],
@@ -1942,8 +2065,9 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
                 serde_json::json!({
                     "trail": behind.trail, "plane_id": behind.plane_id, "class": behind.class,
                     "resource": behind.resource, "host_last_seq": behind.host_last_seq,
+                    "host_last_record": behind.host_last_record,
                     "host_checkpoint": behind.host_checkpoint,
-                    "kept_last_seq": behind.kept_last_seq,
+                    "kept_last_seq": behind.kept_last_seq, "unreadable": behind.unreadable,
                 })
             })
             .collect(),
@@ -1972,20 +2096,22 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         std::fs::write(&day, bytes).expect("put back");
     }
     whole = start(&whole_dir, true);
-    wait_for(
+    wait_saying(
         &[&whole_dir],
         "the Authority Plane's trail whole at the Audit Plane",
+        Duration::from_secs(120),
         || {
-            let export = audit.recovery_export(&host_text).ok()?;
-            ["behind", "audit_rollback"]
-                .iter()
-                .all(|member| {
-                    export["completeness"][member]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
-                })
-                .then_some(())?;
+            let export = audit
+                .recovery_export(&host_text)
+                .map_err(|error| format!("no recovery export: {error}"))?;
+            for member in ["behind", "audit_rollback"] {
+                let shown = &export["completeness"][member];
+                if !shown.as_array().is_some_and(Vec::is_empty) {
+                    return Err(format!("{member} shows {shown}"));
+                }
+            }
             sealed_number(&whole_dir, &host_id, authority_id.as_bytes())
+                .ok_or_else(|| "no sealed security number is read of its store".to_owned())
         },
     );
     let (settled, said, marker) = reconcile();

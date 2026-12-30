@@ -14,7 +14,7 @@ use permguard_objects::digest::Digest;
 
 use super::{
     Keep, Position, Quarantined, Query, Quota, Reach, Reason, Registered, Session, Stated,
-    StatedHead, Store, StoreError,
+    StatedHead, StatedRollback, Store, StoreError,
 };
 use crate::trail::{KeptRecord, Start, Trail, TrailKey};
 
@@ -257,7 +257,8 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         arrived_at,
         reason: Reason::Fork {
             trail: zone.trail.key.name.clone(),
-            at_seq: 1,
+            space: Some(SPACE),
+            at_seq: arrived_at,
         },
         bytes: Some(vec![7; usize::try_from(size).unwrap()]),
     };
@@ -280,6 +281,48 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert_eq!(held.len(), 1);
     assert_eq!((held[0].size, held[0].arrived_at), (60, 10));
     assert_eq!(held[0].bytes, None);
+    // One entry for one fork or gap of a Host's: a later batch refused for it is not kept again,
+    // whatever its bytes and past any quota; another Host's is, and so is one that does not verify.
+    let again = |host_id: HostId, arrived_at: u64, reason: &Reason| Quarantined {
+        reason: reason.clone(),
+        ..entry(host_id, arrived_at, 60)
+    };
+    let fork = entry(HOST, 10, 60).reason;
+    assert!(store.quarantine(&again(HOST, 11, &fork), quota).unwrap());
+    assert_eq!(store.quarantined(&HOST).unwrap(), held);
+    assert_eq!(store.quarantine_usage(&HOST).unwrap(), (60, 140));
+    assert!(
+        !store
+            .quarantine(&again(OTHER_HOST, 13, &fork), quota)
+            .unwrap()
+    );
+    let gap = |to_seq| Reason::Gap {
+        trail: zone.trail.key.name.clone(),
+        space: Some(SPACE),
+        from_seq: 2,
+        to_seq,
+        to_record: Some(format!("sha256:{to_seq:064}")),
+    };
+    let unverified = Reason::Unverified {
+        trail: zone.trail.key.name.clone(),
+        detail: "its digest".to_owned(),
+    };
+    let kept = |arrived_at, reason: &Reason| {
+        let elsewhere = HostId::from_bytes([0x33; 16]);
+        let entry = Quarantined {
+            size: 1,
+            bytes: Some(vec![7]),
+            ..again(elsewhere, arrived_at, reason)
+        };
+        assert!(store.quarantine(&entry, quota).unwrap());
+        store.quarantined(&elsewhere).unwrap().len()
+    };
+    assert_eq!(
+        (kept(1, &gap(3)), kept(2, &gap(3)), kept(3, &gap(4))),
+        (1, 1, 2)
+    );
+    assert_eq!((kept(4, &unverified), kept(5, &unverified)), (3, 4));
+    assert_eq!(store.expire_quarantine(6, &|_, _| false).unwrap(), 4);
     // A batch a hold keeps keeps its bytes past its retention; once released, it loses them at
     // the next pass, as every other batch past it.
     let held_batch = |host_id: HostId, digest: String| {
@@ -425,34 +468,182 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         .open_session(&session(HOST, SPACE, boot_b, 9_500), 5_100)
         .unwrap();
 
-    // A heartbeat's statement is kept once its commit agrees, in place of the one before it.
-    let stated = |at| Stated {
+    // A heartbeat's statement is kept once its commit agrees, in place of what it states again.
+    let head = |plane_id, trail: &str, last_seq| StatedHead {
+        trail: trail.to_owned(),
+        plane_id,
+        last_seq: Some(last_seq),
+        last_record: Some(format!("sha256:{}", "1".repeat(64))),
+        checkpoint: Some(format!("sha256:{}", "0".repeat(64))),
+        unreadable: false,
+        at: None,
+        restored_at: None,
+    };
+    // What the Host reported this Audit Plane keeping less of than it acknowledged.
+    let rolled = |plane_id, trail: &str, kept| StatedRollback {
+        trail: trail.to_owned(),
+        plane_id,
+        acknowledged: Some(kept + 1),
+        kept: Some(kept),
+        at: None,
+        restored_at: None,
+    };
+    let stated = |at, heads, audit_rollback| Stated {
         host_id: HOST,
         boot_id: boot_a,
         at,
-        heads: vec![StatedHead {
-            trail: "security:host".to_owned(),
-            plane_id: None,
-            last_seq: Some(at),
-            checkpoint: Some(format!("sha256:{}", "0".repeat(64))),
-        }],
-        // What the Host reported this Audit Plane keeping less of than it acknowledged.
-        audit_rollback: vec![crate::store::StatedRollback {
-            trail: "security:host".to_owned(),
-            plane_id: None,
-            acknowledged: Some(at + 1),
-            kept: Some(at),
-        }],
+        heads,
+        audit_rollback,
+    };
+    let heard = |stated: &Stated| store.heard(stated, &|| Ok(())).unwrap().unwrap();
+    let own = |seq| {
+        (
+            head(None, "security:host", seq),
+            rolled(None, "security:host", seq),
+        )
     };
     assert_eq!(store.stated(&HOST).unwrap(), None);
-    store.heard(&stated(7), &|| Ok(())).unwrap().unwrap();
-    store.heard(&stated(8), &|| Ok(())).unwrap().unwrap();
+    heard(&stated(7, vec![own(7).0], vec![own(7).1]));
+    let last = stated(8, vec![own(8).0], vec![own(8).1]);
+    heard(&last);
+    let refused = stated(9, vec![own(9).0], Vec::new());
     assert!(
         store
-            .heard(&stated(9), &|| Err(refusal.clone()))
+            .heard(&refused, &|| Err(refusal.clone()))
             .unwrap()
             .is_err()
     );
-    assert_eq!(store.stated(&HOST).unwrap(), Some(stated(8)));
+    assert_eq!(store.stated(&HOST).unwrap(), Some(last));
+
+    // What it says nothing of stays as it was last stated, with its time: another space's trail of
+    // the same name is another trail.
+    const CONTROL: &str = "security:plane/control";
+    let (space, other) = (Some(SPACE), Some([0x7e; 16]));
+    let of = |plane_id, seq| (head(plane_id, CONTROL, seq), rolled(plane_id, CONTROL, seq));
+    heard(&stated(
+        10,
+        vec![of(space, 5).0, of(other, 6).0],
+        vec![of(space, 5).1, of(other, 6).1],
+    ));
+    heard(&stated(11, vec![own(11).0, of(other, 7).0], Vec::new()));
+    let kept = |seq| {
+        let (mut head, mut rolled) = of(space, seq);
+        (head.at, rolled.at) = (Some(10), Some(10));
+        (head, rolled)
+    };
+    let expected = stated(
+        11,
+        vec![own(11).0, kept(5).0, of(other, 7).0],
+        vec![kept(5).1],
+    );
+    assert_eq!(store.stated(&HOST).unwrap(), Some(expected));
+
+    // A trail the Host could not read keeps what was last known of it, whether it is named by its
+    // resource or by its digest alone, until a heartbeat reads it.
+    let digest = permguard_host::audit::trail::resource_digest("plane/control");
+    for (at, name) in [(12, CONTROL.to_owned()), (13, format!("security:{digest}"))] {
+        heard(&stated(
+            at,
+            vec![StatedHead {
+                last_seq: None,
+                checkpoint: None,
+                unreadable: true,
+                ..head(space, &name, 0)
+            }],
+            Vec::new(),
+        ));
+        let held = store.stated(&HOST).unwrap().unwrap();
+        let found: Vec<&StatedHead> = held
+            .heads
+            .iter()
+            .filter(|head| head.plane_id == space)
+            .collect();
+        let unread = StatedHead {
+            unreadable: true,
+            ..of(space, 5).0
+        };
+        assert_eq!(found, [&unread], "{name}");
+        assert_eq!(held.audit_rollback, [kept(5).1], "{name}");
+    }
+    heard(&stated(14, Vec::new(), Vec::new()));
+    let held = store.stated(&HOST).unwrap().unwrap();
+    assert!(
+        held.heads
+            .iter()
+            .any(|head| head.unreadable && head.at == Some(13))
+    );
+    let read = stated(
+        15,
+        vec![own(15).0, of(space, 4).0, of(other, 8).0],
+        Vec::new(),
+    );
+    heard(&read);
+    assert_eq!(
+        store.stated(&HOST).unwrap(),
+        Some(read),
+        "nothing older left"
+    );
+    // One never read before, named by its digest alone, goes once its trail is read.
+    let unread = StatedHead {
+        last_seq: None,
+        checkpoint: None,
+        unreadable: true,
+        ..head(space, &format!("operations:{digest}"), 0)
+    };
+    heard(&stated(16, vec![unread], Vec::new()));
+    heard(&stated(
+        17,
+        vec![head(space, "operations:plane/control", 1)],
+        Vec::new(),
+    ));
+    let held = store.stated(&HOST).unwrap().unwrap();
+    assert!(held.heads.iter().all(|head| !head.unreadable), "{held:?}");
+
+    // A Host restored: what it stated of a space before stands until it states the space again,
+    // then a trail it no longer holds is not waited for.
+    heard(&stated(
+        18,
+        vec![of(space, 9).0, of(other, 9).0],
+        vec![of(space, 9).1, of(other, 9).1],
+    ));
+    let restored = |mut head: StatedHead| {
+        head.restored_at = Some(900);
+        head
+    };
+    let of_space = |held: &Stated, plane_id| {
+        let heads = held.heads.iter().filter(|head| head.plane_id == plane_id);
+        let rolled = held.audit_rollback.iter();
+        (
+            heads
+                .map(|head| (head.trail.clone(), head.last_seq))
+                .collect::<Vec<_>>(),
+            rolled.filter(|rolled| rolled.plane_id == plane_id).count(),
+        )
+    };
+    let before = store.stated(&HOST).unwrap().unwrap();
+    assert_eq!(of_space(&before, space).0.len(), 2, "{before:?}");
+    heard(&stated(19, vec![restored(own(1).0)], Vec::new()));
+    let held = store.stated(&HOST).unwrap().unwrap();
+    assert_eq!(of_space(&held, space), of_space(&before, space));
+    assert_eq!(
+        of_space(&held, None).0,
+        [("security:host".to_owned(), Some(1))]
+    );
+    let anew = "security:plane/control/tenant/platform";
+    heard(&stated(
+        20,
+        vec![restored(head(space, anew, 0))],
+        Vec::new(),
+    ));
+    let held = store.stated(&HOST).unwrap().unwrap();
+    assert_eq!(
+        of_space(&held, space),
+        (vec![(anew.to_owned(), Some(0))], 0)
+    );
+    assert_eq!(of_space(&held, other), of_space(&before, other));
+    // From then on, it is again what it says of each trail.
+    heard(&stated(21, vec![restored(of(space, 1).0)], Vec::new()));
+    let held = store.stated(&HOST).unwrap().unwrap();
+    assert_eq!(of_space(&held, space).0.len(), 2, "{held:?}");
     assert_eq!(store.stated(&OTHER_HOST).unwrap(), None);
 }

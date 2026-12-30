@@ -3722,10 +3722,15 @@ mod shipping {
         *audit.refusing.lock().expect("held") = Some(permguard_core::codes::common::UNAVAILABLE);
         let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
         assert_eq!((pass.shipped, pass.behind), (0, 1), "{pass:?}");
+        assert_eq!(pass.stuck, 0, "not reached: {pass:?}");
         assert_eq!(
             pass.refused[0].1.code,
             permguard_core::codes::common::UNAVAILABLE
         );
+        // Refused by an Audit Plane that answers, it may be for ever: the Host is still heard.
+        *audit.refusing.lock().expect("held") = Some(permguard_core::codes::stream::STREAM_FORKED);
+        let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!((pass.behind, pass.stuck), (1, 1), "{pass:?}");
         assert_eq!(
             f.shipped.load().expect("kept"),
             Shipped::default(),
@@ -4073,6 +4078,334 @@ mod shipping {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// SEC-027: a trail that does not say what it is of is of the space it is kept in, one Plane of
+    /// each kind as well: it holds back the numbers of its own space alone, and the witness of no
+    /// other. The Audit Plane's own, never shipped, holds back nothing and is not said.
+    #[test]
+    fn sec_027_an_unreadable_trail_holds_back_its_own_space_with_one_plane_of_each_kind() {
+        const AUTHORITY: &str = "plane/authority";
+        const TENANT: &str = "plane/authority/tenant/acme";
+        const AUDIT: &str = "plane/audit";
+        const fn numbered_in(action: &'static str, root: &'static str) -> ActionSchema {
+            ActionSchema {
+                action,
+                class: Class::Security,
+                root,
+                facts: &[
+                    ("security_epoch", FactType::Uint),
+                    ("security_number", FactType::Uint),
+                ],
+                max_bytes: 8 * 1024,
+                phases: false,
+            }
+        }
+        const PLANES: &[ActionSchema] = &[
+            numbered_in("assignments.changed", CONTROL),
+            numbered_in("grants.changed", AUTHORITY),
+            numbered_in("registrations.changed", SPACE),
+        ];
+        let root = scratch("ship-unnamed-of-its-space");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let planes = [
+            identifier("control-plane/default"),
+            identifier("authority-plane"),
+            identifier("audit-plane/default"),
+        ];
+        let opened = crate::spaces::open(
+            &crate::spaces::VolumeSpaces::new(&volume),
+            &planes,
+            1_800_000_000_000,
+        )
+        .expect("the registry");
+        let [control, authority, audit_plane] = planes.map(|plane| {
+            let space = opened.spaces.of(&plane).expect("its space");
+            *space.plane_id().as_bytes()
+        });
+        let (_, time) = guard();
+        let engine = Arc::new(
+            Engine::with_registry(&volume, PLANES, stamp(), Arc::clone(&time), None)
+                .expect("opens"),
+        );
+        engine.seal_with(operations_ring(&volume, time));
+        engine.keep_unshipped(audit_plane);
+        let shipped = Arc::new(VolumeShipped::new(&root)) as Arc<dyn ShippedStore>;
+        let shipping = Shipping::new(Arc::clone(&engine), Arc::clone(&shipped), stamp().host_id);
+        for (action, resource, number) in [
+            ("assignments.changed", CONTROL, 1),
+            ("grants.changed", AUTHORITY, 1),
+            ("grants.changed", TENANT, 2),
+            ("registrations.changed", AUDIT, 1),
+        ] {
+            let space = match resource {
+                CONTROL => control,
+                AUDIT => audit_plane,
+                _ => authority,
+            };
+            let facts = [
+                ("security_epoch", Fact::Uint(0)),
+                ("security_number", Fact::Uint(number)),
+            ];
+            engine
+                .append(
+                    &AuditEvent::new(action, Subject::System("a plane"))
+                        .in_resource(resource)
+                        .in_space(space)
+                        .with_facts(&facts),
+                    None,
+                )
+                .expect("a numbered record");
+        }
+        for (space, resource) in [(authority, AUTHORITY), (audit_plane, AUDIT)] {
+            let meta = root.join(format!(
+                "spaces/{}/audit/trails/security/{}/META.cbor",
+                crate::spaces::PlaneId::from_bytes(space),
+                trail::resource_digest(resource)
+            ));
+            std::fs::write(meta, b"damaged").expect("damaged");
+        }
+
+        let audit = StandIn::new(identifier("audit-plane/default").as_str(), keys_of(&volume));
+        let record = record_naming("audit-plane/default", &[]);
+        let witness = witness_of(&engine, &shipped, &record);
+        assert!(witness.mark(Shipper::Space(control)).is_some());
+        assert!(witness.mark(Shipper::Space(authority)).is_none());
+        let pass = block_on(shipping.pass(&record, &audit)).expect("a pass");
+        let named: Vec<_> = pass.unreadable.iter().map(|one| one.plane_id).collect();
+        assert_eq!(named, [Some(authority)], "{pass:?}");
+        assert_eq!((pass.behind, pass.stuck), (2, 2), "{pass:?}");
+        let kept = |space, resource: &str| {
+            audit.kept_records(Some(space), &format!("security:{resource}"))
+        };
+        assert_eq!(kept(control, CONTROL), [0], "another space's leave");
+        assert!(kept(authority, TENANT).is_empty(), "its own wait");
+        let lag = crate::audit::lag::ShipLag::new(Arc::clone(&engine), shipped, START as u64);
+        let unmeasured = lag.measure(START as u64).unmeasured;
+        assert_eq!(unmeasured.len(), 1, "readiness judges by the shipped alone");
+
+        // A stop seals every trail that reads, whatever the others.
+        for (action, resource) in [("assignments.changed", CONTROL), ("grants.changed", TENANT)] {
+            engine
+                .append(
+                    &AuditEvent::new(action, Subject::System("a plane")).in_resource(resource),
+                    None,
+                )
+                .expect("a record");
+        }
+        engine.seal_on_stop();
+        for resource in [CONTROL, TENANT] {
+            let held = (None, Class::Security, resource.to_owned());
+            let state = engine.trail_state(&held).expect("read").expect("held");
+            let sealed = state.last_checkpoint.expect("sealed").last_seq;
+            assert_eq!(sealed + 1, state.next_seq, "{resource}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The witness of a `regulated` Host whose Audit Plane is on another, no one waking its shipper.
+    fn witness_of(
+        engine: &Arc<Engine>,
+        shipped: &Arc<dyn ShippedStore>,
+        record: &PlatformRecord,
+    ) -> Arc<crate::audit::witness::Witness> {
+        crate::audit::witness::testing::witness(
+            Arc::clone(engine),
+            Arc::clone(shipped),
+            record.clone(),
+            true,
+            Vec::new(),
+            false,
+            Duration::ZERO,
+        )
+        .0
+    }
+
+    /// The seal of a pass covers the records from the head the trail holds in memory, the day not read
+    /// again, when this process wrote or read all of it; the hourly and the closing seal read and
+    /// verify the day, and so does the first of a process that did neither.
+    #[test]
+    fn the_seal_of_a_pass_reads_the_day_only_when_this_process_did_not() {
+        use crate::audit::trail::{Unsealed, day_name, resource_digest};
+        const ZONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
+        let f = fixture("unread-seal");
+        let day = f
+            .root
+            .join("spaces")
+            .join(crate::spaces::PlaneId::from_bytes(f.space).to_string())
+            .join("audit/trails/security")
+            .join(resource_digest(ZONE))
+            .join(day_name(guard().1.now_secs()));
+        for number in 1..=3 {
+            numbered(&f.engine, ZONE, number);
+        }
+        let whole = std::fs::read(&day).expect("the day");
+        let mut damaged = whole.clone();
+        damaged[whole.len() / 2] ^= 0xff;
+        let seal = |engine: &Engine, verify| engine.seal_in(None, Class::Security, ZONE, verify);
+
+        std::fs::write(&day, &damaged).expect("damaged");
+        let sealed = seal(&f.engine, false).expect("sealed from the head");
+        let newest = sealed.last_checkpoint.expect("a seal");
+        assert_eq!((newest.last_seq, newest.head), (2, sealed.previous));
+        numbered(&f.engine, ZONE, 4);
+        let read = seal(&f.engine, true).expect_err("the day is read");
+        assert!(matches!(read, Unsealed::Trail(_)), "{read:?}");
+
+        // Another process: what it did not write it reads first, and only then holds.
+        let mut bytes = std::fs::read(&day).expect("the day");
+        let fourth = bytes.split_off(whole.len());
+        std::fs::write(&day, [whole, fourth].concat()).expect("whole");
+        let (_, time) = guard();
+        let engine = Engine::with_registry(&f.volume, REGISTRY, stamp(), Arc::clone(&time), None)
+            .expect("opens");
+        engine.seal_with(operations_ring(&f.volume, time));
+        numbered(&engine, ZONE, 5);
+        let mut whole = std::fs::read(&day).expect("the day");
+        let middle = whole.len() / 2;
+        whole[middle] ^= 0xff;
+        std::fs::write(&day, &whole).expect("damaged");
+        seal(&engine, false).expect_err("a day it did not write whole is read");
+        whole[middle] ^= 0xff;
+        std::fs::write(&day, &whole).expect("whole");
+        seal(&engine, false).expect("read whole");
+        numbered(&engine, ZONE, 6);
+        let mut bytes = std::fs::read(&day).expect("the day");
+        bytes[middle] ^= 0xff;
+        std::fs::write(&day, &bytes).expect("damaged");
+        let sealed = seal(&engine, false).expect("known whole since");
+        assert_eq!(sealed.last_checkpoint.expect("a seal").last_seq, 5);
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
+    /// Audit Plane, Heartbeat: a trail the Host cannot read is stated so, with nothing else said of
+    /// it; one stated both unreadable and read is refused.
+    #[test]
+    fn a_heartbeat_states_an_unreadable_trail_and_nothing_else_of_it() {
+        let head = |last_seq| crate::audit::ship::TrailHead {
+            trail: "security:host".to_owned(),
+            plane_id: None,
+            last_seq,
+            last_record: None,
+            checkpoint: None,
+            unreadable: true,
+        };
+        let heartbeat = |head| crate::audit::ship::Heartbeat {
+            audit_plane: PermguardId::parse(
+                "permguard://cluster.local/global/local-region/platform/audit-plane/default",
+            )
+            .expect("an identifier"),
+            host_id: permguard_core::identifier::HostId::from_bytes([1; 16]),
+            boot_id: [2; 16],
+            generation: crate::membership::registration::record::Generation::Claim(1),
+            trails: vec![head],
+            audit_rollback: Vec::new(),
+            stopping: false,
+            restored_at: Some(7),
+        };
+        let read = |heartbeat: &crate::audit::ship::Heartbeat| {
+            crate::audit::ship::Heartbeat::decode(&heartbeat.encode().expect("encodes"))
+        };
+        let stated = heartbeat(head(None));
+        assert_eq!(read(&stated).expect("decodes"), stated);
+        let refused = read(&heartbeat(head(Some(3)))).expect_err("both");
+        assert!(refused.0.contains("cannot read"), "{refused:?}");
+    }
+
+    /// SEC-027: a pass seals first a trail that carries a number no seal covers, once whatever it
+    /// carries, so the record and its seal leave together; one that carries none waits for the
+    /// interval.
+    #[test]
+    fn sec_027_a_pass_seals_first_what_carries_a_number() {
+        let f = fixture("ship-seals-numbers");
+        let audit = StandIn::new(
+            identifier("audit-plane/default").as_str(),
+            keys_of(&f.volume),
+        );
+        let record = record_naming("audit-plane/default", &[]);
+        let mut last = 0;
+        // The records and seals of each batch of a pass, and the seals the trail then holds.
+        let mut passed = || {
+            block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+            let received = audit.received();
+            let batches: Vec<(usize, usize)> = received[last..]
+                .iter()
+                .map(|(_, batch)| (batch.records.len(), batch.seals.len()))
+                .collect();
+            last = received.len();
+            let view = f.engine.trail_view(Class::Security, ZONE_ONE);
+            let view = view.expect("read").expect("held");
+            (batches, view.checkpoint_names().expect("its seals").len())
+        };
+        plain(&f.engine, ZONE_ONE);
+        assert_eq!(passed(), (vec![(1, 0)], 0), "an ordinary record");
+        numbered(&f.engine, ZONE_ONE, 1);
+        numbered(&f.engine, ZONE_ONE, 2);
+        plain(&f.engine, ZONE_ONE);
+        assert_eq!(passed(), (vec![(3, 1)], 1), "two mutations, one seal");
+        assert_eq!(passed(), (vec![], 1), "nothing new");
+        plain(&f.engine, ZONE_ONE);
+        assert_eq!(passed(), (vec![(1, 0)], 1), "an ordinary record");
+        numbered(&f.engine, ZONE_ONE, 3);
+        assert_eq!(passed(), (vec![(1, 1)], 2), "a mutation");
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
+    /// SEC-027, and `witnessed` under `regulated`: a custody that does not answer stops no
+    /// evidence, is reported, and leaves the mutation not witnessed; once it answers, the next pass
+    /// ships the seal, and the mutation is witnessed, whatever ordinary records follow it.
+    #[test]
+    fn sec_027_a_mutation_is_witnessed_only_under_a_seal_acknowledged() {
+        let f = fixture("ship-unsealed-numbers");
+        let (_, time) = guard();
+        let engine = Arc::new(
+            Engine::with_registry(&f.volume, REGISTRY, stamp(), Arc::clone(&time), None)
+                .expect("opens"),
+        );
+        let health = permguard_core::server::Health::new();
+        engine.observe(health.clone());
+        let unsealed = || {
+            health
+                .lifecycle()
+                .component(permguard_core::lifecycle::HOST)
+                .is_some_and(|host| {
+                    host.degraded
+                        .iter()
+                        .any(|held| held.capability == CHECKPOINT_CAPABILITY)
+                })
+        };
+        let signer = Arc::new(Refusing {
+            ring: operations_ring(&f.volume, time),
+            refused: "security:plane/control/tenant/platform/profile/native/zone/z1",
+            refusing: true.into(),
+        });
+        engine.seal_with(Arc::clone(&signer) as Arc<dyn checkpoint::CheckpointSigner>);
+        let shipped = Arc::clone(&f.shipped) as Arc<dyn ShippedStore>;
+        let shipping = Shipping::new(Arc::clone(&engine), Arc::clone(&shipped), stamp().host_id);
+        let audit = StandIn::new(
+            identifier("audit-plane/default").as_str(),
+            keys_of(&f.volume),
+        );
+        let record = record_naming("audit-plane/default", &[]);
+        let witness = witness_of(&engine, &shipped, &record);
+        let mark = || witness.mark(Shipper::Space(f.space)).expect("a mark");
+        numbered(&engine, ZONE_ONE, 1);
+        let mutation = mark();
+        let pass = block_on(shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!((pass.shipped, pass.behind), (1, 0), "{pass:?}");
+        assert!(unsealed(), "said");
+        assert!(!witness.witnessed(&mutation), "no seal covers it");
+
+        signer.refusing.store(false, Ordering::SeqCst);
+        let pass = block_on(shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!((pass.shipped, pass.behind), (1, 0), "its seal: {pass:?}");
+        assert!(!unsealed());
+        assert!(witness.witnessed(&mutation));
+        plain(&engine, ZONE_ONE);
+        let ordinary = mark();
+        block_on(shipping.pass(&record, &audit)).expect("a pass");
+        assert!(witness.witnessed(&ordinary), "it needs no seal");
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
     /// SEC-042: the acknowledgements a Host on a volume keeps, `host/shipped.cbor`, keep the
     /// contract `postgresql-s3` keeps too (`crate::audit::suite::shipped`).
     #[test]
@@ -4237,7 +4570,8 @@ mod shipping {
         }
 
         /// SEC-027: every number past the snapshot's, in `security_seq` order across the space's
-        /// trails, each in a sealed record whose chain verifies; run twice, the same answer.
+        /// trails, each in a sealed record whose chain verifies; run twice, the same answer. One past
+        /// its trail's last seal is never dropped in silence: uncertain, naming the trail and it.
         #[test]
         fn sec_027_reconcile_takes_every_number_past_the_snapshot_in_order_across_trails() {
             let f = fixture("reconcile-order");
@@ -4247,17 +4581,35 @@ mod shipping {
             plain(&f.engine, ZONE_ONE);
             mutation(&f, ZONE_TWO, 0, 3);
             sealed_and_shipped(&f, &audit);
-            // Past the last seal: verified by no key, so it does not count.
-            mutation(&f, ZONE_ONE, 0, 4);
-            let block = block_on(
-                f.shipping
-                    .pass(&record_naming("audit-plane/default", &[]), &audit),
-            );
-            assert!(block.is_ok());
             let trails = exported(&audit, AUDIT);
             let keys = keys_of(&f.volume);
             let last = SecuritySeq::new(0, 1);
             let host_id = stamp().host_id;
+            mutation(&f, ZONE_ONE, 0, 4);
+            let further = block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/default", &[]), &audit),
+            );
+            assert!(further.is_ok());
+            let mut further = exported(&audit, AUDIT);
+            let sealed = judge(space(&f), host_id, last, &[], &further, &[], &keys);
+            assert_eq!(numbers(&sealed), vec![(0, 2), (0, 3), (0, 4)]);
+            let zone_one = format!("security:{ZONE_ONE}");
+            // Without its seal, whatever the snapshot's number; a trail with no seal at all alike.
+            for unsealed in ["0.4", "0.2"] {
+                for trail in further.iter_mut().filter(|trail| trail.name == zone_one) {
+                    trail.segments[0].seals.pop();
+                }
+                let outcome = judge(space(&f), host_id, last, &[], &further, &[], &keys);
+                assert!(
+                    matches!(&outcome, Outcome::Uncertain(why)
+                        if why.contains(&zone_one) && why.contains(unsealed)),
+                    "{unsealed}: {outcome:?}"
+                );
+            }
+            let settled = SecuritySeq::new(0, 4);
+            let outcome = judge(space(&f), host_id, settled, &[], &further, &[], &keys);
+            assert_eq!(numbers(&outcome), vec![], "the snapshot holds them all");
             let outcome = judge(space(&f), host_id, last, &[], &trails, &[], &keys);
             assert_eq!(numbers(&outcome), vec![(0, 2), (0, 3)]);
             let Outcome::Proved { watermark, .. } = &outcome else {
@@ -4296,7 +4648,8 @@ mod shipping {
 
         /// SEC-027, `recovery_uncertain`: the numbers of a trail that ends early show no hole, so what
         /// an Audit Plane shows missing of a `security` trail leaves the space uncertain, until the
-        /// records and the seals held cover it. An ordinary trail carries no number, and a missing
+        /// very record it names is held: another at its sequence, or none named, covers nothing, and
+        /// nothing covers a fork. An ordinary trail carries no number, and a missing
         /// number stays a gap, not ready.
         #[test]
         fn sec_027_a_trail_shown_short_is_uncertain_until_what_is_held_covers_it() {
@@ -4305,29 +4658,31 @@ mod shipping {
             mutation(&f, ZONE_ONE, 0, 1);
             mutation(&f, ZONE_ONE, 0, 2);
             sealed_and_shipped(&f, &audit);
-            // The record 2 of the trail, a mutation past its last seal.
-            mutation(&f, ZONE_ONE, 0, 3);
+            // The record 2 of the trail, past its last seal, carries no number.
+            plain(&f.engine, ZONE_ONE);
             let shipped = record_naming("audit-plane/default", &[]);
-            assert_eq!(
-                block_on(f.shipping.pass(&shipped, &audit))
-                    .expect("a pass")
-                    .behind,
-                0
-            );
+            let pass = block_on(f.shipping.pass(&shipped, &audit)).expect("a pass");
+            assert_eq!(pass.behind, 0);
             let trails = exported(&audit, AUDIT);
             let zone_one = format!("security:{ZONE_ONE}");
-            let seal = trails
-                .iter()
-                .find(|trail| trail.name == zone_one)
-                .and_then(|trail| trail.segments[0].seals.last())
-                .map(|seal| checkpoint::envelope_digest(seal).to_string())
-                .expect("its seal");
-            let another = Some(record::digest_of(b"another checkpoint").to_string());
-            let shown = |trail: Option<&str>, through, checkpoint: Option<String>| Shortfall {
+            let shown = |trail: Option<&str>, through: Option<u64>| Shortfall {
                 trail: trail.map(str::to_owned),
                 through,
-                checkpoint,
+                record: trails
+                    .iter()
+                    .find(|held| Some(held.name.as_str()) == trail)
+                    .and_then(|held| {
+                        let records = &held.segments[0].records;
+                        records.get(usize::try_from(through?).expect("a place"))
+                    })
+                    .map(|record| crate::audit::record::digest_of(record)),
+                forked: false,
                 shown: "shown short".to_owned(),
+            };
+            let of = |record, forked| Shortfall {
+                record,
+                forked,
+                ..shown(Some(&zone_one), Some(1))
             };
             let judged = |trails: &[Exported], shortfall: Shortfall| {
                 judge(
@@ -4343,18 +4698,17 @@ mod shipping {
             let zone = Some(zone_one.as_str());
             let ordinary = format!("operations:{ZONE_ONE}");
             for (covered, shortfall) in [
-                (true, shown(zone, Some(1), None)),
-                (true, shown(zone, Some(2), None)),
-                (true, shown(zone, Some(2), Some(seal.clone()))),
-                // The seals held go past the checkpoint not held.
-                (true, shown(zone, Some(1), another.clone())),
-                (true, shown(Some(&ordinary), Some(9), None)),
-                (false, shown(zone, Some(3), None)),
-                (false, shown(zone, Some(3), Some(seal))),
-                (false, shown(zone, Some(2), another)),
-                (false, shown(zone, None, None)),
-                (false, shown(None, Some(0), None)),
-                (false, shown(Some("security:plane/control"), Some(0), None)),
+                (true, shown(zone, Some(1))),
+                // A Host stopped before the seal of an ordinary record left lost no mutation.
+                (true, shown(zone, Some(2))),
+                (true, shown(Some(&ordinary), Some(9))),
+                (false, shown(zone, Some(3))),
+                (false, shown(zone, None)),
+                (false, shown(None, Some(0))),
+                (false, shown(Some("security:plane/control"), Some(0))),
+                (false, of(None, false)),
+                (false, of(shown(zone, Some(2)).record, false)),
+                (false, of(None, true)),
             ] {
                 let outcome = judged(&trails, shortfall.clone());
                 if covered {
@@ -4367,33 +4721,15 @@ mod shipping {
                     );
                 }
             }
-            // Sealed through its last number, and a record that carries none past the seal: a Host
-            // stopped before that record's own seal left lost no mutation.
-            sealed_and_shipped(&f, &audit);
-            plain(&f.engine, ZONE_ONE);
-            assert_eq!(
-                block_on(f.shipping.pass(&shipped, &audit))
-                    .expect("a pass")
-                    .behind,
-                0
-            );
-            let unsealed = judged(
-                &exported(&audit, AUDIT),
-                shown(
-                    zone,
-                    Some(3),
-                    Some(record::digest_of(b"a checkpoint not shipped").to_string()),
-                ),
-            );
-            assert_eq!(numbers(&unsealed), vec![(0, 1), (0, 2), (0, 3)]);
 
+            let past = shown(zone, Some(9));
             let mut holed = trails;
             for trail in &mut holed {
                 if trail.name == zone_one {
                     trail.segments[0].records.remove(0);
                 }
             }
-            let gap = judged(&holed, shown(zone, Some(9), None));
+            let gap = judged(&holed, past);
             assert!(
                 matches!(&gap, Outcome::NotReady(why) if why.contains("0.1 is missing")),
                 "{gap:?}"

@@ -34,7 +34,16 @@
       "fields": [
         { "label": 1, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the space" },
         { "label": 2, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the last security_seq the snapshot holds of the space; 0 with number 0" },
-        { "label": 3, "name": "number", "type": "uint", "occurs": "required", "note": "the last number the snapshot holds; 0 when the space took none" }
+        { "label": 3, "name": "number", "type": "uint", "occurs": "required", "note": "the last number the snapshot holds; 0 when the space took none" },
+        { "label": 4, "name": "trails", "type": "array<map:known_trail>", "occurs": "optional", "note": "what the snapshot knew of each trail of the space, by name, read before the restored Host wrote or sealed anything of its own; empty when it knew none. Absent in a marker written before this label: its space is recovery_uncertain, never reconciled" }
+      ]
+    },
+    "known_trail": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "<class>:<resource>" },
+        { "label": 2, "name": "checkpoint", "type": "bytes", "occurs": "optional", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of the last checkpoint: the Audit Plane must hold it for the space to be reconciled; absent when none was sealed" },
+        { "label": 3, "name": "acknowledged", "type": "uint", "occurs": "optional", "note": "the last sequence the Audit Plane had acknowledged; absent when the snapshot does not hold it" }
       ]
     },
     "settled_space": {

@@ -543,10 +543,12 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
     }
     let target = kept_trails(connected);
     let mut carried = 0;
-    for (class, digest, resource) in files.held().map_err(said)? {
-        let resource = resource
+    for listed in files.held().map_err(said)? {
+        let class = listed.class;
+        let resource = listed
+            .resource
             .map_err(said)
-            .with_context(|| format!("the {} trail {digest}", class.as_str()))?;
+            .with_context(|| format!("the {} trail {}", class.as_str(), listed.digest))?;
         let Some(held) = files.view(class, &resource).map_err(said)? else {
             continue;
         };

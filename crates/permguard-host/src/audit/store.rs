@@ -31,9 +31,30 @@ use super::{
     record,
 };
 
-/// One trail a listing found: its class, the digest it is kept under, and the resource it is
-/// of or why it names none.
-pub type Listed = (Class, String, Result<String, String>);
+/// One trail a listing found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub class: Class,
+    /// The digest it is kept under.
+    pub digest: String,
+    /// The space whose trails it is kept with, by its plane id; `None` for the Host's own.
+    pub space: Option<[u8; 16]>,
+    /// The resource it is of, or why it names none.
+    pub resource: Result<String, String>,
+}
+
+impl Listed {
+    /// The resource the trail is of, refused when it names none.
+    pub(super) fn readable(self) -> Result<String, Refused> {
+        self.resource.map_err(|error| {
+            Refused::Storage(format!(
+                "the {} trail {} cannot be read: {error}",
+                self.class.as_str(),
+                self.digest
+            ))
+        })
+    }
+}
 
 /// The trails of a Host: the only way the audit engine reaches one.
 pub trait Trails: Send + Sync {
@@ -115,7 +136,13 @@ pub trait Trails: Send + Sync {
 /// whatever backend keeps them. Answers how many trails it copied.
 pub fn export(trails: &dyn Trails, into: &Dir) -> Result<usize, String> {
     let mut copied = 0;
-    for (class, digest, resource) in trails.held()? {
+    for Listed {
+        class,
+        digest,
+        resource,
+        ..
+    } in trails.held()?
+    {
         let resource =
             resource.map_err(|error| format!("the {} trail {digest}: {error}", class.as_str()))?;
         let Some(held) = trails.view(class, &resource)? else {
@@ -315,9 +342,9 @@ impl Trails for FileTrails {
     }
 
     fn held(&self) -> Result<Vec<Listed>, String> {
-        let mut trails = held_in(&self.host)?;
-        for (_, root) in self.spaces.values() {
-            trails.extend(held_in(root)?);
+        let mut trails = held_in(None, &self.host)?;
+        for (plane_id, root) in self.spaces.values() {
+            trails.extend(held_in(Some(*plane_id), root)?);
         }
         Ok(trails)
     }
@@ -346,8 +373,8 @@ impl Trails for FileTrails {
     }
 }
 
-/// Every trail `root` holds.
-fn held_in(root: &Root) -> Result<Vec<Listed>, String> {
+/// Every trail `root` holds, the trails of the space `space`.
+fn held_in(space: Option<[u8; 16]>, root: &Root) -> Result<Vec<Listed>, String> {
     // Listed with no trail being created: a listing never sees a directory before its name.
     let _creating = root.open.lock().unwrap_or_else(PoisonError::into_inner);
     let storage = |error: StorageError| error.to_string();
@@ -376,7 +403,12 @@ fn held_in(root: &Root) -> Result<Vec<Listed>, String> {
                         Err("its META.cbor names a resource kept under another digest".to_owned())
                     }
                 });
-            trails.push((class, digest, resource));
+            trails.push(Listed {
+                class,
+                digest,
+                space,
+                resource,
+            });
         }
     }
     Ok(trails)

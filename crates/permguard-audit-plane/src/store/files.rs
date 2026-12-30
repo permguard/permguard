@@ -514,6 +514,14 @@ impl Store for FileStore {
 
     fn quarantine(&self, entry: &Quarantined, quota: Quota) -> Result<bool, StoreError> {
         let mut state = self.state();
+        if entry.reason.kept_once()
+            && state.quarantine.get(&entry.host_id).is_some_and(|kept| {
+                kept.iter()
+                    .any(|kept| kept.quarantined.reason == entry.reason)
+            })
+        {
+            return Ok(true);
+        }
         let (host, total) = usage(&state, &entry.host_id);
         if host.saturating_add(entry.size) > quota.host
             || total.saturating_add(entry.size) > quota.total
@@ -744,7 +752,8 @@ impl Store for FileStore {
     ) -> Result<Result<(), Refusal>, StoreError> {
         let mut state = self.state();
         let mut held = state.stated.clone();
-        held.insert(stated.host_id, stated.clone());
+        let before = held.remove(&stated.host_id);
+        held.insert(stated.host_id, stated.clone().after(before));
         if let Err(refusal) = commit() {
             return Ok(Err(refusal));
         }

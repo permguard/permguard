@@ -10,7 +10,8 @@
 //! a change commits ─▶ its record in its space's security trail, shipped in `security_seq` order
 //! answer           ─▶ mark: each security trail of the space, its last record now
 //!                  ─▶ nudge the shipper, and wait, at most [`BOUND`], until the active Audit
-//!                     Plane acknowledged every trail up to its mark
+//!                     Plane acknowledged every trail up to its mark, and a seal over each
+//!                     mutation in it
 //!                  ─▶ `witnessed: true` then; `false` past the bound, outside `regulated`, or
 //!                     when the active Audit Plane is a space of this Host
 //! ```
@@ -18,15 +19,18 @@
 //! The acknowledgements are the ones the shipper keeps ([`super::ship::ShippedStore`]), and the
 //! trails the engine's: on a shared Host both are its shared state, so an instance answers what the
 //! instance shipping acknowledged. A mark counts every record of the trail up to it, the mutation's
-//! own included, so the answer never claims more than was acknowledged.
+//! own included, so the answer never claims more than was acknowledged. The seal is asked for since
+//! `restore reconcile` replays only sealed mutations; the ordinary records after the mutation need
+//! none.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use permguard_core::identifier::PermguardId;
 
-use super::ship::{ShippedStore, Shipper};
-use super::{Class, Engine, trail_name};
+use super::backlog::{Records, acknowledged_seal, security_seq, view};
+use super::ship::{Acked, ShippedStore, Shipper};
+use super::{Class, Engine, HeldTrail, trail_name};
 use crate::platform::HeldPlatform;
 
 /// How long an answer under `regulated` waits for the Audit Plane's acknowledgement by default:
@@ -38,8 +42,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// The security trails of one space up to their last record when an answer marked them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
-    /// Each trail by its name, and the sequence of its last record.
-    heads: Vec<(String, u64)>,
+    /// Each trail, and the sequence of its last record.
+    heads: Vec<(HeldTrail, u64)>,
     shipper: Shipper,
 }
 
@@ -102,7 +106,14 @@ impl Witness {
             return None;
         }
         let mut heads = Vec::new();
-        for held in self.engine.every_trail().ok()? {
+        let trails = self.engine.shipped_trails().ok()?;
+        // One of the space's own trails does not say what it holds.
+        if trails.unreadable.iter().any(|(class, unreadable)| {
+            *class == Class::Security && unreadable.plane_id == shipper.plane_id()
+        }) {
+            return None;
+        }
+        for held in trails.held {
             let (apart, class, resource) = &held;
             let shipping = apart
                 .or_else(|| self.engine.space_of(resource))
@@ -112,14 +123,14 @@ impl Witness {
             }
             let state = self.engine.trail_state(&held).ok()?;
             if let Some(last) = state.and_then(|state| state.next_seq.checked_sub(1)) {
-                heads.push((trail_name(*class, resource), last));
+                heads.push((held, last));
             }
         }
         (!heads.is_empty()).then_some(Mark { heads, shipper })
     }
 
     /// Whether the active Audit Plane, on another Host, acknowledged every trail of `mark` up to
-    /// it.
+    /// it, and a seal over each mutation in it.
     pub fn witnessed(&self, mark: &Mark) -> bool {
         let Some(record) = self.platform.current() else {
             return false;
@@ -131,11 +142,31 @@ impl Witness {
         let Ok(shipped) = self.shipped.load() else {
             return false;
         };
-        mark.heads.iter().all(|(trail, seq)| {
-            shipped.of(mark.shipper, trail).is_some_and(|acked| {
-                acked.audit_plane == *active && acked.through.is_some_and(|through| through >= *seq)
-            })
+        mark.heads.iter().all(|(held, seq)| {
+            shipped
+                .of(mark.shipper, &trail_name(held.1, &held.2))
+                .is_some_and(|acked| {
+                    acked.audit_plane == *active
+                        && acked.through.is_some_and(|through| through >= *seq)
+                        && self.sealed(held, *seq, acked).unwrap_or(false)
+                })
         })
+    }
+
+    /// Whether every record of `held` up to `seq` that carries a `security_seq` is under the last
+    /// seal acknowledged.
+    fn sealed(&self, held: &HeldTrail, seq: u64, acked: &Acked) -> Result<bool, String> {
+        let store = view(&self.engine, held)?;
+        let from = match &acked.seal {
+            Some((name, digest)) => acknowledged_seal(store.as_ref(), name, digest)?.1 + 1,
+            None => 0,
+        };
+        for read in Records::of(store.as_ref(), None, from, seq + 1)? {
+            if security_seq(&read?.record).is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The `witnessed` of an answer about what `shipper` ships, from a blocking caller: marked
@@ -204,14 +235,14 @@ pub mod testing {
     use permguard_core::platform::PlatformRecord;
 
     use super::super::ship::{Acked, ShippedStore, Shipper};
-    use super::super::{Class, Engine, trail};
+    use super::super::{Class, Engine};
     use super::Witness;
     use crate::platform::HeldPlatform;
 
     /// A witness over `engine`'s trails, its acknowledgements kept in `shipped`, its Audit Plane
     /// the one `record` names, `own` this Host's spaces, waiting at most `bound`. Its nudge
-    /// acknowledges, when `acknowledging`, every security trail up to its last record, as a
-    /// shipper whose Audit Plane keeps all it is sent would; it counts the nudges.
+    /// seals and acknowledges, when `acknowledging`, every security trail up to its last record, as
+    /// a shipper whose Audit Plane keeps all it is sent would; it counts the nudges.
     pub fn witness(
         engine: Arc<Engine>,
         shipped: Arc<dyn ShippedStore>,
@@ -221,6 +252,9 @@ pub mod testing {
         acknowledging: bool,
         bound: Duration,
     ) -> (Arc<Witness>, Arc<AtomicUsize>) {
+        if acknowledging && !engine.seals() {
+            engine.seal_with(Arc::new(super::super::suite::SuiteSigner));
+        }
         let audit_plane = record.audit().identifier.to_string();
         let platform = Arc::new(HeldPlatform::in_memory(record.platform().clone()));
         platform.offer(record);
@@ -242,7 +276,8 @@ pub mod testing {
         (Arc::new(witness), nudges)
     }
 
-    /// Every security trail of `engine` acknowledged by `audit_plane` up to its last record.
+    /// Every security trail of `engine` sealed now, and acknowledged by `audit_plane` up to its last
+    /// record.
     fn acknowledge(engine: &Engine, shipped: &dyn ShippedStore, audit_plane: &str) {
         let mut held = shipped.load().expect("the acknowledgements");
         for (apart, class, resource) in engine.every_trail().expect("the trails") {
@@ -252,21 +287,18 @@ pub mod testing {
             let shipper = apart
                 .or_else(|| engine.space_of(&resource))
                 .map_or(Shipper::Host, Shipper::Space);
-            let store = engine
-                .trail_view_in(apart, class, &resource)
-                .expect("a trail")
-                .expect("held");
-            let last = trail::days(store.as_ref())
-                .expect("its days")
-                .pop()
-                .and_then(|day| trail::read_day(store.as_ref(), &day).expect("a day").pop());
+            let state = engine
+                .seal_in(apart, class, &resource, true)
+                .expect("sealed");
             held.0.insert(
                 (shipper, format!("{}:{resource}", class.as_str())),
                 Acked {
                     audit_plane: permguard_core::identifier::PermguardId::parse(audit_plane)
                         .expect("an Audit Plane"),
-                    through: last.map(|record| record.seq),
-                    seal: None,
+                    through: state.next_seq.checked_sub(1),
+                    seal: state
+                        .last_checkpoint
+                        .map(|seal| (seal.name, *seal.digest.raw())),
                 },
             );
         }

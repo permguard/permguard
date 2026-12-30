@@ -1021,13 +1021,15 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
         "last_contact": "2026-12-13T10:00:00Z", "trails": [], "gaps": [], "forks": [],
         "behind": [{
             "trail": "sha256:5b7e", "plane_id": null, "class": "security", "resource": "host",
-            "host_last_seq": 9, "host_checkpoint": null, "kept_last_seq": 4,
-            "stated_at": "2026-12-13T10:00:00Z"
+            "host_last_seq": 9, "host_last_record": "sha256:9a11", "host_checkpoint": null,
+            "kept_last_seq": 4,
+            "stated_at": "2026-12-13T10:00:00Z", "unreadable": false
         }],
         "audit_rollback": [{
             "trail": "sha256:5b7e", "plane_id": null, "class": "security", "resource": "host",
             "acknowledged": 9, "kept": 4, "stated_at": "2026-12-13T10:00:00Z"
-        }]
+        }],
+        "stated": [{ "plane_id": null, "stated_at": "2026-12-13T10:00:00Z" }]
     });
     doc.check_json("AuditHost", &host);
     let mut unknown = host;
@@ -1039,7 +1041,8 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
 }
 
 /// D-892: a restored Authority Plane's export says what the Audit Plane shows missing of it, and
-/// each of the three, or it is no export: absent, nothing says its trails are complete.
+/// each of its members, or it is no export: absent, nothing says its trails are complete; a space
+/// the Host never stated has no `stated_at`.
 #[test]
 fn a_recovery_export_says_what_is_missing_of_the_space() {
     let doc = Document::load("audit.json");
@@ -1049,27 +1052,35 @@ fn a_recovery_export_says_what_is_missing_of_the_space() {
         "identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
         "trails": [],
         "completeness": {
-            "gaps": [{ "trail": "sha256:5b7e", "from_seq": 5, "to_seq": 6 }],
+            "gaps": [{
+                "trail": "sha256:5b7e", "from_seq": 5, "to_seq": 6, "to_record": "sha256:9a11"
+            }],
+            "forks": [{ "trail": "sha256:5b7e", "at_seq": 7, "batch": "sha256:77aa" }],
             "behind": [{
                 "trail": "sha256:5b7e", "plane_id": space, "class": "security",
-                "resource": "plane/authority", "host_last_seq": 9, "host_checkpoint": null,
-                "kept_last_seq": 4, "stated_at": "2026-12-13T10:00:00Z"
+                "resource": "plane/authority", "host_last_seq": 9, "host_last_record": null,
+                "host_checkpoint": null,
+                "kept_last_seq": 4, "stated_at": "2026-12-13T10:00:00Z", "unreadable": true
             }],
             "audit_rollback": [{
                 "trail": "sha256:5b7e", "plane_id": space, "class": "security",
                 "resource": "plane/authority", "acknowledged": 4, "kept": 4,
                 "stated_at": "2026-12-13T10:00:00Z"
-            }]
+            }],
+            "stated_at": "2026-12-13T10:00:00Z"
         }
     });
     doc.check_json("RecoveryExport", &export);
+    let mut never = export.clone();
+    never["completeness"]["stated_at"] = json!(null);
+    doc.check_json("RecoveryExport", &never);
     let mut silent = export.clone();
     silent
         .as_object_mut()
         .expect("an object")
         .remove("completeness");
     assert!(!doc.accepts_json("RecoveryExport", &silent), "not said");
-    for member in ["gaps", "behind", "audit_rollback"] {
+    for member in ["gaps", "forks", "behind", "audit_rollback", "stated_at"] {
         let mut silent = export.clone();
         silent["completeness"]
             .as_object_mut()

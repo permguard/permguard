@@ -197,12 +197,11 @@ impl Trails for Memory {
     fn held(&self) -> Result<Vec<Listed>, String> {
         Ok(held(&self.trails)
             .keys()
-            .map(|(class, resource)| {
-                (
-                    *class,
-                    trail::resource_digest(resource),
-                    Ok(resource.clone()),
-                )
+            .map(|(class, resource)| Listed {
+                class: *class,
+                digest: trail::resource_digest(resource),
+                space: None,
+                resource: Ok(resource.clone()),
             })
             .collect())
     }

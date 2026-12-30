@@ -26,8 +26,11 @@
 //! [`files`] keeps them on the volume, [`postgres`] in the database; [`suite`] is the
 //! conformance both pass.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use permguard_core::Refusal;
 use permguard_core::identifier::{HostId, Tenant, host_id};
+use permguard_host::audit::trail::resource_digest;
 use serde::{Deserialize, Serialize};
 
 use crate::trail::{KeptRecord, KeptSeal, Trail};
@@ -87,14 +90,34 @@ pub enum Reason {
     /// A record or a seal no registered key verifies, or that does not read.
     Unverified { trail: String, detail: String },
     /// Its first record does not continue the last kept: a fork at `at_seq`.
-    Fork { trail: String, at_seq: u64 },
+    Fork {
+        trail: String,
+        #[serde(default)]
+        space: Option<[u8; 16]>,
+        at_seq: u64,
+    },
     /// It starts after a sequence the trail does not hold: neither its first record, an anchor,
-    /// nor a handover.
+    /// nor a handover. `space` is the space that shipped it, the nil id for the Host's own; `None`
+    /// in an entry kept before it named one, which may be of any.
     Gap {
         trail: String,
+        #[serde(default)]
+        space: Option<[u8; 16]>,
         from_seq: u64,
         to_seq: u64,
+        /// The digest of the record `to_seq`, as the first record of the batch names the one before
+        /// it: which record is missing. `None` when the batch does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_record: Option<String>,
     },
+}
+
+impl Reason {
+    /// Whether one batch kept for it stands for every later one: a trail refused at one fork or
+    /// gap is sent again, and longer, at every pass, and shows nothing more.
+    pub fn kept_once(&self) -> bool {
+        matches!(self, Self::Fork { .. } | Self::Gap { .. })
+    }
 }
 
 /// A batch the quarantine keeps: evidence, never a trail.
@@ -185,11 +208,26 @@ pub struct StatedHead {
     pub trail: String,
     pub plane_id: Option<[u8; 16]>,
     pub last_seq: Option<u64>,
+    /// The digest of that record, `sha256:<hex>`; `None` when the Host did not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_record: Option<String>,
     /// The digest of its last checkpoint, `sha256:<hex>`.
     pub checkpoint: Option<String>,
+    /// The Host could not read the trail: its last record and checkpoint are the last it stated
+    /// before, if any, and the trail may go on past them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+    /// When it was stated, seconds, by an earlier heartbeat than the last; `None` by the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// The restore the Host ran from when it stated it, by when it was, by the Host's clock; `None`
+    /// before any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<u64>,
 }
 
-/// What a Host's last heartbeat stated: when, under which boot, and each of its trails.
+/// What a Host stated of its trails: when it was last heard, under which boot, and the last
+/// statement of each trail, whichever heartbeat made it ([`Stated::after`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stated {
     #[serde(with = "host_id::bytes")]
@@ -213,6 +251,103 @@ pub struct StatedRollback {
     pub plane_id: Option<[u8; 16]>,
     pub acknowledged: Option<u64>,
     pub kept: Option<u64>,
+    /// As [`StatedHead::at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// As [`StatedHead::restored_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<u64>,
+}
+
+/// A trail as a statement names it: its space, and its class with the digest of its resource,
+/// since a trail that cannot be read may be named by that digest alone.
+type StatedTrail = (Option<[u8; 16]>, String);
+
+fn stated_trail(plane_id: Option<[u8; 16]>, trail: &str, unreadable: bool) -> StatedTrail {
+    let named = match trail.split_once(':') {
+        Some((class, resource)) if !(unreadable && is_digest(resource)) => {
+            format!("{class}:{}", resource_digest(resource))
+        }
+        _ => trail.to_owned(),
+    };
+    (plane_id, named)
+}
+
+/// Whether `text` is the digest a trail is kept under, which no resource is.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl Stated {
+    /// This statement kept after `before`, the one held: what `before` says of a trail this one
+    /// does not name stays, since a Host that says nothing of a trail may no longer hold it; and a
+    /// trail this one could not read keeps what was last known of it. What this one reads replaces
+    /// the rest, as does the first statement of a space since the Host was restored: what the Host
+    /// held of the space before may be gone for good, and was reconciled or accepted.
+    #[must_use]
+    pub fn after(mut self, before: Option<Self>) -> Self {
+        let Some(mut before) = before else {
+            return self;
+        };
+        let spaces: BTreeMap<_, _> = self
+            .heads
+            .iter()
+            .map(|head| (head.plane_id, head.restored_at))
+            .collect();
+        let stands = |space: &Option<[u8; 16]>, restored_at: Option<u64>| {
+            spaces.get(space).is_none_or(|now| *now == restored_at)
+        };
+        before
+            .heads
+            .retain(|head| stands(&head.plane_id, head.restored_at));
+        before
+            .audit_rollback
+            .retain(|rolled| stands(&rolled.plane_id, rolled.restored_at));
+        let trail_of =
+            |head: &StatedHead| stated_trail(head.plane_id, &head.trail, head.unreadable);
+        let mut held: BTreeMap<StatedTrail, StatedHead> = before
+            .heads
+            .into_iter()
+            .map(|head| (trail_of(&head), head))
+            .collect();
+        let mut read = BTreeSet::new();
+        for head in &mut self.heads {
+            let trail = trail_of(head);
+            let known = held.remove(&trail);
+            if !head.unreadable {
+                read.insert(trail);
+            } else if let Some(known) = known {
+                head.trail = known.trail;
+                head.last_seq = known.last_seq;
+                head.last_record = known.last_record;
+                head.checkpoint = known.checkpoint;
+            }
+        }
+        for rolled in &self.audit_rollback {
+            read.insert(stated_trail(rolled.plane_id, &rolled.trail, false));
+        }
+        self.heads.extend(held.into_values().map(|mut head| {
+            head.at.get_or_insert(before.at);
+            head
+        }));
+        self.audit_rollback.extend(
+            before
+                .audit_rollback
+                .into_iter()
+                .filter(|rolled| {
+                    !read.contains(&stated_trail(rolled.plane_id, &rolled.trail, false))
+                })
+                .map(|mut rolled| {
+                    rolled.at.get_or_insert(before.at);
+                    rolled
+                }),
+        );
+        self.heads
+            .sort_by(|a, b| (a.plane_id, &a.trail).cmp(&(b.plane_id, &b.trail)));
+        self.audit_rollback
+            .sort_by(|a, b| (a.plane_id, &a.trail).cmp(&(b.plane_id, &b.trail)));
+        self
+    }
 }
 
 /// Which of the trails filed under a tenant a read opens (D-007): the Host's and a Plane's, whose
@@ -337,7 +472,8 @@ pub trait Store: Send + Sync {
     ) -> Result<Result<(), Refusal>, StoreError>;
 
     /// Keeps `entry` in the quarantine, unless it would take the Host or every Host past
-    /// `quota`: answers whether it was kept.
+    /// `quota`: answers whether it was kept. One of a Host's kept already for the same fork or gap
+    /// ([`Reason::kept_once`]) stands for it, and nothing more is kept.
     fn quarantine(&self, entry: &Quarantined, quota: Quota) -> Result<bool, StoreError>;
 
     /// What the quarantine holds of `host_id`'s batches and of every Host's, in bytes.

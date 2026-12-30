@@ -4187,6 +4187,24 @@ impl Composition {
                         Arc::clone(&audit_engine),
                         Arc::clone(&shipped_store),
                         host_identity.host_id(),
+                    )
+                    .unreconciled(
+                        restored
+                            .iter()
+                            .flat_map(|marker| {
+                                let awaiting = marker.awaiting.iter().map(|space| space.plane_id);
+                                awaiting.filter(|plane_id| marker.awaits(*plane_id))
+                            })
+                            .map(|plane_id| {
+                                if plane_id == permguard_host::spaces::PlaneId::HOST {
+                                    permguard_host::audit::ship::Shipper::Host
+                                } else {
+                                    permguard_host::audit::ship::Shipper::Space(
+                                        *plane_id.as_bytes(),
+                                    )
+                                }
+                            })
+                            .collect(),
                     ),
                     engine: Arc::clone(&audit_engine),
                     host_id: host_identity.host_id(),
@@ -4194,6 +4212,7 @@ impl Composition {
                     lag: Arc::clone(&ship_lag),
                     lifecycle: context.health().lifecycle().clone(),
                     rollback: crate::audit_ship::Rollback::default(),
+                    restored_at: restored.as_ref().map(|marker| marker.at),
                 }),
                 nudged: Arc::clone(&ship_nudged),
                 reporting: space_credentials

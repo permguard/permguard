@@ -455,7 +455,7 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
             .held()
             .expect("listed")
             .into_iter()
-            .map(|(_, _, resource)| resource.expect("a resource"))
+            .map(|listed| listed.resource.expect("a resource"))
             .collect()
     };
     assert_eq!(listed(&trails), [HOST.to_owned()]);

@@ -887,10 +887,11 @@ fn sec_047_a_loss_up_to_the_handover_record_is_shown_only_where_the_trail_is_kep
     assert_eq!(questions(&restored), 1, "asked once");
 }
 
-/// A trail refused for a reason of its own may move at the next pass: beside one that lost records
-/// it is behind, never stuck with it.
+/// A trail the Audit Plane answers for and refuses may be refused for ever, as a fork is after a
+/// restore: it holds back no heartbeat, no more than the one that lost records beside it. One not
+/// reached moves once it is.
 #[test]
-fn a_trail_refused_beside_one_that_lost_records_is_not_stuck() {
+fn a_trail_refused_beside_one_that_lost_records_is_stuck_and_one_not_reached_is_not() {
     let w = world("ship-backlog-lost-beside");
     plain(&w.engine, ZONE_ONE);
     assert_eq!(w.pass().behind, 0);
@@ -901,10 +902,14 @@ fn a_trail_refused_beside_one_that_lost_records_is_not_stuck() {
     lose(&w, ZONE_ONE, 1);
     plain(&w.engine, ZONE_TWO);
     let mut plane = Choosy::new(&w.audit);
-    let code = permguard_core::codes::common::INVALID_ARGUMENT;
-    plane.refused = Some((named(ZONE_TWO), code));
-    let pass = block_on(w.shipping.pass(&w.record, &plane)).expect("a pass");
-    assert_eq!((pass.behind, pass.stuck), (2, 1), "{pass:?}");
+    for (code, stuck) in [
+        (permguard_core::codes::common::INVALID_ARGUMENT, 2),
+        (permguard_core::codes::common::UNAVAILABLE, 1),
+    ] {
+        plane.refused = Some((named(ZONE_TWO), code));
+        let pass = block_on(w.shipping.pass(&w.record, &plane)).expect("a pass");
+        assert_eq!((pass.behind, pass.stuck), (2, stuck), "{pass:?}");
+    }
 }
 
 /// What a pass and a measure read of a trail that lost records, or cannot be read, is the same

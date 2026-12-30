@@ -323,9 +323,10 @@
         { "label": 4, "name": "boot_id", "type": "bytes", "occurs": "required", "note": "16 bytes, drawn at each start; never ordered" },
         { "label": 5, "name": "claim_generation", "type": "uint", "occurs": "optional", "note": "on a volume; exactly one of labels 5 and 6" },
         { "label": 6, "name": "lease_generation", "type": "uint", "occurs": "optional", "note": "on a shared Host; exactly one of labels 5 and 6" },
-        { "label": 7, "name": "trails", "type": "array<map:audit_ship_heartbeat_trail>", "occurs": "required", "note": "every trail of the Host, its own and its spaces', by space then trail, at most 65536" },
-        { "label": 8, "name": "audit_rollback", "type": "array<map:audit_ship_rollback>", "occurs": "optional", "note": "the trails the Audit Plane it is sent to keeps less of than it acknowledged to the Host (`audit_rollback`, an Audit Plane restored from an older backup), by space then trail, at most 65536; absent while there is none" },
-        { "label": 9, "name": "stopping", "type": "bool", "occurs": "optional", "note": "only `true`: the Host's last heartbeat as it stops gracefully; the Audit Plane ends every `audit.ship` session of this boot, the Host's own and its spaces', so the next boot registers at once" }
+        { "label": 7, "name": "trails", "type": "array<map:audit_ship_heartbeat_trail>", "occurs": "required", "note": "every trail of the Host, its own and its spaces', by space then trail, at most 65536, but those of a space restored and not reconciled yet, which the Host has nothing true to say of; the Audit Plane keeps what it last heard of a trail not named" },
+        { "label": 8, "name": "audit_rollback", "type": "array<map:audit_ship_rollback>", "occurs": "optional", "note": "the trails the Audit Plane it is sent to keeps less of than it acknowledged to the Host, or refuses as a gap what follows (`audit_rollback`: an Audit Plane restored from an older backup, or a Host that lost the records in between), by space then trail, at most 65536; absent while there is none" },
+        { "label": 9, "name": "stopping", "type": "bool", "occurs": "optional", "note": "only `true`: the Host's last heartbeat as it stops gracefully; the Audit Plane ends every `audit.ship` session of this boot, the Host's own and its spaces', so the next boot registers at once" },
+        { "label": 10, "name": "restored_at", "type": "uint", "occurs": "optional", "note": "when the Host was last restored, by its own clock, seconds; absent when it never was. The first heartbeat that states a space under another value replaces all the Audit Plane heard of that space before: until then what was stated before the restore stands. An Audit Plane built before this label refuses the heartbeat" }
       ]
     },
     "audit_ship_rollback": {
@@ -340,10 +341,12 @@
     "audit_ship_heartbeat_trail": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`" },
+        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`; `<class>:<digest>`, the SHA-256 of the resource in lowercase hex, when the trail is `unreadable` and does not say what it is of" },
         { "label": 2, "name": "plane_id", "type": "bytes", "occurs": "optional", "note": "16 bytes, the space that wrote the trail; absent for the Host's own" },
         { "label": 3, "name": "last_seq", "type": "uint", "occurs": "optional", "note": "the sequence of its last record on the Host; absent while it holds none" },
-        { "label": 4, "name": "checkpoint", "type": "bytes", "occurs": "optional", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of its last checkpoint on the Host; absent while it holds none" }
+        { "label": 4, "name": "checkpoint", "type": "bytes", "occurs": "optional", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of its last checkpoint on the Host; absent while it holds none" },
+        { "label": 5, "name": "unreadable", "type": "bool", "occurs": "optional", "note": "only `true`: the Host cannot read the trail, so labels 3, 4 and 6 are absent; the Audit Plane keeps what it last heard of them and counts the trail as not complete until a later heartbeat reads it. An Audit Plane built before this label refuses the heartbeat" },
+        { "label": 6, "name": "last_record", "type": "bytes", "occurs": "optional", "note": "32 bytes, only with label 3: the digest of the record last_seq. Two Hosts restored from one backup write different records at one sequence: the Audit Plane counts the trail as behind when the one it keeps there is another. An Audit Plane built before this label refuses the heartbeat" }
       ]
     },
     "audit_ship_heartbeat_ack": {

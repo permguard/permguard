@@ -1004,6 +1004,7 @@ fn registration_samples() -> Vec<Sample> {
 
 fn restore_samples() -> Vec<Sample> {
     use permguard_core::security::SecuritySeq;
+    use permguard_host::restore::reconcile::Known;
     use permguard_host::restore::{Awaiting, Marker, Mode, Settled, Settlement};
     use permguard_host::spaces::PlaneId;
 
@@ -1014,10 +1015,23 @@ fn restore_samples() -> Vec<Sample> {
                 Awaiting {
                     plane_id: PlaneId::from_bytes(*ZONE_ID.as_bytes()),
                     last: SecuritySeq::new(0, 7),
+                    trails: Some(vec![
+                        Known {
+                            name: "security:plane/authority/zones".to_owned(),
+                            checkpoint: Some(Digest::compute(b"a checkpoint")),
+                            acknowledged: Some(7),
+                        },
+                        Known {
+                            name: "operations:plane/authority/tokens".to_owned(),
+                            checkpoint: None,
+                            acknowledged: None,
+                        },
+                    ]),
                 },
                 Awaiting {
                     plane_id: PlaneId::from_bytes(SCOPE_ID),
                     last: None,
+                    trails: None,
                 },
             ]
         } else {
@@ -1041,7 +1055,15 @@ fn restore_samples() -> Vec<Sample> {
                 }
                 .encode()
                 .expect("encodes"),
-                &[],
+                if mode == Mode::Dr {
+                    &[
+                        "awaiting_space.trails",
+                        "known_trail.checkpoint",
+                        "known_trail.acknowledged",
+                    ]
+                } else {
+                    &[]
+                },
                 Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
             )
         })
@@ -3743,13 +3765,17 @@ fn audit_samples() -> Vec<Sample> {
                         trail: "operations:host".to_owned(),
                         plane_id: None,
                         last_seq: Some(4),
+                        last_record: Some([8; 32]),
                         checkpoint: Some([7; 32]),
+                        unreadable: false,
                     },
                     ship::TrailHead {
                         trail: "security:plane/data".to_owned(),
                         plane_id: Some([0x0A; 16]),
                         last_seq: None,
+                        last_record: None,
                         checkpoint: None,
+                        unreadable: true,
                     },
                 ],
                 audit_rollback: vec![
@@ -3767,6 +3793,7 @@ fn audit_samples() -> Vec<Sample> {
                     },
                 ],
                 stopping: true,
+                restored_at: Some(1_800_000_000),
             }
             .encode()
             .expect("encodes"),
@@ -3774,9 +3801,12 @@ fn audit_samples() -> Vec<Sample> {
                 "audit_ship_heartbeat.claim_generation",
                 "audit_ship_heartbeat.audit_rollback",
                 "audit_ship_heartbeat.stopping",
+                "audit_ship_heartbeat.restored_at",
                 "audit_ship_heartbeat_trail.plane_id",
                 "audit_ship_heartbeat_trail.last_seq",
+                "audit_ship_heartbeat_trail.last_record",
                 "audit_ship_heartbeat_trail.checkpoint",
+                "audit_ship_heartbeat_trail.unreadable",
                 "audit_ship_rollback.plane_id",
                 "audit_ship_rollback.acknowledged",
                 "audit_ship_rollback.kept",
@@ -3795,6 +3825,7 @@ fn audit_samples() -> Vec<Sample> {
                 trails: Vec::new(),
                 audit_rollback: Vec::new(),
                 stopping: false,
+                restored_at: None,
             }
             .encode()
             .expect("encodes"),

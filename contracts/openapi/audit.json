@@ -1216,7 +1216,7 @@
             "items": {
               "$ref": "#/components/schemas/TrailBehind"
             },
-            "description": "The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.",
+            "description": "The trails it stated beyond what this Audit Plane keeps: a trail that stopped, or one the Host could not read. What a heartbeat stated of a trail stands until a later one states it again.",
             "x-grpc-field": "behind"
           },
           "audit_rollback": {
@@ -1224,8 +1224,16 @@
             "items": {
               "$ref": "#/components/schemas/TrailRollback"
             },
-            "description": "The trails its last heartbeat reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`): this Audit Plane restored from an older backup.",
+            "description": "The trails it reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`): this Audit Plane restored from an older backup.",
             "x-grpc-field": "audit_rollback"
+          },
+          "stated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceStated"
+            },
+            "description": "When it last stated the trails of each of its spaces; one it never stated is not listed.",
+            "x-grpc-field": "stated"
           }
         },
         "required": [
@@ -1236,11 +1244,37 @@
           "gaps",
           "forks",
           "behind",
-          "audit_rollback"
+          "audit_rollback",
+          "stated"
         ],
         "additionalProperties": false,
         "description": "A Host that ships here, by its last contact: a batch or a heartbeat.",
         "x-grpc-message": "permguard.audit.v1.AuditHost"
+      },
+      "SpaceStated": {
+        "type": "object",
+        "properties": {
+          "plane_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for the Host's own space.",
+            "x-grpc-field": "plane_id"
+          },
+          "stated_at": {
+            "type": "string",
+            "description": "RFC 3339: when the last heartbeat that stated any trail of it was heard.",
+            "x-grpc-field": "stated_at"
+          }
+        },
+        "required": [
+          "plane_id",
+          "stated_at"
+        ],
+        "additionalProperties": false,
+        "description": "When a Host last stated the trails of one of its spaces.",
+        "x-grpc-message": "permguard.audit.v1.SpaceStated"
       },
       "TrailGap": {
         "type": "object",
@@ -1258,12 +1292,21 @@
             "type": "integer",
             "minimum": 0,
             "x-grpc-field": "to_seq"
+          },
+          "to_record": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the record `to_seq`, as the record that followed it names it: which record is missing, and what is held at that sequence covers the gap only when it is this one. Absent when none followed, or the gap was kept before the quarantine named it.",
+            "x-grpc-field": "to_record"
           }
         },
         "required": [
           "trail",
           "from_seq",
-          "to_seq"
+          "to_seq",
+          "to_record"
         ],
         "additionalProperties": false,
         "description": "A gap in a trail: sequences the Audit Plane does not hold.",
@@ -1329,6 +1372,14 @@
             "description": "The sequence of its last record on the Host, as the heartbeat stated it.",
             "x-grpc-field": "host_last_seq"
           },
+          "host_last_record": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the record `host_last_seq`, as the heartbeat stated it; absent from a Host that does not state it.",
+            "x-grpc-field": "host_last_record"
+          },
           "host_checkpoint": {
             "type": [
               "string",
@@ -1350,6 +1401,11 @@
             "type": "string",
             "description": "RFC 3339: when the heartbeat that stated it was heard.",
             "x-grpc-field": "stated_at"
+          },
+          "unreadable": {
+            "type": "boolean",
+            "description": "The Host could not read the trail then: how far it goes is not known, `host_last_seq` and `host_checkpoint` what an earlier heartbeat stated.",
+            "x-grpc-field": "unreadable"
           }
         },
         "required": [
@@ -1358,12 +1414,14 @@
           "class",
           "resource",
           "host_last_seq",
+          "host_last_record",
           "host_checkpoint",
           "kept_last_seq",
-          "stated_at"
+          "stated_at",
+          "unreadable"
         ],
         "additionalProperties": false,
-        "description": "A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or a checkpoint the Host holds and has not shipped.",
+        "description": "A trail of a Host stated beyond what this Audit Plane keeps: records or a checkpoint the Host holds and has not shipped, a last record that is not the one kept at its sequence, or a trail it could not read.",
         "x-grpc-message": "permguard.audit.v1.TrailBehind"
       },
       "TrailRollback": {
@@ -1424,7 +1482,7 @@
           "stated_at"
         ],
         "additionalProperties": false,
-        "description": "A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to it (`audit_rollback`).",
+        "description": "A trail a Host reported this Audit Plane keeping less of than it acknowledged to it (`audit_rollback`).",
         "x-grpc-message": "permguard.audit.v1.TrailRollback"
       },
       "RecoveryExport": {
@@ -1475,15 +1533,23 @@
             "items": {
               "$ref": "#/components/schemas/TrailGap"
             },
-            "description": "The gaps kept in the quarantine: the Host shipped records past ones this Audit Plane does not hold.",
+            "description": "The gaps kept in the quarantine: the Host shipped records past ones this Audit Plane does not hold. One kept before the quarantine named the space is shown for every space.",
             "x-grpc-field": "gaps"
+          },
+          "forks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailFork"
+            },
+            "description": "The forks kept in the quarantine: the Host shipped records where this Audit Plane holds others, and what it wrote from there on is not held. One kept before the quarantine named the space is shown for every space.",
+            "x-grpc-field": "forks"
           },
           "behind": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TrailBehind"
             },
-            "description": "The trails the Host's last heartbeat states beyond what this Audit Plane keeps.",
+            "description": "The trails the Host stated beyond what this Audit Plane keeps, as it last stated each.",
             "x-grpc-field": "behind"
           },
           "audit_rollback": {
@@ -1491,17 +1557,27 @@
             "items": {
               "$ref": "#/components/schemas/TrailRollback"
             },
-            "description": "The trails the Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`).",
+            "description": "The trails the Host reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`), as it last stated each.",
             "x-grpc-field": "audit_rollback"
+          },
+          "stated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339: when the Host last stated the space's trails. Absent, it never did, and the trails are not known to be complete.",
+            "x-grpc-field": "stated_at"
           }
         },
         "required": [
           "gaps",
+          "forks",
           "behind",
-          "audit_rollback"
+          "audit_rollback",
+          "stated_at"
         ],
         "additionalProperties": false,
-        "description": "What this Audit Plane shows missing of the trails of the space exported, and of no other: with every list empty, the trails it keeps are all the Host stated of them.",
+        "description": "What this Audit Plane shows missing of the trails of the space exported: with every list empty and `stated_at` present, the trails it keeps are all the Host stated of them.",
         "x-grpc-message": "permguard.audit.v1.Completeness"
       },
       "AuditPlaneConfiguration": {

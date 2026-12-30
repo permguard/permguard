@@ -117,8 +117,7 @@ impl AuditPlane {
             .store()
             .host_trails(&recovering.host_id)
             .map_err(crate::unavailable)?;
-        let completeness =
-            self.completeness(&recovering.host_id, &space, identifier.kind(), &kept)?;
+        let completeness = self.completeness(&recovering.host_id, &space, &kept)?;
         let trails = kept
             .iter()
             .filter(|trail| trail.key.plane_id == Some(space))

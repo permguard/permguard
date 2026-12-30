@@ -147,13 +147,13 @@ permguard audit query [OPTIONS]
 permguard audit hosts [OPTIONS] [HOST_ID]
 ```
 
-| Command   | What it answers                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------ |
-| `trails`  | the tenant's trails: Host, space, class, resource, digest, last sequence and checkpoint                      |
-| `records` | one page of a trail, in order                                                                                |
-| `export`  | the whole trail with its checkpoints, which verifies on its own, written to a new file                       |
-| `query`   | the records of every trail of the tenant that match, by time, then trail and sequence                        |
-| `hosts`   | each Host that ships here, or one: its trails, last contact, state (`live`, `stale`, `dead`), gaps and forks |
+| Command   | What it answers                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `trails`  | the tenant's trails: Host, space, class, resource, digest, last sequence and checkpoint                                                   |
+| `records` | one page of a trail, in order                                                                                                             |
+| `export`  | the whole trail with its checkpoints, which verifies on its own, written to a new file                                                    |
+| `query`   | the records of every trail of the tenant that match, by time, then trail and sequence                                                     |
+| `hosts`   | each Host that ships here, or one: its trails, last contact, state (`live`, `stale`, `dead`), gaps and forks, and what is missing of them |
 
 | Flag                        | Meaning                                                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -176,6 +176,18 @@ permguard audit hosts 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 A tenant's trails are read whole, with their seals, so what a reader gets verifies; a query across trails is a view, and each record it returns names its trail and sequence, which that trail's `export` verifies.
 A Host's own trails, and a Plane's that touched no tenant, are `platform`'s, read only by a caller whose permission covers `plane/audit` itself, such as `auditor@plane/audit/*`; a principal of type `application` never reads them.
+
+`audit hosts` shows what is missing of a Host's trails in these members of `-o json`:
+
+| Member           | What it lists                                                                                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gaps`, `forks`  | the batches refused and kept in the quarantine, the first of each gap or fork: records before them are missing, or differ                             |
+| `behind`         | each trail the Host stated further than it is kept, or ending in another record than the one kept there; `unreadable` when the Host could not read it |
+| `audit_rollback` | each trail the Host reported this Audit Plane keeping less of than it acknowledged                                                                    |
+| `stated`         | when the Host last stated the trails of each of its spaces; a space it never stated is not listed                                                     |
+
+What a Host stated of a trail stands until a later heartbeat states that trail again: a heartbeat that leaves a trail out takes nothing back.
+After a restore, what it stated of a space before is replaced whole by the first heartbeat that states the space again, once it is reconciled or its risk accepted.
 
 ## inventory
 
@@ -371,6 +383,19 @@ permguard --host-endpoint https://host.acme.internal:5444 host status \
   --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json
 permguard host config show --effective -o yaml
 ```
+
+A Host that cannot ship its audit trails whole says so under `degraded`:
+
+| Degradation        | What it means                                                                         | What to do                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `audit_shipping`   | an objective past `operations.audit.ship.max_lag`, or a trail that cannot be measured | reach the Audit Plane again; the reason names what stands behind                           |
+| `audit_rollback`   | the Audit Plane keeps less of a trail than it acknowledged                            | the loss is reported, never rebuilt: put back the Audit Plane's or the Host's lost records |
+| `audit_unreadable` | a trail lost records or cannot be read, and ships no further                          | put back each day file as it was, from a backup                                            |
+| `audit_ship`       | no pass can run, so nothing ships: the acknowledgements or the trails do not read     | stop the Host, then put `host/shipped.cbor` back from a backup or remove it                |
+
+The gauges `permguard_audit_ship_trails_behind`, `permguard_audit_ship_trails_waiting`, `permguard_audit_ship_trails_rolled_back` and `permguard_audit_ship_trails_unreadable` count the trails not caught up, waiting for their handover to a new Audit Plane, rolled back and unreadable.
+`host/shipped.cbor` keeps, on a volume, what the Audit Plane acknowledged: with it removed, every trail is sent again from its start, and the Audit Plane acknowledges again what it keeps.
+Meanwhile no audit day that is not acknowledged is deleted.
 
 ## host identity
 
@@ -925,8 +950,19 @@ It runs with the server stopped, on the volume or, with `--server-config`, on th
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `reconciled`         | every number past the snapshot proved and applied: its Plane serves at its next start                       |
 | not ready            | a missing number, a fork, a trail without the snapshot's checkpoint, or a record no registered type decodes |
-| `recovery_uncertain` | the Audit Plane restored too, or gone: still not ready, unless `--accept-risk` and `--operator` settle it   |
+| `recovery_uncertain` | the Audit Plane is gone, or does not prove it holds every trail whole: `--accept-risk` settles it           |
 | `risk_accepted`      | serving on the operator's confirmation, recorded with the name, never shown as reconciled                   |
+
+A space is `recovery_uncertain`, the trail and the number named, when the Audit Plane shows that something may be missing and does not hold the very record it goes to:
+
+- a trail kept less far than the Host stated it, or that the Host could not read;
+- a trail the Host reported in `audit_rollback`, or one with a gap in the quarantine;
+- a trail with a fork in the quarantine: the Host wrote other records than the ones kept, and they are not held;
+- a security mutation past the last seal of its trail, which nothing signed proves whole;
+- a space the Host never stated to the active Audit Plane.
+
+`restore run` records what the snapshot knew of each trail, and `reconcile` judges by that: a restore run by a version that did not record it leaves every space `recovery_uncertain`.
+A restored Host started by mistake before `reconcile` serves nothing of these spaces, and neither ships their trails to the Audit Plane nor states them: stop it and run `reconcile`.
 
 The trails are read with the configured credential, which holds `audit.read` on `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored.
 A restored Authority Plane issues no token until it is reconciled, so its own trails are read with the recovery principal's certificate, which the Audit Plane admits for that read alone.
@@ -965,6 +1001,17 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
   }
 ]
 ```
+
+#### Known limit: a restored trail the Audit Plane keeps further than the backup stops shipping
+
+A space restored `dr` goes on writing each trail from the backup's last record.
+Where the Audit Plane keeps records past that one, the mutations `reconcile` replayed among them, the restored Host's next record is another one at the same sequence, and every batch from there on is refused as a fork.
+
+- `permguard audit hosts` shows the trail in `forks` and `behind`, the Host's log says `host.audit_ship_refused` with `stream_forked`, and `permguard_audit_ship_trails_behind` stays above zero.
+- The security mutations of that space no longer leave the Host, whichever of its trails holds them, for they leave in the order of their numbers.
+- The Host's volume, or its database and bucket, then holds the only copy of the mutations made since the restore: a later restore of that space is `recovery_uncertain`, and `--accept-risk` settles it without them.
+
+Keep the volume and the backup from before the restore, and back up the restored Host often: nothing starts such a trail anew yet.
 
 ## migrate
 

@@ -651,11 +651,11 @@ impl Trails for PostgresTrails {
             .map_err(|error| error.to_string())?;
         Ok(rows
             .into_iter()
-            .filter(|row| {
-                <[u8; 16]>::try_from(row.get::<_, Vec<u8>>(3))
-                    .is_ok_and(|plane_id| self.keeps(&plane_id, &several))
-            })
             .filter_map(|row| {
+                let plane_id = <[u8; 16]>::try_from(row.get::<_, Vec<u8>>(3)).ok()?;
+                if !self.keeps(&plane_id, &several) {
+                    return None;
+                }
                 let class = Class::parse(row.get(0))?;
                 let digest: String = row.get(1);
                 let resource: String = row.get(2);
@@ -665,7 +665,12 @@ impl Trails for PostgresTrails {
                 } else {
                     Err("its row names a resource kept under another digest".to_owned())
                 };
-                Some((class, digest, resource))
+                Some(Listed {
+                    class,
+                    digest,
+                    space: (plane_id != HOST).then_some(plane_id),
+                    resource,
+                })
             })
             .collect())
     }

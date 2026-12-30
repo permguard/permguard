@@ -363,8 +363,8 @@ pub const SETTING_DPOP_JTI_PER_PRINCIPAL: &str = "PERMGUARD_DPOP_JTI_PER_PRINCIP
 /// listing it, counting it and recording it: 5 minutes unless stated (target).
 pub const SETTING_TENANTS_FENCE_ACK_TIMEOUT: &str = "PERMGUARD_TENANTS_FENCE_ACK_TIMEOUT";
 
-/// How often a Host ships what its Audit Plane has not acknowledged, or else a heartbeat: 60
-/// seconds unless stated (target).
+/// How often a Host ships what its Audit Plane has not acknowledged, then a heartbeat: 60 seconds
+/// unless stated (target).
 pub const SETTING_AUDIT_SHIP_INTERVAL: &str = "PERMGUARD_AUDIT_SHIP_INTERVAL";
 /// How often a Host seals a checkpoint of each trail, even with nothing to record: 1 hour unless
 /// stated (target).

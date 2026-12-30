@@ -12,8 +12,8 @@ use tonic::{Request, Response, Status};
 
 use permguard_audit_plane::AuditPlane;
 use permguard_audit_plane::reads::{
-    BehindView, GapView, HostView, QueryArgs, RecordPage as Page, RecordView, RecordsArgs,
-    RollbackView, TrailView,
+    BehindView, ForkView, GapView, HostView, QueryArgs, RecordPage as Page, RecordView,
+    RecordsArgs, RollbackView, TrailView,
 };
 use permguard_contracts::audit::v1 as pb;
 use permguard_core::{Disclosure, Refusal};
@@ -139,17 +139,17 @@ fn host(view: HostView) -> pb::AuditHost {
         last_contact: view.last_contact,
         trails: view.trails.into_iter().map(trail).collect(),
         gaps: view.gaps.into_iter().map(gap).collect(),
-        forks: view
-            .forks
-            .into_iter()
-            .map(|fork| pb::TrailFork {
-                trail: fork.trail,
-                at_seq: fork.at_seq,
-                batch: fork.batch,
-            })
-            .collect(),
+        forks: view.forks.into_iter().map(fork).collect(),
         behind: view.behind.into_iter().map(behind).collect(),
         audit_rollback: view.audit_rollback.into_iter().map(rolled_back).collect(),
+        stated: view
+            .stated
+            .into_iter()
+            .map(|stated| pb::SpaceStated {
+                plane_id: stated.plane_id,
+                stated_at: stated.stated_at,
+            })
+            .collect(),
     }
 }
 
@@ -158,6 +158,15 @@ fn gap(gap: GapView) -> pb::TrailGap {
         trail: gap.trail,
         from_seq: gap.from_seq,
         to_seq: gap.to_seq,
+        to_record: gap.to_record,
+    }
+}
+
+fn fork(fork: ForkView) -> pb::TrailFork {
+    pb::TrailFork {
+        trail: fork.trail,
+        at_seq: fork.at_seq,
+        batch: fork.batch,
     }
 }
 
@@ -168,9 +177,11 @@ fn behind(behind: BehindView) -> pb::TrailBehind {
         class: behind.class,
         resource: behind.resource,
         host_last_seq: behind.host_last_seq,
+        host_last_record: behind.host_last_record,
         host_checkpoint: behind.host_checkpoint,
         kept_last_seq: behind.kept_last_seq,
         stated_at: behind.stated_at,
+        unreadable: behind.unreadable,
     }
 }
 
@@ -372,6 +383,8 @@ impl pb::audit_service_server::AuditService for Served {
                     .into_iter()
                     .map(rolled_back)
                     .collect(),
+                stated_at: export.completeness.stated_at,
+                forks: export.completeness.forks.into_iter().map(fork).collect(),
             }),
         })
     }

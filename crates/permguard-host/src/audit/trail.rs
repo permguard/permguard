@@ -291,6 +291,28 @@ impl std::fmt::Debug for Trail {
     }
 }
 
+/// Why a trail was not sealed: what follows differs, for the signer is every trail's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsealed {
+    /// The signer did not answer, or there is none.
+    Signer(String),
+    /// This trail does not read, or its checkpoint could not be kept.
+    Trail(String),
+}
+
+impl std::fmt::Display for Unsealed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Signer(why) | Self::Trail(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl From<StorageError> for Unsealed {
+    fn from(error: StorageError) -> Self {
+        Self::Trail(error.to_string())
+    }
+}
+
 /// A checkpoint as the trail continues from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
@@ -473,9 +495,9 @@ impl Trail {
         signer: &dyn CheckpointSigner,
         host_id: HostId,
         now: u64,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, Unsealed> {
         let mut written = Vec::new();
-        for day in days(self.store.as_ref()).map_err(|error| error.to_string())? {
+        for day in days(self.store.as_ref())? {
             if day.as_str() >= before {
                 break;
             }
@@ -487,9 +509,8 @@ impl Trail {
             {
                 continue;
             }
-            if let Some(name) = self.write_checkpoint(&day, true, signer, host_id, now)? {
-                written.push(name);
-            }
+            let ends = self.read_ends(&day)?;
+            written.extend(self.write_checkpoint(&day, ends, true, signer, host_id, now)?);
         }
         Ok(written)
     }
@@ -502,7 +523,30 @@ impl Trail {
         signer: &dyn CheckpointSigner,
         host_id: HostId,
         now: u64,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, Unsealed> {
+        self.checkpoint_last(today, true, signer, host_id, now)
+    }
+
+    /// [`Trail::checkpoint_now`], the last day not read again: checkpointed at the record the trail
+    /// continues from, for a caller that wrote or read whole every record of that day.
+    pub fn checkpoint_unread(
+        &mut self,
+        today: &str,
+        signer: &dyn CheckpointSigner,
+        host_id: HostId,
+        now: u64,
+    ) -> Result<Vec<String>, Unsealed> {
+        self.checkpoint_last(today, false, signer, host_id, now)
+    }
+
+    fn checkpoint_last(
+        &mut self,
+        today: &str,
+        read: bool,
+        signer: &dyn CheckpointSigner,
+        host_id: HostId,
+        now: u64,
+    ) -> Result<Vec<String>, Unsealed> {
         let mut written = self.seal_before(today, signer, host_id, now)?;
         if let Some(last) = self.last_day.clone()
             && last.as_str() >= today
@@ -510,11 +554,37 @@ impl Trail {
                 .sealed
                 .as_deref()
                 .is_some_and(|sealed| period_of(&last).as_str() <= sealed)
-            && let Some(name) = self.write_checkpoint(&last, false, signer, host_id, now)?
         {
-            written.push(name);
+            let ends = if read {
+                self.read_ends(&last)?
+            } else {
+                self.held_ends(&last)?
+            };
+            written.extend(self.write_checkpoint(&last, ends, false, signer, host_id, now)?);
         }
         Ok(written)
+    }
+
+    /// The first and the last record of the day file `day`, every one between them read.
+    fn read_ends(&self, day: &str) -> StorageResult<Option<Ends>> {
+        let mut records = DayRecords::of(self.store.as_ref(), day);
+        let ends = records.ends()?;
+        records.whole()?;
+        Ok(ends)
+    }
+
+    /// The first record of the last day file, `day`, and the one the trail continues from.
+    fn held_ends(&self, day: &str) -> StorageResult<Option<Ends>> {
+        let first = DayRecords::of(self.store.as_ref(), day)
+            .next()
+            .transpose()?;
+        Ok(first
+            .zip(self.next_seq.checked_sub(1))
+            .map(|(first, last_seq)| Ends {
+                first_seq: first.record.seq,
+                last_seq,
+                head: self.previous.clone(),
+            }))
     }
 
     /// The checkpoint of the interval (`audit.checkpoint_interval`, `req1-iam-community.md` Audit
@@ -528,7 +598,7 @@ impl Trail {
         signer: &dyn CheckpointSigner,
         host_id: HostId,
         now: u64,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, Unsealed> {
         let written = self.checkpoint_now(today, signer, host_id, now)?;
         if !written.is_empty() {
             return Ok(written);
@@ -553,10 +623,8 @@ impl Trail {
             key_set_epoch: 0,
             created_at: now,
         };
-        let envelope = signer.seal(&mut checkpoint)?;
-        self.store
-            .publish_checkpoint(&name, &envelope)
-            .map_err(|error| error.to_string())?;
+        let envelope = signer.seal(&mut checkpoint).map_err(Unsealed::Signer)?;
+        self.store.publish_checkpoint(&name, &envelope)?;
         self.last_checkpoint = Some(Sealed {
             name: name.clone(),
             digest: envelope_digest(&envelope),
@@ -566,22 +634,21 @@ impl Trail {
         Ok(vec![name])
     }
 
-    /// Writes the checkpoint of the day file `day` up to its last record: its seal, or an
-    /// on-demand checkpoint, which is skipped when the newest checkpoint already covers that
-    /// record.
+    /// Writes the checkpoint of the day file `day` up to its last record, `ends` its first and last,
+    /// none for a day without a record: its seal, or an on-demand checkpoint, which is skipped when
+    /// the newest checkpoint already covers that record.
     fn write_checkpoint(
         &mut self,
         day: &str,
+        ends: Option<Ends>,
         seal: bool,
         signer: &dyn CheckpointSigner,
         host_id: HostId,
         now: u64,
-    ) -> Result<Option<String>, String> {
-        let mut records = DayRecords::of(self.store.as_ref(), day);
-        let Some(ends) = records.ends().map_err(|error| error.to_string())? else {
+    ) -> Result<Option<String>, Unsealed> {
+        let Some(ends) = ends else {
             return Ok(None);
         };
-        records.whole().map_err(|error| error.to_string())?;
         if !seal
             && self
                 .last_checkpoint
@@ -606,10 +673,8 @@ impl Trail {
             key_set_epoch: 0,
             created_at: now,
         };
-        let envelope = signer.seal(&mut checkpoint)?;
-        self.store
-            .publish_checkpoint(&name, &envelope)
-            .map_err(|error| error.to_string())?;
+        let envelope = signer.seal(&mut checkpoint).map_err(Unsealed::Signer)?;
+        self.store.publish_checkpoint(&name, &envelope)?;
         self.last_checkpoint = Some(Sealed {
             name: name.clone(),
             digest: envelope_digest(&envelope),

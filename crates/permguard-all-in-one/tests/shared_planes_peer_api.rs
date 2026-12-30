@@ -459,6 +459,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
         trails: Vec::new(),
         audit_rollback: Vec::new(),
         stopping: false,
+        restored_at: None,
     };
     let audit = Rest::new(&dir, ports, &tokens, AUDIT_PLANE, "audit-plane.localhost");
     // The registrar holds a registration before the Audit Plane keeps it beside its keys, which is

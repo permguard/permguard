@@ -248,6 +248,7 @@ fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease
             vec![Awaiting {
                 plane_id: PlaneId::from_bytes([2; 16]),
                 last: SecuritySeq::new(0, 41),
+                trails: None,
             }]
         } else {
             Vec::new()

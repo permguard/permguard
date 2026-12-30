@@ -51,7 +51,7 @@ const DAY_1: u64 = 1_795_176_000;
 const DAY: u64 = 86_400;
 
 /// A signer for the suite: the envelope reads as a checkpoint, and nothing here verifies it.
-struct SuiteSigner;
+pub(super) struct SuiteSigner;
 
 impl CheckpointSigner for SuiteSigner {
     fn seal(&self, checkpoint: &mut Checkpoint) -> Result<Vec<u8>, String> {
@@ -278,11 +278,11 @@ fn trails_are_apart_and_listed<T: Trails + ?Sized>(trails: &T) {
         .held()
         .expect("listed")
         .into_iter()
-        .map(|(class, digest, resource)| {
-            if let Ok(resource) = &resource {
-                assert_eq!(digest, trail::resource_digest(resource));
+        .map(|listed| {
+            if let Ok(resource) = &listed.resource {
+                assert_eq!(listed.digest, trail::resource_digest(resource));
             }
-            (class, resource)
+            (listed.class, listed.resource)
         })
         .collect();
     held.sort_by(|a, b| (a.0.as_str(), &a.1).cmp(&(b.0.as_str(), &b.1)));

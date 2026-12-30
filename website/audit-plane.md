@@ -163,17 +163,17 @@ permguard audit hosts
     <div class="pgx-section-head"><div><div class="pgx-kicker">Shipping</div><h2>Kept first, never twice, never lost.</h2></div><p>One trail's records and seals, in order, one batch per call, each under that call's token.</p></div>
     <div class="vp-doc pgx-anatomy">
 
-| Rule         | What it means                                                                                                              |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Tenant       | Every record carries its tenant; a zone only when the event has one: a sign-in, a rotation, a Host start have none         |
-| Kept first   | The Audit Plane stores a batch before it acknowledges it; the Host keeps the acknowledgement                               |
-| Idempotent   | A batch already kept is acknowledged again: a retry never adds a record twice                                              |
-| Fork         | A batch whose first record does not continue the last one kept is refused, and kept as evidence in the quarantine          |
-| Retention    | The Host deletes a trail's day only once the seal that closes it is acknowledged                                           |
-| Backpressure | A refused or unanswered batch is sent again later, never dropped                                                           |
-| Heartbeat    | With nothing new, the Host sends a heartbeat with each trail's last sequence and checkpoint, so a trail that stopped shows |
-| Never silent | Each trail is sealed every `audit.checkpoint_interval`, an hour, even with nothing to record                               |
-| Behind NAT   | The Host opens every connection: an Audit Plane never reaches into a Host                                                  |
+| Rule         | What it means                                                                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tenant       | Every record carries its tenant; a zone only when the event has one: a sign-in, a rotation, a Host start have none                               |
+| Kept first   | The Audit Plane stores a batch before it acknowledges it; the Host keeps the acknowledgement                                                     |
+| Idempotent   | A batch already kept is acknowledged again: a retry never adds a record twice                                                                    |
+| Fork         | A batch whose first record does not continue the last one kept is refused, and the first of each fork is kept as evidence in the quarantine      |
+| Retention    | The Host deletes a trail's day only once the seal that closes it is acknowledged                                                                 |
+| Backpressure | A refused or unanswered batch is sent again later, never dropped                                                                                 |
+| Heartbeat    | After it ships, or with nothing new, the Host sends a heartbeat with each trail's last record and checkpoint: a trail that stopped shows         |
+| Never silent | Each trail is sealed every `audit.checkpoint_interval`, an hour, even with nothing to record, and before a security mutation it holds is shipped |
+| Behind NAT   | The Host opens every connection: an Audit Plane never reaches into a Host                                                                        |
 
 </div>
     <p class="pgx-anatomy__note">On the wire it is the Peer API alone: <code>POST /host/v1/audit-ship</code> and <code>/host/v1/audit-ship/heartbeat</code>, under <code>audit.ship</code>, at the address the Platform Plane publishes as the Audit Plane's <code>peer</code>.</p>
@@ -202,7 +202,7 @@ permguard audit hosts
       <div role="row"><strong role="cell"><code>live</code></strong><span role="cell">A batch or a heartbeat within three intervals.</span><span role="cell"><code>audit.ship_interval</code>, 60 s</span></div>
       <div role="row"><strong role="cell"><code>stale</code></strong><span role="cell">Three intervals without one.</span><span role="cell">three intervals</span></div>
       <div role="row"><strong role="cell"><code>dead</code></strong><span role="cell">No contact for longer: its trails stay, and its next contact makes it live again.</span><span role="cell"><code>audit.host_dead_after</code>, 15 min</span></div>
-      <div role="row"><strong role="cell">Quarantine</strong><span role="cell">Batches refused, kept as evidence; past retention, only each batch's SHA-256, size and arrival remain. A hold keeps one longer.</span><span role="cell"><code>audit.quarantine.retention</code>, 30 days</span></div>
+      <div role="row"><strong role="cell">Quarantine</strong><span role="cell">Batches refused, kept as evidence, the first of each gap or fork; past retention, only each batch's SHA-256, size and arrival remain. A hold keeps one longer.</span><span role="cell"><code>audit.quarantine.retention</code>, 30 days</span></div>
       <div role="row"><strong role="cell">Quotas</strong><span role="cell">A Host over its quota has its next batches refused, never another Host's.</span><span role="cell">1 GiB a Host, 20 GiB in all</span></div>
     </div>
     <div class="vp-doc pgx-anatomy">
@@ -226,12 +226,18 @@ permguard audit hosts
   "gaps": [],
   "forks": [],
   "behind": [],
-  "audit_rollback": []
+  "audit_rollback": [],
+  "stated": [
+    {
+      "plane_id": "01a27eec-d520-7606-b5bd-b9515e252ffe",
+      "stated_at": "2026-12-16T12:57:44Z"
+    }
+  ]
 }
 ```
 
 </div>
-    <p class="pgx-anatomy__note"><code>permguard audit hosts &lt;host_id&gt; -o json</code> on a development all-in-one, one trail of six shown. A trail is <code>behind</code> when the Host's last heartbeat stated more than the Audit Plane keeps.</p>
+    <p class="pgx-anatomy__note"><code>permguard audit hosts &lt;host_id&gt; -o json</code> on a development all-in-one, one trail of six and its space shown. A trail is <code>behind</code> when the Host stated more of it than the Audit Plane keeps, or another record at its end, or stated that it cannot read it, and stays so until a heartbeat states it again. <code>stated</code> says when the Host last stated the trails of each space.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="storage">
