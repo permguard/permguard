@@ -200,6 +200,20 @@ impl Deployment {
             .expect("read")
             .is_some()
     }
+
+    /// Waits until the barrier held now expires. Its time is the database's, whose clock is not
+    /// this process's: a server in a virtual machine under load may run a few seconds late.
+    fn wait_expired(&self) {
+        std::thread::sleep(LIFETIME);
+        let late = std::time::Instant::now() + Duration::from_secs(15);
+        while self.barrier_held() {
+            assert!(
+                std::time::Instant::now() < late,
+                "a barrier expires at its own time"
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
 }
 
 fn config_of(path: &std::path::Path) -> permguard_core::Config {
@@ -546,8 +560,7 @@ fn a_barrier_nobody_ends_expires_and_its_backup_is_aborted_on_postgresql_and_s3(
         mutate(engine.as_ref()),
         Err(MutationError::Quiesced(_))
     ));
-    std::thread::sleep(LIFETIME + Duration::from_secs(1));
-    assert!(!deployment.barrier_held(), "expired at its own time");
+    deployment.wait_expired();
     mutate(engine.as_ref()).expect("mutations resume");
     let ended = deployment
         .instance()
@@ -834,8 +847,7 @@ mod crashing {
             mutate(engine.as_ref()),
             Err(MutationError::Quiesced(_))
         ));
-        std::thread::sleep(LIFETIME + Duration::from_secs(1));
-        assert!(!deployment.barrier_held(), "it expired at its own time");
+        deployment.wait_expired();
         mutate(engine.as_ref()).expect("mutations resume");
         let prepared = backups
             .prepare(initiator(), &host.signing(), now())
@@ -858,7 +870,7 @@ mod crashing {
             restored.recovery_key_id,
             Some(backup::recovery_key_id(RECOVERY_KEY))
         );
-        std::thread::sleep(LIFETIME + Duration::from_secs(1));
+        deployment.wait_expired();
         let aborted = backups.expire(now()).expect("recorded aborted");
         assert_eq!(aborted.backup.as_bytes(), &restored.operation_id);
         mutate(engine.as_ref()).expect("mutations resume");

@@ -264,10 +264,16 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         !joined.is_empty() && joined.iter().all(|held| held["status"] == "active"),
         "{joined:?}"
     );
-    let old_fences = names(&data_plane_root(&member).join("data/fences"));
-    assert!(
-        !old_fences.is_empty(),
-        "the mirrors' fences of `billing`, held by the space"
+    // The coordinator lists the replica as it answers its first round, and the replica keeps the
+    // fences that answer carries: it may be listed a moment before it holds them.
+    let mut old_fences = Vec::new();
+    hosts::wait_until(
+        &logs,
+        "the mirrors' fences of `billing`, held by the space",
+        || {
+            old_fences = names(&data_plane_root(&member).join("data/fences"));
+            !old_fences.is_empty()
+        },
     );
 
     // Step 1: every replica stopped.
