@@ -518,15 +518,18 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             .iter()
             .all(|record| record.host_id == second_id)
     );
-    let host = channel
-        .run(
-            "GetHost",
-            client.get_host(audit_pb::GetHostRequest {
-                host_id: second_id.clone(),
-            }),
-        )
-        .expect("a Host over gRPC");
-    assert_eq!(host.state, "live");
+    // A Host is `live` while its last contact is within three seconds: awaited, never read once.
+    hosts::wait_until(&logs, "the second Host live over gRPC", || {
+        let host = channel
+            .run(
+                "GetHost",
+                client.get_host(audit_pb::GetHostRequest {
+                    host_id: second_id.clone(),
+                }),
+            )
+            .expect("a Host over gRPC");
+        host.state == "live"
+    });
     // A Host nobody knows is not found; what is not a Host's id is refused as the argument it is,
     // on both protocols.
     for (named, code) in UNKNOWN_HOSTS {
@@ -565,8 +568,11 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     );
     let tenant = cli.ok(&["inventory", "show", "--tenant", "platform"]);
     assert_eq!(tenant["tenant"], "platform", "{tenant}");
-    let reported = cli.ok(&["inventory", "host", &second_id]);
-    assert_eq!(reported["state"], "live", "{reported}");
+    let mut reported = serde_json::Value::Null;
+    hosts::wait_until(&logs, "the second Host live over REST", || {
+        reported = cli.ok(&["inventory", "host", &second_id]);
+        reported["state"] == "live"
+    });
     assert!(reported.to_string().contains(PAYMENTS), "{reported}");
     let inventory_url = format!("grpcs://inventory-plane.localhost:{}", ports.inventory);
     let channel = grpc(
@@ -578,15 +584,18 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     );
     let mut client =
         inventory_pb::inventory_service_client::InventoryServiceClient::new(channel.channel());
-    let view = channel
-        .run(
-            "GetHost",
-            client.get_host(inventory_pb::GetHostRequest {
-                host_id: second_id.clone(),
-            }),
-        )
-        .expect("a Host over gRPC");
-    assert_eq!(view.state, "live");
+    let mut view = inventory_pb::HostView::default();
+    hosts::wait_until(&logs, "the second Host live over gRPC", || {
+        view = channel
+            .run(
+                "GetHost",
+                client.get_host(inventory_pb::GetHostRequest {
+                    host_id: second_id.clone(),
+                }),
+            )
+            .expect("a Host over gRPC");
+        view.state == "live"
+    });
     let spaces: Vec<String> = view
         .report
         .as_ref()
@@ -665,19 +674,22 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     let audit_channel = grpc(&first, ports, "administrator", &audit_url, AUDIT_PLANE);
     let mut audit_client =
         audit_pb::audit_service_client::AuditServiceClient::new(audit_channel.channel());
-    let hosts_listed = audit_channel
-        .run(
-            "ListHosts",
-            audit_client.list_hosts(audit_pb::ListHostsRequest::default()),
-        )
-        .expect("the Hosts over gRPC");
-    let states: std::collections::BTreeMap<String, String> = hosts_listed
-        .hosts
-        .iter()
-        .map(|host| (host.host_id.clone(), host.state.clone()))
-        .collect();
-    assert_eq!(states.get(&second_id).map(String::as_str), Some("dead"));
-    assert_eq!(states.get(&first_id).map(String::as_str), Some("live"));
+    hosts::wait_until(&logs, "one Host live and one dead over gRPC", || {
+        let hosts_listed = audit_channel
+            .run(
+                "ListHosts",
+                audit_client.list_hosts(audit_pb::ListHostsRequest::default()),
+            )
+            .expect("the Hosts over gRPC");
+        let states: std::collections::BTreeMap<String, String> = hosts_listed
+            .hosts
+            .iter()
+            .map(|host| (host.host_id.clone(), host.state.clone()))
+            .collect();
+        // The stopped Host reports nothing more: it stays `dead` however long this waits.
+        assert_eq!(states.get(&second_id).map(String::as_str), Some("dead"));
+        states.get(&first_id).map(String::as_str) == Some("live")
+    });
     let view = channel
         .run(
             "GetHost",
