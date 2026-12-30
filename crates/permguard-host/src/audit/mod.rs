@@ -1944,10 +1944,15 @@ impl Engine {
     /// The records of `held` from `from` on, in order, up to where the trail continues now. Those
     /// retention deleted, which its anchor says, are passed over; any other that is missing or does
     /// not read is refused, never the end of the trail: whoever looks for the last record of a kind
-    /// would take it for none.
+    /// would take it for none. So is a trail that ends before `from`, which its caller read past.
     pub fn records_from(&self, held: &HeldTrail, from: u64) -> Result<Vec<AuditRecord>, String> {
         let store = backlog::view(self, held)?;
         let end = self.trail_state(held)?.map_or(0, |state| state.next_seq);
+        if end < from {
+            return Err(format!(
+                "it continues at {end}, before {from}, where it was read to: records are lost"
+            ));
+        }
         let retained = trail::anchor(store.as_ref())
             .map_err(|error| error.to_string())?
             .map_or(0, |anchor| anchor.low_watermark);

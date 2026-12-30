@@ -801,9 +801,20 @@ impl Restored<'_> {
         }
         // An epoch a stopped settlement opened stays in the trail: the space goes on past it, whether
         // or not everything is proved now.
-        let opened =
-            reconcile::last_opened(self.audit, awaiting.plane_id, awaiting.trails.as_deref())
-                .map_err(Failure::unavailable)?;
+        // Its trail not reading leaves this space alone awaiting: an epoch opened there and not seen
+        // would be opened twice.
+        let known = awaiting.trails.as_deref();
+        let opened = match reconcile::last_opened(self.audit, awaiting.plane_id, known) {
+            Ok(opened) => opened,
+            Err(unread) => {
+                report.state = codes::client::NOT_READY;
+                report.why = Some(format!(
+                    "whether an earlier settlement opened an epoch is not known, {unread}; put \
+                     the trail's files back as they were, then run it again"
+                ));
+                return Ok(report);
+            }
+        };
         let watermark = match &accepted {
             None if opened <= proved => proved,
             _ => Some(next_epoch(proved, opened, &mutations)?),

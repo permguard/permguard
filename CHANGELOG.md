@@ -113,7 +113,11 @@ is cut.
   Before, the space was not ready for good, for a checkpoint the Audit Plane did not hold and the Host could not ship.
 - **`restore reconcile` leaves no space without a way out.**
   A missing number, a fork, a record or a seal that does not verify, or a trail not shown to be the snapshot's makes its space `recovery_uncertain`, the reason named, so `--accept-risk` settles it: before, it was not ready, though nothing the operator could do changed the answer.
-  Not ready is left to a record this version has no decoder for, and to a change that could not be applied.
+  Not ready is left to a record this version has no decoder for, to a change that could not be applied, and to a space whose own trail, `security:plane/<plane>` or the Host's `security:host`, does not read on the restored Host: an epoch opened there and not seen would be opened twice, so the trail's files are put back first.
+  Each is said of its space alone, and the others are settled.
+- **A command that could not write its answer fails, with exit status 70.**
+  `permguard objects cat`, `reclaim run` and the help ended as a success when the output refused the bytes: on a full disk, a redirected object was a file cut short.
+  A reader that closes the pipe early, `| head`, is still no failure.
 - **`restore reconcile --accept-risk` keeps what is proved, and records what was found.**
   The security mutations before the first one not proved are applied, in order, in the operation that settles the space, and the first record of the epoch it opens names the last of them.
   Past that one, only what takes access away is applied, and only when a seal of the Host's covers its record: a token, a key, a Host or a membership revoked, an identity or a tenant suspended, an Identity Source disabled.

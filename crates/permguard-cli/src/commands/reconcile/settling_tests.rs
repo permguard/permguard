@@ -916,6 +916,65 @@ fn sec_027_a_settlement_stopped_before_the_opening_record_is_run_again_on_postgr
     );
 }
 
+/// Restore and clone: a space whose own trail does not read stays awaiting, said so and changed in
+/// nothing, and is settled once the trail is back: the run goes on to the other spaces.
+#[test]
+fn sec_027_a_space_whose_own_trail_does_not_read_is_not_ready_alone() {
+    let tag = "unread-root";
+    let trails = std::env::temp_dir().join(format!("pg-settling-{tag}-{}", std::process::id()));
+    on_a_volume(tag, |mut fixture| {
+        fixture.stops.store(true, Ordering::SeqCst);
+        fixture.settle(holed(), Some(&accept())).expect("answered");
+        fixture
+            .host
+            .engine
+            .recover(&restore::Restores(fixture.host.marker_store))
+            .expect("recovered");
+        let day = day_holding(&trails, restore::AUDIT_RISK_ACCEPTED.as_bytes());
+        let whole = std::fs::read(&day).expect("read");
+        std::fs::write(&day, vec![0xff; whole.len()]).expect("damaged");
+
+        let before = fixture.state();
+        let report = fixture.settle(holed(), Some(&accept())).expect("answered");
+        assert_eq!(report.state, codes::client::NOT_READY, "{report:?}");
+        let why = report.why.expect("why");
+        assert!(
+            why.contains("the trail `security:plane/authority`"),
+            "{why}"
+        );
+        assert_eq!(fixture.state(), before);
+        assert_eq!(fixture.host.marker.awaiting.len(), 1, "still awaiting");
+
+        std::fs::write(&day, &whole).expect("put back");
+        let report = fixture.settle(holed(), Some(&accept())).expect("answered");
+        assert_eq!(report.state, "risk_accepted", "{report:?}");
+        assert_eq!(report.watermark.as_deref(), Some("2.1"));
+    });
+}
+
+/// The one day file of a trail under `directory` that holds `text`.
+fn day_holding(directory: &std::path::Path, text: &[u8]) -> PathBuf {
+    let mut found = Vec::new();
+    let mut left = vec![directory.to_path_buf()];
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            let entries = std::fs::read_dir(&path).expect("listed");
+            left.extend(entries.map(|entry| entry.expect("an entry").path()));
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "cborseq")
+            && std::fs::read(&path)
+                .expect("read")
+                .windows(text.len())
+                .any(|held| held == text)
+        {
+            found.push(path);
+        }
+    }
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
 #[test]
 fn an_epoch_opens_past_what_a_seal_covers_alone() {
     on_a_volume("epoch", the_epoch_opened_follows_no_number_nobody_verified);

@@ -469,6 +469,9 @@ pub fn snapshot_record(
 /// The last epoch the trails of `space` in `engine` open past the snapshot: a settlement a crash
 /// stopped before the marker recorded it wrote its record, and the next one opens another. `known`
 /// is where each trail ended in the snapshot; `None` when it was not recorded, and all of it is read.
+///
+/// Only the trail an opening is written in is read, the space's own root: another of the space's
+/// trails that does not read says nothing of it. That one not reading is refused.
 pub fn last_opened(
     engine: &Engine,
     space: PlaneId,
@@ -476,20 +479,36 @@ pub fn last_opened(
 ) -> Result<Option<SecuritySeq>, String> {
     let trails = engine.shipped_trails().map_err(|error| error.to_string())?;
     let mut opened = None;
-    let security = |held: &&HeldTrail| held.1 == Class::Security && of(engine, held) == space;
-    for held in trails.held.iter().filter(security) {
+    let root = |held: &&HeldTrail| {
+        held.1 == Class::Security && of(engine, held) == space && is_root(space, &held.2)
+    };
+    for held in trails.held.iter().filter(root) {
         let name = trail_name(held.1, &held.2);
         let ended = known
             .and_then(|known| known.iter().find(|known| known.name == name))
             .and_then(|known| known.last.as_ref());
         let from = ended.map_or(0, |(last, _)| last + 1);
-        for record in engine.records_from(held, from)? {
+        let records = engine
+            .records_from(held, from)
+            .map_err(|unread| format!("the trail `{name}`: {unread}"))?;
+        for record in records {
             if super::opens_epoch(&record.action) {
                 opened = opened.max(numbered_in(&record, space));
             }
         }
     }
     Ok(opened)
+}
+
+/// Whether `resource` is the root of `space`, which the records of the space itself are written
+/// under: `plane/<plane>`, and `host` for the Host's own.
+fn is_root(space: PlaneId, resource: &str) -> bool {
+    match space {
+        PlaneId::HOST => resource == crate::audit::HOST,
+        _ => resource
+            .strip_prefix("plane/")
+            .is_some_and(|plane| !plane.is_empty() && !plane.contains('/')),
+    }
 }
 
 /// The space the Audit Plane keeps the trail `held` under.

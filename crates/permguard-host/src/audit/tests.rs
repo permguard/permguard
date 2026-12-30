@@ -5622,6 +5622,32 @@ mod shipping {
 
             std::fs::write(&day, &whole).expect("put back");
             assert_eq!(last_opened(), Ok(SecuritySeq::new(1, 1)));
+
+            // A trail read past its end now, by a process that did not write it.
+            let after = known(&f);
+            std::fs::remove_file(&day).expect("removed");
+            let (_, time) = guard();
+            let reopened = Engine::with_registry(&f.volume, REGISTRY, stamp(), time, None);
+            let reopened = reopened.expect("opens");
+            assert!(reconcile::last_opened(&reopened, space(&f), Some(&after)).is_err());
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: no opening is ever written in a zone's trail, so one that does not read
+        /// refuses nothing, whether or not the snapshot said where it ended.
+        #[test]
+        fn sec_027_a_zone_s_trail_that_does_not_read_hides_no_opening() {
+            let f = fixture("reconcile-unread-zone");
+            mutation(&f, ZONE_ONE, 0, 1);
+            let snapshot = known(&f);
+            let day = holding(&f.root, ZONE_ONE.as_bytes());
+            std::fs::write(&day, [0xff; 64]).expect("damaged");
+            for known in [Some(&snapshot[..]), None] {
+                assert_eq!(
+                    reconcile::last_opened(&f.engine, space(&f), known),
+                    Ok(None)
+                );
+            }
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
