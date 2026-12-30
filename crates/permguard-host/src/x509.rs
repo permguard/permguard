@@ -1125,6 +1125,12 @@ pub mod testing {
     //! Certificates made for the tests: a CA, and credentials it signs.
     #![allow(clippy::expect_used)]
 
+    /// `pem` with `\n` line ends on every system: `rcgen` writes `\r\n` on Windows, and the product
+    /// keeps PEM with `\n`, so a test comparing the two would read differently there.
+    fn unix_lines(pem: &str) -> String {
+        pem.replace("\r\n", "\n")
+    }
+
     /// A CA, its key and its certificate.
     pub struct Ca {
         pub key: rcgen::KeyPair,
@@ -1232,7 +1238,7 @@ pub mod testing {
         }
 
         pub fn pem(&self) -> String {
-            self.certificate.pem()
+            unix_lines(&self.certificate.pem())
         }
 
         pub fn der(&self) -> Vec<u8> {
@@ -1263,11 +1269,8 @@ pub mod testing {
                 key_identifier_method: rcgen::KeyIdMethod::Sha256,
             };
             let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-            params
-                .signed_by(&issuer)
-                .expect("signed")
-                .pem()
-                .expect("PEM")
+            let crl = params.signed_by(&issuer).expect("signed");
+            unix_lines(&crl.pem().expect("PEM"))
         }
 
         /// [`Ca::crl_pem`], its `nextUpdate` the first day of `year`.
@@ -1301,11 +1304,8 @@ pub mod testing {
                 key_identifier_method: rcgen::KeyIdMethod::Sha256,
             };
             let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-            params
-                .signed_by(&issuer)
-                .expect("signed")
-                .pem()
-                .expect("PEM")
+            let crl = params.signed_by(&issuer).expect("signed");
+            unix_lines(&crl.pem().expect("PEM"))
         }
 
         /// A credential for `uri`, signed by this CA, for client authentication.
