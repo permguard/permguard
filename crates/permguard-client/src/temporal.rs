@@ -189,7 +189,7 @@ impl TemporalPdp for GrpcTemporal {
                 "profile": scope.profile,
             },
         });
-        crate::grpc::header_json(
+        crate::grpc::values::header_json(
             &mut document,
             answer.version,
             answer.component,
@@ -220,7 +220,7 @@ fn to_proto(request: SubmitRequest) -> Result<proto::SubmitEventRequest, Failure
         Some(event) => {
             let data = match event.data {
                 Some(Value::Object(map)) => {
-                    crate::grpc::structure(Some(&map)).map_err(malformed)?
+                    crate::grpc::values::structure(Some(&map)).map_err(malformed)?
                 }
                 Some(_) => {
                     return Err(malformed(

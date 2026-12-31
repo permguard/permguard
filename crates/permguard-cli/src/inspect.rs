@@ -458,12 +458,12 @@ fn read_plane_grpc(
         detail,
         refused: false,
     })?;
-    let service = if plane == "data" {
-        permguard_client::grpc::Plane::Data
+    let answered = if plane == "data" {
+        permguard_client::grpc::probe_data_plane(&channel, prober.timeout)
     } else {
-        permguard_client::grpc::Plane::Control
+        permguard_client::grpc::probe_control_plane(&channel, prober.timeout)
     };
-    let (info, health) = channel.probe(service, prober.timeout).map_err(|status| {
+    let (info, health) = answered.map_err(|status| {
         // A denial at the gate, or a refusal the channel diagnosed as the operator's (a
         // certificate, a scheme), carries its code: the plane answered and refused.
         let denied = permguard_client::grpc::refusal_of(&status);

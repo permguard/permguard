@@ -168,12 +168,7 @@ fn arch_009_the_platform_plane_serves_its_document_read_only_and_no_grpc() {
     )
     .expect("a channel");
     assert!(
-        channel
-            .probe(
-                permguard_client::grpc::Plane::Control,
-                Duration::from_secs(5),
-            )
-            .is_err(),
+        permguard_client::grpc::probe_control_plane(&channel, Duration::from_secs(5)).is_err(),
         "no gRPC service"
     );
     drop(running);

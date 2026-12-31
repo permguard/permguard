@@ -161,7 +161,7 @@
       ],
       "paths": [
         "crates/permguard-client/src/lib.rs",
-        "crates/permguard-client/src/grpc.rs",
+        "crates/permguard-client/src/grpc/pdp.rs",
         "crates/permguard-client/Cargo.toml",
         "crates/permguard-language-core/src/lib.rs",
         "crates/permguard-language-core/src/request.rs",
