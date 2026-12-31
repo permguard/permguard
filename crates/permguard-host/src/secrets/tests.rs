@@ -10,7 +10,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{Secret, SecretError};
 
 use super::*;
-use crate::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 /// The file backends pass their contracts' suites, each case on a volume of its own.
 #[test]

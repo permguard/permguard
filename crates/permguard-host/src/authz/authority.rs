@@ -920,9 +920,9 @@ mod tests {
 
     use super::*;
     use crate::authz::held::files::FileHeld;
-    use crate::storage::volume::Volume;
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use permguard_host_core::storage::volume::Volume;
     use permguard_objects::status_list::{ENTRIES, StatusList};
     use ring::signature::Ed25519KeyPair;
     use serde_json::json;

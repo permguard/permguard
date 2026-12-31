@@ -1521,7 +1521,7 @@ fn a_retried_commit_whose_statement_was_lost_is_signed_again() {
 /// declaration calls rebuildable is anything else.
 #[test]
 fn every_file_of_a_populated_ledger_is_declared() {
-    use permguard_host::storage::authority::Declared as _;
+    use permguard_host_core::storage::authority::Declared as _;
 
     let fixture = Fixture::new("undeclared-then-whole");
     let (objects, head) = build_commit("permit(principal, action, resource);", vec![]);

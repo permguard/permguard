@@ -187,8 +187,8 @@ pub fn mirrors(working: &std::path::Path) -> PathBuf {
 pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
     // The application claims its volume, and holds it for as long as the Data Plane runs: here,
     // for the life of the suite's process.
-    let volume: &'static permguard_host::storage::volume::Volume = Box::leak(Box::new(
-        permguard_host::storage::volume::Volume::claim(
+    let volume: &'static permguard_host_core::storage::volume::Volume = Box::leak(Box::new(
+        permguard_host_core::storage::volume::Volume::claim(
             working,
             permguard_core::assurance::AssuranceProfile::Development,
         )

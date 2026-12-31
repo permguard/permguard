@@ -702,7 +702,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("created");
         let authorization = Arc::new(Authorization::permissive());
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("fences-volume"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

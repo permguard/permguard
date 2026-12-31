@@ -426,7 +426,9 @@ pub fn known_trails(
         let Some(store) = engine.trail_view_in(*apart, *class, resource)? else {
             continue;
         };
-        let failed = |error: crate::storage::StorageError| format!("the trail `{name}`: {error}");
+        let failed = |error: permguard_host_core::storage::StorageError| {
+            format!("the trail `{name}`: {error}")
+        };
         let newest = ordered(store.checkpoint_names().map_err(failed)?).pop();
         let checkpoint = match newest {
             Some(newest) => store.checkpoint(&newest).map_err(failed)?,

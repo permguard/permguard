@@ -7,11 +7,11 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::{ClockMark, MarkError};
-use crate::storage::StorageError;
-use crate::storage::dir::Dir;
-use crate::storage::format;
-use crate::storage::volume::Volume;
-use crate::storage::write::{read_view, replace_view};
+use permguard_host_core::storage::StorageError;
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::format;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{read_view, replace_view};
 
 /// The directory below `host/` the high-water mark is kept in.
 const STATE: &str = "state";

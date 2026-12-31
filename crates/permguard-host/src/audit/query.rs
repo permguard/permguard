@@ -250,7 +250,8 @@ pub(crate) fn page(
     query: &Query,
     export: bool,
 ) -> Result<Page, QueryError> {
-    let storage = |error: crate::storage::StorageError| QueryError::Storage(error.to_string());
+    let storage =
+        |error: permguard_host_core::storage::StorageError| QueryError::Storage(error.to_string());
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if limit == 0 || limit > MAX_LIMIT {
         return Err(QueryError::Invalid(format!(
@@ -408,7 +409,8 @@ pub(crate) fn checkpoints(
     held: &dyn TrailStore,
     period: Option<&str>,
 ) -> Result<CheckpointList, QueryError> {
-    let storage = |error: crate::storage::StorageError| QueryError::Storage(error.to_string());
+    let storage =
+        |error: permguard_host_core::storage::StorageError| QueryError::Storage(error.to_string());
     if let Some(period) = period
         && permguard_core::time::Date::from_iso(period).is_none()
     {

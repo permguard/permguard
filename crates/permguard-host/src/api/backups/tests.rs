@@ -871,10 +871,12 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         .join("host/backups")
         .join(&prepared.operation_id)
         .join(backup::INVENTORY);
-    let dir = crate::storage::Dir::open(path.parent().expect("a parent")).expect("opens");
-    let inventory_items = crate::storage::sequence::read(&dir, backup::INVENTORY, 1 << 16)
-        .expect("reads")
-        .items;
+    let dir =
+        permguard_host_core::storage::Dir::open(path.parent().expect("a parent")).expect("opens");
+    let inventory_items =
+        permguard_host_core::storage::sequence::read(&dir, backup::INVENTORY, 1 << 16)
+            .expect("reads")
+            .items;
     // Every `host/` item moved after the `operations/` ones: each root keeps its order.
     let is_host = |item: &permguard_objects::cbor::Value| {
         matches!(item, permguard_objects::cbor::Value::Map(pairs)

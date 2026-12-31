@@ -82,8 +82,9 @@ pub fn write(mirror: &Path, commit: &str, reason: &str) {
     };
     // Best effort, as before, and through the storage library (WP-1.11): a block is read back and
     // judged, so a torn one must never be what the next start finds.
-    let _ = permguard_host::storage::Dir::open(mirror)
-        .and_then(|dir| permguard_host::storage::write::replace_bytes(&dir, BLOCK_FILE, &bytes));
+    let _ = permguard_host_core::storage::Dir::open(mirror).and_then(|dir| {
+        permguard_host_core::storage::write::replace_bytes(&dir, BLOCK_FILE, &bytes)
+    });
 }
 
 /// Reads the block, when there is one.

@@ -2665,8 +2665,10 @@ fn sec_018_two_planes_of_one_kind_keep_their_own_trails_by_plane_id() {
     };
     let records_in = |space: &crate::spaces::Space| {
         Trail::open(
-            &crate::storage::Dir::open(&root.join(space.directory()).join(DIRECTORY).join(TRAILS))
-                .expect("the space's trails"),
+            &permguard_host_core::storage::Dir::open(
+                &root.join(space.directory()).join(DIRECTORY).join(TRAILS),
+            )
+            .expect("the space's trails"),
             Class::Security,
             CONTROL,
             None,
@@ -4440,7 +4442,8 @@ mod shipping {
     #[test]
     fn sec_042_the_acknowledgements_keep_their_contract_on_a_volume() {
         let root = super::scratch("shipped-suite");
-        std::fs::create_dir_all(root.join(crate::storage::volume::HOST)).expect("host/");
+        std::fs::create_dir_all(root.join(permguard_host_core::storage::volume::HOST))
+            .expect("host/");
         crate::audit::suite::shipped(&|| {
             Arc::new(VolumeShipped::new(&root)) as Arc<dyn ShippedStore>
         });

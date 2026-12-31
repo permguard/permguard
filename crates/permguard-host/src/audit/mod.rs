@@ -63,11 +63,11 @@ use permguard_core::server::Health;
 use permguard_core::{AuditError, AuditEvent, AuditSink, BoxFuture, Fact, Subject};
 use permguard_objects::digest::Digest;
 
-#[cfg(test)]
-use crate::storage::Dir;
-#[cfg(test)]
-use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
+#[cfg(test)]
+use permguard_host_core::storage::Dir;
+#[cfg(test)]
+use permguard_host_core::storage::volume::Volume;
 
 use checkpoint::{CheckpointSigner, CheckpointWitness};
 use pseudonym::ResourcePseudonyms;
@@ -79,7 +79,7 @@ use store::{Listed, Trails};
 use trail::{Trail, Unsealed};
 
 /// The directory below `host/`, and below each `spaces/<plane_id>/`, the trails live in.
-pub const DIRECTORY: &str = crate::storage::layout::AUDIT_AREA;
+pub const DIRECTORY: &str = permguard_host_core::areas::AUDIT;
 /// The directory below [`DIRECTORY`] holding one directory per class.
 pub const TRAILS: &str = "trails";
 /// The capability the Host reports degraded when an `operations` record was lost.
@@ -1569,7 +1569,7 @@ impl Engine {
         &self,
         class: Class,
         resource: &str,
-    ) -> Result<crate::storage::Dir, Refused> {
+    ) -> Result<permguard_host_core::storage::Dir, Refused> {
         trail::directory(self.files().root(resource), class, resource, false)
             .map_err(|error| Refused::Storage(error.to_string()))
     }

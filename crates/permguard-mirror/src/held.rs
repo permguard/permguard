@@ -96,8 +96,10 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
 
     // Through the storage library (WP-1.11): atomic and flushed, so a crash never leaves a
     // torn identity for the next start to read.
-    permguard_host::storage::Dir::open(mirror_path)
-        .and_then(|dir| permguard_host::storage::write::replace_bytes(&dir, IDENTITY_FILE, &bytes))
+    permguard_host_core::storage::Dir::open(mirror_path)
+        .and_then(|dir| {
+            permguard_host_core::storage::write::replace_bytes(&dir, IDENTITY_FILE, &bytes)
+        })
         .map_err(|error| format!("writing the ledger identity: {error}"))
 }
 
@@ -162,9 +164,13 @@ pub const DIVERGED_FILE: &str = "DIVERGED";
 /// Atomic and flushed, through the storage library: the marker is what stops the mirror from
 /// being served, so a failure to write it is the caller's to report.
 pub fn mark_diverged(mirror_path: &Path, reason: &str) -> Result<(), String> {
-    permguard_host::storage::Dir::open(mirror_path)
+    permguard_host_core::storage::Dir::open(mirror_path)
         .and_then(|dir| {
-            permguard_host::storage::write::replace_bytes(&dir, DIVERGED_FILE, reason.as_bytes())
+            permguard_host_core::storage::write::replace_bytes(
+                &dir,
+                DIVERGED_FILE,
+                reason.as_bytes(),
+            )
         })
         .map_err(|error| format!("marking the mirror diverged: {error}"))
 }
@@ -198,9 +204,9 @@ pub const LAPSED_FILE: &str = "LAPSED";
 /// Atomic and flushed, as [`mark_diverged`]: the marker is what stops the mirror from being
 /// served.
 pub fn mark_lapsed(mirror_path: &Path, reason: &str) -> Result<(), String> {
-    permguard_host::storage::Dir::open(mirror_path)
+    permguard_host_core::storage::Dir::open(mirror_path)
         .and_then(|dir| {
-            permguard_host::storage::write::replace_bytes(&dir, LAPSED_FILE, reason.as_bytes())
+            permguard_host_core::storage::write::replace_bytes(&dir, LAPSED_FILE, reason.as_bytes())
         })
         .map_err(|error| format!("marking the mirror lapsed: {error}"))
 }

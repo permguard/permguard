@@ -138,7 +138,7 @@ async fn test_a_headless_host_opens_on_its_volume_and_runs_the_host_it_was_hande
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the server host ran once");
     // The Host was opened on the volume: it is claimed, and holds the identity the start
     // provisioned under `development`.
-    let claimed = permguard_host::storage::volume::Volume::claim(
+    let claimed = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -261,7 +261,7 @@ async fn a_start_whose_configuration_drops_a_space_of_the_registry_stops_spaces_
     )
     .expect("an identifier");
     {
-        let claimed = permguard_host::storage::volume::Volume::claim(
+        let claimed = permguard_host_core::storage::volume::Volume::claim(
             &volume,
             permguard_core::assurance::AssuranceProfile::Development,
         )

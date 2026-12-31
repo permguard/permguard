@@ -619,7 +619,7 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
             .and_then(|data| {
                 permguard_audit_plane::store::files::FileStore::open(
                     data,
-                    permguard_host::storage::journal::Options::default(),
+                    permguard_host_core::storage::journal::Options::default(),
                 )
                 .ok()
             })
@@ -718,7 +718,7 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
             .and_then(|data| {
                 permguard_audit_plane::store::files::FileStore::open(
                     data,
-                    permguard_host::storage::journal::Options::default(),
+                    permguard_host_core::storage::journal::Options::default(),
                 )
                 .ok()
             })

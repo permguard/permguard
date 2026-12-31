@@ -38,6 +38,8 @@ kms = [
 anyhow.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The implementations a configuration may name offline: the catalog and the secret stores.
 permguard-std = { workspace = true, features = ["catalog", "secrets"] }
 cryptoki = { workspace = true, optional = true }

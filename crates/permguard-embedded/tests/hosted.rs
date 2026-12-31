@@ -231,7 +231,7 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     }
 
     // The volume is released, and holds the identity the start provisioned under `development`.
-    let claimed = permguard_host::storage::volume::Volume::claim(
+    let claimed = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )

@@ -34,12 +34,12 @@ fn scratch(name: &str) -> PathBuf {
 /// this thread has just released can read as held by another process for that instant. Waited
 /// out, and bounded: a lock really held elsewhere is still refused.
 fn waiting_out_a_spawn<T>(
-    mut claim: impl FnMut() -> Result<T, permguard_host::storage::StorageError>,
-) -> Result<T, permguard_host::storage::StorageError> {
+    mut claim: impl FnMut() -> Result<T, permguard_host_core::storage::StorageError>,
+) -> Result<T, permguard_host_core::storage::StorageError> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match claim() {
-            Err(permguard_host::storage::StorageError::Held(_))
+            Err(permguard_host_core::storage::StorageError::Held(_))
                 if std::time::Instant::now() < deadline =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -156,9 +156,9 @@ impl Snapshot {
         }
     }
 
-    fn held(&self) -> permguard_host::storage::volume::Volume {
+    fn held(&self) -> permguard_host_core::storage::volume::Volume {
         waiting_out_a_spawn(|| {
-            permguard_host::storage::volume::Volume::claim(
+            permguard_host_core::storage::volume::Volume::claim(
                 &self.volume,
                 permguard_core::assurance::AssuranceProfile::Development,
             )
@@ -177,7 +177,7 @@ impl Snapshot {
     /// The recovery operator's `volume claim`: the previous owner fenced.
     fn claim(&self, generation: u64) {
         waiting_out_a_spawn(|| {
-            permguard_host::storage::volume::set_claim(&self.volume, generation)
+            permguard_host_core::storage::volume::set_claim(&self.volume, generation)
         })
         .expect("claimed");
     }
@@ -188,7 +188,7 @@ impl Snapshot {
 
     /// Opens the identity as a start does, which records a new `BOOT` under the volume's claim.
     fn open_identity(
-        held: &permguard_host::storage::volume::Volume,
+        held: &permguard_host_core::storage::volume::Volume,
         custodian: &permguard_host::keys::custody::Custodian,
     ) -> permguard_host::identity::Identity {
         use permguard_host::identity::{self, Identity};
@@ -197,7 +197,7 @@ impl Snapshot {
             .expect("provisioned");
         let (_, keys) = identity::directories(held).expect("the identity directory");
         let stored = identity::stored_public(
-            permguard_host::storage::Dir::open(keys.path()).expect("the keys"),
+            permguard_host_core::storage::Dir::open(keys.path()).expect("the keys"),
         );
         let custodied = custodian
             .plan(
@@ -381,7 +381,7 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
 /// The Control Plane's data on `volume`, in the space the Host's registry holds for it, registered
 /// as a first start registers it: where its catalog and ledgers are.
 fn control_data(volume: &Path) -> PathBuf {
-    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let held = permguard_host_core::storage::volume::hold(volume).expect("the volume is held");
     let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )
@@ -842,7 +842,7 @@ fn a_receipt_of_another_volume_or_operation_is_refused() {
 /// The spaces of `identifiers` on `volume`, recorded in the Host's registry as a first start
 /// records them, each with its data laid out: the registry they make.
 fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spaces {
-    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let held = permguard_host_core::storage::volume::hold(volume).expect("the volume is held");
     let configured: Vec<permguard_core::identifier::PermguardId> = identifiers
         .iter()
         .map(|text| permguard_core::identifier::PermguardId::parse(text).expect("an identifier"))
@@ -862,7 +862,7 @@ fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spa
 /// The registry the volume holds now.
 fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
     use permguard_host::spaces::SpaceStore as _;
-    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let held = permguard_host_core::storage::volume::hold(volume).expect("the volume is held");
     permguard_host::spaces::VolumeSpaces::new(&held)
         .load()
         .expect("reads")
@@ -900,7 +900,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
         .expect("its data");
         let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
             &state,
-            held.journal_options(permguard_host::storage::journal::Options::default()),
+            held.journal_options(permguard_host_core::storage::journal::Options::default()),
         )
         .expect("the tokens open");
         tokens
@@ -972,7 +972,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     let held = snapshot.held();
     let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
         &state,
-        held.journal_options(permguard_host::storage::journal::Options::default()),
+        held.journal_options(permguard_host_core::storage::journal::Options::default()),
     )
     .expect("the tokens open");
     assert!(
@@ -1126,11 +1126,11 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
             .of(&permguard_core::identifier::PermguardId::parse(identifier).expect("parses"))
             .expect("its space")
     };
-    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let held = permguard_host_core::storage::volume::hold(volume).expect("the volume is held");
 
     let audit = permguard_audit_plane::store::files::FileStore::open(
         permguard_host::spaces::state_dir(volume, space(AUDIT)).expect("its data"),
-        held.journal_options(permguard_host::storage::journal::Options::default()),
+        held.journal_options(permguard_host_core::storage::journal::Options::default()),
     )
     .expect("the Audit Plane's store");
     audit
@@ -1754,7 +1754,7 @@ fn prepared_backup(snapshot: &Snapshot, recovery_key_id: Option<&str>) {
     .expect("signs")
     .encode()
     .expect("encodes");
-    permguard_host::storage::write::replace_bytes(&dir, backup::MANIFEST, &envelope)
+    permguard_host_core::storage::write::replace_bytes(&dir, backup::MANIFEST, &envelope)
         .expect("the manifest");
     backup::write_state(
         &dir,
@@ -1854,7 +1854,7 @@ fn a_wrong_recovery_key_refuses_the_run_before_any_write() {
 mod crashing {
     use super::*;
 
-    use permguard_host::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
+    use permguard_host_core::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
 
     /// Every file below `from`, copied to `to`.
     fn copy_tree(from: &Path, to: &Path) {
@@ -2067,7 +2067,7 @@ mod crashing {
         let security = volume
             .join("host/audit/trails/security")
             .join(trail::resource_digest(permguard_host::audit::HOST));
-        let dir = permguard_host::storage::Dir::open(&security).expect("the Host's trail");
+        let dir = permguard_host_core::storage::Dir::open(&security).expect("the Host's trail");
         trail::days(&dir)
             .expect("listed")
             .iter()

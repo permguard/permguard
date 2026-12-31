@@ -71,9 +71,9 @@ use crate::operations::mutation::{
     Applied, Applying, Begin, Domain, Engine, Failure, MutationError, Observed,
 };
 use crate::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
-use crate::storage::verify::Finding;
-use crate::storage::volume::Volume;
-use crate::storage::{StorageError, format, write};
+use permguard_host_core::storage::verify::Finding;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{StorageError, format, write};
 
 /// What a Plane restored for disaster recovery waits for before it serves, and the code its
 /// domain routes answer meanwhile: `restore_not_reconciled`.
@@ -1303,7 +1303,8 @@ pub fn retire_copied_spaces(volume: &Volume) -> Result<Vec<Space>, String> {
     }
     let root = volume.root().join(crate::spaces::DIRECTORY);
     if root.is_dir() {
-        let dir = crate::storage::Dir::open(&root).map_err(|error| error.to_string())?;
+        let dir =
+            permguard_host_core::storage::Dir::open(&root).map_err(|error| error.to_string())?;
         for name in dir.subdirs().map_err(|error| error.to_string())? {
             dir.remove_tree(&name)
                 .map_err(|error| format!("removing spaces/{name}: {error}"))?;
@@ -1321,16 +1322,18 @@ pub fn layout_findings(root: &std::path::Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut found = |path: std::path::PathBuf, what: String| findings.push(Finding { path, what });
     let registry = root
-        .join(crate::storage::volume::HOST)
+        .join(permguard_host_core::storage::volume::HOST)
         .join(crate::spaces::FILE);
     if registry.is_file() {
-        let read = crate::storage::Dir::open(&root.join(crate::storage::volume::HOST))
-            .map_err(|error| error.to_string())
-            .and_then(|host| {
-                write::read_view(&host, crate::spaces::FILE, format::VIEW)
-                    .map_err(|error| error.to_string())
-            })
-            .and_then(|body| body.map(|body| Spaces::decode(&body)).transpose());
+        let read = permguard_host_core::storage::Dir::open(
+            &root.join(permguard_host_core::storage::volume::HOST),
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|host| {
+            write::read_view(&host, crate::spaces::FILE, format::VIEW)
+                .map_err(|error| error.to_string())
+        })
+        .and_then(|body| body.map(|body| Spaces::decode(&body)).transpose());
         if let Err(error) = read {
             found(
                 registry,
@@ -1439,7 +1442,7 @@ pub fn put_back_boot(volume: &Volume, boot: &Boot) -> Result<(), String> {
     let bytes = boot
         .encode()
         .map_err(|error| format!("the identity's BOOT: {error}"))?;
-    crate::storage::write::replace_bytes(&dir, crate::identity::BOOT, &bytes)
+    permguard_host_core::storage::write::replace_bytes(&dir, crate::identity::BOOT, &bytes)
         .map_err(|error| format!("the identity's BOOT: {error}"))
 }
 
@@ -1638,7 +1641,7 @@ mod tests {
             let refused = fence(&volume).expect_err("the claim was not raised");
             assert!(refused.contains("does not exceed"), "{refused}");
         }
-        crate::storage::volume::set_claim(&root, 1).expect("raised");
+        permguard_host_core::storage::volume::set_claim(&root, 1).expect("raised");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         assert_eq!(fence(&volume).expect("fenced").boot_id, [9; 16]);
 

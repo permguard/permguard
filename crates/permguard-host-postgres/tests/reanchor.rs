@@ -27,7 +27,7 @@ use permguard_host::membership::{
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::restore::{Marker, Mode, RestoreStore as _};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::members::PostgresMembers;
 use permguard_host_postgres::testing::{scratch, server};
 use permguard_postgres::Database;

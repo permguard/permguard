@@ -130,9 +130,9 @@ pub fn manifest_key() -> String {
     format!(
         "{}/{}/{}/{}",
         permguard_host::spaces::PlaneId::HOST,
-        permguard_host::storage::layout::LAYOUT,
+        permguard_host_core::storage::layout::LAYOUT,
         permguard_authority_plane::layout::SUBSYSTEM,
-        permguard_host::storage::layout::MANIFEST
+        permguard_host_core::storage::layout::MANIFEST
     )
 }
 
@@ -147,7 +147,7 @@ pub fn serve_layout(
     now: u64,
 ) -> std::result::Result<(), permguard_authority_plane::layout::Unserved> {
     use permguard_authority_plane::layout::{self, Unserved};
-    use permguard_host::storage::layout::{LayoutManifest, MAX_RECORD_BYTES};
+    use permguard_host_core::storage::layout::{LayoutManifest, MAX_RECORD_BYTES};
 
     let unavailable = |error: &dyn std::fmt::Display| Unserved::Unavailable(error.to_string());
     let key = manifest_key();

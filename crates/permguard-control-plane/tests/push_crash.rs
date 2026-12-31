@@ -193,7 +193,7 @@ struct Plane {
 
 impl Plane {
     fn open(root: &Path) -> Self {
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("volume"),
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -385,8 +385,11 @@ fn crash_on(
             "--nocapture",
         ])
         .env(CHILD_DIRECTORY, root)
-        .env(permguard_host::storage::crash::CRASH_AT, point)
-        .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
+        .env(permguard_host_core::storage::crash::CRASH_AT, point)
+        .env(
+            permguard_host_core::storage::crash::CRASH_HIT,
+            hit.to_string(),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some((schema, prefix)) = backend {

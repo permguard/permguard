@@ -844,7 +844,7 @@ pub(crate) mod tests {
         root: std::path::PathBuf,
         wall: Arc<permguard_host::time::ManualClock>,
         pub(crate) time: Arc<permguard_host::time::TimeGuard>,
-        pub(crate) volume: permguard_host::storage::volume::Volume,
+        pub(crate) volume: permguard_host_core::storage::volume::Volume,
         gauges: Arc<Gauges>,
         pub(crate) shipped: Shipped,
         platform: HeldPlatform,
@@ -883,7 +883,7 @@ pub(crate) mod tests {
     fn shipped(
         gauges: &Arc<Gauges>,
         root: &std::path::Path,
-        volume: &permguard_host::storage::volume::Volume,
+        volume: &permguard_host_core::storage::volume::Volume,
         time: &Arc<permguard_host::time::TimeGuard>,
     ) -> Shipped {
         use permguard_core::KeyManager as _;
@@ -942,7 +942,7 @@ pub(crate) mod tests {
     pub(crate) fn world(tag: &str) -> World {
         let root = std::env::temp_dir().join(format!("pg-audit-ship-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )

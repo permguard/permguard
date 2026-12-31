@@ -512,7 +512,7 @@ pub(crate) fn audit_copy(
 
 #[cfg(feature = "shared-backend")]
 fn audit_copied(config: &permguard_core::Config, out: &Path) -> Result<AuditCopied, Failure> {
-    use permguard_host::storage::Dir;
+    use permguard_host_core::storage::Dir;
 
     let connected = connected(config)?;
     let (trails, ring) = permguard_host_postgres_s3::audit(&connected);
@@ -532,7 +532,7 @@ fn audit_copied(config: &permguard_core::Config, out: &Path) -> Result<AuditCopi
     .map_err(|error| {
         Failure::unavailable(format!("reading the `host.operations` keys: {error}"))
     })?;
-    permguard_host::storage::write::replace_bytes(&root, KEYS_FILE, keys.as_bytes())
+    permguard_host_core::storage::write::replace_bytes(&root, KEYS_FILE, keys.as_bytes())
         .map_err(|error| written("the keys", &error))?;
     Ok(AuditCopied {
         trails: copied,

@@ -37,6 +37,8 @@ serde_json.workspace = true
 permguard-conformance.workspace = true
 permguard-control-plane = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["test-support"] }

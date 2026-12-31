@@ -34,8 +34,8 @@ use std::time::Duration;
 use permguard_objects::cbor::{self, CborError};
 use permguard_objects::digest::Digest;
 
-use crate::storage::write::{self, Published, publish_immutable};
-use crate::storage::{Dir, Result as StorageResult, StorageError, tombstone};
+use permguard_host_core::storage::write::{self, Published, publish_immutable};
+use permguard_host_core::storage::{Dir, Result as StorageResult, StorageError, tombstone};
 
 use super::Class;
 use super::checkpoint::{

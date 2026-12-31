@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use permguard_host::inventory::Ack;
 use permguard_host::listed::Listed;
-use permguard_host::storage::{Dir, format, write};
+use permguard_host_core::storage::{Dir, format, write};
 
 use super::{Change, HostStore, Kept, StoreError};
 

@@ -27,7 +27,7 @@ use std::path::Path;
 use crate::checkpoint::{self, Checkpoint};
 use crate::store::FsStore;
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
-use permguard_host::storage::{Dir, format, sequence, write};
+use permguard_host_core::storage::{Dir, format, sequence, write};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
 

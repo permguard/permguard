@@ -76,6 +76,8 @@ tokio = { workspace = true, features = ["sync"] }
 permguard-embedded = { path = ".", features = ["authority-refresh", "audit-plane", "inventory-plane"] }
 # A test's own credentials, the Host's and the Data Plane's, which every start needs.
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }
 permguard-events = { workspace = true, features = ["stream"] }
 permguard-mirror.workspace = true

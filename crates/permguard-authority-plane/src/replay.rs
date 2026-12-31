@@ -564,7 +564,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::identifier::PermguardId;
-    use permguard_host::storage::journal::Options;
+    use permguard_host_core::storage::journal::Options;
 
     use super::*;
     use crate::identities::{self, Assignment};
@@ -578,7 +578,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pg-replay-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
+        let dir = permguard_host_core::storage::Dir::open(&root).expect("a directory");
         let stores = crate::plane::open_on_volume(&dir, Options::default()).expect("opens");
         State {
             identities: Arc::new(crate::identities::local::LocalDirectory::new(

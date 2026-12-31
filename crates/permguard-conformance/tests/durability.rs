@@ -22,7 +22,7 @@ fn test_no_durability_primitive_lives_outside_the_storage_library() {
     let violations = check(&root, &allowlist);
     assert!(
         violations.is_empty(),
-        "durability primitives outside permguard-host::storage, or stale allow-list entries; \
+        "durability primitives outside permguard-host-core::storage, or stale allow-list entries; \
          route them through the library or list them in durability.json with a reason:\n{}",
         violations
             .iter()

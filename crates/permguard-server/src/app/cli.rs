@@ -444,7 +444,7 @@ pub fn exit_code_of(error: &anyhow::Error) -> ExitCode {
 
 /// Records a new claim generation on the volume at `root`, as the orchestrator or the operator asks.
 fn claim_volume(root: &Path, generation: u64, out: &mut dyn Write) -> Result<()> {
-    let previous = permguard_host::storage::volume::set_claim(root, generation)
+    let previous = permguard_host_core::storage::volume::set_claim(root, generation)
         .with_context(|| format!("claiming the volume at {}", root.display()))?;
 
     writeln!(
@@ -459,7 +459,7 @@ fn claim_volume(root: &Path, generation: u64, out: &mut dyn Write) -> Result<()>
 
 /// Moves the claim of the volume at `root` one generation forward (TD-1).
 fn advance_volume_claim(root: &Path, create: bool, out: &mut dyn Write) -> Result<()> {
-    let advanced = permguard_host::storage::volume::advance_claim(root, create)
+    let advanced = permguard_host_core::storage::volume::advance_claim(root, create)
         .with_context(|| format!("claiming the volume at {}", root.display()))?;
     let id = permguard_core::encoding::hex(&advanced.volume_id);
 
@@ -488,9 +488,9 @@ fn verify_volume(
     trees: &[VerifiedTree],
     out: &mut dyn Write,
 ) -> Result<()> {
-    use permguard_host::storage::verify::{self, Budget, Mode};
+    use permguard_host_core::storage::verify::{self, Budget, Mode};
 
-    let held = permguard_host::storage::volume::hold(root)
+    let held = permguard_host_core::storage::volume::hold(root)
         .with_context(|| format!("holding the volume at {}", root.display()))?;
     let mode = match sample {
         None => Mode::Full,
@@ -513,7 +513,7 @@ fn verify_volume(
     // access list others can reach, a link, a foreign file kind, judged offline (BUG-0324). Who
     // owns an entry is not judged here: the operator may verify as another user than the
     // server's, root included.
-    let private = permguard_host::storage::private::inspect_access(root)
+    let private = permguard_host_core::storage::private::inspect_access(root)
         .with_context(|| format!("verifying the volume at {} is private", root.display()))?;
     for finding in &report.findings {
         writeln!(out, "{}: {}", finding.path.display(), finding.what)

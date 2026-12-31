@@ -39,7 +39,7 @@ fn host(at: u8) -> HostId {
 
 /// The fences under `root`, changed through a mutation transaction of their own.
 fn fences(root: &std::path::Path) -> Arc<Fences> {
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root.join("volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )

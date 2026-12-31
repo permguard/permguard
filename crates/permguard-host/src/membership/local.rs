@@ -546,8 +546,8 @@ mod tests {
     use crate::keys::ring::Policy;
     use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::session::Refusal;
-    use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
+    use permguard_host_core::storage::volume::Volume;
 
     /// A handler that records the context of every call and answers with the body it got.
     #[derive(Default)]

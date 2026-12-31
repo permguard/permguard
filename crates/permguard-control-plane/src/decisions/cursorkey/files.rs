@@ -172,9 +172,9 @@ pub fn load(directory: &Path, host_id: HostId, api: &str) -> Result<CursorKeys> 
 }
 
 fn write_witness(directory: &Path, witness: &[u8; 32]) -> Result<()> {
-    let dir = permguard_host::storage::Dir::create_root(directory)
+    let dir = permguard_host_core::storage::Dir::create_root(directory)
         .with_context(|| format!("opening {}", directory.display()))?;
-    permguard_host::storage::write::replace_bytes(&dir, WITNESS_FILE, witness)
+    permguard_host_core::storage::write::replace_bytes(&dir, WITNESS_FILE, witness)
         .with_context(|| format!("writing {}", directory.join(WITNESS_FILE).display()))
 }
 
@@ -195,12 +195,12 @@ fn mint(path: &Path) -> Result<Vec<u8>> {
         .parent()
         .zip(path.file_name().and_then(|name| name.to_str()))
         .ok_or_else(|| anyhow::anyhow!("{} has no portable file name", path.display()))?;
-    let dir = permguard_host::storage::Dir::create_root(parent)
+    let dir = permguard_host_core::storage::Dir::create_root(parent)
         .with_context(|| format!("opening {}", parent.display()))?;
     // The witness first: a crash between the two leaves a witness and no key, and the next start
     // mints again; never a key its witness does not name (WP-3.3).
     write_witness(parent, &permguard_host::secrets::witness_of(&bytes))?;
-    permguard_host::storage::write::replace_bytes(&dir, name, &bytes)
+    permguard_host_core::storage::write::replace_bytes(&dir, name, &bytes)
         .with_context(|| format!("writing {}", path.display()))?;
     restrict(path)?;
 

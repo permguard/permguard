@@ -59,7 +59,7 @@ use super::trail::{State, TrailStore, Unsealed};
 use super::{Class, EgressFloor, Engine, HANDOVER, HeldTrail, ShippedTrails, trail_name};
 use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::session::Refusal;
-use crate::storage::{Dir, format, write};
+use permguard_host_core::storage::{Dir, format, write};
 
 /// The contract version this module speaks.
 pub const VERSION: u64 = 1;
@@ -849,7 +849,7 @@ impl VolumeShipped {
     /// The acknowledgements below the volume at `root`.
     pub fn new(root: &std::path::Path) -> Self {
         Self {
-            host: root.join(crate::storage::volume::HOST),
+            host: root.join(permguard_host_core::storage::volume::HOST),
         }
     }
 

@@ -105,7 +105,7 @@ fn a_receipt_signed_by_host_operations_verifies_with_its_published_keys() {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let volume = crate::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root,
         permguard_core::assurance::AssuranceProfile::Development,
     )

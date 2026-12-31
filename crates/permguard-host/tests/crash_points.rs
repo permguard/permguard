@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
-use permguard_host::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
-use permguard_host::storage::journal::{Journal, Options};
-use permguard_host::storage::write::{Published, publish_immutable, read_view, replace_view};
-use permguard_host::storage::{Dir, format, tombstone, volume};
+use permguard_host_core::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
+use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::write::{Published, publish_immutable, read_view, replace_view};
+use permguard_host_core::storage::{Dir, format, tombstone, volume};
 
 const DIRECTORY: &str = "PERMGUARD_CRASH_DIRECTORY";
 
@@ -35,7 +35,7 @@ fn claim_volume(root: &Path) -> volume::Volume {
             root,
             permguard_core::assurance::AssuranceProfile::Development,
         ) {
-            Err(permguard_host::storage::StorageError::Held(_))
+            Err(permguard_host_core::storage::StorageError::Held(_))
                 if std::time::Instant::now() < deadline =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -506,9 +506,9 @@ fn every_crash_point_of_a_prefix_deletion_recovers() {
     drop(journal);
     replace_view(
         &Dir::open(&path).expect("opened"),
-        permguard_host::storage::journal::BASE,
+        permguard_host_core::storage::journal::BASE,
         format::VIEW,
-        &permguard_host::storage::journal::encode_base(5, 0).expect("encoded"),
+        &permguard_host_core::storage::journal::encode_base(5, 0).expect("encoded"),
     )
     .expect("BASE written");
     assert!(
@@ -551,12 +551,12 @@ fn assert_recovered(path: &Path, first: u64, case: &str) {
     );
     let base = read_view(
         &Dir::open(path).expect("opened"),
-        permguard_host::storage::journal::BASE,
+        permguard_host_core::storage::journal::BASE,
         format::VIEW,
     )
     .expect("read")
     .map(|body| {
-        permguard_host::storage::journal::decode_base(&body)
+        permguard_host_core::storage::journal::decode_base(&body)
             .expect("decoded")
             .0
     });
@@ -638,7 +638,7 @@ mod mutating {
         Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed, Outcome,
     };
     use permguard_host::spaces::PlaneId;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     const DOMAIN: &str = "notes";
 
@@ -968,7 +968,7 @@ mod stores {
     use permguard_host::holds::{self, Deadline, HoldStore as _, Holds, NewHold};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
     const LEDGER: &str = "01a00000-0000-7000-8000-00000000000b";
@@ -1423,7 +1423,7 @@ mod identifying {
     use permguard_host::operations::grants::{self, Grants};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -1659,8 +1659,8 @@ mod ringing {
     use permguard_host::keys::slots::files::FileSlots;
     use permguard_host::keys::slots::{Kind, SlotStore as _};
     use permguard_host::secrets::{KeyVersion, Root};
-    use permguard_host::storage::volume::Volume;
     use permguard_host::time::TimeGuard;
+    use permguard_host_core::storage::volume::Volume;
     use permguard_objects::crypto::suite::Suite;
 
     /// The `attest` set of the test's Data Plane space, `<plane_id>.data.attest`.

@@ -47,7 +47,7 @@ fn json(output: &Output) -> serde_json::Value {
 fn volume(dir: &Path) -> PathBuf {
     let volume = dir.join("volume");
     drop(
-        permguard_host::storage::volume::Volume::claim(
+        permguard_host_core::storage::volume::Volume::claim(
             &volume,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -59,7 +59,7 @@ fn volume(dir: &Path) -> PathBuf {
 /// The Control Plane's data on `volume`, in the space the Host's registry holds for it, registered
 /// as a first start registers it: where its catalog and ledgers are.
 fn control_data(volume: &Path) -> PathBuf {
-    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let held = permguard_host_core::storage::volume::hold(volume).expect("the volume is held");
     let control = permguard_core::identifier::PermguardId::parse(
         "permguard://cluster.local/global/local-region/platform/control-plane/test",
     )

@@ -264,7 +264,7 @@ fn a_temporary_a_crash_left_is_swept_and_the_entries_stand() {
         .expect("a shard");
     let torn = shard.join(format!(
         "{}crashed",
-        permguard_host::storage::dir::TEMP_PREFIX
+        permguard_host_core::storage::dir::TEMP_PREFIX
     ));
     std::fs::write(&torn, b"{\"event_id\":\"e-2\",\"se").expect("torn");
     let reopened = open(&fake, &directory);

@@ -12,7 +12,7 @@ use super::*;
 use crate::operations::grants::{AUDIT_COMMITTED, BOOTSTRAP, DOMAIN};
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, Mutations};
-use crate::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 fn scratch(tag: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -94,7 +94,7 @@ fn the_commitment_survives_a_restart_and_a_damaged_one_is_not_taken_for_none() {
     drop(reopened);
 
     let file = root
-        .join(crate::storage::volume::HOST)
+        .join(permguard_host_core::storage::volume::HOST)
         .join(DIRECTORY)
         .join("bootstrap.cbor");
     let whole = std::fs::read(&file).expect("the file");

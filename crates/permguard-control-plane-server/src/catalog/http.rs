@@ -1217,7 +1217,7 @@ mod tests {
         let trail = Arc::new(Trail::default());
         let catalog: Arc<dyn permguard_core::Catalog> =
             Arc::new(FileCatalog::new(root.join("catalog")));
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("host"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

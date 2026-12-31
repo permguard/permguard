@@ -13,10 +13,10 @@
 
 use super::{AuthzError, Bootstrap, BootstrapStore, bootstrap_principal};
 use crate::operations::mutation::Applying;
-use crate::storage::dir::Dir;
-use crate::storage::volume::Volume;
-use crate::storage::write::{Published, publish_immutable};
-use crate::storage::{Rebuildable, StorageError};
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{Published, publish_immutable};
+use permguard_host_core::storage::{Rebuildable, StorageError};
 
 /// The directory below `host/`.
 pub const DIRECTORY: &str = "authz";

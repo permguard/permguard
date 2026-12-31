@@ -653,7 +653,7 @@ mod tests {
         config: &permguard_core::Config,
     ) -> permguard_core::ServerContext<'a> {
         // The Control Plane keeps its fences in its space, on the volume its Host claimed.
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &config.working_dir().join("host-volume"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

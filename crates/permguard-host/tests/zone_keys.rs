@@ -19,7 +19,7 @@ use permguard_host::secrets::{
     ZonePurpose, host_pseudonym,
 };
 use permguard_host::spaces::PlaneId;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 const COORDINATOR: HostId = HostId::from_bytes([0xc0; 16]);
 const TENANT: Tenant = Tenant::Platform;

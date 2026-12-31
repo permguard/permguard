@@ -523,7 +523,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
             .expect("the space registry reads")
             .expect("the Control Plane's space");
     running.stop();
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &dir,
         permguard_core::assurance::AssuranceProfile::Development,
     )

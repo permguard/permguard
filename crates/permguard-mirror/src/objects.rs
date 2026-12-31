@@ -12,7 +12,7 @@ use permguard_objects::{compress, limits};
 use crate::store::Store;
 
 // The prefix of a temporary the storage library writes before it publishes.
-use permguard_host::storage::dir::TEMP_PREFIX;
+use permguard_host_core::storage::dir::TEMP_PREFIX;
 
 fn path_of(root: &str, digest: &Digest) -> String {
     let hex = digest.to_string();
@@ -149,12 +149,12 @@ mod tests {
     #[test]
     fn local_objects_keep_the_immutable_storage_contract() {
         struct Objects(crate::store::FsStore, std::path::PathBuf);
-        impl permguard_host::storage::testing::ImmutableStore for Objects {
+        impl permguard_host_core::storage::testing::ImmutableStore for Objects {
             fn publish(
                 &self,
                 content: &[u8],
-            ) -> Result<bool, permguard_host::storage::testing::Refused> {
-                use permguard_host::storage::testing::Refused;
+            ) -> Result<bool, permguard_host_core::storage::testing::Refused> {
+                use permguard_host_core::storage::testing::Refused;
                 // The store's errors are text; the storage library's corruption reads
                 // "corruption: …", and only it does.
                 publish(&self.0, "objects", content)
@@ -187,7 +187,7 @@ mod tests {
         let store = Objects(crate::store::FsStore::new(&root), root);
         let content = b"an object's canonical bytes".to_vec();
         let forged = compress::deflate(b"another object's bytes");
-        permguard_host::storage::testing::immutable_contract(&store, &content, &forged);
+        permguard_host_core::storage::testing::immutable_contract(&store, &content, &forged);
     }
 
     /// A temporary a crash left is not listed as an object, and the sweep removes it alone.

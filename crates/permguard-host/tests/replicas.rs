@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use permguard_core::config::{Layers, SETTING_WORKING_DIR, SettingClass};
 use permguard_core::{BuildSettings, Config, ConfigFile};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 /// The one file every replica mounts.
 const STATIC_FILE: &str = "\

@@ -1073,12 +1073,12 @@ impl Composition {
     fn opened_volume(
         &self,
         config: &Config,
-        volume: &permguard_host::storage::volume::Volume,
+        volume: &permguard_host_core::storage::volume::Volume,
         storage: &permguard_core::volume::VolumeConfig,
     ) -> Result<(
         Arc<permguard_host::time::TimeGuard>,
-        permguard_host::storage::qualify::Standing,
-        permguard_host::storage::quota::Quota,
+        permguard_host_core::storage::qualify::Standing,
+        permguard_host_core::storage::quota::Quota,
     )> {
         // A volume restored for forensics is never served, nor one a `clone` run left under way
         // (D-1166); another restore is logged (WP-7.9).
@@ -1135,7 +1135,7 @@ impl Composition {
         })?;
         // Every write of this volume through the storage primitives is charged to it from here
         // on, whichever crate writes (BUG-0062).
-        permguard_host::storage::gate::install(volume.root(), host_quota.clone());
+        permguard_host_core::storage::gate::install(volume.root(), host_quota.clone());
 
         // No layout this build does not read is served at all (WP-1.9): the rings' own, which
         // this build lays out (WP-3.1), and those of the Planes it runs, each at the one version
@@ -1147,16 +1147,16 @@ impl Composition {
                 .filter_map(|declare| declare(config))
                 .flat_map(|(_, _, declaration)| declaration.own_layouts().to_vec()),
         );
-        permguard_host::storage::layout::check_servable(volume, &layouts).with_context(|| {
-            format!("checking the layouts on {}", config.working_dir().display())
-        })?;
+        permguard_host_core::storage::layout::check_servable(volume, &layouts).with_context(
+            || format!("checking the layouts on {}", config.working_dir().display()),
+        )?;
         Ok((time, standing, host_quota))
     }
 
     fn host_identity_for(
         &self,
         config: &Config,
-        volume: &permguard_host::storage::volume::Volume,
+        volume: &permguard_host_core::storage::volume::Volume,
         time: &Arc<permguard_host::time::TimeGuard>,
         custodian: &Arc<permguard_host::keys::custody::Custodian>,
     ) -> Result<(
@@ -1196,7 +1196,7 @@ impl Composition {
         // The identity's keys through its custody's provider (WP-3.2): a `file` custody seals a
         // key it finds in plaintext, and rewraps one the previous KEK wrapped, before it opens.
         let stored = identity::stored_public(
-            permguard_host::storage::Dir::open(keys.path())
+            permguard_host_core::storage::Dir::open(keys.path())
                 .context("opening the identity's keys")?,
         );
         let mut prepared = permguard_host::keys::custody::Prepared::default();
@@ -1335,7 +1335,7 @@ impl Composition {
     #[allow(clippy::too_many_arguments)]
     fn stream_engine(
         &self,
-        volume: &permguard_host::storage::volume::Volume,
+        volume: &permguard_host_core::storage::volume::Volume,
         producing: &[permguard_host::spaces::PlaneId],
         consuming: &[permguard_host::spaces::PlaneId],
         identity: &permguard_host::identity::Identity,
@@ -2059,7 +2059,7 @@ impl Composition {
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
         let mut on_files = None;
         let config = &if on_volume {
-            let volume = permguard_host::storage::volume::Volume::claim(
+            let volume = permguard_host_core::storage::volume::Volume::claim(
                 config.working_dir(),
                 config.assurance().profile(),
             )
@@ -4296,7 +4296,7 @@ impl Composition {
                     .as_ref()
                     .map_or(time.now_secs(), |volume| volume_created(volume, &time)),
                 qualification_expires_at: match &standing {
-                    Some(permguard_host::storage::qualify::Standing::Qualified {
+                    Some(permguard_host_core::storage::qualify::Standing::Qualified {
                         expires_at,
                         ..
                     }) if config
@@ -5025,7 +5025,7 @@ const PUBLISHED_AGAIN_AT_MOST: std::time::Duration = std::time::Duration::from_s
 struct MappedIdentifiers<'a> {
     client: Option<&'a dyn SvidClient>,
     config: &'a Config,
-    volume: Option<&'a permguard_host::storage::volume::Volume>,
+    volume: Option<&'a permguard_host_core::storage::volume::Volume>,
     shared: Option<&'a permguard_host::backend::Shared>,
     /// The time, seconds since the epoch, each document is checked against: taken again at each
     /// ask, so a document read late is checked against the time it is read at.
@@ -5379,14 +5379,14 @@ fn opened_spaces(
 /// When the volume was created, in seconds: its `VOLUME_ID`, written once, at creation. Read from
 /// the file, so a restart never moves it; the guarded time when it cannot be read.
 fn volume_created(
-    volume: &permguard_host::storage::volume::Volume,
+    volume: &permguard_host_core::storage::volume::Volume,
     time: &permguard_host::time::TimeGuard,
 ) -> u64 {
     std::fs::symlink_metadata(
         volume
             .host()
             .path()
-            .join(permguard_host::storage::volume::VOLUME_ID),
+            .join(permguard_host_core::storage::volume::VOLUME_ID),
     )
     .and_then(|metadata| metadata.modified())
     .ok()
@@ -5707,12 +5707,12 @@ fn time_guard(
 }
 
 fn qualify_volume(
-    volume: &permguard_host::storage::volume::Volume,
+    volume: &permguard_host_core::storage::volume::Volume,
     storage: &permguard_core::volume::VolumeConfig,
     profile: permguard_core::assurance::AssuranceProfile,
     now: i64,
-) -> Result<permguard_host::storage::qualify::Standing> {
-    use permguard_host::storage::{probe, qualify};
+) -> Result<permguard_host_core::storage::qualify::Standing> {
+    use permguard_host_core::storage::{probe, qualify};
 
     let state = volume
         .host()
@@ -5878,7 +5878,7 @@ impl Composition {
     fn platform_record(
         &self,
         config: &Config,
-        volume: Option<&permguard_host::storage::volume::Volume>,
+        volume: Option<&permguard_host_core::storage::volume::Volume>,
         shared: Option<&permguard_host::backend::Shared>,
         trail: &Arc<permguard_host::audit::Engine>,
     ) -> Result<permguard_host::platform::HeldPlatform> {
@@ -6045,7 +6045,7 @@ mod tests {
     fn two_control_planes(
         root: &std::path::Path,
     ) -> (Vec<ServedSpace>, permguard_host::spaces::Spaces) {
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -6239,7 +6239,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pg-svid-record-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a folder");
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -6365,7 +6365,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a folder");
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -6558,7 +6558,7 @@ mod tests {
     /// names.
     struct F5Host {
         root: std::path::PathBuf,
-        volume: permguard_host::storage::volume::Volume,
+        volume: permguard_host_core::storage::volume::Volume,
         space: permguard_host::credential::Space,
         config: Arc<Config>,
         svid: Vec<u8>,
@@ -6581,7 +6581,7 @@ mod tests {
             let root = std::env::temp_dir().join(format!("pg-f5-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).expect("a folder");
-            let volume = permguard_host::storage::volume::Volume::claim(
+            let volume = permguard_host_core::storage::volume::Volume::claim(
                 &root,
                 permguard_core::assurance::AssuranceProfile::Development,
             )

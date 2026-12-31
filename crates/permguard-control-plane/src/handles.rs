@@ -240,7 +240,7 @@ pub(crate) fn fence_mutations(
 pub fn catalog_mutations_for_tests(
     directory: &std::path::Path,
 ) -> permguard_host::composition::MutationHandle {
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         directory,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -260,7 +260,7 @@ pub fn catalog_mutations_over(
     directory: &std::path::Path,
     projection: std::sync::Arc<dyn permguard_host::operations::mutation::Projection>,
 ) -> permguard_host::composition::MutationHandle {
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         directory,
         permguard_core::assurance::AssuranceProfile::Development,
     )

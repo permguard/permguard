@@ -30,6 +30,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 ring.workspace = true
 # `start_paused` lets a round's waits be tested without waiting.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

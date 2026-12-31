@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 
 use permguard_conformance::fault::{self, Fault};
-use permguard_host::storage::Dir;
-use permguard_host::storage::journal::{Journal, Options};
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::journal::{Journal, Options};
 
 /// A fresh directory for one test, unique in this process and the next.
 fn scratch(name: &str) -> PathBuf {

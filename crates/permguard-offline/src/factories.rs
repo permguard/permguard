@@ -262,7 +262,7 @@ mod tests {
         Layers, SETTING_ASSURANCE_PROFILE, SETTING_KEYS_CUSTODY, SETTING_KEYS_TOKENS_CUSTODY,
     };
     use permguard_core::identifier::HostId;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     fn config(settings: &[(&str, &str)]) -> Config {
         Config::from_layers(

@@ -40,8 +40,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
-use permguard_host::storage::dir::Dir;
-use permguard_host::storage::journal::{Journal, Options, Recovery};
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::journal::{Journal, Options, Recovery};
 use permguard_objects::cbor::Value;
 
 use super::{Item, Revised, StateError, Table, Written, applied, named, placed, tenants};
@@ -51,7 +51,7 @@ use crate::tenants::{TenantJournals, merge};
 const JOURNAL: &str = "journal";
 // A record is one frame of the table's journal: the bound of the one is the other's.
 const _: () =
-    assert!(cbor::MAX_RECORD_BYTES == permguard_host::storage::journal::FRAME_LIMIT as usize);
+    assert!(cbor::MAX_RECORD_BYTES == permguard_host_core::storage::journal::FRAME_LIMIT as usize);
 const FRAME_CHANGE: u16 = 1;
 const FRAME_COMMIT: u16 = 2;
 
@@ -61,8 +61,8 @@ impl From<RecordError> for StateError {
     }
 }
 
-impl From<permguard_host::storage::StorageError> for StateError {
-    fn from(error: permguard_host::storage::StorageError) -> Self {
+impl From<permguard_host_core::storage::StorageError> for StateError {
+    fn from(error: permguard_host_core::storage::StorageError) -> Self {
         Self::Unavailable(error.to_string())
     }
 }

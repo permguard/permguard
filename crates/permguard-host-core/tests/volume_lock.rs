@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_host::storage::StorageError;
-use permguard_host::storage::volume::{self, Volume};
+use permguard_host_core::storage::StorageError;
+use permguard_host_core::storage::volume::{self, Volume};
 
 const ROOT: &str = "PERMGUARD_VOLUME_ROOT";
 /// The file the holder writes once it holds the volume.

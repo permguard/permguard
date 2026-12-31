@@ -168,9 +168,9 @@ fn write_witness(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
     let directory = path.parent().unwrap_or(path);
     std::fs::create_dir_all(directory)
         .with_context(|| format!("creating {}", directory.display()))?;
-    let dir = permguard_host::storage::Dir::create_root(directory)
+    let dir = permguard_host_core::storage::Dir::create_root(directory)
         .with_context(|| format!("opening {}", directory.display()))?;
-    permguard_host::storage::write::replace_bytes(&dir, ZONE_KEYS_FILE, text.as_bytes())
+    permguard_host_core::storage::write::replace_bytes(&dir, ZONE_KEYS_FILE, text.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 

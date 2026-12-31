@@ -53,7 +53,7 @@ use permguard_host::audit::Class;
 use permguard_host::audit::record::{TrailMeta, genesis};
 use permguard_host::audit::store::{Listed, Trails};
 use permguard_host::audit::trail::{self, Place, Sealed, State, Trail, TrailStore};
-use permguard_host::storage::{Result as StorageResult, StorageError};
+use permguard_host_core::storage::{Result as StorageResult, StorageError};
 use permguard_objects::digest::Digest;
 
 use permguard_postgres::database::{Database, DbError, Failure, Unit};

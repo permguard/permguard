@@ -30,7 +30,7 @@ use permguard_core::{
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::{Authorization, PublicGrant};
 use permguard_host::composition::HOST_OPERATIONS;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::{self, OperationsApiService};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
@@ -214,7 +214,7 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
         .to_path_buf();
     let provisioner: permguard_host::identity::reset::Provisioner = Arc::new(move |_| {
         Ok(Arc::new(permguard_host::keys::FileKeyProvider::new(
-            permguard_host::storage::Dir::open(&keys_path)?,
+            permguard_host_core::storage::Dir::open(&keys_path)?,
         )) as Arc<dyn permguard_host::keys::KeyProvider>)
     });
     let identity = Arc::new(

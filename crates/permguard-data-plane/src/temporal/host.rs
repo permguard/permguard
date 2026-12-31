@@ -78,7 +78,7 @@ impl Occurrences {
         let directory = ledger.join(OCCURRENCES_DIR);
         std::fs::create_dir_all(&directory).map_err(io)?;
         // A temporary a crashed write left is never an entry: swept, in every shard.
-        let root = permguard_host::storage::Dir::create_root(&directory).map_err(io)?;
+        let root = permguard_host_core::storage::Dir::create_root(&directory).map_err(io)?;
         for shard in root.subdirs().map_err(io)? {
             root.subdir(&shard, false)
                 .and_then(|dir| dir.sweep_temps())
@@ -133,10 +133,10 @@ impl Occurrences {
         let bytes = serde_json::to_vec(known).map_err(|error| {
             JournalError::Malformed(format!("an occurrence entry does not render: {error}"))
         })?;
-        let dir = permguard_host::storage::Dir::create_root(&self.directory)
+        let dir = permguard_host_core::storage::Dir::create_root(&self.directory)
             .and_then(|root| root.subdir(&shard, true))
             .map_err(io)?;
-        let temporary = permguard_host::storage::dir::temp_name();
+        let temporary = permguard_host_core::storage::dir::temp_name();
         {
             let mut file = dir.create_exclusive(&temporary).map_err(io)?;
             permguard_core::fault::write(&self.directory, bytes.len(), || {
@@ -155,7 +155,7 @@ impl Occurrences {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let root = permguard_host::storage::Dir::open(&self.directory).map_err(io)?;
+        let root = permguard_host_core::storage::Dir::open(&self.directory).map_err(io)?;
         let mut shards = std::collections::BTreeSet::new();
         for (shard, name) in &self.pending {
             root.subdir(shard, false)
@@ -185,8 +185,8 @@ impl Occurrences {
     }
 
     fn cover(&self, through: u64) -> Result<(), JournalError> {
-        let dir = permguard_host::storage::Dir::open(&self.directory).map_err(io)?;
-        permguard_host::storage::write::replace_bytes(
+        let dir = permguard_host_core::storage::Dir::open(&self.directory).map_err(io)?;
+        permguard_host_core::storage::write::replace_bytes(
             &dir,
             OCCURRENCES_COVERED_FILE,
             through.to_string().as_bytes(),
@@ -196,7 +196,7 @@ impl Occurrences {
 
     /// Forgets the entries naming an ordinal below `oldest`.
     fn forget_below(&mut self, oldest: u64) -> Result<usize, JournalError> {
-        let root = permguard_host::storage::Dir::open(&self.directory).map_err(io)?;
+        let root = permguard_host_core::storage::Dir::open(&self.directory).map_err(io)?;
         let mut gone = 0;
         for shard in root.subdirs().map_err(io)? {
             let dir = root.subdir(&shard, false).map_err(io)?;
@@ -263,9 +263,10 @@ impl HostLedger {
         // fences (BUG-0115): the same record, its run, sequence and predecessor the new place's.
         producer.carry_with(std::sync::Arc::new(rebase_event));
         std::fs::create_dir_all(directory.join(INDEXES_DIR)).map_err(io)?;
-        let dir = permguard_host::storage::Dir::create_root(&directory).map_err(io)?;
+        let dir = permguard_host_core::storage::Dir::create_root(&directory).map_err(io)?;
         if !dir.exists(LEDGER_MARK).map_err(io)? {
-            permguard_host::storage::write::replace_bytes(&dir, LEDGER_MARK, b"").map_err(io)?;
+            permguard_host_core::storage::write::replace_bytes(&dir, LEDGER_MARK, b"")
+                .map_err(io)?;
         }
         let runs = read_runs(&directory)?;
         let (index, loaded) = Index::detached(directory.join(INDEXES_DIR))?;
@@ -784,7 +785,7 @@ impl HostLedger {
     }
 }
 
-fn dir_path(dir: &permguard_host::storage::Dir) -> PathBuf {
+fn dir_path(dir: &permguard_host_core::storage::Dir) -> PathBuf {
     dir.path().to_path_buf()
 }
 
@@ -889,8 +890,8 @@ fn write_runs(directory: &Path, runs: &[([u8; 16], u64)]) -> Result<(), JournalE
         .iter()
         .map(|(run, base)| format!("{} {base}\n", hex(run)))
         .collect();
-    let dir = permguard_host::storage::Dir::open(directory).map_err(io)?;
-    permguard_host::storage::write::replace_bytes(&dir, RUNS_FILE, text.as_bytes()).map_err(io)
+    let dir = permguard_host_core::storage::Dir::open(directory).map_err(io)?;
+    permguard_host_core::storage::write::replace_bytes(&dir, RUNS_FILE, text.as_bytes()).map_err(io)
 }
 
 #[cfg(test)]

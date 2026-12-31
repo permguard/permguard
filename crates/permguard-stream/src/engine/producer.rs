@@ -24,10 +24,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use permguard_core::authz::Resource;
 use permguard_host::keys::ring::Ring;
 use permguard_host::listed::Listed;
-use permguard_host::storage::journal::{Journal, Options};
-use permguard_host::storage::write::{allocate, read_view, release, replace_view};
-use permguard_host::storage::{Dir, format};
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::write::{allocate, read_view, release, replace_view};
+use permguard_host_core::storage::{Dir, format};
 use permguard_objects::cbor::Value;
 
 use super::codec::{Map, encode, uint};
@@ -469,9 +469,9 @@ impl<C: RecordCodec> Producer<C> {
                     .as_ref()
                     .and_then(|state| state.base.as_ref().map(|base| base.statement.clone()));
                 let mut last = 0;
-                for frame in
-                    permguard_host::storage::journal::read_frames(&dir.subdir(RECORDS_DIR, false)?)?
-                {
+                for frame in permguard_host_core::storage::journal::read_frames(
+                    &dir.subdir(RECORDS_DIR, false)?,
+                )? {
                     match frame.kind {
                         RUN_OPEN => {
                             opening = Some(frame.payload);

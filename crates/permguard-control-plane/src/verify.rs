@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use permguard_core::metrics::Metric;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ready};
-use permguard_host::storage::verify::{self, Background, Budget, Mode, Report};
+use permguard_host_core::storage::verify::{self, Background, Budget, Mode, Report};
 use tracing::{debug, error, warn};
 
 const COMPONENT: &str = "control-plane";
@@ -348,7 +348,7 @@ mod tests {
             .join(&hex[2..]);
         std::fs::create_dir_all(file.parent().expect("fan")).expect("tree");
         std::fs::write(&file, b"rot").expect("a corrupted copy on the volume");
-        let trees: Vec<permguard_host::storage::verify::VerifiedTree> =
+        let trees: Vec<permguard_host_core::storage::verify::VerifiedTree> =
             crate::plane::verified_trees();
         let report = verify::volume(&root, None, &trees, Mode::Full, &mut Budget::unbounded())
             .expect("verified");

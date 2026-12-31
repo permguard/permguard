@@ -762,6 +762,13 @@
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
+      "source": "crates/permguard-host-core/src/areas.rs",
+      "names": {
+        "\"audit\"": 1
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
       "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
       "names": {
         "permguard_audit": 10
@@ -806,9 +813,9 @@
     },
     {
       "source": "crates/permguard-host/src/audit/mod.rs",
-      "within": ["CAPABILITY", "DIRECTORY", "QUERY_CURSORS", "count_loss", "cursors_from_root", "hand_over", "mark_drops"],
+      "within": ["CAPABILITY", "QUERY_CURSORS", "count_loss", "cursors_from_root", "hand_over", "mark_drops"],
       "names": {
-        "\"audit\"": 7
+        "\"audit\"": 6
       },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },

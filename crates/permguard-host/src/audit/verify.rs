@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use permguard_objects::digest::Digest;
 
-use crate::storage::{Dir, StorageError};
+use permguard_host_core::storage::{Dir, StorageError};
 
 use super::checkpoint::{
     Anchor, Checkpoint, Keys, envelope_digest, no_checkpoint, ordered, parse_name, read_unverified,
@@ -494,12 +494,12 @@ fn host_above(directory: &Path) -> Option<PathBuf> {
             .is_dir()
     };
     directory.ancestors().find_map(|ancestor| {
-        let host = ancestor.join(crate::storage::volume::HOST);
+        let host = ancestor.join(permguard_host_core::storage::volume::HOST);
         if ring(&host) {
             Some(host)
         } else if ancestor
             .file_name()
-            .is_some_and(|name| name == crate::storage::volume::HOST)
+            .is_some_and(|name| name == permguard_host_core::storage::volume::HOST)
             && ring(ancestor)
         {
             Some(ancestor.to_path_buf())

@@ -38,6 +38,8 @@ permguard-runtime.workspace = true
 permguard-offline.workspace = true
 # The volume's ownership: the claim `serve` takes first, and the `volume claim` command.
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The stream foundation: the composition registers every stream its planes declare,
 # so a directory collision is a startup refusal rather than a runtime surprise.
 permguard-stream.workspace = true

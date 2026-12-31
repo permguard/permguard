@@ -1,6 +1,6 @@
 {
   "artifact": "Subsystem layout manifest",
-  "authority": "req1-iam-community.md (A structural change: nothing migrates, a first setup); crates/permguard-host/src/storage/layout.rs (LayoutManifest)",
+  "authority": "req1-iam-community.md (A structural change: nothing migrates, a first setup); crates/permguard-host-core/src/storage/layout.rs (LayoutManifest)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "layout_manifest": {

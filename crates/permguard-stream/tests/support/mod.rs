@@ -24,8 +24,8 @@ use permguard_host::spaces::PlaneId;
 /// The space the tests' streams are registered in.
 pub const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);
 use permguard_host::membership::record::TaskType;
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 use permguard_stream::engine::batch::{Envelope, GENESIS_HEAD, SealedBatch};
 use permguard_stream::engine::{
     Descriptor, Producer, RecordCodec, ResourceShape, Retention, STREAMS, Spans, Streams,

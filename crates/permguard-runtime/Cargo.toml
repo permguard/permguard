@@ -18,6 +18,8 @@ anyhow.workspace = true
 permguard-core.workspace = true
 # The Host these services belong to: its API, its audit engine, its memberships, its time.
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The stream engine whose retention the garbage collection drives.
 permguard-stream.workspace = true
 # The decision log and the event journal the composition registers on the stream engine, and the

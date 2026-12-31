@@ -112,7 +112,7 @@ fn d_884_a_space_is_removed_offline_under_the_volumes_lock() {
         "its directory is gone"
     );
     assert!(control_data.exists(), "the other space stays");
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )

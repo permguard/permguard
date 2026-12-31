@@ -62,8 +62,8 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-impl From<permguard_host::storage::StorageError> for StoreError {
-    fn from(error: permguard_host::storage::StorageError) -> Self {
+impl From<permguard_host_core::storage::StorageError> for StoreError {
+    fn from(error: permguard_host_core::storage::StorageError) -> Self {
         Self::Unavailable(error.to_string())
     }
 }

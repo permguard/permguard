@@ -785,10 +785,13 @@ fn d_1166_a_clone_stopped_after_its_receipt_is_spent_is_completed_by_it_on_postg
                 plan.to_str().expect("utf-8"),
             ])
             .env(
-                permguard_host::storage::crash::CRASH_AT,
+                permguard_host_core::storage::crash::CRASH_AT,
                 "postgres.mutation.committed",
             )
-            .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
+            .env(
+                permguard_host_core::storage::crash::CRASH_HIT,
+                hit.to_string(),
+            )
             .output()
             .expect("the binary runs");
         if !aborted(stopped.status) {

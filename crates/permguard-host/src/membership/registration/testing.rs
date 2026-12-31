@@ -30,9 +30,9 @@ use crate::keys::ring::testing::DATA_ATTEST;
 use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use crate::session::Refusal;
 use crate::spaces::PlaneId;
-use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 use crate::x509::testing::Ca;
+use permguard_host_core::storage::volume::Volume;
 
 pub const NOW: u64 = 1_800_000_000;
 pub const ORG: &str = "permguard://acme.com/global/eu-west-1";

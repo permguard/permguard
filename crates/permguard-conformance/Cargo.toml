@@ -68,6 +68,8 @@ permguard-server = { workspace = true, features = ["authority-refresh"] }
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 permguard-notp.workspace = true
 permguard-objects.workspace = true
 # A certificate an external PKI names by its own names, which the profile is given no Permguard ID

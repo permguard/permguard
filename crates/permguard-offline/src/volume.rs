@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result};
 use permguard_core::identifier::HostId;
 use permguard_core::{Config, ConfigFile, Layers};
 use permguard_host::keys::custody::Custodian;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 /// The configuration `serve` reads from `file` and the environment, validated as an offline
 /// command needs it: no listen address is required, as nothing is bound (BUG-0085). Of the Planes'
@@ -232,13 +232,13 @@ pub fn provisioner(
     let keys = keys.path().to_path_buf();
     let custodian = Arc::clone(custodian);
     Ok(Arc::new(move |host_id| {
-        let stored = identity::stored_public(permguard_host::storage::Dir::open(&keys)?);
+        let stored = identity::stored_public(permguard_host_core::storage::Dir::open(&keys)?);
         custodian
             .provider(
                 permguard_host::keys::ring::HOST_IDENTITY,
                 *host_id,
                 Arc::new(permguard_host::keys::slots::files::FileSlots::new(
-                    permguard_host::storage::Dir::open(&keys)?,
+                    permguard_host_core::storage::Dir::open(&keys)?,
                 )),
                 stored,
                 suite,

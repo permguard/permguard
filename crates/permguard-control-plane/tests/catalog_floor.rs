@@ -19,9 +19,9 @@ use permguard_core::volume::{Floors, Limit};
 use permguard_core::{Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::composition::{Authorization, MutationHandle};
 use permguard_host::operations::mutation::Mutations;
-use permguard_host::storage::Dir;
-use permguard_host::storage::gate;
-use permguard_host::storage::quota::Quota;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::gate;
+use permguard_host_core::storage::quota::Quota;
 use permguard_std::catalog::FileCatalog;
 
 fn actor() -> Actor {
@@ -49,7 +49,7 @@ fn scratch(tag: &str) -> PathBuf {
 #[tokio::test]
 async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change() {
     let root = scratch("delete");
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root.join("volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )

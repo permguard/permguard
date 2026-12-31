@@ -775,7 +775,7 @@ fn sec_007_a_restore_of_a_backup_checks_its_recovery_key_and_lowers_its_barrier_
 mod crashing {
     use super::*;
 
-    use permguard_host::storage::crash::CRASH_AT;
+    use permguard_host_core::storage::crash::CRASH_AT;
 
     const CONFIG: &str = "PERMGUARD_BACKUP_CRASH_CONFIG";
     const TOKEN: &str = "PERMGUARD_BACKUP_CRASH_TOKEN";

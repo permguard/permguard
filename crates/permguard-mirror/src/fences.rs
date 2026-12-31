@@ -112,9 +112,9 @@ pub fn write(root: &Path, authority: HostId, held: &Held) -> Result<(), String> 
         .map_err(|error| format!("creating the fences' directory: {error}"))?;
     let bytes =
         serde_json::to_vec(held).map_err(|error| format!("encoding the fences: {error}"))?;
-    permguard_host::storage::Dir::open(&directory)
+    permguard_host_core::storage::Dir::open(&directory)
         .and_then(|dir| {
-            permguard_host::storage::write::replace_bytes(&dir, &file(authority), &bytes)
+            permguard_host_core::storage::write::replace_bytes(&dir, &file(authority), &bytes)
         })
         .map_err(|error| format!("writing the fences: {error}"))
 }

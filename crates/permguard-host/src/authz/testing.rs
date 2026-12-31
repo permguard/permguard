@@ -272,7 +272,7 @@ pub struct AuthorityRings {
     pub trust: Arc<crate::keys::ring::Ring>,
     /// The Host's presentation and each ring's statement.
     pub presenter: Arc<crate::keys::registry::Registry>,
-    volume: crate::storage::volume::Volume,
+    volume: permguard_host_core::storage::volume::Volume,
     root: std::path::PathBuf,
 }
 
@@ -282,7 +282,7 @@ impl AuthorityRings {
         use crate::keys::ring::{Policy, Ring};
 
         let _ = std::fs::remove_dir_all(root);
-        let volume = crate::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             root,
             permguard_core::assurance::AssuranceProfile::Development,
         )

@@ -37,7 +37,7 @@ use permguard_host::operations::mutation::{
 };
 use permguard_host::secrets::files::{FileSpaceSecrets, FileWitnesses};
 use permguard_host::secrets::{KeyVersion, SpaceSecrets, WitnessStore, ZonePurpose, ZoneTuple};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::audit::PostgresTrails;
 use permguard_host_postgres::held::PostgresHeld;
 use permguard_host_postgres::identity::PostgresIdentity;

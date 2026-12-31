@@ -356,7 +356,7 @@ pub mod format {
     pub const BENCH_REPORT_V1: &str = "permguard.bench.report.v1";
 }
 
-/// The 8-byte magics opening every file the storage library writes (`permguard_host::storage`).
+/// The 8-byte magics opening every file the storage library writes (`permguard_host_core::storage`).
 pub mod magic {
     /// A journal segment: its header, the header's checksum, then frames.
     pub const JOURNAL_SEGMENT: &str = "PGJRNSEG";

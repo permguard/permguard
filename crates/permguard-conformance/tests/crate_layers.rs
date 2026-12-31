@@ -8,7 +8,7 @@
 //! | L4    | the Plane servers, the binaries and the checks: what composes                          |
 //! | L3    | the Planes' domains and their storage adapters, the server kit, the client, the embed  |
 //! | L2    | the Host, its runtime, its storage, and the evidence and mirrors built on it           |
-//! | L1    | the core, and infrastructure that knows no Host                                        |
+//! | L1    | the core, what is beneath the Host, and infrastructure that knows none                 |
 //! | L0    | leaves: ids, contracts, and what links nothing of the workspace                        |
 //!
 //! | Rule                                                                                             |
@@ -48,12 +48,14 @@ const LAYERS: &[&[&str]] = &[
         "permguard-net",
         "permguard-owner-only",
     ],
-    // L1: the core, the clients of a store, the TLS and transport every endpoint shares, the
-    // policy languages and what evaluates them. None knows a Host.
+    // L1: the core, what the Host shares with a program that runs none, the clients of a store,
+    // the TLS and transport every endpoint shares, the policy languages and what evaluates them.
+    // None knows a Host.
     &[
         "permguard-core",
         "permguard-database",
         "permguard-evaluator",
+        "permguard-host-core",
         "permguard-language-cedar",
         "permguard-language-core",
         "permguard-language-dogwood",

@@ -27,6 +27,7 @@ members = [
     "crates/permguard-evaluation-worker",
     "crates/permguard-events",
     "crates/permguard-host",
+    "crates/permguard-host-core",
     "crates/permguard-id",
     "crates/permguard-inventory-plane",
     "crates/permguard-inventory-plane-postgres-s3",
@@ -115,6 +116,7 @@ permguard-decisions = { path = "crates/permguard-decisions", version = "0.1.0" }
 permguard-embedded = { path = "crates/permguard-embedded", version = "0.1.0" }
 permguard-events = { path = "crates/permguard-events", version = "0.1.0" }
 permguard-host = { path = "crates/permguard-host", version = "0.1.0" }
+permguard-host-core = { path = "crates/permguard-host-core", version = "0.1.0" }
 permguard-id = { path = "crates/permguard-id", version = "0.1.0" }
 permguard-mirror = { path = "crates/permguard-mirror", version = "0.1.0" }
 permguard-net = { path = "crates/permguard-net", version = "0.1.0" }

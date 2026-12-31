@@ -49,10 +49,10 @@ use permguard_host::composition::{
 };
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Failure, Mutations};
-use permguard_host::storage::Dir;
-use permguard_host::storage::journal::Options;
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::journal::Options;
+use permguard_host_core::storage::volume::Volume;
 
 use crate::PLANE;
 use crate::authority::{

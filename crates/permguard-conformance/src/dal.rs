@@ -12,7 +12,7 @@
 //! | Reach               | Seen as                                                                    |
 //! | ------------------- | -------------------------------------------------------------------------- |
 //! | the filesystem      | a path or a `use` under `std::fs` or `tokio::fs`                           |
-//! | the storage library | a path or a `use` under `permguard_host::storage`; inside `permguard-host`, under `crate::storage`, or `storage` after `self` and `super` |
+//! | the storage library | a path or a `use` under `permguard_host_core::storage`; inside `permguard-host-core`, under `crate::storage`, or `storage` after `self` and `super` |
 //!
 //! A `use` counts as the reach it brings in, so a renamed import (`use std::fs as files;`) and a
 //! glob are found where they are written. A macro's arguments are read token by token, so
@@ -47,7 +47,7 @@ use crate::durability::{is_test_gated, sources, test_module_files};
 const SELF: &str = "crates/permguard-conformance/src/dal.rs";
 
 /// The crate whose own `crate::storage` is the storage library.
-const LIBRARY_CRATE: &str = "permguard-host";
+const LIBRARY_CRATE: &str = "permguard-host-core";
 
 /// A directory or a file whose purpose is to reach storage.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -331,7 +331,7 @@ impl Scanner<'_> {
         let names: Vec<&str> = segments.iter().map(String::as_str).collect();
         match names.as_slice() {
             ["std" | "tokio", "fs", ..] => Some("filesystem"),
-            ["permguard_host", "storage", ..] => Some("storage library"),
+            ["permguard_host_core", "storage", ..] => Some("storage library"),
             _ if self.in_library_crate => {
                 let local = names
                     .iter()

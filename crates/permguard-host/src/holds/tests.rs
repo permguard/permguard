@@ -13,8 +13,8 @@ use permguard_core::identifier::HostId;
 use super::files::{FileHolds, INDEX, VolumeTrail};
 use super::*;
 use crate::operations::mutation::{Mutations, Projection};
-use crate::storage::volume::Volume;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::storage::volume::Volume;
 
 const NOW: u64 = 1_800_000_000;
 const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
@@ -366,7 +366,7 @@ fn a_hold_change_is_an_operation_of_the_transaction_and_names_no_free_text() {
     let mut files = Vec::new();
     walk(volume.host().path(), &mut files);
     for path in files {
-        let bytes = crate::storage::testing::read_held(&path).expect("reads");
+        let bytes = permguard_host_core::storage::testing::read_held(&path).expect("reads");
         let text = String::from_utf8_lossy(&bytes);
         assert!(
             !text.contains("legal@acme") && !text.contains("litigation"),
@@ -998,9 +998,10 @@ fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_p
             "a profile dimension: {}",
             relative.display()
         );
-        let text =
-            String::from_utf8_lossy(&crate::storage::testing::read_held(path).expect("reads"))
-                .into_owned();
+        let text = String::from_utf8_lossy(
+            &permguard_host_core::storage::testing::read_held(path).expect("reads"),
+        )
+        .into_owned();
         assert!(
             !text.contains(&format!("tenant/platform/zone/{ZONE}")),
             "{} keeps a zone without its profile",

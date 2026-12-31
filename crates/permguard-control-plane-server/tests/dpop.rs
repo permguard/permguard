@@ -170,7 +170,7 @@ fn serve_as(
     let keys = Arc::new(permguard_std::keys::testing::TestRing::new(
         "control.attest",
     ));
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         dir,
         permguard_core::assurance::AssuranceProfile::Development,
     )

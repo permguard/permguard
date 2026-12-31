@@ -802,8 +802,8 @@ impl Issuer {
 /// source [`IDP`] of `platform`, of type `administration`, its JWKS `issuer`'s key as fetched now,
 /// its rule mapping `pipeline/{name}` to a workload in the platform's identity pool.
 fn seed_oidc_source(
-    plane: &permguard_host::storage::Dir,
-    options: permguard_host::storage::journal::Options,
+    plane: &permguard_host_core::storage::Dir,
+    options: permguard_host_core::storage::journal::Options,
     issuer: &Issuer,
 ) {
     use permguard_authority_plane::identity_sources::{self, IdentitySource, SourceState};
@@ -866,8 +866,9 @@ fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() 
     drop(start(&scratch.0));
     let issuer = Arc::new(Issuer::new());
     {
-        let volume = permguard_host::storage::volume::hold(&scratch.0).expect("the volume is held");
-        let plane = permguard_host::storage::Dir::open(
+        let volume =
+            permguard_host_core::storage::volume::hold(&scratch.0).expect("the volume is held");
+        let plane = permguard_host_core::storage::Dir::open(
             &permguard_host::spaces::state_at(
                 &scratch.0,
                 permguard_core::identifier::Kind::AuthorityPlane,
@@ -876,7 +877,8 @@ fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() 
             .expect("the Authority Plane's space"),
         )
         .expect("the Authority Plane's directory");
-        let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+        let options =
+            volume.journal_options(permguard_host_core::storage::journal::Options::default());
         seed_oidc_source(&plane, options, &issuer);
         seed_identity(
             &plane,
@@ -942,8 +944,8 @@ fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() 
 /// its identifier, or, with `oidc`, that source of `platform` and the subject its JWTs name; one in
 /// the identity pool is of type `administration`.
 fn seed_identity(
-    plane: &permguard_host::storage::Dir,
-    options: permguard_host::storage::journal::Options,
+    plane: &permguard_host_core::storage::Dir,
+    options: permguard_host_core::storage::journal::Options,
     identifier: &str,
     oidc: Option<(&str, &str)>,
     assignments: &[(&str, &str)],

@@ -982,7 +982,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root.join("volume"),
         AssuranceProfile::Development,
     )

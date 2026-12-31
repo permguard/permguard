@@ -38,8 +38,8 @@
 //! `platform` or an Account ID and holds each identity and source with its type; a store of
 //! version 1, under the tenants `administration` and `application`, is one of another version.
 
-use permguard_host::storage::Dir;
-use permguard_host::storage::layout::Layout;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::layout::Layout;
 
 /// The subsystem the layout manifest names, `host/layout/authority/MANIFEST`.
 pub const SUBSYSTEM: &str = "authority";
@@ -95,8 +95,8 @@ impl std::fmt::Display for Unserved {
 
 impl std::error::Error for Unserved {}
 
-impl From<permguard_host::storage::StorageError> for Unserved {
-    fn from(error: permguard_host::storage::StorageError) -> Self {
+impl From<permguard_host_core::storage::StorageError> for Unserved {
+    fn from(error: permguard_host_core::storage::StorageError) -> Self {
         Self::Unavailable(error.to_string())
     }
 }
@@ -139,7 +139,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     use super::*;
 

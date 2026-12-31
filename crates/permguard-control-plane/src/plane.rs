@@ -943,7 +943,7 @@ pub fn declaration() -> permguard_host::composition::Declaration {
 /// The content-addressed trees this plane keeps on the volume, for deep verification: below
 /// `spaces/`, every space's ledgers' objects, `<plane_id>/data/tenants/<tenant>/zones/<zone>/
 /// ledgers/<ledger>/objects/`, whichever plane id the Host gave it.
-pub fn verified_trees() -> Vec<permguard_host::storage::verify::VerifiedTree> {
+pub fn verified_trees() -> Vec<permguard_host_core::storage::verify::VerifiedTree> {
     vec![(
         std::path::PathBuf::from(permguard_host::spaces::DIRECTORY),
         std::sync::Arc::new(crate::store::object_check),

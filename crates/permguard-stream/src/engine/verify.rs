@@ -39,9 +39,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use permguard_core::keys::Jwk;
-use permguard_host::storage::Dir;
-use permguard_host::storage::format;
-use permguard_host::storage::write::read_view;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::format;
+use permguard_host_core::storage::write::read_view;
 
 use super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::batch::{GENESIS_HEAD, KeyView, SealedBatch};
@@ -307,7 +307,7 @@ fn view(dir: &Dir, name: &str, what: &str, report: &mut Report) -> Result<View, 
     match read_view(dir, name, format::VIEW) {
         Ok(Some(bytes)) => Ok(View::Held(bytes)),
         Ok(None) => Ok(View::Absent),
-        Err(permguard_host::storage::StorageError::Corruption(detail)) => {
+        Err(permguard_host_core::storage::StorageError::Corruption(detail)) => {
             report
                 .findings
                 .push(format!("{what}`{name}` does not read: {detail}"));
@@ -401,11 +401,11 @@ pub fn verify_directory_under(
         None
     };
     let mut report = Report::default();
-    let (frames, torn) = match permguard_host::storage::journal::read_frames_and_tail(
+    let (frames, torn) = match permguard_host_core::storage::journal::read_frames_and_tail(
         &dir.subdir("records", false)?,
     ) {
         Ok(read) => read,
-        Err(permguard_host::storage::StorageError::Corruption(detail)) => {
+        Err(permguard_host_core::storage::StorageError::Corruption(detail)) => {
             report.role = "stream".to_owned();
             report
                 .findings
@@ -473,7 +473,7 @@ fn verify_producer(
     path: &Path,
     dir: &Dir,
     batches: Option<&Dir>,
-    frames: &[permguard_host::storage::journal::Frame],
+    frames: &[permguard_host_core::storage::journal::Frame],
     state: Option<super::state::State>,
     state_held: bool,
     state_damaged: bool,
@@ -720,7 +720,7 @@ fn verify_producer(
                 }
             },
             Ok(None) => (None, false),
-            Err(permguard_host::storage::StorageError::Corruption(_)) => (None, true),
+            Err(permguard_host_core::storage::StorageError::Corruption(_)) => (None, true),
             Err(error) => return Err(error.into()),
         };
         // Without a STATE that reads, the journal cannot say which run it holds: every run's
@@ -762,7 +762,7 @@ fn verify_consumer(
     path: &Path,
     dir: &Dir,
     batches: Option<&Dir>,
-    frames: &[permguard_host::storage::journal::Frame],
+    frames: &[permguard_host_core::storage::journal::Frame],
     state_bytes: Option<Vec<u8>>,
     keys: &Keys,
     descriptors: &[Descriptor],
@@ -1048,7 +1048,7 @@ fn check_run(
         let Some(batches) = run.batches else { break };
         let bytes = match batches.read(&name) {
             Ok(bytes) => bytes.unwrap_or_default(),
-            Err(error @ permguard_host::storage::StorageError::Corruption(_)) => {
+            Err(error @ permguard_host_core::storage::StorageError::Corruption(_)) => {
                 let _ = error;
                 report
                     .findings

@@ -59,7 +59,7 @@ use permguard_host::restore::{
     self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
 };
 use permguard_host::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use permguard_objects::digest::Digest;
 
 use super::host::{audit_offline, hold, open_identity, render_json, volume_of};
@@ -2103,10 +2103,10 @@ fn authority_state(
     held: &Volume,
     space: &Space,
 ) -> Result<permguard_authority_plane::replay::State, Failure> {
-    use permguard_host::storage::Dir;
+    use permguard_host_core::storage::Dir;
 
     // A store of another layout is never read, offline as at a start (SEC-055).
-    let manifest = permguard_host::storage::layout::Layout::open(
+    let manifest = permguard_host_core::storage::layout::Layout::open(
         held,
         permguard_authority_plane::layout::SUBSYSTEM,
     )
@@ -2120,7 +2120,7 @@ fn authority_state(
         .join(permguard_host::spaces::DATA);
     let dir = Dir::open(&dir)
         .map_err(|error| Failure::unavailable(format!("{}: {error}", dir.display())))?;
-    let options = held.journal_options(permguard_host::storage::journal::Options::default());
+    let options = held.journal_options(permguard_host_core::storage::journal::Options::default());
     let stores = permguard_authority_plane::plane::open_on_volume(&dir, options)
         .map_err(|error| Failure::unavailable(format!("the Authority Plane: {error}")))?;
     Ok(permguard_authority_plane::replay::State {

@@ -941,7 +941,7 @@ mod tests {
         let mut fixture = fixture("archive-barrier");
         let check = under(&fixture.ring);
         // The file engine itself, which raises the barrier, behind the handle the facade runs on.
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &fixture.root.join("barrier-host"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

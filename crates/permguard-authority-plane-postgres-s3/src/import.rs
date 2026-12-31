@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 use permguard_host_postgres_s3::import::{Import, Imported, said};
 use permguard_postgres as pg;
 
@@ -54,7 +54,7 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
             )?
     };
     // A volume of another layout is never read, here as at a start.
-    let layout = permguard_host::storage::layout::Layout::open(
+    let layout = permguard_host_core::storage::layout::Layout::open(
         volume,
         permguard_authority_plane::layout::SUBSYSTEM,
     )?;
@@ -64,7 +64,7 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
     permguard_authority_plane::state::postgres::open_space(database, &space)
         .context("making the revision rows of the Authority Plane's space")?;
     let dir = Dir::open(&directory)?;
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let options = volume.journal_options(permguard_host_core::storage::journal::Options::default());
     let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
         .map_err(said)
         .context("opening the tokens")?;
@@ -158,7 +158,7 @@ struct Names {
 /// the space `space`, counted as `counted.0`.
 fn table<T: permguard_authority_plane::state::Item>(
     dir: &Dir,
-    options: permguard_host::storage::journal::Options,
+    options: permguard_host_core::storage::journal::Options,
     database: &pg::Database,
     space: permguard_host::spaces::PlaneId,
     names: Names,

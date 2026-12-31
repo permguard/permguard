@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use permguard_host::storage::Dir;
-use permguard_host::storage::journal::{Journal as StorageJournal, Options as StorageOptions};
-use permguard_host::storage::write::publish_immutable;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::journal::{Journal as StorageJournal, Options as StorageOptions};
+use permguard_host_core::storage::write::publish_immutable;
 
 const CHILD_DIRECTORY: &str = "PERMGUARD_CRASH_CHILD_DIRECTORY";
 const DEFAULT_ROUNDS: u32 = 6;

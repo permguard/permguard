@@ -34,9 +34,9 @@ use super::{Home, Identity, IdentityError, Suite};
 use crate::keys::KeyProvider;
 use crate::keys::ring::Ring;
 use crate::operations::mutation::Applying;
-use crate::storage::volume::Volume;
-use crate::storage::write::{self, Published, publish_immutable};
-use crate::storage::{Dir, StorageError, crash, sequence, tombstone};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{self, Published, publish_immutable};
+use permguard_host_core::storage::{Dir, StorageError, crash, sequence, tombstone};
 
 /// The directory below `host/`.
 pub const DIRECTORY: &str = "identity";
@@ -414,7 +414,7 @@ pub fn suite_of(volume: &Volume) -> Result<Option<Suite>, IdentityError> {
 /// that holds no identity store asks, a Data Plane's check of its key versions.
 pub fn was_reset_at(root: &std::path::Path) -> bool {
     let retired = root
-        .join(crate::storage::volume::HOST)
+        .join(permguard_host_core::storage::volume::HOST)
         .join(DIRECTORY)
         .join(RETIRED);
     std::fs::read_dir(retired)

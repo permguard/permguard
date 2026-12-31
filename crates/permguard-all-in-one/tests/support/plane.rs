@@ -65,7 +65,7 @@ pub async fn start(volume: &Path) -> Plane {
         .expect("an identifier"),
     )
     .expect("a Plane's space");
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         &volume.join("host-volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )

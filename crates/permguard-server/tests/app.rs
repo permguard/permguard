@@ -478,8 +478,8 @@ async fn test_volume_claim_moves_the_generation_forward_and_never_back() {
 
 #[tokio::test]
 async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
-    use permguard_host::storage::Dir;
-    use permguard_host::storage::journal::{Journal, Options};
+    use permguard_host_core::storage::Dir;
+    use permguard_host_core::storage::journal::{Journal, Options};
 
     let volume = env::temp_dir().join(format!(
         "permguard-app-test-verify-{}-{:?}",
@@ -513,7 +513,7 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
     );
 
     // A volume with one journal of several segments.
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("a volume");
     let journal = volume.join("data").join("journal");
     Dir::create_root(&journal).expect("journal dir");
     let (mut handle, _) = Journal::open(
@@ -573,8 +573,8 @@ async fn test_volume_verify_reports_an_entry_others_can_reach_and_fails() {
         std::thread::current().id()
     ));
     let _ = fs::remove_dir_all(&volume);
-    permguard_host::storage::Dir::create_root(&volume).expect("a volume root");
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
+    permguard_host_core::storage::Dir::create_root(&volume).expect("a volume root");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("a volume");
     let verify = Cli::try_parse_from([
         "demo-x",
         "volume",
@@ -965,14 +965,14 @@ impl SecretStore for ShortSecret {
 }
 
 /// A volume for the pseudonym root's witnesses, and the Host it belongs to.
-fn pseudonym_volume(tag: &str) -> permguard_host::storage::volume::Volume {
+fn pseudonym_volume(tag: &str) -> permguard_host_core::storage::volume::Volume {
     let root = env::temp_dir().join(format!(
         "permguard-app-pseudonym-{tag}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
     let _ = fs::remove_dir_all(&root);
-    permguard_host::storage::volume::Volume::claim(
+    permguard_host_core::storage::volume::Volume::claim(
         &root,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -1341,7 +1341,7 @@ async fn test_a_clock_set_back_across_a_restart_degrades_time_and_is_recorded() 
     {
         // A previous run, an hour in the future: it leaves its high-water mark behind.
         use permguard_core::time::Clock as _;
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             Path::new(&volume_root),
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -1403,8 +1403,8 @@ async fn test_a_clock_set_back_across_a_restart_degrades_time_and_is_recorded() 
 async fn test_a_layout_this_build_does_not_read_stops_the_server() {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::keys::home::LAYOUT_VERSION;
-    use permguard_host::storage::layout::Layout;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::layout::Layout;
+    use permguard_host_core::storage::volume::Volume;
 
     const NOW: u64 = 1_800_000_000;
     let path = config_file("layout", SERVABLE);
@@ -1484,7 +1484,7 @@ async fn test_a_run_leaves_its_records_in_verified_trails_on_the_volume() {
     let operations = Path::new(&volume_root)
         .join("host/audit/trails/operations")
         .join(trail::resource_digest(permguard_host::audit::HOST));
-    let dir = permguard_host::storage::Dir::open(&operations).expect("the trail exists");
+    let dir = permguard_host_core::storage::Dir::open(&operations).expect("the trail exists");
     let checked = trail::verify(&dir).expect("the trail verifies");
     assert!(
         checked >= 2,
@@ -1521,7 +1521,7 @@ fn host_security_records(volume: &Path) -> Vec<permguard_host::audit::record::Au
     let security = volume
         .join("host/audit/trails/security")
         .join(trail::resource_digest(permguard_host::audit::HOST));
-    let Ok(dir) = permguard_host::storage::Dir::open(&security) else {
+    let Ok(dir) = permguard_host_core::storage::Dir::open(&security) else {
         return Vec::new();
     };
     trail::days(&dir)
@@ -1704,7 +1704,7 @@ async fn test_a_production_volume_without_an_identity_refuses_to_start_and_mints
     fs::create_dir_all(&volume).expect("the mount point");
     // The volume directory is the process's own and private from `production` (TS-5).
     owner_only(&volume);
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     let refused = production_app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -1734,7 +1734,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let volume = volume_of(&path);
     let _ = fs::remove_dir_all(&volume);
     let witness = {
-        let held = permguard_host::storage::volume::Volume::claim(
+        let held = permguard_host_core::storage::volume::Volume::claim(
             &volume,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -1750,7 +1750,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
         .expect("provisioned")
         .witness()
     };
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     let storage = production_storage("50G");
     let secrets = recovery_secrets();
     let path = config_file(
@@ -1940,7 +1940,7 @@ async fn test_the_witness_is_read_from_its_file() {
     );
     // This volume's witness, recorded: the Host starts.
     let witness = {
-        let held = permguard_host::storage::volume::Volume::claim(
+        let held = permguard_host_core::storage::volume::Volume::claim(
             &volume,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -2023,7 +2023,7 @@ async fn test_a_forensic_volume_is_never_served() {
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
     use permguard_host::restore::{Marker, Mode, VolumeRestore, record};
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     let path = config_file("forensic", SERVABLE);
     let config = fs::read_to_string(&path).expect("the file reads");
@@ -2121,7 +2121,7 @@ async fn test_a_production_volume_others_may_reach_refuses_to_start() {
     let volume = volume_of(&path);
     let _ = fs::remove_dir_all(&volume);
     fs::create_dir_all(&volume).expect("the mount point");
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     fs::set_permissions(&volume, fs::Permissions::from_mode(0o755)).expect("opened up");
     let refused = app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
@@ -2150,7 +2150,7 @@ async fn test_a_production_volume_on_an_unqualified_tuple_refuses_to_start() {
     let _ = fs::remove_dir_all(&volume);
     fs::create_dir_all(&volume).expect("the mount point");
     owner_only(&volume);
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     let refused = app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -2187,7 +2187,7 @@ async fn test_a_production_deployment_without_a_backup_policy_refuses_to_start()
     let _ = fs::remove_dir_all(&volume);
     fs::create_dir_all(&volume).expect("the mount point");
     owner_only(&volume);
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     let refused = app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -2221,7 +2221,7 @@ async fn refused_with(tag: &str, text: &str) -> String {
     let _ = fs::remove_dir_all(&volume);
     fs::create_dir_all(&volume).expect("the mount point");
     owner_only(&volume);
-    permguard_host::storage::volume::set_claim(&volume, 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&volume, 1).expect("claimed");
     let refused = production_app()
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -2267,10 +2267,10 @@ fn production_storage(host_quota: &str) -> String {
     static OBSERVED: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     let (filesystem, version) = OBSERVED.get_or_init(|| {
         let root = std::env::temp_dir().join(format!("permguard-app-probe-{}", std::process::id()));
-        let dir = permguard_host::storage::Dir::create_root(&root).expect("a probe directory");
-        let report = permguard_host::storage::probe::probe(
+        let dir = permguard_host_core::storage::Dir::create_root(&root).expect("a probe directory");
+        let report = permguard_host_core::storage::probe::probe(
             &dir,
-            &permguard_host::storage::probe::Request::default(),
+            &permguard_host_core::storage::probe::Request::default(),
         )
         .expect("the test volume passes the probe");
         let _ = fs::remove_dir_all(&root);
@@ -2313,7 +2313,7 @@ fn production_app() -> App {
 
 /// The witnesses of `volume`, as a start opens them before it resolves a root.
 fn witnesses(
-    volume: &permguard_host::storage::volume::Volume,
+    volume: &permguard_host_core::storage::volume::Volume,
 ) -> permguard_host::secrets::Witnesses {
     permguard_host::secrets::Witnesses::open(volume).expect("the witnesses open")
 }

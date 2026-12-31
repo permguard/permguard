@@ -21,8 +21,8 @@
 //! for space the deletion is about to return.
 
 use permguard_core::encoding::hex;
-use permguard_host::storage::format;
-use permguard_host::storage::write::{allocate, read_view, release, replace_view};
+use permguard_host_core::storage::format;
+use permguard_host_core::storage::write::{allocate, read_view, release, replace_view};
 
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
@@ -185,7 +185,7 @@ impl<C: RecordCodec> Producer<C> {
     fn delete(
         &self,
         writer: &mut Writer,
-        root: &permguard_host::storage::Dir,
+        root: &permguard_host_core::storage::Dir,
         physical: &Physical,
         planned: &[Planned],
         pruned: &[Pruned],
@@ -290,7 +290,7 @@ impl<C: RecordCodec> Producer<C> {
     fn drop_journal_prefix(
         &self,
         writer: &mut Writer,
-        root: &permguard_host::storage::Dir,
+        root: &permguard_host_core::storage::Dir,
     ) -> Result<(), StreamError> {
         let first = writer.journal.first_index();
         let mut marks: std::collections::BTreeMap<[u8; 16], u64> =

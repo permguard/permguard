@@ -1192,8 +1192,8 @@ mod tests {
         );
 
         super::super::round::run(context).await;
-        let items = permguard_host::storage::sequence::read(
-            &permguard_host::storage::Dir::open(&mirror).expect("opens"),
+        let items = permguard_host_core::storage::sequence::read(
+            &permguard_host_core::storage::Dir::open(&mirror).expect("opens"),
             super::super::state::JOURNAL,
             1 << 20,
         )

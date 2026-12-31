@@ -78,6 +78,8 @@ tikv-jemallocator.workspace = true
 permguard-client = { workspace = true, features = ["http", "grpc", "pdp"] }
 permguard-mirror.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 # Decoding a signed response's parts, as a PEP would (WP-6.6b).
 base64.workspace = true
 # Transport parity, fault injection and the boundary registry, shared by every plane.

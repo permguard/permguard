@@ -45,7 +45,7 @@ use permguard_host::operations::journal::{Initiator, OperationId};
 use permguard_host::operations::mutation::{
     Applied, Begin, Engine, Failure, MutationError, Outcome,
 };
-use permguard_host::storage::crash::point;
+use permguard_host_core::storage::crash::point;
 use permguard_postgres as pg;
 
 use permguard_host_postgres::backups::DATABASE;

@@ -666,9 +666,9 @@ impl Store {
                 path: self.path.clone(),
                 source: std::io::Error::other("the settings path names no file"),
             })?;
-        permguard_host::storage::Dir::open(directory)
+        permguard_host_core::storage::Dir::open(directory)
             .and_then(|dir| {
-                permguard_host::storage::write::replace_bytes(
+                permguard_host_core::storage::write::replace_bytes(
                     &dir,
                     name,
                     format!("{FILE_HEADER}{body}").as_bytes(),

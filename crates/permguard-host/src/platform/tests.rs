@@ -321,7 +321,7 @@ fn the_record_is_kept_on_the_volume_and_held_again_at_start() {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let _volume = crate::storage::volume::Volume::claim(
+    let _volume = permguard_host_core::storage::volume::Volume::claim(
         &root,
         permguard_core::assurance::AssuranceProfile::Development,
     )

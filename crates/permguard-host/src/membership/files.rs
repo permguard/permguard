@@ -35,10 +35,10 @@ use sha2::{Digest as _, Sha256};
 use super::store::{Change, Doc, Listed, Listing, MemberStore};
 use super::{MembershipError, Sides, Store, record};
 use crate::spaces::PlaneId;
-use crate::storage::dir::TEMP_PREFIX;
-use crate::storage::volume::Volume;
-use crate::storage::write::{read_view, replace_view};
-use crate::storage::{Dir, StorageError, crash, format, sequence, tombstone};
+use permguard_host_core::storage::dir::TEMP_PREFIX;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{read_view, replace_view};
+use permguard_host_core::storage::{Dir, StorageError, crash, format, sequence, tombstone};
 
 /// The directory of a space's membership side, below `spaces/<plane_id>/`.
 pub const DIRECTORY: &str = super::registration::store::MEMBERS;

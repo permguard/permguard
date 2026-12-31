@@ -1316,7 +1316,7 @@ mod tests {
     use permguard_host::holds::{Deadline, HoldStore, NewHold};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
     use permguard_objects::object::Blob;
     use permguard_std::catalog::FileCatalog;
 

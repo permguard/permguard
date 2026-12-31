@@ -30,8 +30,8 @@ use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::mutation::{Mutations, Projection};
 use crate::session::Refusal;
 use crate::spaces::{PlaneId, SecurityCounter};
-use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 
 use super::testing::{
     self, Countersigning, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, asker, body, data_space,
@@ -1869,7 +1869,7 @@ fn a_registration_is_its_own_bytes_and_refuses_another_signer_set() {
 fn the_registrations_on_a_volume_keep_their_contract() {
     let root = scratch("suite");
     super::suite::registrations(&|space| Arc::new(VolumeRegistrations::new(&root, space)));
-    std::fs::create_dir_all(root.join(crate::storage::volume::HOST)).expect("host/");
+    std::fs::create_dir_all(root.join(permguard_host_core::storage::volume::HOST)).expect("host/");
     super::suite::registered(&|| Arc::new(VolumeRegistered::new(&root)));
     let _ = std::fs::remove_dir_all(root);
 }

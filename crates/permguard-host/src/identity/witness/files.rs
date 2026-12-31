@@ -79,9 +79,9 @@ fn write(path: &Path, entries: &[(String, String)]) -> Result<(), VersionsError>
         .iter()
         .map(|(version, witness)| format!("{version}\t{witness}\n"))
         .collect();
-    let dir = crate::storage::Dir::create_root(parent)
+    let dir = permguard_host_core::storage::Dir::create_root(parent)
         .map_err(|error| failed("opening", parent, error))?;
-    crate::storage::write::replace_bytes(&dir, name, text.as_bytes())
+    permguard_host_core::storage::write::replace_bytes(&dir, name, text.as_bytes())
         .map_err(|error| failed("writing", path, error))?;
     restrict(path, 0o600)
 }

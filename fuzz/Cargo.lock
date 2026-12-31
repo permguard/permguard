@@ -695,6 +695,7 @@ dependencies = [
  "permguard-core",
  "permguard-database",
  "permguard-host",
+ "permguard-host-core",
  "permguard-objects",
  "permguard-postgres",
  "ring",
@@ -798,6 +799,7 @@ dependencies = [
  "permguard-authority-contract",
  "permguard-canonical",
  "permguard-core",
+ "permguard-host-core",
  "permguard-objects",
  "permguard-owner-only",
  "ring",
@@ -809,6 +811,19 @@ dependencies = [
  "tracing",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "permguard-host-core"
+version = "0.1.0"
+dependencies = [
+ "permguard-core",
+ "permguard-objects",
+ "permguard-owner-only",
+ "ring",
+ "rustix",
+ "sha2",
+ "tracing",
 ]
 
 [[package]]
@@ -866,6 +881,7 @@ dependencies = [
  "permguard-canonical",
  "permguard-core",
  "permguard-host",
+ "permguard-host-core",
  "permguard-objects",
  "ring",
  "serde",

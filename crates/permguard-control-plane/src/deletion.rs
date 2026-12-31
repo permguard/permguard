@@ -398,7 +398,7 @@ mod tests {
         let root = scratch("run");
         let tenant = Tenant::parse(TENANT).expect("a tenant");
         let scope = Resource::plane_tenant(crate::PLANE, tenant);
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("volume"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

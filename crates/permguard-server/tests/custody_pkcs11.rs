@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use permguard_host::identity::Suite;
 use permguard_host::keys::custody::{Dek, Remote as _, Wrap as _};
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 use permguard_server::custody::pkcs11::{Hsm, HsmKek, SharedHsm, Token};
 
 /// The slots a custody keeps its references in, below `dir`.
@@ -137,7 +137,7 @@ fn a_ring_key_is_generated_in_the_token_and_signs_there(hsm: &Arc<Hsm>, root: &s
 fn the_identity_is_provisioned_and_opened_in_the_token(hsm: &Arc<Hsm>, root: &std::path::Path) {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::identity::{self, Identity, IdentityError};
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     let volume =
         Volume::claim(&root.join("volume"), AssuranceProfile::Development).expect("claimed");

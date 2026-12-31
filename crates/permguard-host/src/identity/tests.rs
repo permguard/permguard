@@ -7,8 +7,8 @@ use permguard_core::assurance::AssuranceProfile;
 
 use super::*;
 use crate::keys::FileKeyProvider;
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, write};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, write};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -106,7 +106,7 @@ fn a_copied_volume_is_the_same_host_with_a_new_boot_id() {
         let (_volume, identity) = provisioned(&root);
         (identity.host_id(), identity.boot_id())
     };
-    crate::storage::testing::copy_tree(&root, &copy).expect("the volume is copied");
+    permguard_host_core::storage::testing::copy_tree(&root, &copy).expect("the volume is copied");
     let volume = Volume::claim(&copy, AssuranceProfile::Development).expect("claimed");
     let identity = Identity::open(&volume, provider(&volume)).expect("opens");
     assert_eq!(identity.host_id(), host_id);
@@ -213,7 +213,7 @@ fn init_of_another_volume_is_refused() {
         let _ = Volume::claim(&other, AssuranceProfile::Development).expect("claimed");
     }
     let from = root.join("host").join(DIRECTORY);
-    crate::storage::testing::copy_tree(&from, &other.join("host").join(DIRECTORY))
+    permguard_host_core::storage::testing::copy_tree(&from, &other.join("host").join(DIRECTORY))
         .expect("the identity is copied");
     let volume = Volume::claim(&other, AssuranceProfile::Development).expect("claimed");
     let refused = Identity::open(&volume, provider(&volume)).expect_err("another volume");

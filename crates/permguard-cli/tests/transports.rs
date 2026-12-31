@@ -1995,7 +1995,7 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::api::{Assurance, Composition, Effective, HostApi};
     use permguard_host::authz::Authorization;
-    use permguard_host::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     let volume =
         Volume::claim(&dir.join("volume"), AssuranceProfile::Development).expect("claimed");

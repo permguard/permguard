@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::identifier::Uuid;
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 
 use super::MarkStore;
 use crate::tokens::parse_id;
@@ -50,7 +50,7 @@ fn write_marks(dir: &Dir, marks: &BTreeMap<[u8; 16], u64>) -> Result<(), String>
             .collect(),
     };
     let bytes = serde_json::to_vec(&held).map_err(|error| error.to_string())?;
-    permguard_host::storage::write::replace_bytes(dir, SIGNED_MARKS, &bytes)
+    permguard_host_core::storage::write::replace_bytes(dir, SIGNED_MARKS, &bytes)
         .map_err(|error| error.to_string())
 }
 

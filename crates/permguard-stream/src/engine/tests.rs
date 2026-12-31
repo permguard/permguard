@@ -576,7 +576,8 @@ fn rewrite_frames(records: &Path, mut change: impl FnMut(u16, &[u8]) -> Option<V
         };
         let mut segment = bytes[..48].to_vec();
         segment.extend(
-            permguard_host::storage::journal::encode_frame(kind, claim, &payload).expect("a frame"),
+            permguard_host_core::storage::journal::encode_frame(kind, claim, &payload)
+                .expect("a frame"),
         );
         std::fs::write(&path, segment).expect("rewritten");
         rewritten += 1;
@@ -817,22 +818,22 @@ fn a_successor_statement_of_an_earlier_release_verifies_as_before() {
         }),
         1
     );
-    let dir = permguard_host::storage::Dir::open(&producer_dir).expect("the stream");
+    let dir = permguard_host_core::storage::Dir::open(&producer_dir).expect("the stream");
     let mut state = super::state::State::decode(
-        &permguard_host::storage::write::read_view(
+        &permguard_host_core::storage::write::read_view(
             &dir,
             "STATE",
-            permguard_host::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
         )
         .expect("read")
         .expect("held"),
     )
     .expect("decodes");
     state.run_statement_digest = super::run::statement_digest(&envelope);
-    permguard_host::storage::write::replace_view(
+    permguard_host_core::storage::write::replace_view(
         &dir,
         "STATE",
-        permguard_host::storage::format::VIEW,
+        permguard_host_core::storage::format::VIEW,
         &state.encode().expect("encodes"),
     )
     .expect("written");
@@ -1238,10 +1239,10 @@ fn concurrent_appenders_never_share_a_sequence() {
         "each record at the sequence it was answered"
     );
     // The appends shared flushes: fewer frames than records.
-    let frames = permguard_host::storage::journal::Journal::open(
-        permguard_host::storage::Dir::open(&records_dir(&host.producer_dir(&ledger(1))))
+    let frames = permguard_host_core::storage::journal::Journal::open(
+        permguard_host_core::storage::Dir::open(&records_dir(&host.producer_dir(&ledger(1))))
             .expect("the records"),
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::journal::Options::default(),
     )
     .expect("opens")
     .0
@@ -1380,9 +1381,9 @@ fn a_stream_refused_for_want_of_space_resumes_once_there_is_room() {
 }
 
 /// The frames of a stream's journal, read without opening it.
-fn frames_of(dir: &Path) -> Vec<permguard_host::storage::journal::Frame> {
-    permguard_host::storage::journal::read_frames(
-        &permguard_host::storage::Dir::open(&records_dir(dir)).expect("the records"),
+fn frames_of(dir: &Path) -> Vec<permguard_host_core::storage::journal::Frame> {
+    permguard_host_core::storage::journal::read_frames(
+        &permguard_host_core::storage::Dir::open(&records_dir(dir)).expect("the records"),
     )
     .expect("the frames")
 }
@@ -2209,7 +2210,7 @@ fn a_journal_holding_another_streams_run_is_refused() {
 /// WP-5.1: a run that does not name the end of the run before it is refused at open.
 #[test]
 fn a_run_not_succeeding_the_one_before_is_refused() {
-    use permguard_host::storage::journal::{Journal, Options};
+    use permguard_host_core::storage::journal::{Journal, Options};
 
     let host = Host::new("unlinked");
     let producer = host.producer();
@@ -2219,7 +2220,7 @@ fn a_run_not_succeeding_the_one_before_is_refused() {
     let dir = host.producer_dir(&ledger(1));
     let opened = |records: &Path| {
         Journal::open(
-            permguard_host::storage::Dir::open(records).expect("the records"),
+            permguard_host_core::storage::Dir::open(records).expect("the records"),
             Options {
                 claim: host.volume.generation(),
                 ..Options::default()
@@ -3035,8 +3036,8 @@ fn spans_and_stream_directories_are_checked() {
     let producer = host.sealer();
     producer.append(&ledger(1), &"a".to_owned()).expect("a");
     let dir = host.producer_dir(&ledger(1));
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&dir).expect("the directory"),
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&dir).expect("the directory"),
         "signers.cbor",
         format::VIEW,
         &full.encode().expect("encodes"),
@@ -3322,8 +3323,8 @@ fn an_acknowledgement_follows_every_durable_write() {
         .expect("spans");
     assert_eq!(spans.signing(&run, 1).map(|span| span.from_seq), Some(1));
     let state = ConsumerState::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(&dir).expect("the run"),
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(&dir).expect("the run"),
             "STATE",
             format::VIEW,
         )
@@ -3680,8 +3681,8 @@ fn a_range_below_the_oldest_retained_is_gone() {
     drop(consumer);
     // What retention (WP-5.6) leaves: the bytes from 3 on.
     let dir = consumer_run_dir(&host, &host, &run);
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&dir).expect("the run"),
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&dir).expect("the run"),
         "STATE",
         format::VIEW,
         &ConsumerState {
@@ -4298,7 +4299,7 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
     let at = |claim: u64| {
         Consumer::new(
             Arc::new(super::consumer::store::FileRuns::new(
-                permguard_host::storage::Dir::open(
+                permguard_host_core::storage::Dir::open(
                     &host
                         .root
                         .join("spaces")
@@ -4310,7 +4311,7 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
                 )
                 .expect("the consumer directory"),
                 claim,
-                permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+                permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
             )),
             descriptor(),
             Text,
@@ -4337,7 +4338,7 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
         matches!(
             refused,
             Err(StreamError::Storage(
-                permguard_host::storage::StorageError::ClaimBehindData { .. }
+                permguard_host_core::storage::StorageError::ClaimBehindData { .. }
             ))
         ),
         "{refused:?}"
@@ -4468,8 +4469,8 @@ fn the_ingest_refuses_what_its_task_is_not_signed_with() {
     ingest(&consumer, &fresh, &ship_of(&fresh, &batches[0])).expect("ok");
     ingest(&consumer, &fresh, &ship_of(&fresh, &batches[1])).expect("ok");
     drop(consumer);
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&consumer_run_dir(&fresh, &fresh, &run))
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&consumer_run_dir(&fresh, &fresh, &run))
             .expect("the run"),
         "STATE",
         format::VIEW,
@@ -5807,8 +5808,8 @@ fn an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them() {
 /// The producer STATE of `ledger(1)`, as the volume holds it.
 fn producer_state(host: &Host) -> state::State {
     state::State::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(&host.producer_dir(&ledger(1)))
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(&host.producer_dir(&ledger(1)))
                 .expect("the stream"),
             "STATE",
             format::VIEW,
@@ -6055,10 +6056,10 @@ fn a_pass_anchors_audits_then_deletes_what_was_acknowledged() {
         assert!(!batches.join(format!("{at}-{}.jws", at + 1)).exists());
     }
     let anchor = super::anchor::Anchor::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(&batches).expect("dir"),
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(&batches).expect("dir"),
             super::anchor::ANCHOR,
-            permguard_host::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
         )
         .expect("read")
         .expect("held"),
@@ -6491,10 +6492,10 @@ fn a_consumer_deletes_what_its_retention_passed() {
 /// The anchor of a run's batches directory, decoded.
 fn anchor_in(dir: &Path) -> super::anchor::Anchor {
     super::anchor::Anchor::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(dir).expect("dir"),
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(dir).expect("dir"),
             super::anchor::ANCHOR,
-            permguard_host::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
         )
         .expect("read")
         .expect("an anchor"),
@@ -6562,20 +6563,20 @@ fn a_pass_stopped_after_its_anchor_or_its_base_is_finished() {
     drop(producer);
     let state = host.producer_dir(&ledger(1)).join("STATE");
     let mut held = State::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(&host.producer_dir(&ledger(1))).expect("dir"),
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(&host.producer_dir(&ledger(1))).expect("dir"),
             "STATE",
-            permguard_host::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
         )
         .expect("read")
         .expect("held"),
     )
     .expect("decoded");
     held.base = None;
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&host.producer_dir(&ledger(1))).expect("dir"),
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&host.producer_dir(&ledger(1))).expect("dir"),
         "STATE",
-        permguard_host::storage::format::VIEW,
+        permguard_host_core::storage::format::VIEW,
         &held.encode().expect("encodes"),
     )
     .expect("rewritten");
@@ -6764,10 +6765,10 @@ fn a_pre_anchor_mark_is_anchored_and_the_journal_is_caught_up() {
     let dir = host.producer_dir(&ledger(1));
     let batches = dir.join("batches").join(hex(&run));
     // What WP-5.4 left: the mark through 2, the file below it gone, no anchor.
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&batches).expect("dir"),
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&batches).expect("dir"),
         "PRUNED",
-        permguard_host::storage::format::VIEW,
+        permguard_host_core::storage::format::VIEW,
         &[0xa1, 0x01, 0x02],
     )
     .expect("marked");
@@ -6857,9 +6858,9 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
         .join(host.identity.host_id().hex())
         .join(hex(&run));
     // The second batch's records and file, without its admission: a crash between them.
-    let (mut journal, _) = permguard_host::storage::journal::Journal::open(
-        permguard_host::storage::Dir::open(&run_dir.join("records")).expect("dir"),
-        permguard_host::storage::journal::Options {
+    let (mut journal, _) = permguard_host_core::storage::journal::Journal::open(
+        permguard_host_core::storage::Dir::open(&run_dir.join("records")).expect("dir"),
+        permguard_host_core::storage::journal::Options {
             segment_bytes: 256,
             ..Default::default()
         },
@@ -7556,7 +7557,8 @@ fn the_offline_check_finds_each_alteration() {
         payload[at + 1] = b'9';
         let mut segment = bytes[..48].to_vec();
         segment.extend(
-            permguard_host::storage::journal::encode_frame(kind, claim, &payload).expect("a frame"),
+            permguard_host_core::storage::journal::encode_frame(kind, claim, &payload)
+                .expect("a frame"),
         );
         std::fs::write(&path, segment).expect("rewritten");
         rewritten = true;
@@ -7944,10 +7946,10 @@ fn the_offline_check_refuses_well_signed_lies() {
     gc_at(&consumer, host.time.now_secs() + 10);
     let altered = copy(&consumer_run, "lies-anchor");
     let held = super::anchor::Anchor::decode(
-        &permguard_host::storage::write::read_view(
-            &permguard_host::storage::Dir::open(&altered).expect("dir"),
+        &permguard_host_core::storage::write::read_view(
+            &permguard_host_core::storage::Dir::open(&altered).expect("dir"),
             super::anchor::ANCHOR,
-            permguard_host::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
         )
         .expect("read")
         .expect("an anchor"),
@@ -7962,10 +7964,10 @@ fn the_offline_check_refuses_well_signed_lies() {
         covering,
         ..held
     };
-    permguard_host::storage::write::replace_view(
-        &permguard_host::storage::Dir::open(&altered).expect("dir"),
+    permguard_host_core::storage::write::replace_view(
+        &permguard_host_core::storage::Dir::open(&altered).expect("dir"),
         super::anchor::ANCHOR,
-        permguard_host::storage::format::VIEW,
+        permguard_host_core::storage::format::VIEW,
         &lying.encode().expect("encodes"),
     )
     .expect("replaced");

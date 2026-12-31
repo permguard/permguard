@@ -140,7 +140,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
             ),
         )],
     );
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )

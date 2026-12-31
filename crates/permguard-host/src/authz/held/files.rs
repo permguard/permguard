@@ -20,9 +20,9 @@ use std::sync::{Mutex, PoisonError};
 use sha2::{Digest as _, Sha256};
 
 use super::{HeldError, HeldStore, KeptKeys, Named};
-use crate::storage::dir::Dir;
-use crate::storage::volume::Volume;
-use crate::storage::{StorageError, write};
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{StorageError, write};
 
 /// The directory below `host/`.
 pub const DIRECTORY: &str = "authority";

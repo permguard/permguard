@@ -373,7 +373,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
         permguard_host::spaces::space_at(&member, permguard_core::identifier::Kind::DataPlane)
             .expect("the space registry reads")
             .expect("the Data Plane's space");
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &member,
         permguard_core::assurance::AssuranceProfile::Development,
     )

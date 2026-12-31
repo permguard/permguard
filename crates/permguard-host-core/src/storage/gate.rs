@@ -27,9 +27,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
-use super::layout::{AUDIT_AREA, SPACES_AREA};
 use super::quota::{Class, Quota, Scope};
 use super::volume::HOST;
+use crate::areas;
 
 /// The volumes whose quotas the primitives charge, by root.
 static INSTALLED: RwLock<Vec<(PathBuf, Quota)>> = RwLock::new(Vec::new());
@@ -58,12 +58,12 @@ pub fn scope_for(dir: &Path) -> Option<Scope> {
         .filter(|(root, _)| dir.starts_with(root))
         .max_by_key(|(root, _)| root.components().count())?;
     let class = if dir.strip_prefix(root).is_ok_and(|below| {
-        below.starts_with(Path::new(HOST).join(AUDIT_AREA))
-            || below.strip_prefix(SPACES_AREA).is_ok_and(|space| {
+        below.starts_with(Path::new(HOST).join(areas::AUDIT))
+            || below.strip_prefix(areas::SPACES).is_ok_and(|space| {
                 space
                     .components()
                     .nth(1)
-                    .is_some_and(|area| area.as_os_str() == AUDIT_AREA)
+                    .is_some_and(|area| area.as_os_str() == areas::AUDIT)
             })
     }) {
         Class::Maintenance

@@ -33,8 +33,8 @@ use permguard_host::membership::registration::testing::{
 };
 use permguard_host::platform::HeldPlatform;
 use permguard_host::spaces::PlaneId;
-use permguard_host::storage::Dir;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::Dir;
 
 use crate::hosts::HostStore;
 use crate::hosts::files::FileHosts;

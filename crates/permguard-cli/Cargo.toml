@@ -34,6 +34,8 @@ permguard-core.workspace = true
 permguard-authority-plane.workspace = true
 # The grant store of a volume, worked on offline by `host grants` (WP-2.4).
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The `postgresql-s3` backend's adapter, for the offline commands on it (`shared-backend`).
 permguard-host-postgres-s3 = { workspace = true, optional = true }
 permguard-authority-plane-postgres-s3 = { workspace = true, optional = true }

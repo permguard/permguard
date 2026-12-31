@@ -27,7 +27,7 @@ use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 use serde_json::Value;
 
 /// The directory a zone keeps its event indexes in, below the zone's.
@@ -222,7 +222,7 @@ fn caught_up(
     // What a crash tore past the lines that read goes.
     let length = file.metadata().map_err(|error| error.to_string())?.len();
     if length != indexed.length {
-        permguard_host::storage::write::truncate(dir, name, &file, indexed.length)
+        permguard_host_core::storage::write::truncate(dir, name, &file, indexed.length)
             .map_err(|error| error.to_string())?;
     }
     file.seek(SeekFrom::End(0))

@@ -9,8 +9,8 @@ use super::*;
 use crate::identity::{DOCUMENT, INIT, Identities, directories};
 use crate::keys::FileKeyProvider;
 use crate::operations::mutation::Domain as _;
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, write};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, write};
 
 const NOW: u64 = 1_800_000_000;
 

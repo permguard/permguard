@@ -35,8 +35,8 @@ use permguard_host::membership::record::{Role, SpaceRef, TaskType};
 use permguard_host::membership::{Capabilities, Store};
 use permguard_host::session::Context;
 use permguard_host::spaces::{PlaneId, Space};
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 use permguard_transport::Surface;
 use serde_json::Value;
 

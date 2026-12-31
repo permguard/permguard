@@ -610,7 +610,10 @@ pub struct Host {
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<HostId>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
-    volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    volume: Option<(
+        std::path::PathBuf,
+        permguard_host_core::storage::journal::Options,
+    )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
     space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
     claimed: std::sync::Mutex<Claims>,
@@ -690,7 +693,10 @@ pub struct HostBuilder {
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<HostId>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
-    volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    volume: Option<(
+        std::path::PathBuf,
+        permguard_host_core::storage::journal::Options,
+    )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
     space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
 }
@@ -707,10 +713,10 @@ impl HostBuilder {
 
     /// The volume this process claimed: each Plane keeps its own state in its space,
     /// `spaces/<plane_id>/data/`, its journals stamped with the claim, as the Host's are.
-    pub fn volume(mut self, volume: &crate::storage::volume::Volume) -> Self {
+    pub fn volume(mut self, volume: &permguard_host_core::storage::volume::Volume) -> Self {
         self.volume = Some((
             volume.root().to_path_buf(),
-            volume.journal_options(crate::storage::journal::Options::default()),
+            volume.journal_options(permguard_host_core::storage::journal::Options::default()),
         ));
         self
     }
@@ -1471,7 +1477,10 @@ pub struct Registration {
     sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
-    volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    volume: Option<(
+        std::path::PathBuf,
+        permguard_host_core::storage::journal::Options,
+    )>,
     space: Option<crate::spaces::Space>,
 }
 
@@ -1996,11 +2005,14 @@ impl Registration {
     pub fn layout(
         &self,
         subsystem: &str,
-    ) -> Result<Option<crate::storage::layout::Layout>, crate::storage::StorageError> {
+    ) -> Result<
+        Option<permguard_host_core::storage::layout::Layout>,
+        permguard_host_core::storage::StorageError,
+    > {
         let Some((root, _)) = &self.volume else {
             return Ok(None);
         };
-        crate::storage::layout::Layout::at(root, subsystem).map(Some)
+        permguard_host_core::storage::layout::Layout::at(root, subsystem).map(Some)
     }
 
     /// This Plane's own state in its space, `spaces/<plane_id>/data/`, created on first use, and
@@ -2008,8 +2020,11 @@ impl Registration {
     pub fn state_dir(
         &self,
     ) -> Result<
-        Option<(crate::storage::Dir, crate::storage::journal::Options)>,
-        crate::storage::StorageError,
+        Option<(
+            permguard_host_core::storage::Dir,
+            permguard_host_core::storage::journal::Options,
+        )>,
+        permguard_host_core::storage::StorageError,
     > {
         let (Some((root, options)), Some(space)) = (&self.volume, &self.space) else {
             return Ok(None);
@@ -3094,20 +3109,23 @@ impl MutationHandle {
     pub fn recover(
         &self,
         domain: &dyn crate::operations::mutation::Domain,
-    ) -> Result<crate::operations::mutation::Recovered, crate::storage::StorageError> {
+    ) -> Result<crate::operations::mutation::Recovered, permguard_host_core::storage::StorageError>
+    {
         if domain.name() != self.domain {
-            return Err(crate::storage::StorageError::Refused(format!(
-                "this handle recovers `{}`, not `{}`",
-                self.domain,
-                domain.name()
-            )));
+            return Err(permguard_host_core::storage::StorageError::Refused(
+                format!(
+                    "this handle recovers `{}`, not `{}`",
+                    self.domain,
+                    domain.name()
+                ),
+            ));
         }
         self.engine
             .recover(&InSpace {
                 domain,
                 name: self.journaled(),
             })
-            .map_err(crate::storage::StorageError::Refused)
+            .map_err(permguard_host_core::storage::StorageError::Refused)
     }
 }
 
@@ -4705,7 +4723,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("permguard-handle-domain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let volume = crate::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -5977,8 +5995,11 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let volume = crate::storage::volume::Volume::claim(&root, AssuranceProfile::Development)
-            .expect("claimed");
+        let volume = permguard_host_core::storage::volume::Volume::claim(
+            &root,
+            AssuranceProfile::Development,
+        )
+        .expect("claimed");
         let time = Arc::new(TimeGuard::new(
             Arc::new(ManualClock::at(1_800_000_000)),
             Arc::new(ManualMonotonic::default()),

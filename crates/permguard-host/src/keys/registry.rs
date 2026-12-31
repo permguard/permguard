@@ -239,8 +239,8 @@ mod tests {
     use crate::keys::FileKeyProvider;
     use crate::keys::ring::Policy;
     use crate::keys::ring::testing::DATA_ATTEST;
-    use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
+    use permguard_host_core::storage::volume::Volume;
 
     #[test]
     fn the_identity_ring_is_a_view_of_the_identity_and_never_bound() {
@@ -332,7 +332,7 @@ mod custody_tests {
     use crate::keys::ring::journal_entries;
     use crate::keys::ring::testing::DATA_ATTEST;
     use crate::secrets::{KeyVersion, Root};
-    use crate::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     fn kek(name: &str, version: u64, byte: u8) -> Arc<dyn crate::keys::custody::Wrap> {
         let root =
@@ -497,7 +497,7 @@ mod custody_tests {
             .expect("private");
         // A key generated before a crash, before its journal entry.
         crate::keys::FileKeyProvider::new(
-            crate::storage::Dir::open(private.path()).expect("opens"),
+            permguard_host_core::storage::Dir::open(private.path()).expect("opens"),
         )
         .generate_addressed(Suite::Ed25519Sha256V1)
         .expect("generated");
@@ -510,7 +510,7 @@ mod custody_tests {
         // The journal written, the sealing not: the crash.
         let store: Arc<dyn RingStore> = Arc::new(
             crate::keys::ring::files::FileRing::open(
-                crate::storage::Dir::open(dir.path()).expect("opens"),
+                permguard_host_core::storage::Dir::open(dir.path()).expect("opens"),
                 DATA_ATTEST,
             )
             .expect("the ring's records open"),
@@ -741,10 +741,11 @@ mod custody_tests {
             .to_owned();
         drop(ring);
         let keys = root.join(crate::keys::ring::files::relative(DATA_ATTEST));
-        let (stranger, _) =
-            crate::keys::FileKeyProvider::new(crate::storage::Dir::open(&root).expect("opens"))
-                .generate_addressed(Suite::Ed25519Sha256V1)
-                .expect("generated");
+        let (stranger, _) = crate::keys::FileKeyProvider::new(
+            permguard_host_core::storage::Dir::open(&root).expect("opens"),
+        )
+        .generate_addressed(Suite::Ed25519Sha256V1)
+        .expect("generated");
         let original = std::fs::read(keys.join(format!("private/{slot}.key"))).expect("held");
 
         // The private half swapped: the development custody opens it and finds another key.

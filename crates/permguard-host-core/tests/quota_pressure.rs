@@ -9,10 +9,10 @@
 
 use permguard_core::fault::{self, Fault};
 use permguard_core::volume::{Floors, Limit};
-use permguard_host::storage::journal::{Journal, Options};
-use permguard_host::storage::quota::{Class, Quota};
-use permguard_host::storage::write::{Published, publish_immutable_in, replace_view_in};
-use permguard_host::storage::{Dir, StorageError, format, tombstone};
+use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::quota::{Class, Quota};
+use permguard_host_core::storage::write::{Published, publish_immutable_in, replace_view_in};
+use permguard_host_core::storage::{Dir, StorageError, format, tombstone};
 
 const FLOOR: u64 = 64 * 1024;
 const RESERVE: u64 = 8 * 1024;
@@ -243,8 +243,8 @@ fn a_quota_refuses_the_write_that_would_pass_it_and_nothing_is_written() {
 /// `QuotaExceeded` and write nothing; what a replacement frees is given back.
 #[test]
 fn every_primitive_writing_below_an_installed_volume_is_held_to_its_quota() {
-    use permguard_host::storage::gate;
-    use permguard_host::storage::write::{publish_immutable, replace_view};
+    use permguard_host_core::storage::gate;
+    use permguard_host_core::storage::write::{publish_immutable, replace_view};
 
     let root = volume("gate");
     let dir = Dir::open(&root).expect("opens");

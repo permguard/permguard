@@ -337,7 +337,7 @@ fn audit_contact(dir: &Path, host_id: &HostId) -> Option<(u64, bool)> {
     let data = permguard_host::spaces::state_dir(dir, &space).ok()?;
     let store = permguard_audit_plane::store::files::FileStore::open(
         data,
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::journal::Options::default(),
     )
     .ok()?;
     let contact = store.contact_of(host_id).ok()??;

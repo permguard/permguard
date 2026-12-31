@@ -540,7 +540,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
         "permguard://cluster.local/global/local-region/platform/data-plane/history",
     )
     .expect("the Data Plane's space");
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &working,
         permguard_core::assurance::AssuranceProfile::Development,
     )

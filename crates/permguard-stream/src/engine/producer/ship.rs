@@ -37,13 +37,13 @@ use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_host::composition::{self, Shipment, StreamShipping, Subscribed};
 use permguard_host::membership::local::LOCAL_MEMBERSHIP;
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 // What a ship message carries beside its batch's records: the envelope, the signature, the
 // framing; the statement is counted on its own. The Host's, which a ship task's floor counts too
 // (BUG-0441).
 use permguard_host::membership::shipping::SHIP_OVERHEAD_BYTES;
-use permguard_host::storage::format;
-use permguard_host::storage::write::{read_view, replace_view};
+use permguard_host_core::storage::format;
+use permguard_host_core::storage::write::{read_view, replace_view};
 use permguard_objects::cbor::Value;
 
 use super::super::batch::SealedBatch;
@@ -539,7 +539,7 @@ fn fence_of(subscribed: &Subscribed<'_>) -> super::super::run::Fence {
 /// The bytes of the records in `frames` past their run's floor in `floors`; `current` is the run
 /// open before the first frame, when a prefix went (WP-5.6).
 fn unacknowledged_bytes(
-    frames: &[permguard_host::storage::journal::Frame],
+    frames: &[permguard_host_core::storage::journal::Frame],
     mut current: Option<[u8; 16]>,
     floors: &[([u8; 16], u64)],
 ) -> Result<u64, StreamError> {
@@ -1081,7 +1081,7 @@ impl<C: RecordCodec> Producer<C> {
         // Read without the lock: an append under way leaves at most a torn tail, which is not a
         // frame yet. A prefix deleted meanwhile moves the first frame, and the frames are then
         // read again under the lock.
-        let frames = match permguard_host::storage::journal::read_frames(&records_dir) {
+        let frames = match permguard_host_core::storage::journal::read_frames(&records_dir) {
             Ok(frames)
                 if frames
                     .first()

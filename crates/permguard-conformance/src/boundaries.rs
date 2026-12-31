@@ -32,6 +32,7 @@ pub const SCANNED: &[&str] = &[
     "crates/permguard-decisions",
     "crates/permguard-events",
     "crates/permguard-host",
+    "crates/permguard-host-core",
     "crates/permguard-notp",
     "crates/permguard-transport",
     "crates/permguard-authority-plane",

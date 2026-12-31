@@ -972,7 +972,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::authz::PublicGrant;
     use crate::operations::mutation::Projection;
-    use crate::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     /// One audit record as the facade's tests read it: action, subject, target and phase.
     pub(crate) type Recorded = (String, String, Option<String>, Option<&'static str>);
@@ -1286,7 +1286,7 @@ pub(crate) mod testing {
             .to_path_buf();
         let provisioner: crate::identity::reset::Provisioner = Arc::new(move |_| {
             Ok(Arc::new(crate::keys::FileKeyProvider::new(
-                crate::storage::Dir::open(&keys)?,
+                permguard_host_core::storage::Dir::open(&keys)?,
             )) as Arc<dyn crate::keys::KeyProvider>)
         });
         let identity = Arc::new(

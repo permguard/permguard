@@ -99,7 +99,7 @@ fn facade(tag: &str) -> CatalogFacade {
 fn facade_at(root: &std::path::Path) -> CatalogFacade {
     let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
     let authorization = Arc::new(Authorization::closed());
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root.join("fence-volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -520,7 +520,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("created");
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &root.join("volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -807,7 +807,7 @@ async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowl
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("created");
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("volume"),
             permguard_core::assurance::AssuranceProfile::Development,
         )

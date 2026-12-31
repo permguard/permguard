@@ -83,6 +83,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
+# The storage library, for the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 # The tenants' fences of a test that is about something else, every tenant open.
 permguard-control-plane = { workspace = true, features = ["test-support"] }
 # The client half of the catalog's REST/gRPC parity, driven against these routes.

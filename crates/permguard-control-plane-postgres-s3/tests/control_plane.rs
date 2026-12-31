@@ -271,7 +271,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
 #[test]
 fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     use permguard_core::catalog::{Catalog as _, Selector};
-    use permguard_host::storage::verify::{Budget, Mode};
+    use permguard_host_core::storage::verify::{Budget, Mode};
 
     let test = "the_deep_verification_finds_an_object_altered_in_the_bucket";
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {

@@ -26,7 +26,7 @@ use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
 use permguard_host::authz::authority::AuthorityTrust;
 use permguard_host::authz::{Authorization, PrincipalMapper};
 use permguard_host::composition::Host;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use serde_json::Value;
 
 /// The issuer every token names: where a Host would reach the Authority Plane.
@@ -195,7 +195,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     use permguard_authority_plane::subject::Subject;
     use permguard_core::identifier::{Tenant, TenantType};
     // Laid out at version 1 first, as the Authority Plane's first start lays it out.
-    permguard_host::storage::layout::Layout::open(
+    permguard_host_core::storage::layout::Layout::open(
         volume,
         permguard_authority_plane::layout::SUBSYSTEM,
     )
@@ -208,7 +208,7 @@ fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     .expect("laid out");
     let plane = permguard_host::spaces::state_dir(root, &authority_space(volume))
         .expect("the Authority Plane's directory");
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let options = volume.journal_options(permguard_host_core::storage::journal::Options::default());
     let now = permguard_core::time::unix_now();
     let (table, _) = permguard_authority_plane::state::files::FileTable::<Identity>::of_tenants(
         &plane,
@@ -1920,7 +1920,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     let open_state = || {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         // Laid out at version 1, as the Authority Plane's first start lays it out.
-        permguard_host::storage::layout::Layout::open(
+        permguard_host_core::storage::layout::Layout::open(
             &volume,
             permguard_authority_plane::layout::SUBSYSTEM,
         )
@@ -1928,7 +1928,8 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
         .expect("laid out");
         let plane = permguard_host::spaces::state_dir(&root, &authority_space(&volume))
             .expect("the Authority Plane's directory");
-        let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+        let options =
+            volume.journal_options(permguard_host_core::storage::journal::Options::default());
         (volume, plane, options)
     };
     // The Host the Authority Plane runs on, whose records the bootstrap writes.
@@ -2152,7 +2153,7 @@ fn bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor() {
     let root = dir.join("volume");
     {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        permguard_host::storage::layout::Layout::open(
+        permguard_host_core::storage::layout::Layout::open(
             &volume,
             permguard_authority_plane::layout::SUBSYSTEM,
         )

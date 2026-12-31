@@ -122,11 +122,11 @@ mod tests {
             std::env::temp_dir().join(format!("pg-identity-sources-local-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
+        let dir = permguard_host_core::storage::Dir::open(&root).expect("a directory");
         let (table, _) = FileTable::<IdentitySource>::of_tenants(
             &dir,
             crate::identity_sources::STORE,
-            permguard_host::storage::journal::Options::default(),
+            permguard_host_core::storage::journal::Options::default(),
         )
         .expect("a table");
         let sources = LocalSources::new(table);

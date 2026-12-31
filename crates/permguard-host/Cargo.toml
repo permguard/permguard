@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-host"
-description = "The Host's own modules, starting with the storage library every subsystem writes its files through."
+description = "The Host: the process that owns one volume and runs the Planes on it. Its identity, keys, authorization, audit, memberships, operations and their composition."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,10 +13,9 @@ repository.workspace = true
 publish = false
 
 [features]
-# Named crash points in every storage protocol: a process started with `PERMGUARD_CRASH_AT=<point>`
-# aborts there, at the pass `PERMGUARD_CRASH_HIT` names. Tests only; a release build never carries
-# the check.
-crash-points = []
+# The named crash points of the storage library, which the Host's own crash tests abort at. Tests
+# only; a release build never carries the check.
+crash-points = ["permguard-host-core/crash-points"]
 # A test Authority Plane minting signed tokens and lists (`authz::testing`), for the tests of
 # every crate that authorizes a token, a certificate authority signing credentials
 # (`x509::testing`), and the proof a surface's store pool holds behind a slow store
@@ -26,7 +25,9 @@ test-support = ["dep:rcgen", "tokio/time", "permguard-core/test-support"]
 [dependencies]
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
-# The volume its owner's alone on Windows, by a protected access list (BUG-0324).
+# What it shares with a program that runs no Host: the storage library.
+permguard-host-core.workspace = true
+# A key file its owner's alone on Windows, by a protected access list (`credential`, BUG-0324).
 permguard-owner-only.workspace = true
 # The canonical CBOR of the bootstrap commitment (`authz`).
 permguard-objects.workspace = true
@@ -43,8 +44,8 @@ tracing.workspace = true
 # The bounded pools every surface runs its blocking store calls in (`blocking`): a permit taken
 # before the work is handed to the runtime's blocking threads, and refused when none is free.
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
-# The OS CSPRNG, for the volume identity (`storage::volume`); the access tokens' and status lists'
-# signatures (`authz`); the retry jitter (`jitter`).
+# The OS CSPRNG, for the ids, the nonces and the keys the Host draws; the access tokens' and status
+# lists' signatures (`authz`); the retry jitter (`jitter`).
 ring.workspace = true
 sha2.workspace = true
 # The one URI SAN of the Host's and each Plane's credential, its identifier (`credential`); the
@@ -58,7 +59,7 @@ rcgen = { workspace = true, optional = true }
 hmac.workspace = true
 zeroize.workspace = true
 
-# Directory-relative, no-follow opens and directory flushes (`storage::dir`).
+# Who the process runs as, and its memory kept out of core dumps and tracers (`process`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 

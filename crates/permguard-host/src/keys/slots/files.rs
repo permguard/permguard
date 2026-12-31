@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use super::{Kind, SlotStore, check};
 use crate::keys::{FileKeyProvider, KeyError};
-use crate::storage::write::{Published, publish_immutable, replace_bytes};
-use crate::storage::{Dir, StorageError, crash, tombstone};
+use permguard_host_core::storage::write::{Published, publish_immutable, replace_bytes};
+use permguard_host_core::storage::{Dir, StorageError, crash, tombstone};
 
 impl From<StorageError> for KeyError {
     fn from(error: StorageError) -> Self {

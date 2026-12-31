@@ -40,8 +40,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
-use permguard_host::storage::write::{Published, publish_immutable};
-use permguard_host::storage::{Dir, StorageError};
+use permguard_host_core::storage::write::{Published, publish_immutable};
+use permguard_host_core::storage::{Dir, StorageError};
 use permguard_notp::ExpectedRef;
 use permguard_objects::compress;
 use permguard_objects::digest::Digest;
@@ -791,7 +791,7 @@ impl Ledgers for FileLedgers {
         if !zones.is_dir() {
             return Ok(false);
         }
-        permguard_host::storage::Dir::open(&zones)
+        permguard_host_core::storage::Dir::open(&zones)
             .and_then(|root| root.remove_tree(&zone.to_string()))
             .map_err(|error| StoreError::Backend {
                 detail: format!("removing the zone {zone}: {error}"),
@@ -800,9 +800,9 @@ impl Ledgers for FileLedgers {
 }
 
 /// Which of this store's files are the authority and which can be rebuilt (P4).
-impl permguard_host::storage::authority::Declared for FileObjectStore {
-    fn files() -> &'static [permguard_host::storage::authority::FileClass] {
-        use permguard_host::storage::authority::{Authority, FileClass};
+impl permguard_host_core::storage::authority::Declared for FileObjectStore {
+    fn files() -> &'static [permguard_host_core::storage::authority::FileClass] {
+        use permguard_host_core::storage::authority::{Authority, FileClass};
 
         &[
             FileClass {
@@ -859,7 +859,7 @@ pub(crate) fn write_durable(root: &Path, relative: &str, bytes: &[u8]) -> Result
             .subdir(parent, true)
             .map_err(|error| storage("opening directory", error))?;
     }
-    permguard_host::storage::write::replace_bytes(&dir, name, bytes)
+    permguard_host_core::storage::write::replace_bytes(&dir, name, bytes)
         .map_err(|error| storage("atomic replace", error))
 }
 
@@ -1062,7 +1062,7 @@ pub mod testing {
     /// The offline file engine [`offline_ref_mutations`] runs on, for a test that raises a
     /// backup barrier on it.
     pub fn offline_ref_engine(directory: &Path) -> Result<Arc<Mutations>, String> {
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             directory,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -1301,12 +1301,13 @@ mod tests {
     #[test]
     fn the_object_store_keeps_the_immutable_storage_contract() {
         struct Objects(FileObjectStore);
-        impl permguard_host::storage::testing::ImmutableStore for Objects {
+        impl permguard_host_core::storage::testing::ImmutableStore for Objects {
             fn publish(
                 &self,
                 content: &[u8],
-            ) -> std::result::Result<bool, permguard_host::storage::testing::Refused> {
-                use permguard_host::storage::testing::Refused;
+            ) -> std::result::Result<bool, permguard_host_core::storage::testing::Refused>
+            {
+                use permguard_host_core::storage::testing::Refused;
                 self.0
                     .publish_object(content)
                     .map(|(_, _, published)| published == Landed::Written)
@@ -1326,14 +1327,14 @@ mod tests {
         let store = Objects(FileObjectStore::new(scratch()));
         let content = blob_bytes("permit(principal, action, resource);");
         let forged = compress::deflate(&blob_bytes("forbid(principal, action, resource);"));
-        permguard_host::storage::testing::immutable_contract(&store, &content, &forged);
+        permguard_host_core::storage::testing::immutable_contract(&store, &content, &forged);
     }
 
     /// A temporary a crash left anywhere in the ledger is removed once older than the bound, and a
     /// young one, which may be a write in flight, is kept; so is the old layout's `*.tmp`.
     #[test]
     fn temporaries_are_swept_by_age_across_the_ledger() {
-        use permguard_host::storage::dir::TEMP_PREFIX;
+        use permguard_host_core::storage::dir::TEMP_PREFIX;
 
         let store = FileObjectStore::new(scratch());
         let (digest, _) = store.put_object(&blob_bytes("kept")).unwrap();

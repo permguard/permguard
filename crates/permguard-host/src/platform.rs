@@ -30,7 +30,7 @@ use permguard_core::platform::{
 use permguard_objects::cbor::Value;
 
 use crate::identity::record::{Labelled, encode, uint};
-use crate::storage::{format, write};
+use permguard_host_core::storage::{format, write};
 
 pub mod document;
 
@@ -68,12 +68,12 @@ impl VolumePlatform {
     /// The record below the volume at `root`.
     pub fn new(root: &std::path::Path) -> Self {
         Self {
-            host: root.join(crate::storage::volume::HOST),
+            host: root.join(permguard_host_core::storage::volume::HOST),
         }
     }
 
-    fn dir(&self) -> Result<crate::storage::Dir, String> {
-        crate::storage::Dir::open(&self.host).map_err(|error| error.to_string())
+    fn dir(&self) -> Result<permguard_host_core::storage::Dir, String> {
+        permguard_host_core::storage::Dir::open(&self.host).map_err(|error| error.to_string())
     }
 }
 
@@ -686,8 +686,8 @@ pub mod testing {
 
     /// Keeps `record` as the platform record of the volume at `root`.
     pub fn keep(root: &std::path::Path, record: &PlatformRecord) -> Result<(), String> {
-        crate::storage::Dir::create_root(root)
-            .and_then(|dir| dir.subdir(crate::storage::volume::HOST, true))
+        permguard_host_core::storage::Dir::create_root(root)
+            .and_then(|dir| dir.subdir(permguard_host_core::storage::volume::HOST, true))
             .map_err(|error| format!("the volume's host directory: {error}"))?;
         VolumePlatform::new(root).store(record)
     }

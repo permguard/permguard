@@ -127,8 +127,11 @@ fn crash(root: &Path, at: i64, point: &str, hit: u64) -> bool {
         ])
         .env(CHILD_DIRECTORY, root)
         .env(CHILD_CLOCK, at.to_string())
-        .env(permguard_host::storage::crash::CRASH_AT, point)
-        .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
+        .env(permguard_host_core::storage::crash::CRASH_AT, point)
+        .env(
+            permguard_host_core::storage::crash::CRASH_HIT,
+            hit.to_string(),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

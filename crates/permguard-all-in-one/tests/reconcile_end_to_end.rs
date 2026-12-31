@@ -511,7 +511,7 @@ fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
         if entry
             .file_name()
             .to_string_lossy()
-            .starts_with(permguard_host::storage::dir::TEMP_PREFIX)
+            .starts_with(permguard_host_core::storage::dir::TEMP_PREFIX)
         {
             continue;
         }
@@ -631,8 +631,8 @@ fn audit_store(shared: &Path) -> Option<permguard_audit_plane::store::files::Fil
     let _ = std::fs::remove_dir_all(&copy);
     copy_tree_as_found(&audit_data(shared)?, &copy)?;
     permguard_audit_plane::store::files::FileStore::open(
-        permguard_host::storage::Dir::create_root(&copy).ok()?,
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::Dir::create_root(&copy).ok()?,
+        permguard_host_core::storage::journal::Options::default(),
     )
     .ok()
 }
@@ -792,8 +792,8 @@ impl Restored {
     }
 
     fn marker(&self) -> permguard_host::restore::Marker {
-        let held =
-            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&self.control_dir)
+            .expect("the volume is held");
         permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")
@@ -804,8 +804,8 @@ impl Restored {
     fn rewrite_marker(&self, change: impl FnOnce(&mut permguard_host::restore::Marker)) {
         let mut marker = self.marker();
         change(&mut marker);
-        let held =
-            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&self.control_dir)
+            .expect("the volume is held");
         permguard_host::restore::VolumeRestore(&held)
             .store(&marker)
             .expect("written");
@@ -818,8 +818,8 @@ impl Restored {
         use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
         use permguard_host::restore;
 
-        let held =
-            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&self.control_dir)
+            .expect("the volume is held");
         let journal = Mutations::open_offline(&held, "test").expect("the journal");
         let stopped = journal.run::<(), String>(
             Begin {
@@ -882,8 +882,8 @@ fn restore_dr(volume: &Path, snapshot: &Path) {
     )
     .expect("a BOOT");
     // A snapshot of a Host restored and never started holds a claim past its last start.
-    permguard_host::storage::volume::set_claim(volume, boot.generation + 1)
-        .or_else(|_| permguard_host::storage::volume::advance_claim(volume, false).map(|_| 0))
+    permguard_host_core::storage::volume::set_claim(volume, boot.generation + 1)
+        .or_else(|_| permguard_host_core::storage::volume::advance_claim(volume, false).map(|_| 0))
         .expect("claimed");
     let at = volume.display().to_string();
     let config = volume.join("config.yml").display().to_string();
@@ -1253,7 +1253,7 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
 
         // Everything the space took is at the Audit Plane, sealed: the last number it holds.
         let last = {
-            let held = permguard_host::storage::volume::hold(&world.control_dir)
+            let held = permguard_host_core::storage::volume::hold(&world.control_dir)
                 .expect("the volume is held");
             permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
                 .expect("the journal")
@@ -1339,8 +1339,8 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
     let unchanged = world.marker();
     assert_eq!(unchanged.settled(world.plane_id), Some(settled));
     let counter = {
-        let held =
-            permguard_host::storage::volume::hold(&world.control_dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&world.control_dir)
+            .expect("the volume is held");
         permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
             .expect("the journal")
             .last_security_seq(&world.plane_id)
@@ -1960,12 +1960,12 @@ fn kept_trails(dir: &Path, host_id: &HostId) -> Vec<(Option<[u8; 16]>, String, u
     if copy_tree_as_found(data.path(), &copy).is_none() {
         return Vec::new();
     }
-    let Some(store) = permguard_host::storage::Dir::create_root(&copy)
+    let Some(store) = permguard_host_core::storage::Dir::create_root(&copy)
         .ok()
         .and_then(|root| {
             permguard_audit_plane::store::files::FileStore::open(
                 root,
-                permguard_host::storage::journal::Options::default(),
+                permguard_host_core::storage::journal::Options::default(),
             )
             .ok()
         })
@@ -1998,8 +1998,8 @@ fn kept_starts(dir: &Path, host_id: &HostId) -> Option<Vec<TrailStart>> {
     let _ = std::fs::remove_dir_all(&copy);
     copy_tree_as_found(data.path(), &copy)?;
     let store = permguard_audit_plane::store::files::FileStore::open(
-        permguard_host::storage::Dir::create_root(&copy).ok()?,
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::Dir::create_root(&copy).ok()?,
+        permguard_host_core::storage::journal::Options::default(),
     )
     .ok()?;
     let trails = store.host_trails(host_id).ok()?;
@@ -2029,7 +2029,7 @@ fn sealed_on_the_host(trails: &Path) -> Option<u64> {
     let _ = std::fs::remove_dir_all(&copy);
     copy_tree_as_found(trails, &copy)?;
     let state = permguard_host::audit::trail::Trail::open(
-        &permguard_host::storage::Dir::create_root(&copy).ok()?,
+        &permguard_host_core::storage::Dir::create_root(&copy).ok()?,
         permguard_host::audit::Class::Security,
         "plane/authority",
         None,
@@ -2293,7 +2293,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         (authority_id, "the Authority Plane"),
     ] {
         let held = {
-            let held = permguard_host::storage::volume::hold(&copy_dir).expect("held");
+            let held = permguard_host_core::storage::volume::hold(&copy_dir).expect("held");
             permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
                 .expect("the journal")
                 .last_security_seq(&space)
@@ -2398,7 +2398,8 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         &std::fs::read(copy_dir.join("host/identity/BOOT")).expect("a start recorded"),
     )
     .expect("a BOOT");
-    permguard_host::storage::volume::set_claim(&copy_dir, boot.generation + 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&copy_dir, boot.generation + 1)
+        .expect("claimed");
     let volume = copy_dir.display().to_string();
     let config = copy_dir.join("config.yml").display().to_string();
     let plan = copy_dir.join("restore.plan").display().to_string();
@@ -2459,7 +2460,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
             String::from_utf8_lossy(&reconciled.stdout),
             String::from_utf8_lossy(&reconciled.stderr)
         );
-        let held = permguard_host::storage::volume::hold(&copy_dir).expect("held");
+        let held = permguard_host_core::storage::volume::hold(&copy_dir).expect("held");
         let marker = permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")

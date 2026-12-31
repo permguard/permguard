@@ -108,10 +108,10 @@ impl permguard_host::composition::StreamEngine for Engine {
 fn on_volume(
     working: &std::path::Path,
 ) -> (
-    permguard_host::storage::volume::Volume,
+    permguard_host_core::storage::volume::Volume,
     permguard_host::spaces::Space,
 ) {
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         working,
         permguard_core::assurance::AssuranceProfile::Development,
     )

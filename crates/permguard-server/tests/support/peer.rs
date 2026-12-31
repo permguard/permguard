@@ -25,8 +25,8 @@ use permguard_host::membership::member::Target;
 use permguard_host::membership::registration::control::ControlRegistrations;
 use permguard_host::session::Context;
 use permguard_host::spaces::{PlaneId, Space};
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::Surface;
 
@@ -75,11 +75,9 @@ pub fn host(root: &Path) -> Host {
         .path()
         .to_path_buf();
     let identity = identity.with_provisioner(Arc::new(move |_| {
-        Ok(
-            Arc::new(FileKeyProvider::new(permguard_host::storage::Dir::open(
-                &keys,
-            )?)) as Arc<dyn permguard_host::keys::KeyProvider>,
-        )
+        Ok(Arc::new(FileKeyProvider::new(
+            permguard_host_core::storage::Dir::open(&keys)?,
+        )) as Arc<dyn permguard_host::keys::KeyProvider>)
     }));
     Host {
         volume,

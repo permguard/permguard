@@ -1,6 +1,6 @@
 {
   "artifact": "The storage library journal's BASE (WP-5.6a): the view naming the first frame a journal still holds once a prefix was deleted",
-  "authority": "the journal-prefix proposal recorded in the implementation status and implemented under the owner's exception of 2026-10-16; crates/permguard-host/src/storage/journal.rs (encode_base, decode_base)",
+  "authority": "the journal-prefix proposal recorded in the implementation status and implemented under the owner's exception of 2026-10-16; crates/permguard-host-core/src/storage/journal.rs (encode_base, decode_base)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "base": {

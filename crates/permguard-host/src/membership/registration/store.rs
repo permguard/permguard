@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use super::host::{Registered, RegisteredStore};
 use super::registrar::{RegistrationStore, Registry};
 use crate::spaces::PlaneId;
-use crate::storage::{Dir, format, write};
+use permguard_host_core::storage::{Dir, format, write};
 
 /// The registrations on a backend that is not a volume: what the composition hands a Plane
 /// among the context's extensions.
@@ -115,7 +115,7 @@ pub struct VolumeRegistered {
 impl VolumeRegistered {
     pub fn new(root: &std::path::Path) -> Self {
         Self {
-            host: root.join(crate::storage::volume::HOST),
+            host: root.join(permguard_host_core::storage::volume::HOST),
         }
     }
 

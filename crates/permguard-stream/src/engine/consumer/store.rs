@@ -17,9 +17,9 @@
 
 use permguard_core::identifier::HostId;
 use permguard_host::listed::Listed;
-use permguard_host::storage::journal::{Frame, Journal, Options};
-use permguard_host::storage::write::{Published, publish_immutable, read_view, replace_view};
-use permguard_host::storage::{Dir, StorageError, format};
+use permguard_host_core::storage::journal::{Frame, Journal, Options};
+use permguard_host_core::storage::write::{Published, publish_immutable, read_view, replace_view};
+use permguard_host_core::storage::{Dir, StorageError, format};
 
 use super::super::StreamError;
 
@@ -285,8 +285,11 @@ impl Runs for FileRuns {
         if create && !producer.exists(RESERVE_FILE)? {
             // The reserve a deletion's writes take (WP-5.6b); where the filesystem cannot
             // allocate it, the consumer goes on without.
-            let _ =
-                permguard_host::storage::write::allocate(&producer, RESERVE_FILE, RESERVE_BYTES);
+            let _ = permguard_host_core::storage::write::allocate(
+                &producer,
+                RESERVE_FILE,
+                RESERVE_BYTES,
+            );
         }
         let Some(dir) = child(&producer, run, create)? else {
             return Ok(None);
@@ -399,14 +402,15 @@ impl Runs for FileRuns {
 
     fn release_reserve(&self, component: &str, producer: HostId) -> Result<(), StreamError> {
         if let Some(dir) = self.producer(component, producer, false)? {
-            permguard_host::storage::write::release(&dir, RESERVE_FILE)?;
+            permguard_host_core::storage::write::release(&dir, RESERVE_FILE)?;
         }
         Ok(())
     }
 
     fn keep_reserve(&self, component: &str, producer: HostId) {
         if let Ok(Some(dir)) = self.producer(component, producer, false) {
-            let _ = permguard_host::storage::write::allocate(&dir, RESERVE_FILE, RESERVE_BYTES);
+            let _ =
+                permguard_host_core::storage::write::allocate(&dir, RESERVE_FILE, RESERVE_BYTES);
         }
     }
 
@@ -435,7 +439,7 @@ fn names_of(dir: &Dir, shelf: &str) -> Result<Vec<String>, StreamError> {
         Some(dir) => Ok(dir
             .names()?
             .into_iter()
-            .filter(|name| !name.starts_with(permguard_host::storage::dir::TEMP_PREFIX))
+            .filter(|name| !name.starts_with(permguard_host_core::storage::dir::TEMP_PREFIX))
             .collect()),
         None => Ok(Vec::new()),
     }
@@ -557,7 +561,7 @@ mod tests {
                 Arc::new(FileRuns::new(
                     Dir::open(&case).expect("opened"),
                     0,
-                    permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+                    permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
                 ))
             },
             // Below the case made last, whose runs these are.

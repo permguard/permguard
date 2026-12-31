@@ -12,10 +12,10 @@
 
 use std::sync::Arc;
 
-use crate::storage::layout::Layout;
-use crate::storage::volume::Volume;
-use crate::storage::{Result, StorageError};
 use crate::time::TimeGuard;
+use permguard_host_core::storage::layout::Layout;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Result, StorageError};
 
 use super::registry::{Home, OpenError, Stores};
 

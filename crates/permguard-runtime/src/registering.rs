@@ -930,7 +930,7 @@ mod tests {
             Identity::provision(
                 &world.volume,
                 Arc::new(permguard_host::keys::FileKeyProvider::new(
-                    permguard_host::storage::Dir::open(&keys).expect("opens"),
+                    permguard_host_core::storage::Dir::open(&keys).expect("opens"),
                 )),
                 permguard_host::identity::Suite::Ed25519Sha256V1,
                 world.time.now_secs(),

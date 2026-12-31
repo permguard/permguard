@@ -11,8 +11,8 @@ use permguard_core::time::ManualClock;
 use super::*;
 use crate::keys::ring::Policy;
 use crate::keys::ring::testing::DATA_ATTEST;
-use crate::storage::volume::Volume;
 use crate::time::{ManualMonotonic, TimeGuard};
+use permguard_host_core::storage::volume::Volume;
 
 const START: i64 = 1_800_000_000;
 
@@ -671,7 +671,8 @@ fn a_manifest_signed_by_a_key_not_active_at_the_frontier_is_refused() {
         .1
         .to_owned();
     let private = crate::keys::FileKeyProvider::new(
-        crate::storage::Dir::open(&host.root.join("host/keys/operations/private")).expect("opens"),
+        permguard_host_core::storage::Dir::open(&host.root.join("host/keys/operations/private"))
+            .expect("opens"),
     );
     let forged = Sign1::sign_with(
         Suite::Ed25519Sha256V1,

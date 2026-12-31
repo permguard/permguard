@@ -49,7 +49,7 @@ fn test_every_scoped_crate_exists_and_the_library_is_a_backend() {
     }
     assert!(
         is_backend(
-            "crates/permguard-host/src/storage/journal.rs",
+            "crates/permguard-host-core/src/storage/journal.rs",
             &rules.backends
         ),
         "the storage library is not listed as a backend"
@@ -70,7 +70,7 @@ fn test_a_seeded_reach_is_found_however_it_is_written() {
         use std::fs as files;
         use std::{fs::File, io};
         use tokio::fs::*;
-        use permguard_host::storage::{Dir, write};
+        use permguard_host_core::storage::{Dir, write};
 
         pub fn read(path: &std::path::Path) -> io::Result<Vec<u8>> {
             std::fs::read(path)
@@ -80,7 +80,7 @@ fn test_a_seeded_reach_is_found_however_it_is_written() {
             format!("{:?}", std::fs::metadata(path).map(|m| m.len()))
         }
 
-        pub fn kept(dir: &permguard_host::storage::Dir) {}
+        pub fn kept(dir: &permguard_host_core::storage::Dir) {}
 
         #[cfg(not(test))]
         pub fn production_only(path: &str) -> io::Result<String> {
@@ -102,11 +102,11 @@ fn test_a_seeded_reach_is_found_however_it_is_written() {
             ("filesystem", "std::fs"),
             ("filesystem", "std::fs::File"),
             ("filesystem", "tokio::fs"),
-            ("storage library", "permguard_host::storage::Dir"),
-            ("storage library", "permguard_host::storage::write"),
+            ("storage library", "permguard_host_core::storage::Dir"),
+            ("storage library", "permguard_host_core::storage::write"),
             ("filesystem", "std::fs::read"),
             ("filesystem", "std::fs::metadata"),
-            ("storage library", "permguard_host::storage::Dir"),
+            ("storage library", "permguard_host_core::storage::Dir"),
             ("filesystem", "std::fs::read_to_string"),
         ],
         "{found:#?}"
@@ -130,8 +130,8 @@ fn test_the_library_is_found_by_its_local_path_only_in_its_own_crate() {
         }
     ";
     let inside = scan(
-        "crates/permguard-host/src/seeded.rs",
-        "permguard-host",
+        "crates/permguard-host-core/src/seeded.rs",
+        "permguard-host-core",
         local,
     );
     assert_eq!(

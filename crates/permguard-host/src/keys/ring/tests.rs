@@ -16,10 +16,10 @@ use super::*;
 use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
 use crate::operations::mutation::Applying;
-use crate::storage::volume::Volume;
-use crate::storage::write::{read_view, replace_view};
-use crate::storage::{Dir, format, sequence};
 use crate::time::ManualMonotonic;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{read_view, replace_view};
+use permguard_host_core::storage::{Dir, format, sequence};
 use permguard_objects::crypto::suite::SigningKey;
 
 const NOW: i64 = 1_800_000_000;
@@ -271,7 +271,7 @@ fn ring_cbor_is_rebuilt_from_the_journal() {
         .expect("read")
         .expect("held");
     drop(ring);
-    crate::storage::tombstone::delete(&dir, VIEW).expect("removed");
+    permguard_host_core::storage::tombstone::delete(&dir, VIEW).expect("removed");
     assert!(!dir.exists(VIEW).expect("listed"));
 
     let reopened = fixture.ring();
@@ -549,7 +549,7 @@ fn a_tampered_journal_refuses_to_open() {
     for entry in &entries {
         bytes.extend(entry.encode().expect("encodes"));
     }
-    crate::storage::write::replace_bytes(&dir, JOURNAL, &bytes).expect("rewritten");
+    permguard_host_core::storage::write::replace_bytes(&dir, JOURNAL, &bytes).expect("rewritten");
     let refused = Ring::open(
         &fixture.volume,
         DATA_ATTEST,
@@ -940,7 +940,7 @@ fn a_ring_left_without_an_active_key_by_a_crash_has_one_at_the_next_maintenance(
     let entries = journal_entries(&dir).expect("journal");
     let mut bytes = Vec::new();
     bytes.extend(entries[0].encode().expect("encodes"));
-    crate::storage::write::replace_bytes(&dir, JOURNAL, &bytes).expect("rewritten");
+    permguard_host_core::storage::write::replace_bytes(&dir, JOURNAL, &bytes).expect("rewritten");
     let ring = fixture.ring();
     assert!(ring.active_key_id().is_err());
     ring.maintain().expect("restored");

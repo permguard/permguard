@@ -310,8 +310,9 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
         .join(permguard_host::spaces::DATA);
     std::fs::create_dir_all(&data).expect("its data");
     use permguard_authority_plane::layout::{SUBSYSTEM, on_volume};
-    let layout = permguard_host::storage::layout::Layout::open(&held, SUBSYSTEM).expect("read");
-    let data = permguard_host::storage::Dir::open(&data).expect("its data");
+    let layout =
+        permguard_host_core::storage::layout::Layout::open(&held, SUBSYSTEM).expect("read");
+    let data = permguard_host_core::storage::Dir::open(&data).expect("its data");
     on_volume(&layout, &data, 1).expect("laid out");
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         std::time::Duration::from_secs(30),

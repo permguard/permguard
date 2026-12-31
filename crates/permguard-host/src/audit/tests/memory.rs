@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::audit::Class;
 use crate::audit::store::{Listed, Trails};
 use crate::audit::trail::{self, Place, State, Trail, TrailStore};
-use crate::storage::{Result as StorageResult, StorageError};
+use permguard_host_core::storage::{Result as StorageResult, StorageError};
 
 pub(super) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

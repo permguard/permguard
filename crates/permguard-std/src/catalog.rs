@@ -60,8 +60,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use permguard_host::storage::write::replace_bytes;
-use permguard_host::storage::{Dir, StorageError};
+use permguard_host_core::storage::write::replace_bytes;
+use permguard_host_core::storage::{Dir, StorageError};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 

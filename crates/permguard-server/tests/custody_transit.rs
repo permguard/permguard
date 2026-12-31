@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use permguard_host::identity::Suite;
 use permguard_host::keys::custody::{Dek, Remote as _, Wrap as _};
-use permguard_host::storage::Dir;
+use permguard_host_core::storage::Dir;
 use permguard_server::custody::{Endpoint, Transit, TransitKek, WRAP_TRANSIT};
 
 /// The slots a custody keeps its references in, below `dir`.

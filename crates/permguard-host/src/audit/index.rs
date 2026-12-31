@@ -23,9 +23,9 @@
 //! volume can remove the index as well; what this answers is the deletion of a trail that leaves
 //! its index behind, and the verifier says when a volume keeps no index at all.
 
-use crate::storage::dir::TEMP_PREFIX;
-use crate::storage::write::{Published, publish_immutable};
-use crate::storage::{Dir, Result as StorageResult, StorageError};
+use permguard_host_core::storage::dir::TEMP_PREFIX;
+use permguard_host_core::storage::write::{Published, publish_immutable};
+use permguard_host_core::storage::{Dir, Result as StorageResult, StorageError};
 
 use super::Class;
 use super::record::TrailMeta;

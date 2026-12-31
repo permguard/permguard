@@ -317,7 +317,7 @@ async fn under_dual_control_a_reset_runs_once_another_operator_approved_it() {
 /// operations record: what a composed server hands the facade.
 fn sealing(
     api: &mut HostApi,
-    volume: &crate::storage::volume::Volume,
+    volume: &permguard_host_core::storage::volume::Volume,
 ) -> Arc<crate::audit::Engine> {
     let identity = api.identity.as_deref().expect("an identity");
     let engine = Arc::new(

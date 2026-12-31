@@ -21,6 +21,8 @@ permguard-core.workspace = true
 # The versions of every owner's tables, checked at start.
 permguard-database.workspace = true
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 permguard-host-postgres.workspace = true
 permguard-objects.workspace = true
 permguard-postgres.workspace = true

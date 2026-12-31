@@ -67,7 +67,7 @@ fn file_custody(dir: &Path, kek: &str, assurance: &str) -> PathBuf {
 fn first_start(volume: &Path, config: &Path) {
     use permguard_server::offline;
     let config = offline::config(env!("CARGO_PKG_VERSION"), Some(config)).expect("the config");
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -392,7 +392,7 @@ fn under_dual_control_the_offline_reset_is_refused_until_approved() {
             stderr(&refused)
         );
     }
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -454,7 +454,7 @@ fn an_interrupted_reset_is_completed_by_reset_run_without_a_plan() {
     let resumed = json(&host(&["reset", "run"]));
     assert_eq!(resumed["old_host_id"], old.as_str());
     assert_ne!(resumed["host_id"], old.as_str());
-    let held = permguard_host::storage::volume::Volume::claim(
+    let held = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )
@@ -492,7 +492,7 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
         use permguard_server::offline;
         let config = offline::config(env!("CARGO_PKG_VERSION"), None)
             .expect("no listen address is needed offline");
-        let held = permguard_host::storage::volume::Volume::claim(
+        let held = permguard_host_core::storage::volume::Volume::claim(
             &volume,
             permguard_core::assurance::AssuranceProfile::Development,
         )

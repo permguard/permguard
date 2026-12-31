@@ -225,7 +225,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::storage::Dir;
+    use permguard_host_core::storage::Dir;
 
     fn scratch(tag: &str) -> Dir {
         let path = std::env::temp_dir().join(format!(

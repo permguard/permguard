@@ -4,7 +4,7 @@
 //! The durability inventory: one storage library, and nothing beside it (WP-1.11).
 //!
 //! Every temporary, rename, hard link, flush and tail cut on a Permguard volume goes through
-//! `permguard-host::storage`. This check reads every crate's source as a syntax tree and finds
+//! `permguard-host-core::storage`. This check reads every crate's source as a syntax tree and finds
 //! the primitives anywhere else:
 //!
 //! | Primitive              | Seen as                                                                          |
@@ -32,7 +32,7 @@ use serde::Deserialize;
 use syn::visit::Visit;
 
 /// The directory whose code may use the primitives: the storage library.
-pub const LIBRARY: &str = "crates/permguard-host/src/storage/";
+pub const LIBRARY: &str = "crates/permguard-host-core/src/storage/";
 /// This file: it names the patterns it looks for.
 const SELF: &str = "crates/permguard-conformance/src/durability.rs";
 

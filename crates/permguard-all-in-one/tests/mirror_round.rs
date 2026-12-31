@@ -951,7 +951,7 @@ async fn a_held_ledger_keeps_its_mirror() {
         .expect("staging");
 
     let host = scratch("held-host");
-    let claimed = permguard_host::storage::volume::Volume::claim(
+    let claimed = permguard_host_core::storage::volume::Volume::claim(
         &host,
         permguard_core::assurance::AssuranceProfile::Development,
     )

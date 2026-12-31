@@ -156,7 +156,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch");
     let files = FileRuns::new(
-        permguard_host::storage::Dir::create_root(&root).expect("a directory"),
+        permguard_host_core::storage::Dir::create_root(&root).expect("a directory"),
         1,
         64,
     );

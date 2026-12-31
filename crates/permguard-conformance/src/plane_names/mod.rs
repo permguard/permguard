@@ -101,6 +101,7 @@ const SCOPES: &[(&str, Scope)] = &[
     ("permguard-core", Scope::Shared),
     ("permguard-database", Scope::Shared),
     ("permguard-host", Scope::Shared),
+    ("permguard-host-core", Scope::Shared),
     ("permguard-host-postgres", Scope::Shared),
     ("permguard-host-postgres-s3", Scope::Shared),
     ("permguard-net", Scope::Shared),

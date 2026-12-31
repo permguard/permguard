@@ -404,9 +404,9 @@ fn keep_name(working_dir: &Path, space: &Space, name: &Name) -> Result<(), Strin
     let directory = path
         .parent()
         .ok_or_else(|| format!("{} has no directory", path.display()))?;
-    let dir = crate::storage::Dir::create_root(directory)
+    let dir = permguard_host_core::storage::Dir::create_root(directory)
         .map_err(|error| format!("opening {}: {error}", directory.display()))?;
-    crate::storage::write::publish_immutable(
+    permguard_host_core::storage::write::publish_immutable(
         &dir,
         space.kind.as_str(),
         format!("{name}\n").as_bytes(),

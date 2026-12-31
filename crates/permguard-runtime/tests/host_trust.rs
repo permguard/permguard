@@ -129,7 +129,7 @@ async fn sec_049_an_unfederated_host_starts_alone_as_an_infrastructure_host() {
     let text = identifier.to_string();
     assert!(text.starts_with(NAMESPACE), "{text}");
     // The name is the host_id the identity holds.
-    let claimed = permguard_host::storage::volume::Volume::claim(
+    let claimed = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )

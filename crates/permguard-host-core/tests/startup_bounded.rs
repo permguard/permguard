@@ -13,10 +13,10 @@
 use std::path::{Path, PathBuf};
 
 use permguard_core::volume::{Floors, Limit};
-use permguard_host::storage::Dir;
-use permguard_host::storage::journal::{Journal, Options};
-use permguard_host::storage::quota::{Class, Quota};
-use permguard_host::storage::verify::{self, Budget, Mode, Report};
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::quota::{Class, Quota};
+use permguard_host_core::storage::verify::{self, Budget, Mode, Report};
 
 const SEGMENTS: usize = 400;
 

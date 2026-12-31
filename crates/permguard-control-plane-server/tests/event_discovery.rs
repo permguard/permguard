@@ -110,7 +110,7 @@ fn in_its_space(
     builder: permguard_host::composition::HostBuilder,
     config: &permguard_core::Config,
 ) -> permguard_host::composition::HostBuilder {
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &config.working_dir().join("host-volume"),
         permguard_core::assurance::AssuranceProfile::Development,
     )

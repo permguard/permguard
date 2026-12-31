@@ -25,9 +25,9 @@ use std::time::Duration;
 
 use permguard_core::metrics::Metric;
 use permguard_core::volume::VolumeConfig;
-use permguard_host::storage::quota::{Quota, Usage};
-use permguard_host::storage::volume::Volume;
-use permguard_host::storage::{Dir, journal};
+use permguard_host_core::storage::quota::{Quota, Usage};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, journal};
 
 /// How often the floor is judged.
 pub const PASS: Duration = Duration::from_secs(5);
@@ -211,7 +211,7 @@ mod tests {
 
     use permguard_core::metrics::{Label, Recorder, Sample};
     use permguard_core::volume::{Floors, Limit};
-    use permguard_host::storage::quota::ScopeUsage;
+    use permguard_host_core::storage::quota::ScopeUsage;
 
     use super::*;
 

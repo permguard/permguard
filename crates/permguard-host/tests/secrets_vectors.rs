@@ -123,7 +123,7 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
         hex(&v["zone_root"]["key"])
     );
     // The tenant's zone root, kept in a Control Plane's space as one minted is.
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &scratch("zone-root"),
         permguard_core::assurance::AssuranceProfile::Development,
     )

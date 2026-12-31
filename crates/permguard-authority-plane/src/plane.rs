@@ -198,8 +198,8 @@ pub struct SpaceStores {
 /// a start opens, and what `authority bootstrap` and `restore reconcile` open offline, the layout
 /// manifest judged first by each (SEC-055).
 pub fn open_on_volume(
-    dir: &permguard_host::storage::Dir,
-    options: permguard_host::storage::journal::Options,
+    dir: &permguard_host_core::storage::Dir,
+    options: permguard_host_core::storage::journal::Options,
 ) -> Result<SpaceStores, String> {
     use state::files::FileTable;
     let registry = tokens::files::FileTokens::open(dir, options)
@@ -326,10 +326,13 @@ fn compose(
     };
     let (dir, options) = match (&shared, registration.state_dir()) {
         (None, Ok(Some(found))) => found,
-        (Some(_), _) => match permguard_host::storage::Dir::create_root(
+        (Some(_), _) => match permguard_host_core::storage::Dir::create_root(
             &config.working_dir().join("planes").join(crate::PLANE),
         ) {
-            Ok(dir) => (dir, permguard_host::storage::journal::Options::default()),
+            Ok(dir) => (
+                dir,
+                permguard_host_core::storage::journal::Options::default(),
+            ),
             Err(error) => {
                 fail("its directory does not open", &error);
                 return None;

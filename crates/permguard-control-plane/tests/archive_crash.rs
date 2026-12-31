@@ -91,8 +91,11 @@ fn crash(root: &Path, point: &str, hit: u64) -> std::process::ExitStatus {
             "--nocapture",
         ])
         .env(CHILD_DIRECTORY, root)
-        .env(permguard_host::storage::crash::CRASH_AT, point)
-        .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
+        .env(permguard_host_core::storage::crash::CRASH_AT, point)
+        .env(
+            permguard_host_core::storage::crash::CRASH_HIT,
+            hit.to_string(),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

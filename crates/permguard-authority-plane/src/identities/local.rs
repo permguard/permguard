@@ -108,8 +108,8 @@ impl IdentityDirectory for LocalDirectory {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::storage::Dir;
-    use permguard_host::storage::journal::Options;
+    use permguard_host_core::storage::Dir;
+    use permguard_host_core::storage::journal::Options;
 
     use super::*;
     use crate::identities::{Assignment, IdentityState};

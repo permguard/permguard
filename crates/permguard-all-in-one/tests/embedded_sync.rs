@@ -72,7 +72,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     .expect("the configuration builds");
     // The mirrors live in the Data Plane's space on the application's volume.
     let root = embedded::mirrors(&working);
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &working,
         permguard_core::assurance::AssuranceProfile::Development,
     )

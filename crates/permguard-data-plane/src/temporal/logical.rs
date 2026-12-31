@@ -249,8 +249,8 @@ impl Logical {
         };
         let bytes = serde_json::to_vec(&body)
             .map_err(|error| JournalError::Malformed(format!("the logical index: {error}")))?;
-        let dir = permguard_host::storage::Dir::create_root(&self.directory).map_err(io)?;
-        permguard_host::storage::write::replace_bytes(&dir, FILE, &bytes).map_err(io)?;
+        let dir = permguard_host_core::storage::Dir::create_root(&self.directory).map_err(io)?;
+        permguard_host_core::storage::write::replace_bytes(&dir, FILE, &bytes).map_err(io)?;
         self.changed = false;
         Ok(())
     }

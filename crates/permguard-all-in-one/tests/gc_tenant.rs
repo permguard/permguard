@@ -590,7 +590,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
             .expect("the registry reads")
             .expect("the Control Plane's space");
     let last = || {
-        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&dir).expect("the volume is held");
         permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
             .expect("the journal")
             .last_security_seq(&space.plane_id())
@@ -654,7 +654,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         &std::fs::read(dir.join("host/identity/BOOT")).expect("a start recorded"),
     )
     .expect("a BOOT");
-    permguard_host::storage::volume::set_claim(&dir, boot.generation + 1).expect("claimed");
+    permguard_host_core::storage::volume::set_claim(&dir, boot.generation + 1).expect("claimed");
     let restore_plan = dir.join("restore.plan").display().to_string();
     offline(
         &dir,
@@ -691,7 +691,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         ]),
     );
     let marker = {
-        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&dir).expect("the volume is held");
         permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")
@@ -731,7 +731,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         "{said}"
     );
     let still = {
-        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&dir).expect("the volume is held");
         permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")
@@ -779,7 +779,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
         ]),
     );
     let accepted = {
-        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        let held = permguard_host_core::storage::volume::hold(&dir).expect("the volume is held");
         permguard_host::restore::VolumeRestore(&held)
             .load()
             .expect("reads")

@@ -24,7 +24,7 @@ use permguard_host::authz::Authorization;
 use permguard_host::membership::member::{Connector as _, Target};
 use permguard_host::session::record::Operation;
 use permguard_host::session::{Context, Frame};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::Connection;
 use permguard_transport::Surface;
 

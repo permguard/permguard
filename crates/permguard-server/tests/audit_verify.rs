@@ -17,8 +17,8 @@ use permguard_core::{AuditEvent, BuildSettings, KeyManager as _, ProductIdentity
 use permguard_host::audit::{Engine, Stamp, config_revision};
 use permguard_host::identity::Suite;
 use permguard_host::keys::ring::{self, HOST_OPERATIONS, Policy, Ring};
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::{App, Cli, DefaultServerHost};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;

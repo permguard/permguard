@@ -62,10 +62,10 @@ use permguard_core::server::Health;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 
 use super::journal::{Commit, Entry, Initiator, Intent, MAX_ENTRY_BYTES, OperationId, RequestKey};
-use crate::storage::crash;
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, StorageError, sequence, write};
 use crate::time::TimeGuard;
+use permguard_host_core::storage::crash;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, StorageError, sequence, write};
 
 /// The directory below `host/audit/`.
 pub const DIRECTORY: &str = "mutations";

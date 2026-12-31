@@ -17,7 +17,7 @@ use crate::keys::record::State as KeyState;
 use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring, RingError};
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Mutations};
-use crate::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 const IDENTITY: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

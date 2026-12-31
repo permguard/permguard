@@ -30,8 +30,8 @@ use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::restore::reconcile::Found;
 use permguard_host::session::Refusal as LinkRefusal;
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::storage::volume::Volume;
 use permguard_objects::digest::Digest;
 
 use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
@@ -283,7 +283,7 @@ fn on_postgresql(test: &str, body: fn()) {
 
 /// The store of a world's Audit Plane: on its volume at `data`, or in the database of
 /// [`on_postgresql`] under a space of its own.
-fn store_at(data: permguard_host::storage::Dir) -> Arc<dyn Store> {
+fn store_at(data: permguard_host_core::storage::Dir) -> Arc<dyn Store> {
     let shared = ON_POSTGRESQL.with(|held| {
         held.borrow_mut().as_mut().map(|(database, taken)| {
             *taken += 1;
@@ -296,8 +296,11 @@ fn store_at(data: permguard_host::storage::Dir) -> Arc<dyn Store> {
             permguard_host::spaces::PlaneId::from_bytes([taken; 16]),
         )),
         None => Arc::new(
-            FileStore::open(data, permguard_host::storage::journal::Options::default())
-                .expect("the store opens"),
+            FileStore::open(
+                data,
+                permguard_host_core::storage::journal::Options::default(),
+            )
+            .expect("the store opens"),
         ),
     }
 }
@@ -442,7 +445,7 @@ fn world_of(
             ),
         )
     };
-    let data = permguard_host::storage::Dir::create_root(&data).expect("dir");
+    let data = permguard_host_core::storage::Dir::create_root(&data).expect("dir");
     let store = store_at(data);
     let plane = Arc::new(
         AuditPlane::new(
@@ -725,14 +728,17 @@ fn code_of<T: std::fmt::Debug>(answer: Result<T, Refusal>) -> &'static str {
 #[test]
 fn the_file_store_keeps_the_contract() {
     let root = scratch("files-suite");
-    let data = permguard_host::storage::Dir::create_root(&root).expect("dir");
-    let store =
-        FileStore::open(data, permguard_host::storage::journal::Options::default()).expect("opens");
+    let data = permguard_host_core::storage::Dir::create_root(&root).expect("dir");
+    let store = FileStore::open(
+        data,
+        permguard_host_core::storage::journal::Options::default(),
+    )
+    .expect("opens");
     crate::store::suite::the_store_keeps_the_contract(&store);
     // What it kept reads back after a restart.
     let reopened = FileStore::open(
-        permguard_host::storage::Dir::create_root(&root).expect("dir"),
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::Dir::create_root(&root).expect("dir"),
+        permguard_host_core::storage::journal::Options::default(),
     )
     .expect("reopens");
     assert_eq!(
@@ -3403,8 +3409,8 @@ fn sec_007_a_live_session_kept_in_the_store_refuses_a_clone_on_a_volume() {
         let root = scratch_path("clone-volume").join("audit-plane");
         Arc::new(
             FileStore::open(
-                permguard_host::storage::Dir::create_root(&root).expect("dir"),
-                permguard_host::storage::journal::Options::default(),
+                permguard_host_core::storage::Dir::create_root(&root).expect("dir"),
+                permguard_host_core::storage::journal::Options::default(),
             )
             .expect("reopens"),
         )
@@ -3454,7 +3460,8 @@ fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
         permguard_host::spaces::PlaneId::from_bytes([0xa1; 16]),
         Arc::new(permguard_host::membership::registration::testing::Discarding),
     );
-    let data = permguard_host::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
+    let data =
+        permguard_host_core::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
     let store = store_at(data);
     let plane = Arc::new(AuditPlane::new(
         PermguardId::parse(own).expect("parses"),

@@ -503,7 +503,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("permguard-offline-test-kms-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let volume = permguard_host::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )

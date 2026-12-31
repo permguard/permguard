@@ -42,7 +42,7 @@ type AuditVerifier =
     Box<dyn Fn(&Path, Option<&Path>, Option<&Path>) -> Result<String> + Send + Sync>;
 
 /// A content-addressed tree on the volume and the check of its files: what `volume verify` reads.
-pub use permguard_host::storage::verify::VerifiedTree;
+pub use permguard_host_core::storage::verify::VerifiedTree;
 
 #[cfg(feature = "cli")]
 /// Reads a key ring on disk and returns its public keys as a JWKS document.

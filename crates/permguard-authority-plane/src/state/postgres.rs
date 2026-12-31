@@ -578,8 +578,8 @@ mod tests {
     /// import over a table changed here is refused.
     #[test]
     fn a_table_of_a_volume_is_imported_as_it_was() {
-        use permguard_host::storage::dir::Dir;
-        use permguard_host::storage::journal::Options;
+        use permguard_host_core::storage::dir::Dir;
+        use permguard_host_core::storage::journal::Options;
 
         use crate::state::files::FileTable;
 

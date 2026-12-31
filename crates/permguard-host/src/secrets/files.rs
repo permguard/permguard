@@ -27,9 +27,9 @@ use super::{
     ZonePurpose, ZoneTuple,
 };
 use crate::spaces::{self, PlaneId, tenants::TENANTS};
-use crate::storage::dir::TEMP_PREFIX;
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, StorageError, write};
+use permguard_host_core::storage::dir::TEMP_PREFIX;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, StorageError, write};
 
 /// A witness as an export carries it: its path below `host/state/witness/`, and itself.
 pub type Witness = (Vec<String>, [u8; 32]);

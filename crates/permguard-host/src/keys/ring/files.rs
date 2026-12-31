@@ -32,10 +32,12 @@ use crate::keys::registry::Stores;
 use crate::keys::slots::files::FileSlots;
 use crate::keys::{FileKeyProvider, KeyProvider};
 use crate::operations::mutation::Applying;
-use crate::storage::volume::Volume;
-use crate::storage::write::{Published, publish_immutable, read_view, replace_bytes, replace_view};
-use crate::storage::{Dir, StorageError, crash, format, sequence, tombstone};
 use crate::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{
+    Published, publish_immutable, read_view, replace_bytes, replace_view,
+};
+use permguard_host_core::storage::{Dir, StorageError, crash, format, sequence, tombstone};
 
 /// The directory below `host/`.
 pub const DIRECTORY: &str = "keys";
@@ -85,7 +87,7 @@ pub fn relative(ring: &str) -> String {
         ),
         None => format!(
             "{}/{DIRECTORY}/{}",
-            crate::storage::volume::HOST,
+            permguard_host_core::storage::volume::HOST,
             super::set_of(ring)
         ),
     }

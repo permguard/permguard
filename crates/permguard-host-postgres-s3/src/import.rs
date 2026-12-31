@@ -22,8 +22,8 @@ use anyhow::{Context, Result, bail};
 
 use permguard_core::Config;
 use permguard_host::secrets::sealed::Sealer;
-use permguard_host::storage::Dir;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::volume::Volume;
 use permguard_postgres as pg;
 
 use crate::stores::{CLOCK_MARK, consumer_name, trails as kept_trails};
@@ -594,7 +594,7 @@ fn streams(volume: &Volume, connected: &Connected, imported: &mut Imported) -> R
                 let files = FileRuns::new(
                     consumer,
                     volume.generation(),
-                    permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+                    permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
                 );
                 let name = consumer_name(&stream_type, &version);
                 PostgresRuns::new(

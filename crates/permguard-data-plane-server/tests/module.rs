@@ -614,7 +614,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         "contested until the plane assigns its aliases"
     );
 
-    let volume = permguard_host::storage::volume::Volume::claim(
+    let volume = permguard_host_core::storage::volume::Volume::claim(
         &volume,
         permguard_core::assurance::AssuranceProfile::Development,
     )

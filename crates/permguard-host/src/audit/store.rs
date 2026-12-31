@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, StorageError};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, StorageError};
 
 use std::sync::Arc;
 
@@ -318,7 +318,7 @@ impl Trails for FileTrails {
             // read as a trail deleted whole and stay recorded lost for good.
             let trail = Trail::open(&root.trails, class, resource, retention)
                 .map_err(|error| error.to_string())?;
-            crate::storage::crash::point("audit.trail_created");
+            permguard_host_core::storage::crash::point("audit.trail_created");
             index::record(&root.index, class, resource).map_err(|error| error.to_string())?;
             open.insert(key.clone(), trail);
         }

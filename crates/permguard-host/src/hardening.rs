@@ -24,7 +24,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes::storage;
 
 use crate::process;
-use crate::storage::private::{self, Inspection};
+use permguard_host_core::storage::private::{self, Inspection};
 
 /// One check that did not pass, with its registered code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +162,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::storage::private::{Breach, Finding};
+    use permguard_host_core::storage::private::{Breach, Finding};
 
     fn private_facts() -> Facts {
         Facts {

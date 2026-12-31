@@ -25,7 +25,7 @@ use permguard_host::keys::ring::HOST_IDENTITY;
 use permguard_host::operations::grants;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{MutationError, Mutations};
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 use crate::args::{
     Globals, GrantsAction, HoldsAction, HostAction, IdentityAction, MemberChangeArgs,
@@ -926,7 +926,7 @@ pub(super) fn open_identity(
         .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
         .unwrap_or(identity::Suite::Ed25519Sha256V1);
     let stored = identity::stored_public(
-        permguard_host::storage::Dir::open(keys.path())
+        permguard_host_core::storage::Dir::open(keys.path())
             .map_err(|error| Failure::unavailable(format!("the identity's keys: {error}")))?,
     );
     let custodied = custodian(held, server_config)?
@@ -1003,10 +1003,11 @@ fn identity(
             let (_, keys) = identity::directories(&held).map_err(|error| {
                 Failure::unavailable(format!("the identity directory: {error}"))
             })?;
-            let stored =
-                identity::stored_public(permguard_host::storage::Dir::open(keys.path()).map_err(
-                    |error| Failure::unavailable(format!("the identity's keys: {error}")),
-                )?);
+            let stored = identity::stored_public(
+                permguard_host_core::storage::Dir::open(keys.path()).map_err(|error| {
+                    Failure::unavailable(format!("the identity's keys: {error}"))
+                })?,
+            );
             // Generated where `serve` keeps it: sealed under `file`, in the token, in the KMS.
             let custodian = custodian(&held, server_config)?;
             let opened = Identity::provision_with(
@@ -1873,7 +1874,7 @@ fn reset(
     // Each side's membership mutations a crash left open, resolved before anything reads them.
     let recover_members = |mutations: &Mutations,
                            sides: &permguard_host::membership::Sides|
-     -> Result<(), permguard_host::storage::StorageError> {
+     -> Result<(), permguard_host_core::storage::StorageError> {
         for store in sides.stores() {
             mutations.recover(&permguard_host::membership::Memberships(store))?;
         }

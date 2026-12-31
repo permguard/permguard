@@ -1806,7 +1806,7 @@ mod tests {
 mod signed_marks {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::storage::Dir;
+    use permguard_host_core::storage::Dir;
 
     use super::*;
     use crate::marks::files::{FileMarks, SIGNED_MARKS};

@@ -27,8 +27,8 @@ use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 use permguard_stream::engine::{Producer as EngineProducer, Served, Streams as Engine};
 use serde_json::json;
 

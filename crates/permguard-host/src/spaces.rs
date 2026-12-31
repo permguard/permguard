@@ -34,13 +34,13 @@ use permguard_core::identifier::{Kind, PermguardId, Tenant, Uuid};
 use permguard_objects::cbor::Value;
 
 use crate::identity::record::{Labelled, encode, uint};
-use crate::storage::volume::Volume;
-use crate::storage::{format, write};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{format, write};
 
 /// The registry's file below `host/`.
 pub const FILE: &str = "spaces.cbor";
 /// The directory below the volume root every space keeps its files under, `spaces/<plane_id>/`.
-pub const DIRECTORY: &str = crate::storage::layout::SPACES_AREA;
+pub const DIRECTORY: &str = permguard_host_core::areas::SPACES;
 /// The directory below a space every Plane keeps its own state in, `spaces/<plane_id>/data/`.
 pub const DATA: &str = "data";
 /// The directory below a space its zone key roots live in, `secrets/tenants/<tenant>/`.
@@ -458,8 +458,8 @@ impl std::error::Error for OpenError {}
 pub fn state_dir(
     root: &std::path::Path,
     space: &Space,
-) -> Result<crate::storage::Dir, crate::storage::StorageError> {
-    crate::storage::Dir::open(root)?
+) -> Result<permguard_host_core::storage::Dir, permguard_host_core::storage::StorageError> {
+    permguard_host_core::storage::Dir::open(root)?
         .subdir(DIRECTORY, true)?
         .subdir(&space.plane_id.to_string(), true)?
         .subdir(DATA, true)
@@ -474,8 +474,8 @@ pub fn remove_tenant(
     root: &std::path::Path,
     space: &Space,
     tenant: permguard_core::identifier::Tenant,
-) -> Result<bool, crate::storage::StorageError> {
-    let space_dir = crate::storage::Dir::open(root)?
+) -> Result<bool, permguard_host_core::storage::StorageError> {
+    let space_dir = permguard_host_core::storage::Dir::open(root)?
         .subdir(DIRECTORY, true)?
         .subdir(&space.plane_id.to_string(), true)?;
     let held = space_dir.subdirs()?;
@@ -503,8 +503,8 @@ pub fn remove_tenant(
 pub fn remove_cluster(
     root: &std::path::Path,
     space: &Space,
-) -> Result<bool, crate::storage::StorageError> {
-    let space_dir = crate::storage::Dir::open(root)?
+) -> Result<bool, permguard_host_core::storage::StorageError> {
+    let space_dir = permguard_host_core::storage::Dir::open(root)?
         .subdir(DIRECTORY, true)?
         .subdir(&space.plane_id.to_string(), true)?;
     let held = space_dir.subdirs()?;
@@ -527,11 +527,11 @@ pub fn remove_cluster(
 /// takes no lock. A Host that runs several Planes of `kind` is refused: which one is the command's
 /// to name, never this function's to guess.
 pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, String> {
-    let host = root.join(crate::storage::volume::HOST);
+    let host = root.join(permguard_host_core::storage::volume::HOST);
     if !host.is_dir() {
         return Ok(None);
     }
-    let dir = crate::storage::Dir::open(&host).map_err(|error| error.to_string())?;
+    let dir = permguard_host_core::storage::Dir::open(&host).map_err(|error| error.to_string())?;
     let Some(body) = write::read_view(&dir, FILE, format::VIEW)
         .map_err(|error| format!("reading host/{FILE}: {error}"))?
     else {
@@ -733,8 +733,8 @@ pub fn remove(
 pub fn remove_directory(
     root: &std::path::Path,
     space: &Space,
-) -> Result<bool, crate::storage::StorageError> {
-    crate::storage::Dir::open(root)?
+) -> Result<bool, permguard_host_core::storage::StorageError> {
+    permguard_host_core::storage::Dir::open(root)?
         .subdir(DIRECTORY, true)?
         .remove_tree(&space.plane_id.to_string())
 }
@@ -743,8 +743,8 @@ pub fn remove_directory(
 /// of `host/spaces.cbor`, its directory with it. What `restore reconcile` does when it replays a
 /// `host spaces remove` on a volume. Answers whether the registry held it.
 pub fn remove_on_volume(root: &std::path::Path, plane_id: PlaneId) -> Result<bool, String> {
-    let host = crate::storage::Dir::open(root)
-        .and_then(|dir| dir.subdir(crate::storage::volume::HOST, false))
+    let host = permguard_host_core::storage::Dir::open(root)
+        .and_then(|dir| dir.subdir(permguard_host_core::storage::volume::HOST, false))
         .map_err(|error| error.to_string())?;
     let held = write::read_view(&host, FILE, format::VIEW)
         .map_err(|error| format!("reading host/{FILE}: {error}"))?

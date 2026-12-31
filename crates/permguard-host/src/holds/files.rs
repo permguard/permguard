@@ -30,9 +30,9 @@ use super::{Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, holdable, is_t
 use crate::audit::trail::{self, TrailStore};
 use crate::audit::{Class, HOST, TRAILS};
 use crate::operations::mutation::Applying;
-use crate::storage::volume::Volume;
-use crate::storage::write::replace_bytes;
-use crate::storage::{Dir, StorageError};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::replace_bytes;
+use permguard_host_core::storage::{Dir, StorageError};
 
 impl From<StorageError> for HoldError {
     fn from(error: StorageError) -> Self {
@@ -425,7 +425,7 @@ impl HoldStore for FileHolds {
         // keeps what it names, never an entry without its file.
         let index = self.indexed(&hold.id, Some(digest(&bytes)))?;
         replace_bytes(&self.dir, &name, &bytes)?;
-        crate::storage::crash::point("holds.file_written");
+        permguard_host_core::storage::crash::point("holds.file_written");
         self.write_index(applying, &index)?;
         Ok(())
     }
@@ -444,7 +444,7 @@ impl HoldStore for FileHolds {
         // keeps what it names until the release is run again.
         let index = self.indexed(id, None)?;
         self.write_index(applying, &index)?;
-        crate::storage::crash::point("holds.entry_removed");
+        permguard_host_core::storage::crash::point("holds.entry_removed");
         self.dir.unlink(&name)?;
         self.dir.sync()?;
         Ok(hold)

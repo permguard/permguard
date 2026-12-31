@@ -4039,7 +4039,7 @@ fn operation_plan_samples() -> Vec<Sample> {
 }
 
 fn journal_samples() -> Vec<Sample> {
-    use permguard_host::storage::journal::{decode_base, encode_base};
+    use permguard_host_core::storage::journal::{decode_base, encode_base};
 
     vec![sample(
         "base",
@@ -4050,7 +4050,7 @@ fn journal_samples() -> Vec<Sample> {
 }
 
 fn layout_samples() -> Vec<Sample> {
-    use permguard_host::storage::layout::LayoutManifest;
+    use permguard_host_core::storage::layout::LayoutManifest;
 
     let manifest = LayoutManifest {
         subsystem: "keys-host-operations".to_owned(),

@@ -78,8 +78,8 @@ use super::mutation::{
     Applied, BARRIER_DOMAIN, Begin, Domain, Failure, Mutations, Observed, Outcome,
 };
 use crate::keys::ring::{HOST_OPERATIONS, Ring};
-use crate::storage::volume::Volume;
-use crate::storage::{Dir, StorageError, format, sequence, write};
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::{Dir, StorageError, format, sequence, write};
 
 /// The domain the backup's operations carry, the one the barrier lets through.
 pub const DOMAIN: &str = BARRIER_DOMAIN;
@@ -594,12 +594,12 @@ fn walk(
                 name.to_string_lossy()
             )
         })?;
-        if name.starts_with(crate::storage::dir::TEMP_PREFIX) {
+        if name.starts_with(permguard_host_core::storage::dir::TEMP_PREFIX) {
             continue;
         }
         let path = entry.path();
         let child = format!("{relative}/{name}");
-        if name == crate::storage::volume::LOCK && !path.is_dir() {
+        if name == permguard_host_core::storage::volume::LOCK && !path.is_dir() {
             continue;
         }
         let metadata =
@@ -2152,7 +2152,7 @@ mod tests {
         use crate::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose, files};
         use crate::spaces::PlaneId;
         let root = scratch("zone-secrets");
-        let volume = crate::storage::volume::Volume::claim(
+        let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
         )
@@ -2611,7 +2611,7 @@ mod tests {
     /// finalized or aborted one is a backup taken before, and a volume without backups has none.
     #[test]
     fn the_snapshot_manifest_is_the_newest_prepared_backup() {
-        use crate::storage::volume::Volume;
+        use permguard_host_core::storage::volume::Volume;
 
         let root = scratch("snapshot-of");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claims");

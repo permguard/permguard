@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 
 use permguard_core::identifier::Tenant;
 use permguard_host::spaces::tenants::TENANTS;
-use permguard_host::storage::StorageError;
-use permguard_host::storage::dir::Dir;
-use permguard_host::storage::journal::{Frame, Journal, Options, Recovery};
+use permguard_host_core::storage::StorageError;
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::journal::{Frame, Journal, Options, Recovery};
 
 /// One store's journals, a journal for each tenant it holds.
 pub struct TenantJournals {

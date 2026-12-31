@@ -22,8 +22,8 @@ use permguard_core::encoding::hex;
 use permguard_core::identifier::Uuid;
 use permguard_core::keys::Jwk;
 use permguard_host::keys::ring::Ring;
-use permguard_host::storage::write::{publish_immutable, read_view, replace_view};
-use permguard_host::storage::{Dir, format};
+use permguard_host_core::storage::write::{publish_immutable, read_view, replace_view};
+use permguard_host_core::storage::{Dir, format};
 use permguard_objects::cbor::Value;
 
 use super::super::batch::{Envelope, GENESIS_HEAD, KeyView, SealedBatch, digest_string};

@@ -17,8 +17,8 @@ use std::sync::Mutex;
 use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_host::spaces::tenants::{ZONES, tenant_directory, zone_directory};
 
-use permguard_host::storage::write::publish_immutable;
-use permguard_host::storage::{Dir, StorageError};
+use permguard_host_core::storage::write::publish_immutable;
+use permguard_host_core::storage::{Dir, StorageError};
 
 use super::{ArchiveError, ArchiveStore, Keeping, Requested};
 use crate::catalog::imports::ArchiveRecord;

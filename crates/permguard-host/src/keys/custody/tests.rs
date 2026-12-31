@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::keys::slots::files::FileSlots;
 use crate::secrets::KeyVersion;
-use crate::storage::Dir;
+use permguard_host_core::storage::Dir;
 
 const HOST: [u8; 16] = [7; 16];
 const RING: &str = "data.attest";

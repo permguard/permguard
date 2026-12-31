@@ -11,6 +11,7 @@
     "permguard-database",
     "permguard-events",
     "permguard-host",
+    "permguard-host-core",
     "permguard-host-postgres",
     "permguard-host-postgres-s3",
     "permguard-inventory-plane",
@@ -205,7 +206,7 @@
       "reason": "the file implementations of `secrets::WitnessStore` and `secrets::SpaceSecrets`"
     },
     {
-      "path": "crates/permguard-host/src/storage/",
+      "path": "crates/permguard-host-core/src/storage/",
       "reason": "the storage library: the primitives of the file backend"
     },
     {

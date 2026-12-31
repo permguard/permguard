@@ -1222,10 +1222,10 @@ mod tests {
             std::env::temp_dir().join(format!("pg-authority-tokens-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        let dir = permguard_host::storage::dir::Dir::open(&root).expect("a directory");
+        let dir = permguard_host_core::storage::dir::Dir::open(&root).expect("a directory");
         let (files, _) = crate::tokens::files::FileTokens::open(
             &dir,
-            permguard_host::storage::journal::Options::default(),
+            permguard_host_core::storage::journal::Options::default(),
         )
         .expect("opens");
         let draft = |subject: &str| TokenDraft {
@@ -1255,7 +1255,7 @@ mod tests {
                 .expect("changed");
         });
         let marks = crate::marks::files::FileMarks::new(
-            permguard_host::storage::dir::Dir::open(&root).expect("a directory"),
+            permguard_host_core::storage::dir::Dir::open(&root).expect("a directory"),
         );
         marks
             .keep(&BTreeMap::from([(first.list_id, 7)]))

@@ -17,7 +17,7 @@
 //! | a start      | a fresh id, when the database holds none                                   |
 //! | an import    | the volume's id, importing, into a database that holds none; cleared last |
 
-use permguard_host::storage::volume::LAYOUT_VERSION;
+use permguard_host_core::storage::volume::LAYOUT_VERSION;
 use permguard_postgres::database::{Database, DbError};
 
 /// The deployment a database keeps.

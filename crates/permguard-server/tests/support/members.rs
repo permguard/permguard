@@ -38,8 +38,8 @@ use permguard_host::membership::registration::record::Generation;
 use permguard_host::membership::registration::registrar::{Registrar, Sessions};
 use permguard_host::session::CoordinatingSpace;
 use permguard_host::spaces::{PlaneId, Space};
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::{Served, ServedCredential, ServedKey, Surface};
 

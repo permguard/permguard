@@ -32,8 +32,8 @@
 //! to the new key rather than refused, which would stall the shipper forever on a rotation that
 //! landed between two attempts at the same batch.
 
-use permguard_host::storage::Dir;
-use permguard_host::storage::write::replace_bytes;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::write::replace_bytes;
 use std::fmt;
 use std::fs;
 use std::path::Path;

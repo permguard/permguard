@@ -145,8 +145,8 @@ mod tests {
 
     use permguard_core::authz::Selector;
     use permguard_core::identifier::Tenant;
-    use permguard_host::storage::Dir;
-    use permguard_host::storage::journal::Options;
+    use permguard_host_core::storage::Dir;
+    use permguard_host_core::storage::journal::Options;
 
     use super::*;
     use crate::identities::Assignment;

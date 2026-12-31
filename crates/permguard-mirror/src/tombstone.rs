@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use permguard_host::storage::{Dir, write};
+use permguard_host_core::storage::{Dir, write};
 use permguard_objects::cbor::{self, Value};
 
 /// The candidacy's file, inside the mirror.

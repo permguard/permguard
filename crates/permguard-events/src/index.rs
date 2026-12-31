@@ -38,8 +38,8 @@
 //! on the stream but not in the index would be invisible to the policy that needed it — which is a
 //! wrong answer, not a slow one.
 
-use permguard_host::storage::Dir;
-use permguard_host::storage::write::replace_bytes;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::write::replace_bytes;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Write as _};

@@ -20,6 +20,8 @@ anyhow.workspace = true
 permguard-authority-plane.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The backend this Plane is composed into.
 permguard-host-postgres-s3.workspace = true
 permguard-postgres.workspace = true

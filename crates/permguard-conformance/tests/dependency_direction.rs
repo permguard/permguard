@@ -1229,6 +1229,7 @@ fn the_data_plane_links_only_the_capabilities_it_selects() {
 /// asynchronous runtime.
 const NOT_A_RECORD: &[&str] = &[
     "permguard-host",
+    "permguard-host-core",
     "permguard-runtime",
     "permguard-std",
     "permguard-stream",
@@ -1251,9 +1252,9 @@ const NOT_A_RECORD: &[&str] = &[
 
 /// An evidence model is the record alone (phase 6): built with no feature it links no Host, no
 /// stream engine and no decision point, and neither model links the other. A decision record's
-/// answer from an evaluator's brings the kernel with no language, and still no Host. `stream`, and
-/// the event model's `storage` (its temporal index), are the only way either reaches a Host, and
-/// each does.
+/// answer from an evaluator's brings the kernel with no language, and still no Host. `stream` is the
+/// only way either reaches a Host, and each does; the event model's `storage` (its temporal index)
+/// brings the storage library beneath the Host, and no Host.
 #[test]
 fn an_evidence_model_links_no_host_until_a_runtime_is_selected() {
     let mut problems = Vec::new();
@@ -1288,7 +1289,7 @@ fn an_evidence_model_links_no_host_until_a_runtime_is_selected() {
             "stream",
             &["permguard-host", "permguard-stream"][..],
         ),
-        ("permguard-events", "storage", &["permguard-host"][..]),
+        ("permguard-events", "storage", &["permguard-host-core"][..]),
         (
             "permguard-events",
             "stream",
@@ -1303,6 +1304,9 @@ fn an_evidence_model_links_no_host_until_a_runtime_is_selected() {
                 ));
             }
         }
+    }
+    if carried_with("permguard-events", "storage").contains("permguard-host") {
+        problems.push("permguard-events built with `storage` links permguard-host".to_owned());
     }
     assert!(
         problems.is_empty(),

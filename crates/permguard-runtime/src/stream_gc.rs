@@ -466,9 +466,11 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("permguard-server-stream-gc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let volume =
-            permguard_host::storage::volume::Volume::claim(&root, AssuranceProfile::Development)
-                .expect("claimed");
+        let volume = permguard_host_core::storage::volume::Volume::claim(
+            &root,
+            AssuranceProfile::Development,
+        )
+        .expect("claimed");
         let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
         let engine = Engine::open(
             &volume,

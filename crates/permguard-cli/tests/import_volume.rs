@@ -45,9 +45,9 @@ use permguard_host::membership::registration::store::{
     SharedRegistrations, VolumeRegistered, VolumeRegistrations,
 };
 use permguard_host::membership::store::MemberStore as _;
-use permguard_host::storage::Dir;
-use permguard_host::storage::volume::Volume;
 use permguard_host::time::ClockMark as _;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_host_postgres_s3::Connected;
 use permguard_host_postgres_s3::import::{self, Import};
@@ -259,7 +259,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
 
     // The Authority Plane's state, in its space of the Host's registry, laid out at version 1 as
     // its first start does.
-    permguard_host::storage::layout::Layout::open(
+    permguard_host_core::storage::layout::Layout::open(
         &volume,
         permguard_authority_plane::layout::SUBSYSTEM,
     )
@@ -270,7 +270,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
             .expect("a directory");
     let (tokens, _) = FileTokens::open(
         &authority,
-        permguard_host::storage::journal::Options::default(),
+        permguard_host_core::storage::journal::Options::default(),
     )
     .expect("opens");
     let issued = tokens
@@ -303,13 +303,14 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
 
     // The Control Plane's consumer, in its space, a run filed under its tenant.
     let control_space = opened.spaces.of(&control).expect("its space").plane_id();
-    let consumer =
-        permguard_host::storage::Dir::create_root(&root.join(format!("spaces/{control_space}")))
-            .and_then(|space| space.subdir(permguard_stream::engine::STREAMS, true))
-            .and_then(|plane| plane.subdir("decisions", true))
-            .and_then(|stream| stream.subdir("1", true))
-            .and_then(|version| version.subdir("consumer", true))
-            .expect("a directory");
+    let consumer = permguard_host_core::storage::Dir::create_root(
+        &root.join(format!("spaces/{control_space}")),
+    )
+    .and_then(|space| space.subdir(permguard_stream::engine::STREAMS, true))
+    .and_then(|plane| plane.subdir("decisions", true))
+    .and_then(|stream| stream.subdir("1", true))
+    .and_then(|version| version.subdir("consumer", true))
+    .expect("a directory");
     let runs = FileRuns::new(consumer, volume.generation(), 64 * 1024);
     let mut held = runs
         .open(
@@ -519,12 +520,12 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         .bucket
         .get(
             &permguard_authority_plane_postgres_s3::manifest_key(),
-            permguard_host::storage::layout::MAX_RECORD_BYTES,
+            permguard_host_core::storage::layout::MAX_RECORD_BYTES,
         )
         .expect("answered")
         .expect("the manifest");
     let manifest =
-        permguard_host::storage::layout::LayoutManifest::decode(&manifest).expect("reads");
+        permguard_host_core::storage::layout::LayoutManifest::decode(&manifest).expect("reads");
     assert_eq!(
         (manifest.subsystem.as_str(), manifest.version),
         ("authority", permguard_authority_plane::layout::VERSION)

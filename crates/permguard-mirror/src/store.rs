@@ -164,9 +164,9 @@ impl Store for FsStore {
             .parent()
             .zip(resolved.file_name().and_then(|name| name.to_str()))
             .ok_or_else(|| format!("{path} names no file"))?;
-        let dir = permguard_host::storage::Dir::create_root(parent)
+        let dir = permguard_host_core::storage::Dir::create_root(parent)
             .map_err(|error| format!("creating {path}: {error}"))?;
-        permguard_host::storage::write::replace_bytes(&dir, name, bytes)
+        permguard_host_core::storage::write::replace_bytes(&dir, name, bytes)
             .map_err(|error| format!("writing {path}: {error}"))
     }
 
@@ -187,15 +187,15 @@ impl Store for FsStore {
         let Some((name, parents)) = segments.split_last() else {
             return Err(format!("refusing `{path}`: it names no file"));
         };
-        let mut directory = permguard_host::storage::Dir::create_root(&self.root)
+        let mut directory = permguard_host_core::storage::Dir::create_root(&self.root)
             .map_err(|error| format!("publishing {path}: {error}"))?;
         for parent in parents {
             directory = directory
                 .subdir(parent, true)
                 .map_err(|error| format!("publishing {path}: {error}"))?;
         }
-        permguard_host::storage::write::publish_immutable(&directory, name, bytes, same, same)
-            .map(|published| published == permguard_host::storage::write::Published::Written)
+        permguard_host_core::storage::write::publish_immutable(&directory, name, bytes, same, same)
+            .map(|published| published == permguard_host_core::storage::write::Published::Written)
             .map_err(|error| format!("publishing {path}: {error}"))
     }
 

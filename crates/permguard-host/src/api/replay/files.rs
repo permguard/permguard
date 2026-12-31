@@ -33,10 +33,10 @@ use super::{
 };
 use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Observed};
-use crate::storage::StorageError;
-use crate::storage::dir::Dir;
-use crate::storage::journal::{Journal, Options, Recovery};
-use crate::storage::volume::Volume;
+use permguard_host_core::storage::StorageError;
+use permguard_host_core::storage::dir::Dir;
+use permguard_host_core::storage::journal::{Journal, Options, Recovery};
+use permguard_host_core::storage::volume::Volume;
 
 impl From<StorageError> for ReplayError {
     fn from(error: StorageError) -> Self {

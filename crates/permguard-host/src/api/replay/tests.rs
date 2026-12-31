@@ -6,9 +6,9 @@
 use super::files::{COMPACTING, FileReplay, SUPERSEDED, State, StoredResult, remember};
 use super::*;
 use crate::api::testing::scratch;
-use crate::storage::journal::{Journal, Options};
-use crate::storage::volume::Volume;
 use permguard_core::assurance::AssuranceProfile;
+use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::volume::Volume;
 
 /// The window of `volume` on the file backend, and the backend itself for what only it does.
 fn opened(volume: &Volume, now: u64) -> (Replay, Arc<FileReplay>) {

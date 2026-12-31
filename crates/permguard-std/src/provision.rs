@@ -646,9 +646,9 @@ fn write_whole(path: &Path, contents: &[u8]) -> Result<()> {
         .parent()
         .zip(path.file_name().and_then(|name| name.to_str()))
         .ok_or_else(|| anyhow::anyhow!("{} names no file", path.display()))?;
-    let dir = permguard_host::storage::Dir::create_root(parent)
+    let dir = permguard_host_core::storage::Dir::create_root(parent)
         .with_context(|| format!("opening {}", parent.display()))?;
-    permguard_host::storage::write::replace_bytes(&dir, name, contents)
+    permguard_host_core::storage::write::replace_bytes(&dir, name, contents)
         .with_context(|| format!("writing {}", path.display()))
 }
 

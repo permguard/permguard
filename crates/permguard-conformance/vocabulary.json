@@ -477,8 +477,8 @@
         "account"
       ],
       "paths": [
-        "crates/permguard-host/src/storage/quota.rs",
-        "crates/permguard-host/tests/startup_bounded.rs",
+        "crates/permguard-host-core/src/storage/quota.rs",
+        "crates/permguard-host-core/tests/startup_bounded.rs",
         "crates/permguard-runtime/src/storage_quota.rs"
       ],
       "reason": "a quota's account: the bytes and files a scope of the volume holds, counted against its limit"

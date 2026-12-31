@@ -591,7 +591,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::storage::volume::Volume;
+    use permguard_host_core::storage::volume::Volume;
 
     const START: i64 = 1_800_000_000;
     const BOUND: Duration = Duration::from_secs(30);
@@ -855,10 +855,10 @@ mod tests {
         let mark = Arc::new(files::FileClockMark::open(&volume).expect("the mark opens"));
         mark.raise(START).expect("raised");
         let state = volume.host().subdir("state", false).expect("state");
-        crate::storage::write::replace_view(
+        permguard_host_core::storage::write::replace_view(
             &state,
             "CLOCK",
-            crate::storage::format::VIEW,
+            permguard_host_core::storage::format::VIEW,
             b"short",
         )
         .expect("a view of another length");

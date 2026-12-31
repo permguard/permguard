@@ -66,8 +66,8 @@ fn write<T: serde::Serialize>(directory: &Path, name: &str, value: &T) -> Result
         serde_json::to_vec(value).map_err(|error| format!("encoding a fence record: {error}"))?;
     std::fs::create_dir_all(directory)
         .map_err(|error| format!("creating {}: {error}", directory.display()))?;
-    permguard_host::storage::Dir::open(directory)
-        .and_then(|dir| permguard_host::storage::write::replace_bytes(&dir, name, &bytes))
+    permguard_host_core::storage::Dir::open(directory)
+        .and_then(|dir| permguard_host_core::storage::write::replace_bytes(&dir, name, &bytes))
         .map_err(|error| format!("writing {}/{name}: {error}", directory.display()))
 }
 

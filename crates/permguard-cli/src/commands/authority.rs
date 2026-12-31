@@ -664,7 +664,7 @@ fn token(
 /// The Authority Plane's space on a claimed volume and its state there, `spaces/<plane_id>/data/`,
 /// as the Host's registry names it.
 fn authority_space(
-    held: &permguard_host::storage::volume::Volume,
+    held: &permguard_host_core::storage::volume::Volume,
     volume: &Path,
 ) -> Result<(permguard_host::spaces::Space, std::path::PathBuf), Failure> {
     permguard_host::spaces::space_at(
@@ -688,7 +688,7 @@ fn authority_space(
     })
     .and_then(|found| {
         // A store of another layout is never read, offline as at a start (SEC-055).
-        let manifest = permguard_host::storage::layout::Layout::open(
+        let manifest = permguard_host_core::storage::layout::Layout::open(
             held,
             permguard_authority_plane::layout::SUBSYSTEM,
         )
@@ -1661,7 +1661,7 @@ fn bootstrap(
             permguard_authority_plane::plane::platform_anchor(&config).map_err(Failure::usage)?,
         )
     } else {
-        use permguard_host::storage::Dir;
+        use permguard_host_core::storage::Dir;
 
         let volume = volume_of(globals)?;
         // What the trust root's source `anchor` must hold: none without a configuration, which
@@ -1693,7 +1693,8 @@ fn bootstrap(
         let (space, plane_dir) = authority_space(&held, &volume)?;
         let dir = Dir::open(&plane_dir)
             .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
-        let options = held.journal_options(permguard_host::storage::journal::Options::default());
+        let options =
+            held.journal_options(permguard_host_core::storage::journal::Options::default());
         let stores = permguard_authority_plane::plane::open_on_volume(&dir, options)
             .map_err(|error| Failure::unavailable(format!("the Authority Plane: {error}")))?;
         // The records it writes are the Host's, stamped with its `host_id`, so the Audit Plane

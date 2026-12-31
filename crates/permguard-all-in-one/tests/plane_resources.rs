@@ -164,14 +164,14 @@ fn start(dir: &Path) -> Running {
 fn deployed(dir: &Path) -> (Ports, Running) {
     let ports = configure(dir);
     drop(start(dir));
-    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
-    let plane = permguard_host::storage::Dir::open(
+    let volume = permguard_host_core::storage::volume::hold(dir).expect("the volume is held");
+    let plane = permguard_host_core::storage::Dir::open(
         &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
             .expect("the space registry")
             .expect("the Authority Plane's space"),
     )
     .expect("the Authority Plane's directory");
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let options = volume.journal_options(permguard_host_core::storage::journal::Options::default());
     let ledger_reader =
         format!("ledger-reader@plane/control/tenant/{OTHER_TENANT}/profile/native/*");
     seed_identity(
@@ -564,8 +564,8 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
 /// assignments `(destination, <permission>@<selector>)` of the identity of `identifier` the first
 /// start made, its name, subject and sources kept.
 fn seed_identity(
-    plane: &permguard_host::storage::Dir,
-    options: permguard_host::storage::journal::Options,
+    plane: &permguard_host_core::storage::Dir,
+    options: permguard_host_core::storage::journal::Options,
     identifier: &str,
     assignments: &[(&str, &str)],
 ) {

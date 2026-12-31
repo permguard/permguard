@@ -58,7 +58,7 @@ use permguard_host::operations::mutation::Mutations;
 use permguard_host::platform::VolumePlatform;
 use permguard_host::restore::{self, Marker, Mode, Spent, Step, VolumeRestore};
 use permguard_host::spaces::SpaceStore as _;
-use permguard_host::storage::volume::Volume;
+use permguard_host_core::storage::volume::Volume;
 
 use super::host::{
     INITIATOR, ResetReport, audit_offline, custodian, emergency, hold, open_identity, open_plans,
@@ -451,7 +451,7 @@ fn damaged(what: &str, item: &str, findings: &[String]) -> Failure {
 /// every object tree the server verifies, and the layout of every space and of each space's
 /// tenants. Any finding refuses the restore before it writes.
 fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
-    use permguard_host::storage::verify::{self, Budget, Mode as ScanMode};
+    use permguard_host_core::storage::verify::{self, Budget, Mode as ScanMode};
     // The trees the composed planes declare: the Control Plane's objects are the only ones.
     let trees = permguard_control_plane::plane::verified_trees();
     let mut report = verify::volume(
@@ -1292,7 +1292,7 @@ fn finish_clone(
 fn retire_status_lists(held: &Volume, now: u64) -> Result<u64, Failure> {
     use permguard_authority_plane::tokens::TokenStore as _;
     use permguard_authority_plane::tokens::files::FileTokens;
-    use permguard_host::storage::journal::Options;
+    use permguard_host_core::storage::journal::Options;
 
     let state = permguard_host::spaces::state_at(
         held.root(),
@@ -1304,7 +1304,8 @@ fn retire_status_lists(held: &Volume, now: u64) -> Result<u64, Failure> {
     };
     let unavailable =
         |error: &dyn std::fmt::Display| Failure::unavailable(format!("the status lists: {error}"));
-    let dir = permguard_host::storage::Dir::open(&state).map_err(|error| unavailable(&error))?;
+    let dir =
+        permguard_host_core::storage::Dir::open(&state).map_err(|error| unavailable(&error))?;
     let (tokens, _) = FileTokens::open(&dir, held.journal_options(Options::default()))
         .map_err(|error| unavailable(&error))?;
     tokens

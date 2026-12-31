@@ -25,6 +25,8 @@ base64.workspace = true
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
+# The storage library its files are written through.
+permguard-host-core.workspace = true
 # The canonical CBOR of the state's journals and the token registry.
 permguard-objects.workspace = true
 # The second backend of the stores: their PostgreSQL implementations are beside the file ones.

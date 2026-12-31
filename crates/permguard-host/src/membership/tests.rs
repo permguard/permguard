@@ -12,8 +12,8 @@ use permguard_core::KeyManager as _;
 use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
 use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, Policy};
-use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
+use permguard_host_core::storage::volume::Volume;
 
 /// One Host: a volume, an identity, its rings bound by the identity, its membership store, and
 /// the credentials its spaces hold on the volume: its Data Plane's, a client's, and its Control
@@ -247,7 +247,8 @@ impl Host {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        crate::storage::testing::copy_tree(&self.root, &root).expect("the volume is copied");
+        permguard_host_core::storage::testing::copy_tree(&self.root, &root)
+            .expect("the volume is copied");
         let volume = Volume::claim(
             &root,
             permguard_core::assurance::AssuranceProfile::Development,
@@ -1422,10 +1423,10 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
         plans: Vec::new(),
         audit_plane: None,
     };
-    crate::storage::write::replace_view(
+    permguard_host_core::storage::write::replace_view(
         snapshot.volume().host(),
         crate::restore::MARKER,
-        crate::storage::format::VIEW,
+        permguard_host_core::storage::format::VIEW,
         &marker.encode().expect("encodes"),
     )
     .expect("marked");

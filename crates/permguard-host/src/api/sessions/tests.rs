@@ -190,7 +190,7 @@ fn bounded(
     per_principal: u32,
     capacity: u32,
     counted: &Arc<Counted>,
-) -> (HostApi, crate::storage::volume::Volume) {
+) -> (HostApi, permguard_host_core::storage::volume::Volume) {
     let root = scratch(tag);
     let (mut api, _, volume) = reopen(&root, Vec::new());
     api.peer_sessions = PeerSessions {

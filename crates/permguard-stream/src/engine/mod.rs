@@ -62,11 +62,11 @@ use permguard_host::identity::Identity;
 use permguard_host::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Ring};
 use permguard_host::membership::record::TaskType;
 use permguard_host::spaces::PlaneId;
-use permguard_host::storage::Dir;
-use permguard_host::storage::format;
-use permguard_host::storage::volume::Volume;
-use permguard_host::storage::write::{read_view, replace_view};
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::Dir;
+use permguard_host_core::storage::format;
+use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::write::{read_view, replace_view};
 use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -104,7 +104,7 @@ pub enum StreamError {
     /// The stream was reported forked: no run opens without an approved successor.
     Forked { at_seq: u64 },
     /// The storage library refused.
-    Storage(permguard_host::storage::StorageError),
+    Storage(permguard_host_core::storage::StorageError),
     /// What is on disk contradicts itself; nothing was changed.
     Corruption(String),
     /// The producer was closed to appends: the Host identity whose rings seal its records was
@@ -138,8 +138,8 @@ impl fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
-impl From<permguard_host::storage::StorageError> for StreamError {
-    fn from(error: permguard_host::storage::StorageError) -> Self {
+impl From<permguard_host_core::storage::StorageError> for StreamError {
+    fn from(error: permguard_host_core::storage::StorageError) -> Self {
         Self::Storage(error)
     }
 }
@@ -446,7 +446,7 @@ impl Streams {
             operations,
             time,
             registered: Mutex::new(BTreeSet::new()),
-            segment_bytes: permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+            segment_bytes: permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
         })
     }
 

@@ -439,8 +439,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pg-authority-dev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
-        let options = permguard_host::storage::journal::Options::default();
+        let dir = permguard_host_core::storage::Dir::open(&root).expect("a directory");
+        let options = permguard_host_core::storage::journal::Options::default();
         let directory: Arc<dyn IdentityDirectory> = Arc::new(LocalDirectory::new(
             FileTable::<Identity>::of_tenants(&dir, crate::identities::STORE, options)
                 .expect("opens")
