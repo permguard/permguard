@@ -156,6 +156,13 @@ impl PlaneModule for DataPlaneModule {
         permguard_data_plane::plane::declaration(config)
     }
 
+    fn open(
+        &self,
+        opening: &permguard_host::composition::Opening<'_>,
+    ) -> anyhow::Result<permguard_host::composition::Opened> {
+        permguard_data_plane::open::open(opening)
+    }
+
     fn component(&self) -> &'static str {
         COMPONENT
     }
@@ -198,7 +205,7 @@ impl PlaneModule for DataPlaneModule {
             .route("/version", get(info))
             .with_state(state)
             .merge(permguard_server::plane::streams_route(
-                self.streams(context.config()),
+                permguard_data_plane::plane::streams(context.config()),
             ))
             .merge(discovery_routes(context))
             // The reason this plane exists: decisions, over HTTP.
@@ -217,13 +224,6 @@ impl PlaneModule for DataPlaneModule {
     }
 
     /// What this plane requires before it binds anything.
-    fn streams(
-        &self,
-        config: &permguard_core::Config,
-    ) -> Vec<permguard_host::streams::StreamDescriptor> {
-        permguard_data_plane::plane::streams(config)
-    }
-
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
         permguard_data_plane::plane::startup_check(config)
     }
@@ -272,7 +272,9 @@ impl PlaneModule for DataPlaneModule {
             health: state.health,
             configuration: data_plane_configuration(context),
             keys: crate::handles::public_keys(context),
-            streams: permguard_server::plane::streams_document(&self.streams(context.config())),
+            streams: permguard_server::plane::streams_document(
+                &permguard_data_plane::plane::streams(context.config()),
+            ),
         }));
         // The evaluation interfaces over gRPC are served only where their partial parity with
         // REST is permitted (WP-7.5b, IFACE-06): a profile that requires the strict protobuf

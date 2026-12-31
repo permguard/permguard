@@ -178,7 +178,7 @@ impl<C: RecordCodec> Consumer<C> {
         let retention = self
             .retention
             .as_ref()
-            .zip(self.descriptor.task)
+            .zip(self.descriptor.task_type())
             .and_then(|(held, task)| held.seconds(task, &key.resource, &key.producer_host_id));
         let pruned = self.with_held(key, run, false, |held| {
             let Some(retention) = retention else {

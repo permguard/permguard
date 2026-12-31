@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-pub use opening::{Backend, Open, Opened, Opening};
+pub use opening::{Backend, Open, Opened, Opening, StreamOpening};
 use permguard_core::identifier::{HostId, Uuid, host_id};
 #[cfg(test)]
 use permguard_core::keys::Signature;
@@ -72,7 +72,7 @@ impl RingId {
 
     /// Whether this ring is named under `plane`, `<plane>.<purpose>`: that Plane's own, which it
     /// alone keeps and signs under. The Host's `host.*` is no Plane's, whatever a Plane is called.
-    fn is_under(self, plane: &str) -> bool {
+    pub fn is_under(self, plane: &str) -> bool {
         plane != "host"
             && self
                 .0
@@ -236,7 +236,8 @@ pub struct Declaration {
     audit_records: Vec<crate::audit::ActionSchema>,
     operations: Vec<permguard_core::authz::operations::PlaneOperation>,
     zone_keys: Vec<crate::secrets::ZonePurpose>,
-    streams: Vec<String>,
+    /// The streams it writes or keeps, as it declared them.
+    streams: Vec<crate::streams::StreamDescriptor>,
     read_streams: Vec<String>,
     tasks: Vec<(
         &'static crate::membership::contracts::Contract,
@@ -335,17 +336,44 @@ impl Declaration {
         self
     }
 
-    /// Declares a stream descriptor this Plane produces.
-    pub fn produces_stream(mut self, descriptor: impl Into<String>) -> Self {
-        self.streams.push(descriptor.into());
+    /// Declares a stream of this Plane, enabled or not: one it writes, or one it keeps of what
+    /// other Hosts ship. A producer is the Plane's alone, and no other Plane may declare it; what a
+    /// consumer keeps, the Plane reads (WP-6.1). A stream the Plane opens is declared here, or the
+    /// start is refused.
+    pub fn stream(mut self, stream: crate::streams::StreamDescriptor) -> Self {
+        self.streams.push(stream);
         self
     }
 
-    /// Declares a stream this Plane reads as the Host consumes it (WP-6.1): its public reads
-    /// answer from the Host's consumer in-process, whichever Plane produces the stream.
-    pub fn reads_stream(mut self, descriptor: impl Into<String>) -> Self {
-        self.read_streams.push(descriptor.into());
+    /// Declares that this Plane reads what its Host consumes of `stream`, beside the streams it
+    /// keeps as its own ([`Self::stream`]).
+    pub fn reads_stream(mut self, stream: impl Into<String>) -> Self {
+        self.read_streams.push(stream.into());
         self
+    }
+
+    /// The streams this Plane declares, enabled or not.
+    pub fn streams(&self) -> &[crate::streams::StreamDescriptor] {
+        &self.streams
+    }
+
+    /// The streams this Plane writes under its configuration, by the name its engine serves each
+    /// under.
+    fn produced_streams(&self) -> impl Iterator<Item = &String> {
+        self.streams
+            .iter()
+            .filter(|stream| stream.role == crate::streams::Role::Producer && stream.enabled)
+            .map(|stream| &stream.stream)
+    }
+
+    /// The streams this Plane reads from the Host's consumers: those it keeps, and those it only
+    /// reads.
+    fn consumed_streams(&self) -> impl Iterator<Item = &String> {
+        self.streams
+            .iter()
+            .filter(|stream| stream.role == crate::streams::Role::Consumer)
+            .map(|stream| &stream.stream)
+            .chain(&self.read_streams)
     }
 
     /// Declares that this Plane takes `side` of `contract` (WP-4.4, ISO-007): the provider's
@@ -535,6 +563,15 @@ impl Declaration {
             .into_iter()
             .filter_map(|(ring, custody)| Some((ring, custody?)))
             .collect())
+    }
+
+    /// The key sets this Plane's configuration turns off, as it states them
+    /// ([`Self::turns_ring_off`]).
+    pub fn rings_turned_off(&self) -> impl Iterator<Item = RingId> {
+        self.kept
+            .iter()
+            .filter(|(_, custody)| custody.is_none())
+            .map(|(ring, _)| *ring)
     }
 
     /// Refuses a ring this Plane keeps or signs under that is not named under it, one it signs
@@ -1283,8 +1320,7 @@ impl Host {
             );
             claimed.extend(
                 declaration
-                    .streams
-                    .iter()
+                    .produced_streams()
                     .map(|name| ("stream descriptor", name.clone())),
             );
             // One Plane provides a task type, and one consumes it, whatever the versions.
@@ -1397,8 +1433,7 @@ impl Host {
                 .is_some_and(|(owner, _)| owner == plane)
         };
         let producers = declaration
-            .streams
-            .iter()
+            .produced_streams()
             // A Plane reaches the producers of its own streams only, `<plane>/<type>`.
             .filter(owned)
             .filter_map(|stream| {
@@ -1408,8 +1443,7 @@ impl Host {
             })
             .collect();
         let consumers = declaration
-            .read_streams
-            .iter()
+            .consumed_streams()
             .filter_map(|stream| {
                 streams
                     .and_then(|engine| engine.consumer(stream))
@@ -1486,9 +1520,9 @@ impl Host {
                 .unwrap_or_else(|| Arc::clone(&self.zone_keys)),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
-            declared_streams: declaration.streams.clone(),
+            declared_streams: declaration.produced_streams().cloned().collect(),
             consumers,
-            declared_reads: declaration.read_streams.clone(),
+            declared_reads: declaration.consumed_streams().cloned().collect(),
             host_id: self.host_id,
             authorization: self
                 .authorization
@@ -4162,8 +4196,8 @@ impl RunReceipt for RunReceipts {
     }
 }
 
-/// The Host's stream engine as composition reaches it (WP-5.1, interpretation): the engine lives
-/// in `permguard-stream`, which depends on this crate, so the server hands it in through this.
+/// The streams of a Host as its composition reaches them (WP-5.1): each Plane opens its own on the
+/// engine of `permguard-stream`, which depends on this crate, and the Host serves them through this.
 pub trait StreamEngine: Send + Sync {
     /// The producer of `stream`, as the Plane declared it.
     fn producer(&self, stream: &str) -> Option<Arc<dyn StreamAppender>>;
@@ -4683,6 +4717,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::streams::descriptor::testing::produced;
     use permguard_core::keys::Maintenance;
 
     /// Iteration 05, decision C9: the kinds a Plane takes part in follow from the contracts it
@@ -6124,7 +6159,7 @@ mod tests {
         let host = self::host();
         host.register(
             Declaration::new("control")
-                .produces_stream("permguard.decisions")
+                .stream(produced("permguard.decisions"))
                 .task(
                     &crate::membership::contracts::POLICY_MIRROR,
                     crate::membership::record::ContractRole::Provider,
@@ -6135,7 +6170,7 @@ mod tests {
         .expect("first");
         for (second, what) in [
             (
-                Declaration::new("data").produces_stream("permguard.decisions"),
+                Declaration::new("data").stream(produced("permguard.decisions")),
                 "stream descriptor",
             ),
             (
@@ -6167,8 +6202,8 @@ mod tests {
         let refused = self::host()
             .register(
                 Declaration::new("data")
-                    .produces_stream("s")
-                    .produces_stream("s"),
+                    .stream(produced("s"))
+                    .stream(produced("s")),
             )
             .expect_err("a Plane colliding with itself");
         assert!(
@@ -6340,6 +6375,7 @@ mod tests {
             version: 1,
             provider: Role::Member,
             kind: None,
+            ring: RingId::new("fixture.attest"),
             messages: "this test",
         };
         static REPORT_TURNED: Contract = Contract {
@@ -6429,7 +6465,7 @@ mod tests {
         }
         let host = Host::builder().streams(Arc::new(Engine)).build();
         let registration = host
-            .register(Declaration::new("data").produces_stream("data/decisions"))
+            .register(Declaration::new("data").stream(produced("data/decisions")))
             .expect("registered");
         let producer = registration
             .stream_producer("data/decisions")
@@ -6452,7 +6488,7 @@ mod tests {
         let other = Host::builder()
             .streams(Arc::new(Engine))
             .build()
-            .register(Declaration::new("control").produces_stream("data/decisions"))
+            .register(Declaration::new("control").stream(produced("data/decisions")))
             .expect("registered");
         assert!(
             other
@@ -6461,7 +6497,7 @@ mod tests {
                 .is_none()
         );
         let bare = self::host()
-            .register(Declaration::new("data").produces_stream("data/decisions"))
+            .register(Declaration::new("data").stream(produced("data/decisions")))
             .expect("registered");
         assert!(
             bare.stream_producer("data/decisions")

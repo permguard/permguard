@@ -885,9 +885,20 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
             problems.push(format!("permguard-runtime, built by itself, links {name}"));
         }
     }
-    for name in ["permguard-host", "permguard-stream", "permguard-offline"] {
+    for name in ["permguard-host", "permguard-offline"] {
         if !runtime.contains(name) {
             problems.push(format!("permguard-runtime does not link {name}"));
+        }
+    }
+    // Nor the evidence engines: each Plane opens the streams it writes and keeps, and the runtime
+    // runs them through the Host's traits, never knowing whose they are.
+    for name in [
+        "permguard-stream",
+        "permguard-decisions",
+        "permguard-events",
+    ] {
+        if runtime.contains(name) {
+            problems.push(format!("permguard-runtime, built by itself, links {name}"));
         }
     }
     if features_of("permguard-runtime")

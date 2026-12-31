@@ -3631,6 +3631,7 @@ mod host_log {
     use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::membership::record::TaskType;
     use permguard_host::streams::Served;
+    use permguard_host::streams::descriptor::testing::produced;
     use permguard_host::time::TimeGuard;
     use permguard_host_core::rings::HOST_OPERATIONS;
     use permguard_host_core::storage::volume::Volume;
@@ -3732,11 +3733,11 @@ mod host_log {
         ) -> HostLog {
             let registration = Host::builder()
                 .streams(Arc::new(
-                    Served::default().with(STREAM, Arc::clone(producer)),
+                    Served::default().with(STREAM, Arc::clone(producer) as _),
                 ))
                 .host_id(self.identity.host_id())
                 .build()
-                .register(Declaration::new("data").produces_stream(STREAM))
+                .register(Declaration::new("data").stream(produced(STREAM)))
                 .expect("registers");
             HostLog::new(
                 registration
@@ -3768,14 +3769,14 @@ mod host_log {
             let registration = Arc::new(
                 Host::builder()
                     .streams(Arc::new(
-                        Served::default().with(STREAM, Arc::clone(producer)),
+                        Served::default().with(STREAM, Arc::clone(producer) as _),
                     ))
                     .host_id(self.identity.host_id())
                     .zone_keyring(Arc::clone(keyring))
                     .build()
                     .register(
                         Declaration::new("data")
-                            .produces_stream(STREAM)
+                            .stream(produced(STREAM))
                             .uses_zone_key(ZonePurpose::DecisionCommitment)
                             .uses_zone_key(ZonePurpose::AuditPseudonym),
                     )
@@ -4177,7 +4178,7 @@ mod host_log {
         let registration = Host::builder()
             .streams(Arc::new(Owing(Arc::clone(&stream))))
             .build()
-            .register(Declaration::new("data").produces_stream(STREAM))
+            .register(Declaration::new("data").stream(produced(STREAM)))
             .expect("registers");
         let bound = 8 * 1024;
         let log = HostLog::new(
@@ -4237,7 +4238,7 @@ mod host_log {
         let registration = Host::builder()
             .streams(Arc::new(Owing(Arc::clone(&stream))))
             .build()
-            .register(Declaration::new("data").produces_stream(STREAM))
+            .register(Declaration::new("data").stream(produced(STREAM)))
             .expect("registers");
         let bound = 8 * 1024;
         let log = Arc::new(HostLog::new(
@@ -4344,7 +4345,7 @@ mod host_log {
         let registration = Host::builder()
             .streams(Arc::new(Failing { pressure }))
             .build()
-            .register(Declaration::new("data").produces_stream(STREAM))
+            .register(Declaration::new("data").stream(produced(STREAM)))
             .expect("registers");
         HostLog::new(
             registration
@@ -4384,10 +4385,10 @@ mod host_log {
         let producer = host.producer();
         let registration = Host::builder()
             .streams(Arc::new(
-                Served::default().with(STREAM, Arc::clone(&producer)),
+                Served::default().with(STREAM, Arc::clone(&producer) as _),
             ))
             .build()
-            .register(Declaration::new("data").produces_stream(STREAM))
+            .register(Declaration::new("data").stream(produced(STREAM)))
             .expect("registers");
         let never = HostLog::new(
             registration

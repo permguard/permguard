@@ -85,6 +85,11 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
     } else {
         Declaration::new(PLANE).turns_ring_off(CONTROL_ATTEST)
     };
+    // The streams it keeps of what the Data Planes ship, enabled or not: the public reads answer from
+    // the Host's consumers (WP-6.1b, WP-6.2b).
+    let declaration = crate::plane::streams(config)
+        .into_iter()
+        .fold(declaration, Declaration::stream);
     declaration
         .signs::<HeadStatementV1>()
         // The observation checkpoints of `events.import` (WP-6.2c1).
@@ -121,9 +126,6 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
         .task(&contracts::EVENTS_IMPORT, ContractRole::Provider)
         .task(&contracts::DECISIONS_SHIP, ContractRole::Consumer)
         .task(&contracts::EVENTS_SHIP, ContractRole::Consumer)
-        // The public decision reads answer from the Host's consumer (WP-6.1b).
-        .reads_stream(permguard_decisions::stream::STREAM)
-        .reads_stream(permguard_events::stream::STREAM)
 }
 
 pub fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {

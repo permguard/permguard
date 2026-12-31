@@ -306,12 +306,14 @@ impl MemberKeys for LocalKeys {
     }
 }
 
+/// A task that ships a stream, with its version, and what answers its messages in this process.
+pub type LocalTask = ((TaskType, u64), Arc<dyn TaskHandler>);
+
 /// The local ship tasks of a Host that runs both Planes: its Data Plane's decisions and events
 /// shipped to its own Control Plane's consumers, in-process.
 pub struct LocalShipping {
     engine: Arc<dyn StreamShipping>,
-    decisions: Arc<dyn TaskHandler>,
-    events: Arc<dyn TaskHandler>,
+    tasks: Vec<LocalTask>,
     host_id: HostId,
     data_attest: Arc<Ring>,
     calls: AtomicU64,
@@ -325,19 +327,18 @@ impl LocalShipping {
         &self.engine
     }
 
-    /// The local ship tasks of the Host `host_id`: `engine`'s streams shipped to `decisions` and
-    /// `events` (the Control Plane's ingest handlers), the subscription's epoch `data_attest`'s.
+    /// The local ship tasks of the Host `host_id`: `engine`'s streams, each shipped to what answers
+    /// its task in `tasks` (the Control Plane's ingest handlers), the subscription's epoch
+    /// `data_attest`'s.
     pub fn new(
         engine: Arc<dyn StreamShipping>,
-        decisions: Arc<dyn TaskHandler>,
-        events: Arc<dyn TaskHandler>,
+        tasks: Vec<LocalTask>,
         host_id: HostId,
         data_attest: Arc<Ring>,
     ) -> Self {
         Self {
             engine,
-            decisions,
-            events,
+            tasks,
             host_id,
             data_attest,
             calls: AtomicU64::new(0),
@@ -353,20 +354,18 @@ impl LocalShipping {
             .map(|statement| statement.epoch)
     }
 
-    fn tasks(&self) -> [(TaskType, &Arc<dyn TaskHandler>); 2] {
-        [
-            (TaskType::DECISIONS_SHIP, &self.decisions),
-            (TaskType::EVENTS_SHIP, &self.events),
-        ]
-    }
-
-    fn context(&self, task_type: TaskType, epoch: u64, resource: &str) -> TaskContext {
+    fn context(
+        &self,
+        (task_type, version): (TaskType, u64),
+        epoch: u64,
+        resource: &str,
+    ) -> TaskContext {
         let calls = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         TaskContext {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
             task_type,
-            version: 1,
+            version,
             epoch,
             resource: resource.to_owned(),
             selector: local_selector(),
@@ -393,8 +392,8 @@ impl LocalShipping {
         let selector = local_selector();
         self.engine
             .retain(&LOCAL_MEMBERSHIP, &[LOCAL_TASK.to_owned()])?;
-        for (task_type, _) in self.tasks() {
-            self.engine.due(&subscribed(task_type, epoch, &selector))?;
+        for ((task_type, _), _) in &self.tasks {
+            self.engine.due(&subscribed(*task_type, epoch, &selector))?;
         }
         Ok(())
     }
@@ -415,8 +414,8 @@ impl LocalShipping {
         {
             warn_failed(&error);
         }
-        for (task_type, handler) in self.tasks() {
-            let subscription = subscribed(task_type, epoch, &selector);
+        for (task, handler) in &self.tasks {
+            let subscription = subscribed(task.0, epoch, &selector);
             let resources = match self.engine.due(&subscription) {
                 Ok(resources) => resources,
                 Err(error) => {
@@ -425,9 +424,13 @@ impl LocalShipping {
                 }
             };
             for resource in resources {
-                if let Err(error) =
-                    self.ship_stream(&subscription, handler.as_ref(), &resource, &mut round)
-                {
+                if let Err(error) = self.ship_stream(
+                    &subscription,
+                    *task,
+                    handler.as_ref(),
+                    &resource,
+                    &mut round,
+                ) {
                     warn_failed(&error);
                 }
             }
@@ -439,6 +442,7 @@ impl LocalShipping {
     fn ship_stream(
         &self,
         subscription: &Subscribed<'_>,
+        task: (TaskType, u64),
         handler: &dyn TaskHandler,
         resource: &str,
         round: &mut LocalRound,
@@ -449,7 +453,7 @@ impl LocalShipping {
             LOCAL_SHIP_BYTES,
             LOCAL_BATCH_RECORDS,
         )? {
-            let context = self.context(subscription.task_type, subscription.epoch, resource);
+            let context = self.context(task, subscription.epoch, resource);
             match handler.handle(&context, &shipment.body) {
                 Ok(answer) => {
                     round.shipped += 1;
@@ -906,8 +910,10 @@ mod tests {
         let events = Arc::new(Echo::default());
         let local = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
-            Arc::clone(&decisions) as Arc<dyn TaskHandler>,
-            Arc::clone(&events) as Arc<dyn TaskHandler>,
+            vec![
+                ((TaskType::DECISIONS_SHIP, 1), Arc::clone(&decisions) as _),
+                ((TaskType::EVENTS_SHIP, 1), Arc::clone(&events) as _),
+            ],
             identity.host_id(),
             Arc::clone(&ring),
         );
@@ -941,8 +947,10 @@ mod tests {
         let engine = Arc::new(Batches::default());
         let deferring = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
-            Arc::new(Unavailable),
-            Arc::new(Unavailable),
+            vec![
+                ((TaskType::DECISIONS_SHIP, 1), Arc::new(Unavailable)),
+                ((TaskType::EVENTS_SHIP, 1), Arc::new(Unavailable)),
+            ],
             identity.host_id(),
             ring,
         );

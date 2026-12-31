@@ -453,6 +453,15 @@
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
+      "source": "crates/permguard-host/src/membership/contracts.rs",
+      "names": {
+        "control attest": 3,
+        "data attest": 3
+      },
+      "part": "ids",
+      "reason": "a ring's name, which every Host reads in what another signed"
+    },
+    {
       "source": "crates/permguard-host/src/membership/registration/host.rs",
       "within": ["InProcess", "at_control_planes", "audit", "audit_link", "fmt", "inventory", "inventory_link", "publish_audit_link", "publish_inventory_link"],
       "names": {
@@ -826,8 +835,8 @@
     {
       "source": "crates/permguard-stream/src/engine/mod.rs",
       "names": {
-        "control attest": 3,
-        "data attest": 3
+        "control attest": 2,
+        "data attest": 2
       },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
@@ -1091,24 +1100,18 @@
         "\"authority\"": 1,
         "\"control\"": 3,
         "\"data\"": 6,
-        "\"decisions\"": 2,
-        "\"events\"": 2,
         "audit plane": 4,
         "authority plane": 2,
         "control attest": 4,
         "control plane": 5,
         "control planes": 4,
         "control_…": 2,
-        "data attest": 6,
+        "data attest": 4,
         "data plane": 4,
-        "data_…": 3,
-        "decisions": 30,
+        "data_…": 2,
         "inventory plane": 2,
         "mirror": 15,
         "mirrors": 6,
-        "permguard_decisions": 15,
-        "permguard_events": 13,
-        "plane/data": 1,
         "platform plane": 2,
         "policy mirror": 1,
         "zone secrets": 1
@@ -1140,14 +1143,6 @@
         "control plane": 1,
         "data plane": 3,
         "decisions": 2
-      }
-    },
-    {
-      "source": "crates/permguard-runtime/src/stream_gc.rs",
-      "until": "WP-04",
-      "names": {
-        "events import": 1,
-        "permguard_events": 1
       }
     },
     {
@@ -1272,9 +1267,6 @@
         "control plane": 1,
         "data attest": 5,
         "data plane": 1,
-        "decisions": 4,
-        "decisions ship": 1,
-        "events ship": 1,
         "mirror": 34,
         "mirrors": 3,
         "policy mirror": 1

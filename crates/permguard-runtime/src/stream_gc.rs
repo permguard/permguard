@@ -159,33 +159,6 @@ impl Retention for Memberships {
     }
 }
 
-/// The retention of the event consumer (WP-6.2c2b1): what a ship task says of a run shipped to
-/// this Host; for an origin this Host imports over `events.import`, none of its own once the Data
-/// Plane registered its floor, so the windows it loaded bound those runs alone; before it does,
-/// and for any other run, what the memberships say.
-pub struct EventRetention {
-    pub memberships: Memberships,
-    /// The event consumer, bound once it is built.
-    pub consumer: OnceLock<
-        std::sync::Weak<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
-    >,
-}
-
-impl Retention for EventRetention {
-    fn seconds(&self, task: TaskType, resource: &str, producer: &HostId) -> Option<u64> {
-        if let Some(seconds) = self.memberships.seconds(task, resource, producer) {
-            return Some(seconds);
-        }
-        let consumer = self.consumer.get()?.upgrade()?;
-        (consumer.plane_floor_registered() && self.receives(TaskType::EVENTS_IMPORT, resource))
-            .then_some(0)
-    }
-
-    fn receives(&self, task: TaskType, resource: &str) -> bool {
-        self.memberships.receives(task, resource)
-    }
-}
-
 /// Whether one of `manifests`, a member's, brings `resource` by `task`.
 fn received(manifests: &[Manifest], task: TaskType, resource: &str) -> bool {
     let Ok(resource) = Resource::parse(resource) else {
@@ -345,23 +318,6 @@ mod tests {
             "the manifest's selector too"
         );
         assert!(!imported(&[importing], "not a resource"));
-    }
-
-    /// Before the consumer is bound, or with no ship task, nothing is deleted.
-    #[test]
-    fn the_event_retention_waits_for_its_consumer_and_its_members() {
-        let retention = EventRetention {
-            memberships: Memberships(Arc::new(OnceLock::new())),
-            consumer: OnceLock::new(),
-        };
-        assert_eq!(
-            retention.seconds(
-                TaskType::EVENTS_SHIP,
-                "plane/data/tenant/platform/profile/native/zone/z/ledger/l",
-                &PRODUCER
-            ),
-            None
-        );
     }
 
     #[test]

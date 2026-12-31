@@ -44,6 +44,7 @@ pub mod batch;
 pub(crate) mod codec;
 pub mod consumer;
 pub mod ingest;
+pub mod open;
 mod producer;
 mod reads;
 pub mod retention;
@@ -60,6 +61,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
+use permguard_host::membership::contracts::Contract;
 use permguard_host::membership::record::TaskType;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
@@ -266,9 +268,11 @@ pub struct Descriptor {
     pub plane: String,
     pub stream_type: String,
     pub version: u32,
-    /// The `typ` of its signed batches: a registered `protected` domain.
+    /// The `typ` of its signed batches: a registered `protected` domain for a Plane of Permguard, a
+    /// name under the Plane for another, `<plane>.<name>`.
     pub batch_typ: &'static str,
-    /// The domain its records are digested under: a registered `digest` domain.
+    /// The domain its records are digested under: a registered `digest` domain for a Plane of
+    /// Permguard, a name under the Plane for another, `<plane>.<name>` and a newline.
     pub record_domain: &'static str,
     pub codec_version: u32,
     /// The event types its records may carry.
@@ -281,16 +285,20 @@ pub struct Descriptor {
     pub subscription_required: bool,
     /// The ring that signs its batches.
     pub ring: &'static str,
-    /// The membership task that ships it, when one does.
-    pub task: Option<TaskType>,
+    /// The contract of the membership task that ships it, when one does.
+    pub task: Option<&'static Contract>,
 }
 
 /// The most bytes one record takes, whatever a descriptor says: below a journal frame.
 pub const MAX_RECORD_BYTES: u32 = 1 << 20;
 
 impl Descriptor {
-    /// Validates the descriptor (registration): lowercase names, versions of at least 1,
-    /// registered domains, a known ring, the ring its task's provider signs with, bounds.
+    /// Validates the descriptor (registration): lowercase names, versions of at least 1, the
+    /// domains, the ring and the task its Plane may name, the ring its task's provider signs with,
+    /// bounds.
+    ///
+    /// A Plane of Permguard names what this repository registers. A Plane of another repository names
+    /// all four under itself, so nothing of it is ever read as Permguard's or as another Plane's.
     pub fn check(&self) -> Result<(), StreamError> {
         let refused = |detail: String| Err(StreamError::Descriptor(detail));
         name(&self.plane, "plane").map_err(|error| StreamError::Descriptor(error.to_string()))?;
@@ -299,20 +307,10 @@ impl Descriptor {
         if self.version == 0 || self.codec_version == 0 {
             return refused("a descriptor and its codec are versioned from 1".to_owned());
         }
-        let registered = permguard_core::domains::all();
-        let is = |kind: &str, value: &str| {
-            registered
-                .iter()
-                .any(|(name, held)| name.starts_with(kind) && *held == value)
-        };
-        if !is("protected.", self.batch_typ) {
-            return refused(format!("`{}` is no registered batch `typ`", self.batch_typ));
-        }
-        if !is("digest.", self.record_domain) {
-            return refused(format!(
-                "`{}` is no registered record digest domain",
-                self.record_domain.trim_end()
-            ));
+        if permguard_host::credential::Space::of_plane(&self.plane).is_some() {
+            self.names_the_registered()?;
+        } else {
+            self.names_its_own()?;
         }
         let mut seen = BTreeSet::new();
         for event in &self.event_types {
@@ -334,29 +332,93 @@ impl Descriptor {
                 "a record of 1 to {MAX_RECORD_BYTES} bytes and a batch of at least one record"
             ));
         }
+        if let Some(contract) = self.task
+            && contract.ring.as_str() != self.ring
+        {
+            return refused(format!(
+                "the `{}` task is not signed with `{}`",
+                contract.task_type.as_str(),
+                self.ring
+            ));
+        }
+        Ok(())
+    }
+
+    /// What a stream of a Plane of Permguard names: a batch `typ` and a record domain of the
+    /// registry, and a ring streams are signed with.
+    fn names_the_registered(&self) -> Result<(), StreamError> {
+        let refused = |detail: String| Err(StreamError::Descriptor(detail));
+        let registered = permguard_core::domains::all();
+        let is = |kind: &str, value: &str| {
+            registered
+                .iter()
+                .any(|(name, held)| name.starts_with(kind) && *held == value)
+        };
+        if !is("protected.", self.batch_typ) {
+            return refused(format!("`{}` is no registered batch `typ`", self.batch_typ));
+        }
+        if !is("digest.", self.record_domain) {
+            return refused(format!(
+                "`{}` is no registered record digest domain",
+                self.record_domain.trim_end()
+            ));
+        }
         if ![DATA_ATTEST, CONTROL_ATTEST, HOST_OPERATIONS].contains(&self.ring) {
             return refused(format!(
                 "`{}` is no ring a stream is signed with",
                 self.ring
             ));
         }
-        if let Some(task) = self.task {
-            // The ring the task's provider signs with: its registered key's purpose.
-            let ring = match task {
-                TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP => DATA_ATTEST,
-                TaskType::POLICY_MIRROR | TaskType::EVENTS_IMPORT => CONTROL_ATTEST,
-                // A provider that keeps no ring for its evidence signs with the Host's.
-                _ => HOST_OPERATIONS,
-            };
-            if ring != self.ring {
-                return refused(format!(
-                    "the `{}` task is not signed with `{}`",
-                    task.as_str(),
-                    self.ring
-                ));
-            }
+        Ok(())
+    }
+
+    /// What a stream of a Plane of another repository names, all of it under the Plane: a batch
+    /// `typ` `<plane>.<name>`, a record domain `<plane>.<name>` closed by a newline, as every record
+    /// domain is, a ring `<plane>.<purpose>` and a task `<plane>.<verb>`.
+    fn names_its_own(&self) -> Result<(), StreamError> {
+        let own = |value: &str| {
+            // The names Permguard and its Host sign under are no Plane's, whatever one is called.
+            !["permguard", "host"].contains(&self.plane.as_str())
+                && value
+                    .strip_prefix(self.plane.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|rest| {
+                        rest.split('.').all(|part| {
+                            !part.is_empty()
+                                && part.bytes().all(|byte| {
+                                    byte.is_ascii_lowercase()
+                                        || byte.is_ascii_digit()
+                                        || byte == b'-'
+                                })
+                        })
+                    })
+        };
+        let refused = |what: &str, value: &str| {
+            Err(StreamError::Descriptor(format!(
+                "the {what} `{value}` of the plane `{}` is not named under it, `{}.<name>`",
+                self.plane, self.plane
+            )))
+        };
+        if !own(self.batch_typ) {
+            return refused("batch `typ`", self.batch_typ);
+        }
+        if !self.record_domain.strip_suffix('\n').is_some_and(own) {
+            return refused("record digest domain", self.record_domain.trim_end());
+        }
+        if !own(self.ring) {
+            return refused("ring", self.ring);
+        }
+        if let Some(contract) = self.task
+            && !own(contract.task_type.as_str())
+        {
+            return refused("task", contract.task_type.as_str());
         }
         Ok(())
+    }
+
+    /// The task that ships it, when one does.
+    pub fn task_type(&self) -> Option<TaskType> {
+        self.task.map(|contract| contract.task_type)
     }
 
     /// The digest of the fields a change of which makes a new descriptor version: everything
@@ -375,7 +437,12 @@ impl Descriptor {
             Value::Text(self.resource_shape.as_str().to_owned()),
             Value::Text(self.retention.as_str().to_owned()),
             Value::Text(self.ring.to_owned()),
-            Value::Text(self.task.as_ref().map_or("", TaskType::as_str).to_owned()),
+            Value::Text(
+                self.task_type()
+                    .as_ref()
+                    .map_or("", TaskType::as_str)
+                    .to_owned(),
+            ),
         ]);
         let bytes = permguard_objects::cbor::encode(&tuple).unwrap_or_default();
         Sha256::digest(bytes).into()

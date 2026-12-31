@@ -19,6 +19,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | a ring of its own and its custody rule         | the ring opened, rotated, journaled and published              |
 | an artifact signed under that ring             | the protected header and the signature                         |
 | what it keeps of its own                       | opened in its space, handed back to its routes and tasks alone |
+| a stream of its own, sealed under that ring    | the stream run, collected and shown as Permguard's are         |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
 | the contract of a task of its own              | the task granted, approved and leased as Permguard's are       |
@@ -33,6 +34,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
 | `src/evidence.rs`        | its ring, the receipt it signs under it, and its audit schema               |
 | `src/receipts.rs`        | what it keeps of its own, a count of its receipts on the volume             |
+| `src/journal.rs`         | a stream of its own, `fixture/receipts`, a line for each receipt            |
 | `src/reports.rs`         | the contract of its own task, `fixture.report`, and what answers it         |
 | `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
 | `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
@@ -58,15 +60,19 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    `Declaration::keeps_ring` names the ring, `reme.<purpose>`, and the custody it is opened under: `RingCustody::Default` takes the Host's, `RingCustody::Credential` also refuses, under `regulated`, any but a PKCS#11 token or a KMS.
    When the Plane's configuration turns its signing off, it declares `Declaration::turns_ring_off` in its place, and the signer is `None`.
    A Plane that signs under a ring and declares neither does not start, and the refusal names the ring.
-   A task of its own is a static `Contract`: its name, its version, which role provides it and the kind of membership a grant of it makes, if any.
+   A task of its own is a static `Contract`: its name, its version, which role provides it, the kind of membership a grant of it makes, if any, and the ring of the provider that seals a stream the task ships.
    `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
    Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.
    The kit has no client yet for the member's side of such a task: only a coordinator's side is answered.
 5. Open what the Plane keeps of its own in `PlaneModule::open`: it is called when the Host holds its storage, once for each space the Plane runs in, and before anything is served.
    `Opening::data` says where on the volume, a directory a backup takes; on `postgresql-s3`, `Opening::backend` carries the handles the backend's adapters made.
    Its routes and tasks read it back by its type, with `PlaneContext::state`; no other Plane reaches it, and an error stops the start, naming the Plane.
-6. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
-7. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
+6. Open each stream of its own there too, with `PlaneStreams` of `permguard-stream`, as `src/journal.rs` does, and declare it with `Declaration::stream`.
+   A stream's batch `typ`, its record domain, its ring and its task are named under the Plane, `reme.<name>`, and the engine refuses any that is not.
+   The start is refused when the Plane opens a stream it does not declare, or seals one under a key set it does not declare.
+   A Plane that runs in no space keeps its streams in the Host's, and `GET /host/v1/streams` shows them beside Permguard's.
+7. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
+8. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
 
 ```rust
 #[tokio::main]
@@ -94,9 +100,16 @@ fixturePlane:
     grpc: 0.0.0.0:9444
 fixture:
   greeting: hello
+operations:
+  keys:
+    enabled: true
+    publish_ahead: 5m
+    rotate_every: 1h
+    retain: 2h
 ```
 
 Every key of the section is also a setting, so `PERMGUARD_FIXTURE_HTTP_ADDR=0.0.0.0:9443` in the environment does what the file does.
+`operations.keys.enabled` turns on the Host's own ring, which signs the start of each run of a stream: a Host without it keeps no stream, and this Plane then hands out no receipt.
 A section the Plane does not own is refused, and so is a business section that does not validate, before anything binds.
 
 ## Authorizing its routes

@@ -662,11 +662,18 @@ pub fn declaration(config: &Config) -> permguard_host::composition::Declaration 
     crate::plane::declaration(config)
 }
 
-/// The evidence streams the Plane declares under `config`, enabled or not: what a Host registers
-/// before any of them serves. Those of the evidence this build carries.
-#[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
-pub fn streams(config: &Config) -> Vec<permguard_host::streams::StreamDescriptor> {
-    crate::plane::streams(config)
+/// What the Plane opens of its own when its Host starts: the streams of the evidence this build
+/// carries.
+pub fn open(
+    opening: &permguard_host::composition::Opening<'_>,
+) -> anyhow::Result<permguard_host::composition::Opened> {
+    #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+    return crate::open::open(opening);
+    #[cfg(not(any(feature = "decision-evidence", feature = "event-evidence")))]
+    {
+        let _ = opening;
+        Ok(permguard_host::composition::Opened::default())
+    }
 }
 
 /// What the Plane requires of `config` before anything starts: a language, a consistent

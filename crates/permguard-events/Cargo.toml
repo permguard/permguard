@@ -13,6 +13,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# What a Plane opening the stream answers its Host.
+anyhow = { workspace = true, optional = true }
 # Canonical JSON, the Merkle tree and the protocol's instant.
 permguard-canonical.workspace = true
 permguard-core.workspace = true
@@ -41,7 +43,7 @@ ring.workspace = true
 # entries and its index.
 storage = ["dep:permguard-host-core"]
 # The event log as the Host's stream engine registers it: its name, descriptor and codec.
-stream = ["dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
+stream = ["dep:anyhow", "dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
 
 [dev-dependencies]
 # Only to prove the domains stay separate: the test digests one value under both domains and

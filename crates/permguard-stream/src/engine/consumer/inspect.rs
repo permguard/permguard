@@ -75,7 +75,10 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
             role: "consumer".to_owned(),
             retention: self.descriptor.retention.as_str().to_owned(),
             ring: self.descriptor.ring.to_owned(),
-            task: self.descriptor.task.map(|task| task.as_str().to_owned()),
+            task: self
+                .descriptor
+                .task_type()
+                .map(|task| task.as_str().to_owned()),
             resources,
         })
     }

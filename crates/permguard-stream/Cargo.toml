@@ -19,6 +19,7 @@ crash-points = ["permguard-host/crash-points"]
 test-support = []
 
 [dependencies]
+anyhow.workspace = true
 # Canonical JSON, the Merkle tree and the protocol's instant.
 permguard-canonical.workspace = true
 permguard-core.workspace = true

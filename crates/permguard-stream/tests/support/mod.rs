@@ -24,7 +24,6 @@ use permguard_host_core::rings::{DATA_ATTEST, HOST_OPERATIONS};
 
 /// The space the tests' streams are registered in.
 pub const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);
-use permguard_host::membership::record::TaskType;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::storage::volume::Volume;
 use permguard_stream::engine::batch::{Envelope, GENESIS_HEAD, SealedBatch};
@@ -62,7 +61,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::DECISIONS_SHIP),
+        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
     }
 }
 

@@ -105,8 +105,11 @@ impl fmt::Display for StreamIdentity {
 /// One stream, declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamDescriptor {
-    /// Who serves it and what it carries.
+    /// Who serves it and what it carries, as discovery names it.
     pub identity: StreamIdentity,
+    /// The stream's name on the Host, `<plane>/<type>`, the Plane being the one that writes it: what
+    /// its engine serves it under, on the Host that writes it and on the one that keeps it.
+    pub stream: String,
     /// Which way it flows through this process.
     pub role: Role,
     /// The record domain — e.g. `permguard.event.record.v1` — so two streams that must never be
@@ -251,6 +254,26 @@ fn entangled(one: &Path, other: &Path) -> bool {
     one == other || one.starts_with(other) || other.starts_with(one)
 }
 
+/// The streams the tests of a Plane declare.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::{PathBuf, Role, StreamDescriptor, StreamIdentity};
+
+    /// An enabled producer served under `stream`, `<plane>/<type>`.
+    #[allow(clippy::expect_used)]
+    pub fn produced(stream: &str) -> StreamDescriptor {
+        let (plane, stream_type) = stream.split_once('/').unwrap_or(("test", "stream"));
+        StreamDescriptor {
+            identity: StreamIdentity::new(plane, stream_type).expect("a stream's name"),
+            stream: stream.to_owned(),
+            role: Role::Producer,
+            record_type: "test.record.v1".to_owned(),
+            directory: PathBuf::from("streams").join(plane).join(stream_type),
+            enabled: true,
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -259,6 +282,7 @@ mod tests {
     fn descriptor(plane: &str, stream_type: &str, directory: &str) -> StreamDescriptor {
         StreamDescriptor {
             identity: StreamIdentity::new(plane, stream_type).unwrap(),
+            stream: format!("{plane}/{stream_type}"),
             role: Role::Producer,
             record_type: format!("permguard.{stream_type}.record.v1"),
             directory: PathBuf::from(directory),

@@ -10,12 +10,18 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use permguard_core::Config;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
 
+use super::RingId;
 use crate::backend::Shared;
+use crate::identity::Identity;
+use crate::keys::ring::Ring;
 use crate::spaces::Space;
+use crate::streams::{Retention, Served};
+use crate::time::TimeGuard;
 
 /// Where a Host keeps its state: what a Plane opens its own stores over.
 #[derive(Clone, Copy)]
@@ -36,6 +42,40 @@ pub struct Opening<'a> {
     /// The space it opens for; `None` for a Plane that runs in none.
     pub space: Option<&'a Space>,
     pub backend: Backend<'a>,
+    /// What its streams are opened over; `None` on a Host that keeps no operations ring, which
+    /// signs no run and keeps no stream.
+    pub streams: Option<StreamOpening<'a>>,
+}
+
+/// What a Plane's streams are opened over: the Host's own, but for the key sets, which are the
+/// Plane's.
+#[derive(Clone, Copy)]
+pub struct StreamOpening<'a> {
+    pub identity: &'a Identity,
+    /// The Host's operations ring, which signs what starts each run.
+    pub operations: &'a Arc<Ring>,
+    pub time: &'a Arc<TimeGuard>,
+    /// How long what is shipped here is kept, as the memberships that bring it say. They are open
+    /// after every Plane: until then nothing is said, and nothing is deleted.
+    pub retention: &'a Arc<dyn Retention>,
+    /// The key sets the Plane declared, each with its ring; `None` for one its configuration turns
+    /// off.
+    pub rings: &'a [(RingId, Option<Arc<Ring>>)],
+    /// The Planes this Host runs, by id.
+    pub planes: &'a [&'static str],
+}
+
+impl StreamOpening<'_> {
+    /// The ring of the Plane's own key set `id`; `None` for one its configuration turns off.
+    /// Refused for a key set the Plane did not declare: what it seals would verify under nothing it
+    /// publishes.
+    pub fn ring(&self, id: &str) -> anyhow::Result<Option<&Arc<Ring>>> {
+        self.rings
+            .iter()
+            .find(|(held, _)| held.as_str() == id)
+            .map(|(_, ring)| ring.as_ref())
+            .with_context(|| format!("the key set `{id}` is not one this Plane declares"))
+    }
 }
 
 impl Opening<'_> {
@@ -66,6 +106,9 @@ impl Opening<'_> {
 pub struct Opened {
     /// The Plane's own stores, handed back to its routes and its background work alone.
     pub state: Option<Arc<dyn Any + Send + Sync>>,
+    /// The streams it writes and those it keeps, which the Host runs; each is one it declared
+    /// ([`super::Declaration::stream`]).
+    pub streams: Served,
 }
 
 impl Opened {
@@ -73,7 +116,14 @@ impl Opened {
     pub fn with_state<T: Any + Send + Sync>(state: T) -> Self {
         Self {
             state: Some(Arc::new(state)),
+            ..Self::default()
         }
+    }
+
+    /// The same, with the `streams` the Plane opened.
+    pub fn with_streams(mut self, streams: Served) -> Self {
+        self.streams = streams;
+        self
     }
 }
 

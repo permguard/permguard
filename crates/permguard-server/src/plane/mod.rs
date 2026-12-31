@@ -154,20 +154,6 @@ pub trait PlaneModule: Send + Sync + 'static {
         config.limits().clone()
     }
 
-    /// The evidence streams this plane serves under a configuration.
-    ///
-    /// Declared rather than discovered, so the composition can refuse two streams claiming one
-    /// directory at startup instead of letting the second writer find out. A plane that serves
-    /// none declares none, which is the default.
-    fn streams(
-        &self,
-        config: &permguard_core::Config,
-    ) -> Vec<permguard_host::streams::StreamDescriptor> {
-        let _ = config;
-
-        Vec::new()
-    }
-
     /// What this plane declares to the Host before its state opens: the artifacts it signs, the
     /// public keys it reads, its audit schemas, secrets, streams, tasks and scope schemas. The Host
     /// answers the handles the declaration grants — read with `context.plane_handles::<Registration>`
@@ -1017,7 +1003,7 @@ impl PlaneServer {
                     .filter(|module| plane_enabled(config, module.id()))
                     .map(|module| permguard_runtime::planes::DeclaredStreams {
                         description: module.description(),
-                        streams: module.streams(config),
+                        streams: module.declaration(config).streams().to_vec(),
                     })
                     .collect(),
             )

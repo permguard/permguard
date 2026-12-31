@@ -481,10 +481,10 @@ pub async fn side_with(
         ..permguard_host::membership::task::Tasks::default()
     });
     let served = engine.as_ref().map(|(producer, _)| {
-        Arc::new(
-            permguard_host::streams::Served::default()
-                .with(permguard_decisions::stream::STREAM, Arc::clone(producer)),
-        )
+        Arc::new(permguard_host::streams::Served::default().with(
+            permguard_decisions::stream::STREAM,
+            Arc::clone(producer) as _,
+        ))
     });
     // The Host's spaces and their credentials under the test Authority Plane's CA: a Data
     // Plane's space of its own, so two members of a test are two spaces.

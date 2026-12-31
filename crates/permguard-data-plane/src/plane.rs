@@ -20,7 +20,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
     // off" are different answers, and discovery serves the second one too. Only enabled
     // streams own their directories. Both are produced on the Host's stream engine, in this
     // plane's space, and shipped by it; the registry names each by the versioned layout.
-    let mut declare = |stream_type: &str, record_type: &str, enabled: bool| {
+    let mut declare = |stream: &str, stream_type: &str, record_type: &str, enabled: bool| {
         if let Ok(identity) =
             permguard_host::streams::StreamIdentity::new("data-plane", stream_type)
         {
@@ -31,6 +31,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
             );
             streams.push(permguard_host::streams::StreamDescriptor {
                 identity,
+                stream: stream.to_owned(),
                 role: permguard_host::streams::Role::Producer,
                 record_type: record_type.to_owned(),
                 directory,
@@ -42,6 +43,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
     // The decision log.
     #[cfg(feature = "decision-evidence")]
     declare(
+        permguard_decisions::stream::STREAM,
         "decisions",
         permguard_core::domains::record::DECISION_V1,
         config.log_enabled(),
@@ -50,6 +52,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
     // The temporal events, one stream per ledger.
     #[cfg(feature = "event-evidence")]
     declare(
+        permguard_events::stream::STREAM,
         "events",
         permguard_events::RECORD_TYPE,
         crate::temporal::served(config),

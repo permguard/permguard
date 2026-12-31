@@ -14,4 +14,4 @@ pub mod served;
 pub use descriptor::{RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry};
 pub use reads::{Inspect, Reads};
 pub use retention::{Pass, PassAudit, Passed, Retention};
-pub use served::Served;
+pub use served::{Consumed, Imported, Produced, Served, StreamIngest};

@@ -391,20 +391,6 @@ impl<C: RecordCodec> Consumer<C> {
             .push(wake);
     }
 
-    /// Registers a relay's wake: told of an ingest here, never of one another instance did, so a
-    /// notification never comes back (WP-33.2).
-    pub fn add_relay(&self, wake: permguard_host::composition::Wake) {
-        self.relays
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(wake);
-    }
-
-    /// Another instance ingested a batch: the readers here read again (WP-33.2).
-    pub fn heard(&self) {
-        Self::call(&self.readers);
-    }
-
     fn call(wakes: &std::sync::RwLock<Vec<permguard_host::composition::Wake>>) {
         let wakes = wakes.read().unwrap_or_else(PoisonError::into_inner).clone();
         for wake in wakes {
@@ -451,11 +437,6 @@ impl<C: RecordCodec> Consumer<C> {
     ) -> Self {
         self.retention = Some(retention);
         self
-    }
-
-    /// The task the descriptor's batches are shipped by.
-    pub fn task(&self) -> Option<permguard_host::membership::record::TaskType> {
-        self.descriptor.task
     }
 
     /// The ring the descriptor's batches are signed under.
@@ -1197,6 +1178,37 @@ impl<C: RecordCodec> Consumer<C> {
         })?;
         let (records, gap) = held.unwrap_or_default();
         Ok(super::anchor::Page { records, gap })
+    }
+}
+
+impl<C: RecordCodec> permguard_host::streams::StreamIngest for Consumer<C> {
+    fn shipped_by(&self) -> Option<(permguard_host::membership::record::TaskType, u64)> {
+        self.descriptor
+            .task
+            .map(|contract| (contract.task_type, contract.version))
+    }
+
+    fn ingest(
+        self: std::sync::Arc<Self>,
+        keys: std::sync::Arc<dyn permguard_host::composition::MemberKeys>,
+        receipt: Option<std::sync::Arc<dyn permguard_host::composition::RunReceipt>>,
+    ) -> std::sync::Arc<dyn permguard_host::membership::task::TaskHandler> {
+        std::sync::Arc::new(super::ingest::Ingest {
+            consumer: self,
+            keys,
+            receipt,
+        })
+    }
+
+    fn relay_to(&self, wake: permguard_host::composition::Wake) {
+        self.relays
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(wake);
+    }
+
+    fn heard(&self) {
+        Self::call(&self.readers);
     }
 }
 

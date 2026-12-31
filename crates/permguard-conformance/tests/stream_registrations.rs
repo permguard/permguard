@@ -62,7 +62,11 @@ fn the_decision_and_event_streams_are_registered_as_the_contract_states() {
             held.retention, expected.retention,
             "{name}: retention class"
         );
-        assert_eq!(held.task, Some(expected.task), "{name}: provider task");
+        assert_eq!(
+            held.task_type(),
+            Some(expected.task),
+            "{name}: provider task"
+        );
         assert_eq!(
             expected.task.as_str(),
             expected.task_name,

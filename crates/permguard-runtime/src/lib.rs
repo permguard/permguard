@@ -50,6 +50,7 @@ pub mod reporting;
 pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;
+mod streams;
 mod task_slots;
 pub mod tasks;
 pub mod time;

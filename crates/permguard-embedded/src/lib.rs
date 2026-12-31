@@ -166,15 +166,14 @@ impl Builder {
                 permguard_data_plane::embedded::declaration(config),
             ))
         })
+        // What the Plane opens in its space before it starts: the streams of its evidence.
+        .with_plane_open(PLANE, Arc::new(permguard_data_plane::embedded::open))
         .with_startup_check(|config| {
-            // The streams of the evidence this build carries: a build that keeps none declares none.
-            #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
-            let streams = permguard_data_plane::embedded::streams(config);
-            #[cfg(not(any(feature = "decision-evidence", feature = "event-evidence")))]
-            let streams = Vec::new();
             register_streams(vec![DeclaredStreams {
                 description: "embedded Data Plane",
-                streams,
+                streams: permguard_data_plane::embedded::declaration(config)
+                    .streams()
+                    .to_vec(),
             }])
         })
         .with_startup_check(permguard_data_plane::embedded::startup_check)

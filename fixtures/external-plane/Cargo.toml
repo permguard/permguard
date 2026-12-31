@@ -29,6 +29,8 @@ permguard-core = { path = "../../crates/permguard-core" }
 permguard-host = { path = "../../crates/permguard-host" }
 # The durable files the Plane keeps its own state in.
 permguard-host-core = { path = "../../crates/permguard-host-core" }
+# The engine the Plane opens its own stream with.
+permguard-stream = { path = "../../crates/permguard-stream" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 serde = { version = "1", features = ["derive"] }

@@ -2416,7 +2416,7 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required
       - crates/permguard-stream/src/engine/tests.rs::a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifest
       - crates/permguard-stream/src/engine/tests.rs::a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor
-      - crates/permguard-runtime/src/stream_gc.rs::the_event_retention_waits_for_its_consumer_and_its_members
+      - crates/permguard-events/src/stream.rs::the_event_retention_waits_for_its_consumer_and_its_members
       - crates/permguard-host/src/membership/member/import/tests.rs::retention_refusals_and_bad_batches_leave_durable_gaps_and_stop_the_run
   "3-control-plane/3-control-plane-evidence-stores.md#stores":
     paths:

@@ -113,6 +113,7 @@ mod tests {
         version: 1,
         provider: Role::Member,
         kind: None,
+        ring: permguard_host::composition::HOST_OPERATIONS,
         messages: "this test",
     };
 

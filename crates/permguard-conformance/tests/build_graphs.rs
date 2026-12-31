@@ -806,7 +806,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-embedded",
         selected: Selected::Only(""),
         holds: &[EMBEDDED],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -820,7 +820,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "cedar"),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -834,7 +834,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "dogwood"),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -848,7 +848,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "rego"),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -857,7 +857,7 @@ const BUILDS: &[Build] = &[
             EMBEDDED,
             &[("data-plane", "sync"), ("embedded", "sync"), ("sync", "")],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -871,7 +871,7 @@ const BUILDS: &[Build] = &[
                 ("stream", ""),
             ],
         ],
-        until: &[("WP-04", &[("events", "storage stream")])],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -885,7 +885,7 @@ const BUILDS: &[Build] = &[
                 ("stream", ""),
             ],
         ],
-        until: &[("WP-04", &[("decisions", "stream")])],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -900,7 +900,7 @@ const BUILDS: &[Build] = &[
                 ("tls", ""),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -915,7 +915,7 @@ const BUILDS: &[Build] = &[
                 ("tls", ""),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -929,7 +929,7 @@ const BUILDS: &[Build] = &[
                 ("tls", ""),
             ],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -938,13 +938,13 @@ const BUILDS: &[Build] = &[
             EMBEDDED,
             &[("embedded", "kms"), ("net", ""), ("offline", "kms")],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
         selected: Selected::Only("pkcs11"),
         holds: &[EMBEDDED, &[("embedded", "pkcs11"), ("offline", "pkcs11")]],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -954,7 +954,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             &[("audit-plane", ""), ("embedded", "audit-plane")],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-embedded",
@@ -964,7 +964,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             &[("embedded", "inventory-plane"), ("inventory-plane", "")],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     // The command line's library, as a program embeds it: with each language, and as Permguard
     // Admin selects it.

@@ -80,6 +80,8 @@ pub async fn start(volume: &Path) -> Plane {
             config,
             space: Some(&space),
             backend: permguard_host::composition::Backend::Volume(&held),
+            // A Host with no operations ring: it keeps no stream.
+            streams: None,
         })
         .expect("the control plane opens what it keeps");
     let registration = permguard_host::composition::Host::builder()

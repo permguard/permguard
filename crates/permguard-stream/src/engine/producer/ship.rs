@@ -606,7 +606,7 @@ pub(super) fn jitter(n: u64) -> u64 {
 impl<C: RecordCodec> Producer<C> {
     /// Whether this producer's descriptor is the one `subscribed`'s task ships.
     fn ships(&self, subscribed: &Subscribed<'_>) -> bool {
-        self.descriptor.task == Some(subscribed.task_type)
+        self.descriptor.task_type() == Some(subscribed.task_type)
     }
 
     /// Rolls the stream of `physical` over to a successor fenced by `subscribed` when its task

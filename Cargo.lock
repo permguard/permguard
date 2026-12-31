@@ -3032,6 +3032,7 @@ dependencies = [
 name = "permguard-decisions"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "hmac",
  "permguard-canonical",
@@ -3115,6 +3116,7 @@ dependencies = [
 name = "permguard-events"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "permguard-canonical",
  "permguard-core",
@@ -3548,13 +3550,10 @@ dependencies = [
  "anyhow",
  "permguard-authority-contract",
  "permguard-core",
- "permguard-decisions",
- "permguard-events",
  "permguard-host",
  "permguard-host-core",
  "permguard-offline",
  "permguard-std",
- "permguard-stream",
  "rcgen",
  "serde_json",
  "tokio",
@@ -3672,6 +3671,7 @@ dependencies = [
 name = "permguard-stream"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "permguard-canonical",
  "permguard-core",

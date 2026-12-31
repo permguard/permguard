@@ -13,6 +13,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# What a Plane opening the stream answers its Host.
+anyhow = { workspace = true, optional = true }
 # The record is JSON on the wire and JSON at rest: one representation, and the
 # canonicalisation below is defined over it.
 serde.workspace = true
@@ -47,7 +49,7 @@ permguard-evaluator = { workspace = true, optional = true }
 # The record's answer from an evaluator's: the one mapping a Data Plane records with.
 evaluator = ["dep:permguard-evaluator"]
 # The decision log as the Host's stream engine registers it: its name, descriptor and codec.
-stream = ["dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
+stream = ["dep:anyhow", "dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
 
 [dev-dependencies]
 # A real key ring, so signing and verification are exercised end to end rather

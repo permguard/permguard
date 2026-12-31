@@ -24,13 +24,14 @@ use axum::response::{IntoResponse, Response};
 use permguard_core::authz::Resource;
 use permguard_core::{PlaneContext, Subject};
 use permguard_host::authz::Authorization;
-use permguard_host::composition::{AuditHandle, Jws, Registration, Signer};
+use permguard_host::composition::{AuditHandle, Jws, Registration, Signer, StreamProducer};
 use permguard_server::plane::routes::{Routes, get, post};
 use permguard_server::plane::{
     ActorOf, PlaneKeys, PlaneName, plane_configuration, plane_discovery_routes,
 };
 
 use crate::evidence::{FixtureAudit, RECEIPT_ISSUED, RING, ReceiptV1};
+use crate::journal;
 use crate::receipts::Receipts;
 use crate::settings::FixtureSettings;
 
@@ -45,6 +46,7 @@ struct Served {
     signer: Option<Arc<Signer<ReceiptV1>>>,
     audit: Option<AuditHandle<FixtureAudit>>,
     receipts: Option<Arc<Receipts>>,
+    lines: Option<StreamProducer>,
     authorization: Arc<Authorization>,
 }
 
@@ -68,6 +70,9 @@ pub fn routes(context: &PlaneContext<'_>) -> Routes {
     let audit = registration
         .as_ref()
         .and_then(|registration| registration.audit::<FixtureAudit>().ok().flatten());
+    let lines = registration
+        .as_ref()
+        .and_then(|registration| registration.stream_producer(journal::STREAM).ok().flatten());
     let authorization = registration.as_ref().map_or_else(
         || Arc::new(Authorization::closed()),
         |registration| registration.authorization(),
@@ -79,6 +84,7 @@ pub fn routes(context: &PlaneContext<'_>) -> Routes {
         signer: signer.map(Arc::new),
         audit,
         receipts: context.state::<Receipts>(),
+        lines,
         authorization,
     };
 
@@ -111,13 +117,13 @@ async fn receipts(State(served): State<Served>) -> Response {
 /// What a route answers when no Host composed the Plane.
 const NOT_COMPOSED: (StatusCode, &str) = (
     StatusCode::SERVICE_UNAVAILABLE,
-    "no Host composed the receipt's ring, audit and count\n",
+    "no Host composed the receipt's ring, audit, count and stream\n",
 );
 
 /// Signs a receipt for a caller holding [`crate::ISSUE_RECEIPT`] on the Plane, and records who
 /// asked. Authorized before anything else runs: a token's scope or a public grant, as the Host
 /// decides. A receipt the trail does not hold is not handed back: the audit is written first, then
-/// the count, and either one refused fails the request.
+/// the count and its line in the Plane's stream, and any one refused fails the request.
 async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
     let principal = match served.authorization.authorize_by(
         &actor,
@@ -131,10 +137,11 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
             return (status, Json(denial.on_the_wire())).into_response();
         }
     };
-    let (Some(signer), Some(audit), Some(receipts)) = (
+    let (Some(signer), Some(audit), Some(receipts), Some(lines)) = (
         served.signer.as_ref(),
         served.audit.as_ref(),
         served.receipts.as_ref(),
+        served.lines.clone(),
     ) else {
         return NOT_COMPOSED.into_response();
     };
@@ -158,8 +165,12 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
     }
 
     let counting = Arc::clone(receipts);
-    match tokio::task::spawn_blocking(move || counting.note()).await {
-        Ok(Ok(_)) => {}
+    let counted = tokio::task::spawn_blocking(move || {
+        let receipt = counting.note().map_err(|error| error.to_string())?;
+        journal::note(&lines, receipt)
+    });
+    match counted.await {
+        Ok(Ok(())) => {}
         Ok(Err(error)) => {
             tracing::warn!(error = %error, "the receipt could not be counted");
             return (StatusCode::SERVICE_UNAVAILABLE, "the count was not kept\n").into_response();

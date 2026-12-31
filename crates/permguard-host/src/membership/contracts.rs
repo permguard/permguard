@@ -12,7 +12,8 @@
 //! | `zone.secrets`   | coordinator | member      | [`super::zone`]   |
 //!
 //! A contract says what a task is: its name and version, the role that provides it, the kind of
-//! membership a grant of it makes, and where its messages are defined. Which side of it this Host
+//! membership a grant of it makes, the key set its provider signs under, and where its messages are
+//! defined. Which side of it this Host
 //! takes is said by who takes it: the Host for `zone.secrets` and for the member's side of
 //! `events.import`, a Plane's declaration for the rest
 //! ([`crate::composition::Declaration::task`]). [`Contracts`] holds both, built once by the
@@ -27,6 +28,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::composition::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, RingId};
+
 use super::record::{Capability, ContractRole, MembershipKind, Role, Task, TaskType};
 
 /// One versioned task contract.
@@ -39,6 +42,9 @@ pub struct Contract {
     /// The kind of membership a grant of the task makes (iteration 05, decision C1); `None` for a
     /// task that makes none. The same at every version.
     pub kind: Option<MembershipKind>,
+    /// The key set the provider signs what it sends under, by its kind; the Host's own ring for a
+    /// provider that keeps none for its evidence.
+    pub ring: RingId,
     /// The document or module defining its message bodies.
     pub messages: &'static str,
 }
@@ -63,6 +69,7 @@ pub static POLICY_MIRROR: Contract = Contract {
     version: 1,
     provider: Role::Coordinator,
     kind: Some(MembershipKind::PERMGUARD),
+    ring: CONTROL_ATTEST,
     messages: "7-contracts/6-contract-ledger-notp.md: the NOTP pull messages and WatchRefs",
 };
 
@@ -71,6 +78,7 @@ pub static DECISIONS_SHIP: Contract = Contract {
     version: 1,
     provider: Role::Member,
     kind: Some(MembershipKind::PERMGUARD),
+    ring: DATA_ATTEST,
     messages: "7-contracts/3-contract-evidence-decisions.md: decision evidence batches",
 };
 
@@ -79,6 +87,7 @@ pub static EVENTS_SHIP: Contract = Contract {
     version: 1,
     provider: Role::Member,
     kind: Some(MembershipKind::PERMGUARD),
+    ring: DATA_ATTEST,
     messages: "7-contracts/4-contract-evidence-events.md: event evidence batches",
 };
 
@@ -87,6 +96,7 @@ pub static EVENTS_IMPORT: Contract = Contract {
     version: super::import::VERSION,
     provider: Role::Coordinator,
     kind: Some(MembershipKind::PERMGUARD),
+    ring: CONTROL_ATTEST,
     messages: "permguard_host::membership::import: origins with their checkpoint, and batches as the origins shipped them",
 };
 
@@ -95,6 +105,7 @@ pub static ZONE_SECRETS: Contract = Contract {
     version: super::zone::VERSION,
     provider: Role::Coordinator,
     kind: Some(MembershipKind::PERMGUARD),
+    ring: HOST_OPERATIONS,
     messages: "permguard_host::membership::zone: request, delivery, confirmation, receipt",
 };
 

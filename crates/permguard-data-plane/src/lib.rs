@@ -37,6 +37,9 @@ pub mod handles;
 #[cfg(feature = "sync")]
 #[doc(hidden)]
 pub mod mirrors;
+#[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+#[doc(hidden)]
+pub mod open;
 #[cfg(feature = "local-ledger")]
 #[doc(hidden)]
 pub mod plane;

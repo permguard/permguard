@@ -16,6 +16,7 @@
 //! | a ring of its own and its custody rule   | the ring opened, rotated and published             |
 //! | an artifact signed under that ring       | the protected header and the signature             |
 //! | what it keeps of its own                 | opened in its space, handed back to it alone       |
+//! | a stream of its own under that ring      | run, collected and shown as Permguard's are        |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
 //! | the operations its routes authorize      | tokens and public grants decided by the Host       |
 //! | the contract of a task of its own        | granted, approved and leased as Permguard's are    |
@@ -29,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod evidence;
+pub mod journal;
 pub mod receipts;
 pub mod reports;
 pub mod routes;
@@ -100,7 +102,7 @@ impl PlaneModule for FixturePlane {
 
     /// What it keeps, opened before it serves: the routes read it back with `PlaneContext::state`.
     fn open(&self, opening: &Opening<'_>) -> anyhow::Result<Opened> {
-        Ok(Opened::with_state(Receipts::open(opening)?))
+        Ok(Opened::with_state(Receipts::open(opening)?).with_streams(journal::open(opening)?))
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
@@ -109,16 +111,19 @@ impl PlaneModule for FixturePlane {
 
     /// What the Plane asks of the Host, which the Host registers and answers handles for: a ring
     /// of its own, kept as the open-source Planes' are, a signer for its receipts under it, the ring's
-    /// public keys, its audit schema, the operation its receipts route authorizes, and the
-    /// coordinator's side of its own task.
-    fn declaration(&self, _: &permguard_core::Config) -> Declaration {
-        Declaration::new(PLANE)
+    /// public keys, its audit schema, the operation its receipts route authorizes, the
+    /// coordinator's side of its own task, and the stream it writes.
+    fn declaration(&self, config: &permguard_core::Config) -> Declaration {
+        let declared = Declaration::new(PLANE)
             .keeps_ring(RING, RingCustody::Credential)
             .signs::<ReceiptV1>()
             .reads_public_keys(RING)
             .audits::<FixtureAudit>()
             .authorizes(&[ISSUE_RECEIPT])
-            .task(&REPORT, ContractRole::Consumer)
+            .task(&REPORT, ContractRole::Consumer);
+        journal::declared(config)
+            .into_iter()
+            .fold(declared, Declaration::stream)
     }
 }
 

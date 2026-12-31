@@ -13,6 +13,7 @@
 //! | asks its Plane's discovery and keys        | it is published as the Planes of the kit are      |
 //! | asks for a receipt                         | the Host signs under the Plane's ring and audits  |
 //! | asks how many it issued, then starts again | what the Plane keeps is opened, and kept          |
+//! | reads its stream on the volume             | the Plane brings a stream Permguard does not know |
 //! | grants its operation publicly, or does not | the Host decides on the Plane's own operation     |
 //! | sends its own task a member's report       | the Plane brings a task Permguard does not know   |
 //! | asks the Data Plane's discovery            | an open-source Plane is reused as it is           |
@@ -34,6 +35,7 @@ use permguard_core::authz::{Resource, Selector};
 use permguard_core::codes::common::INVALID_ARGUMENT;
 use permguard_core::identifier::HostId;
 use permguard_external_plane_fixture::evidence::{RECEIPT_ISSUED, RING};
+use permguard_external_plane_fixture::journal::STREAM;
 use permguard_external_plane_fixture::receipts::Receipts;
 use permguard_external_plane_fixture::reports::{self, REPORT, Report};
 use permguard_external_plane_fixture::{FixturePlane, PLANE, edition};
@@ -83,7 +85,8 @@ const RECEIPTS_PUBLIC: &str = "  authz:\n    public:\n      - operations: [fixtu
 /// development profile, the volume and the `host` section with `host` beside its address. In
 /// development the material every start needs is generated, the credentials of the Host and of
 /// each Plane and the authority they chain to, `tls/ca.pem`, and the Platform Plane every Host
-/// reads is named; it does not answer here.
+/// reads is named; it does not answer here. The Host's operations ring is on: it signs the start of
+/// each run of a stream, and a Host without it keeps none.
 fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "permguard-external-plane-{name}-{}",
@@ -98,6 +101,7 @@ fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
             "assurance:\n  profile: development\ndevelopment_mode: true\nautogenerate: true\n\
              working_dir: {}\nplatform:\n  url: https://localhost:1\n  \
              identifier: permguard://cluster.local/global/local-region/platform/platform-plane\n  anchor: tls/ca.pem\n\
+             operations:\n  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 2h }}\n\
              host:\n  addr: \"off\"\n{host}{body}",
             dir.join("volume").to_str().expect("a UTF-8 path")
         ),
@@ -229,6 +233,15 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         holds(&dir.join("volume"), RECEIPT_ISSUED.as_bytes()),
         "the Host's audit trail holds the receipt"
     );
+    // The Plane runs in no space of its own: its stream is in the Host's, a line for the receipt.
+    let streams = dir
+        .join("volume/spaces/00000000-0000-0000-0000-000000000000/streams")
+        .join(STREAM.trim_start_matches("fixture/"));
+    assert!(
+        holds(&streams, br#"{"receipt":1}"#),
+        "{} holds the receipt's line",
+        streams.display()
+    );
 
     // The next start opens what this one kept.
     let volume = Volume::claim(&dir.join("volume"), AssuranceProfile::Development)
@@ -241,6 +254,7 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         config: &config,
         space: None,
         backend: Backend::Volume(&volume),
+        streams: None,
     })
     .expect("what the Plane keeps");
     let receipts = opened.state.expect("its state").downcast::<Receipts>();

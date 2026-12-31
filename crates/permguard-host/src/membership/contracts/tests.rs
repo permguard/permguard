@@ -13,6 +13,7 @@ static REPORT: Contract = Contract {
     version: 1,
     provider: Role::Member,
     kind: None,
+    ring: crate::composition::HOST_OPERATIONS,
     messages: "this test",
 };
 

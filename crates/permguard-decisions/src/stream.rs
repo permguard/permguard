@@ -5,10 +5,16 @@
 //! 2026-10-13): its descriptor and its record codec. The Data Plane records every decision on this
 //! engine (WP-6.1).
 
+use std::sync::Arc;
+
+use permguard_core::decisions::IncludeSection;
 use permguard_core::domains::{digest, protected};
-use permguard_host::membership::record::TaskType;
+use permguard_host::membership::contracts;
 use permguard_host_core::rings::DATA_ATTEST;
-use permguard_stream::engine::{Descriptor, RecordCodec, ResourceShape, Retention};
+use permguard_stream::engine::open::PlaneStreams;
+use permguard_stream::engine::{
+    Consumer, Descriptor, Producer, RecordCodec, ResourceShape, Retention,
+};
 use serde_json::Value;
 
 /// The stream's name in the Data Plane's declaration.
@@ -30,7 +36,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::DECISIONS_SHIP),
+        task: Some(&contracts::DECISIONS_SHIP),
     }
 }
 
@@ -51,4 +57,30 @@ impl RecordCodec for Codec {
             .map_err(|error| format!("not a decision record: {error}"))?;
         Ok(value)
     }
+}
+
+/// The producer of the decision log among the streams a Plane opens; `None` on a shared backend,
+/// which keeps none.
+pub fn producer(streams: &PlaneStreams<'_>) -> anyhow::Result<Option<Producer<Codec>>> {
+    streams.producer(descriptor(), Codec)
+}
+
+/// The consumer of the decisions other Hosts ship here. What the store accepts in clear,
+/// `ceiling`, holds over what a coordinator takes exactly as over the Control Plane's own ingest
+/// (`controlPlane.decisions.accept`).
+pub fn consumer(
+    streams: &PlaneStreams<'_>,
+    ceiling: Option<IncludeSection>,
+) -> anyhow::Result<Consumer<Codec>> {
+    let consumer = streams.consumer(descriptor(), Codec)?;
+    Ok(match ceiling {
+        Some(ceiling) => consumer.with_admission(Arc::new(move |bytes: &[u8]| {
+            let record: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+            match crate::ceiling::beyond(&record, &ceiling) {
+                Some(member) => Err(crate::ceiling::refusal(&member)),
+                None => Ok(()),
+            }
+        })),
+        None => consumer,
+    })
 }

@@ -2218,6 +2218,11 @@
       "reason": "the Host's own volume, identity and operations ring at startup"
     },
     {
+      "source": "crates/permguard-stream/src/engine/open.rs",
+      "item": "PlaneStreams::open",
+      "reason": "what the Host hands a Plane at startup: its own volume, identity and operations ring, through `Streams::open`, or its backend's handle"
+    },
+    {
       "source": "crates/permguard-stream/src/engine/run.rs",
       "item": "RunStatement::verify",
       "reason": "parses only through `Sign1::decode` and `RunStatement::decode`, both registered and fuzzed; it reads the RUN_OPEN frames of the Host's own volume"

@@ -54,9 +54,20 @@ is cut.
   `permguard-std` has no `catalog` feature any more; zones, ledgers, how one is referred to and the rule of their names stay in `permguard_core::catalog`.
   A build of the `permguard-cli` library without its `volume-restore` feature links no Control Plane, so `host holds add` on a zone or a ledger is refused there, where nothing can say whether it exists.
   The `permguard` binary carries the feature, and nothing changes in it.
+- **For Rust callers, a Plane opens the streams it writes and keeps, and one written outside this repository may have its own.**
+  A Plane declares each with `Declaration::stream`, which takes its descriptor, and opens it in `PlaneModule::open` with `permguard_stream::engine::open::PlaneStreams`; the Host ships, collects and shows what it is handed.
+  `PlaneModule::streams` and `Declaration::produces_stream` are gone.
+  The batch `typ`, the record domain, the ring and the task of a stream of another repository's Plane are named under that Plane, `<plane>.<name>`; those of Permguard's Planes stay the registered ones, and any other is refused.
+  The start is refused when a Plane opens a stream it does not declare, or one under a key set it does not declare.
+  `Contract` has a field more, `ring`: the key set that seals the batches the task ships.
+  `permguard-runtime` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
+  A build that leaves out the decision log or the events opens none of their streams, and `GET /host/v1/streams` no longer lists them there; the shipped binaries carry both, and list what they listed.
+  No signed batch, run or file changes.
 
 ### Fixed
 
+- **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
+  Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
 - **A caller without standing is refused before the handler on every spelling of a route.**
   A ref of several segments, `GET /notp/v1/zones/<zone>/ledgers/<ledger>/refs/<a>/<b>`, a custom method with its colon percent-encoded, and a `HEAD` on a route that answers `GET` passed the first of the two checks, and only the handler refused them.
   Nobody was let in: a caller with no credential is answered `401`, as before.

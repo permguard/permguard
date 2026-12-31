@@ -5,10 +5,19 @@
 //! 2026-10-13): its descriptor and its record codec. The journal keeps writing until WP-6.2
 //! adopts the engine.
 
+use std::sync::{Arc, OnceLock, Weak};
+
 use permguard_core::domains::{digest, protected};
+use permguard_core::identifier::HostId;
+use permguard_host::membership::contracts;
 use permguard_host::membership::record::TaskType;
+use permguard_host::streams;
 use permguard_host_core::rings::DATA_ATTEST;
-use permguard_stream::engine::{Descriptor, RecordCodec, ResourceShape, Retention};
+use permguard_stream::engine::open::PlaneStreams;
+use permguard_stream::engine::retention::KeepWhole;
+use permguard_stream::engine::{
+    Consumer, Descriptor, Producer, RecordCodec, ResourceShape, Retention,
+};
 use serde_json::Value;
 
 /// The stream's name in the Data Plane's declaration.
@@ -30,7 +39,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::History,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::EVENTS_SHIP),
+        task: Some(&contracts::EVENTS_SHIP),
     }
 }
 
@@ -49,5 +58,94 @@ impl RecordCodec for Codec {
         let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         crate::record::validate(&value).map_err(|error| format!("not an event record: {error}"))?;
         Ok(value)
+    }
+}
+
+/// The producer of the event log among the streams a Plane opens; `None` on a shared backend,
+/// which keeps none. It is a `history` stream: kept whole until the Data Plane registers the floor
+/// its loaded contracts read from (WP-6.2a).
+pub fn producer(streams: &PlaneStreams<'_>) -> anyhow::Result<Option<Producer<Codec>>> {
+    Ok(streams
+        .producer(descriptor(), Codec)?
+        .map(|events| events.with_retention_floor(Arc::new(KeepWhole))))
+}
+
+/// The consumer of the events other Hosts ship here, and of the history the member side brings:
+/// that one is kept as long as the Data Plane's windows read it (WP-6.2c2b1).
+pub fn consumer(streams: &PlaneStreams<'_>) -> anyhow::Result<Arc<Consumer<Codec>>> {
+    let retention = Arc::new(EventRetention {
+        memberships: Arc::clone(streams.retention()),
+        consumer: OnceLock::new(),
+    });
+    let consumer = Arc::new(
+        streams
+            .consumer(descriptor(), Codec)?
+            .with_retention(Arc::clone(&retention) as Arc<dyn streams::Retention>),
+    );
+    let _ = retention.consumer.set(Arc::downgrade(&consumer));
+    Ok(consumer)
+}
+
+/// The retention of the event consumer (WP-6.2c2b1): what a ship task says of a run shipped to
+/// this Host; for an origin this Host imports over `events.import`, none of its own once the Data
+/// Plane registered its floor, so the windows it loaded bound those runs alone; before it does,
+/// and for any other run, what the memberships say.
+struct EventRetention {
+    memberships: Arc<dyn streams::Retention>,
+    /// The event consumer, bound once it is built.
+    consumer: OnceLock<Weak<Consumer<Codec>>>,
+}
+
+impl streams::Retention for EventRetention {
+    fn seconds(&self, task: TaskType, resource: &str, producer: &HostId) -> Option<u64> {
+        if let Some(seconds) = self.memberships.seconds(task, resource, producer) {
+            return Some(seconds);
+        }
+        let consumer = self.consumer.get()?.upgrade()?;
+        (consumer.plane_floor_registered() && self.receives(TaskType::EVENTS_IMPORT, resource))
+            .then_some(0)
+    }
+
+    fn receives(&self, task: TaskType, resource: &str) -> bool {
+        self.memberships.receives(task, resource)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// A Host whose memberships say nothing yet.
+    struct Silent;
+
+    impl streams::Retention for Silent {
+        fn seconds(&self, _: TaskType, _: &str, _: &HostId) -> Option<u64> {
+            None
+        }
+
+        fn receives(&self, _: TaskType, _: &str) -> bool {
+            true
+        }
+    }
+
+    /// Before the consumer is bound, or with no ship task, nothing is deleted.
+    #[test]
+    fn the_event_retention_waits_for_its_consumer_and_its_members() {
+        use permguard_host::streams::Retention as _;
+
+        let retention = EventRetention {
+            memberships: Arc::new(Silent),
+            consumer: OnceLock::new(),
+        };
+        assert_eq!(
+            retention.seconds(
+                TaskType::EVENTS_SHIP,
+                "plane/data/tenant/platform/profile/native/zone/z/ledger/l",
+                &HostId::from_bytes([7; 16])
+            ),
+            None
+        );
     }
 }

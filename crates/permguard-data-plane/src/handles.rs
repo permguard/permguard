@@ -78,8 +78,14 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
     let declaration = sync_contract(declaration);
     let declaration = decision_contract(declaration);
     let declaration = event_contract(declaration);
-    let declaration = event_streams(declaration, config);
-    decision_stream(declaration, config)
+    let declaration = event_reads(declaration, config);
+    let declaration = decision_keys(declaration, config);
+    // The streams of the evidence this build carries, enabled or not.
+    #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+    let declaration = crate::plane::streams(config)
+        .into_iter()
+        .fold(declaration, Declaration::stream);
+    declaration
 }
 
 /// The membership kinds this plane takes part in under `config`, from the contracts it
@@ -118,16 +124,10 @@ fn event_contract(declaration: Declaration) -> Declaration {
     declaration
 }
 
-/// The event stream this plane produces, and reads in a shared mode, when it serves the temporal
-/// interface.
+/// The event stream this plane reads as its Host consumes it: a shared mode decides on the origins
+/// the Host imports (WP-6.2c2b1).
 #[cfg(feature = "event-evidence")]
-fn event_streams(declaration: Declaration, config: &Config) -> Declaration {
-    let declaration = if crate::temporal::served(config) {
-        declaration.produces_stream(permguard_events::stream::STREAM)
-    } else {
-        declaration
-    };
-    // A shared mode decides on the origins the Host imports, read from its consumer (WP-6.2c2b1).
+fn event_reads(declaration: Declaration, config: &Config) -> Declaration {
     if crate::temporal::served(config) && config.events_pull_mode().is_shared() {
         declaration.reads_stream(permguard_events::stream::STREAM)
     } else {
@@ -135,28 +135,27 @@ fn event_streams(declaration: Declaration, config: &Config) -> Declaration {
     }
 }
 
-/// A build with no temporal interface declares no event stream.
+/// A build with no temporal interface reads no event stream.
 #[cfg(not(feature = "event-evidence"))]
-fn event_streams(declaration: Declaration, _: &Config) -> Declaration {
+fn event_reads(declaration: Declaration, _: &Config) -> Declaration {
     declaration
 }
 
-/// The decision stream and the zone keys its records are written under, when the log is on.
+/// The zone keys the decision log's records are written under, when the log is on.
 #[cfg(feature = "decision-evidence")]
-fn decision_stream(declaration: Declaration, config: &Config) -> Declaration {
+fn decision_keys(declaration: Declaration, config: &Config) -> Declaration {
     if config.log_enabled() {
         declaration
             .uses_zone_key(ZonePurpose::DecisionCommitment)
             .uses_zone_key(ZonePurpose::AuditPseudonym)
-            .produces_stream(permguard_decisions::stream::STREAM)
     } else {
         declaration
     }
 }
 
-/// A build with no decision log declares no decision stream and no zone key.
+/// A build with no decision log declares no zone key.
 #[cfg(not(feature = "decision-evidence"))]
-fn decision_stream(declaration: Declaration, _: &Config) -> Declaration {
+fn decision_keys(declaration: Declaration, _: &Config) -> Declaration {
     declaration
 }
 

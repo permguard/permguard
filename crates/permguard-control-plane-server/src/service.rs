@@ -144,13 +144,6 @@ impl PlaneModule for ControlPlaneModule {
         services
     }
 
-    fn streams(
-        &self,
-        config: &permguard_core::Config,
-    ) -> Vec<permguard_host::streams::StreamDescriptor> {
-        permguard_control_plane::plane::streams(config)
-    }
-
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
         permguard_control_plane::plane::startup_check(config)
     }
@@ -169,7 +162,7 @@ impl PlaneModule for ControlPlaneModule {
             .route("/version", get(info))
             .with_state(state)
             .merge(permguard_server::plane::streams_route(
-                self.streams(context.config()),
+                permguard_control_plane::plane::streams(context.config()),
             ));
 
         // The catalog is optional in the contract and composed by every shipped binary; a build
@@ -267,7 +260,9 @@ impl PlaneModule for ControlPlaneModule {
                 self.composition.event_facade(context).is_some(),
                 self.composition.decision_facade(context).is_some(),
             ),
-            streams: permguard_server::plane::streams_document(&self.streams(context.config())),
+            streams: permguard_server::plane::streams_document(
+                &permguard_control_plane::plane::streams(context.config()),
+            ),
         }));
 
         if let Some(facade) =
@@ -1144,6 +1139,7 @@ mod tests {
         .map(|(plane, stream_type, role, enabled)| {
             let descriptor = StreamDescriptor {
                 identity: StreamIdentity::new(plane, stream_type).expect("a stream name"),
+                stream: format!("data/{stream_type}"),
                 role,
                 record_type: "permguard.event.record.v1".to_owned(),
                 directory: std::path::PathBuf::from("streams/never-published"),

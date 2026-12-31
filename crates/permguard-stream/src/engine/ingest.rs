@@ -31,8 +31,6 @@ use super::{Consumer, RecordCodec, StreamError};
 pub const OK: &str = "ok";
 /// The most bytes an ingest answer takes.
 pub const MAX_ANSWER_BYTES: usize = 64;
-/// The version of the `decisions.ship` and `events.ship` contracts this ingest serves.
-pub const VERSION: u64 = 1;
 
 /// What an ingest answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,7 +179,7 @@ pub struct Forked {
     pub at_seq: u64,
 }
 
-/// The coordinator's handler of a ship task, `decisions.ship` or `events.ship` version 1: the
+/// The coordinator's handler of the task that ships a stream: the
 /// consumer of the task's descriptor, where the member's registered keys are read, and the
 /// receipt check of the Plane that keeps what it receives.
 pub struct Ingest<C> {
@@ -193,23 +191,6 @@ pub struct Ingest<C> {
     /// batch it refuses is refused whole and kept nowhere. `None` keeps every run, as a consumer
     /// composed with no Plane to ask does.
     pub receipt: Option<Arc<dyn permguard_host::composition::RunReceipt>>,
-}
-
-impl<C: RecordCodec + Send + Sync + 'static> Ingest<C> {
-    /// `handlers` and this one, for the task its consumer's descriptor is shipped by: a stream
-    /// shipped by none has no batch to take.
-    pub fn served_by(
-        self,
-        handlers: permguard_host::membership::task::TaskHandlers,
-    ) -> Result<
-        permguard_host::membership::task::TaskHandlers,
-        permguard_host::membership::MembershipError,
-    > {
-        match self.consumer.task() {
-            Some(task) => handlers.register(task, VERSION, Arc::new(self)),
-            None => Ok(handlers),
-        }
-    }
 }
 
 impl<C: RecordCodec> Ingest<C> {

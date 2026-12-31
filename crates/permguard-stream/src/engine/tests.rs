@@ -17,6 +17,8 @@ use permguard_host::identity::{Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::Policy;
 
+use permguard_host::streams::StreamIngest as _;
+
 use super::producer::RESERVE_BYTES;
 use super::*;
 
@@ -126,6 +128,33 @@ impl Host {
         }
     }
 
+    /// Another key set of this Host, opened as the Host opens what a Plane declares, and maintained.
+    fn ring(&self, name: &'static str) -> Arc<Ring> {
+        let ring = permguard_host::keys::registry::Opener {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
+                volume: &self.volume,
+                time: Arc::clone(&self.time),
+            }),
+            host_id: self.identity.host_id(),
+            custodian: Arc::new(permguard_host::keys::custody::Custodian::development()),
+            time: Arc::clone(&self.time),
+            binder: Some(self.identity.clone()),
+            recorder: None,
+        }
+        .open(
+            name,
+            Suite::Ed25519Sha256V1,
+            Policy {
+                publish_ahead: Duration::from_secs(600),
+                rotate_every: Duration::from_secs(3600),
+                retain: Duration::from_secs(7200),
+            },
+        )
+        .expect("the ring opens");
+        permguard_core::KeyManager::maintain(ring.as_ref()).expect("maintained");
+        ring
+    }
+
     fn streams(&self) -> Streams {
         Streams::open(
             &self.volume,
@@ -186,7 +215,7 @@ fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::DECISIONS_SHIP),
+        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
     }
 }
 
@@ -241,7 +270,7 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     refused(|d| d.max_record_bytes = MAX_RECORD_BYTES + 1);
     refused(|d| d.ring = "audit.sign");
     refused(|d| d.ring = CONTROL_ATTEST);
-    refused(|d| d.task = Some(TaskType::POLICY_MIRROR));
+    refused(|d| d.task = Some(&permguard_host::membership::contracts::POLICY_MIRROR));
 
     let host = Host::new("descriptor");
     host.streams()
@@ -264,6 +293,117 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     host.streams()
         .register_producer(SPACE, tuned, Text)
         .expect("a limit is no protected field");
+}
+
+/// ISO-007: a Plane of another repository names what its stream is signed and shipped with under
+/// itself. Permguard's names, another Plane's, the Host's ring and a name that is not one are
+/// refused, whatever the Plane is called.
+#[test]
+fn a_plane_of_another_repository_names_its_streams_under_itself() {
+    use permguard_host::composition::RingId;
+    use permguard_host::membership::contracts::{Contract, DECISIONS_SHIP, POLICY_MIRROR};
+
+    static SHIP: Contract = Contract {
+        task_type: TaskType::named("fixture.ship"),
+        ring: RingId::new("fixture.attest"),
+        ..DECISIONS_SHIP
+    };
+    static ANOTHERS: Contract = Contract {
+        task_type: TaskType::named("other.ship"),
+        ..SHIP
+    };
+    static UNDER_ANOTHER_RING: Contract = Contract {
+        ring: RingId::new("fixture.other"),
+        ..SHIP
+    };
+    let own = || Descriptor {
+        plane: "fixture".to_owned(),
+        stream_type: "receipts".to_owned(),
+        batch_typ: "fixture.receipt.batch.v1",
+        record_domain: "fixture.receipt.v1\n",
+        resource_shape: ResourceShape::Plane,
+        ring: "fixture.attest",
+        task: Some(&SHIP),
+        ..descriptor()
+    };
+    own().check().expect("all of it its own");
+    Descriptor {
+        task: None,
+        ..own()
+    }
+    .check()
+    .expect("shipped by no task");
+    let refused = |change: fn(&mut Descriptor), named: &str| {
+        let mut changed = own();
+        change(&mut changed);
+        let refused = changed.check().expect_err("refused").to_string();
+        assert!(refused.contains(named), "{refused}");
+    };
+    refused(
+        |d| d.batch_typ = protected::DECISION_BATCH,
+        protected::DECISION_BATCH,
+    );
+    refused(|d| d.batch_typ = "other.receipt.v1", "other.receipt.v1");
+    refused(|d| d.batch_typ = "fixture.", "fixture.");
+    refused(|d| d.batch_typ = "fixture.Receipt", "fixture.Receipt");
+    refused(|d| d.batch_typ = "fixture.a..b", "fixture.a..b");
+    refused(
+        |d| d.record_domain = digest::DECISION_RECORD,
+        "permguard.decision.v1",
+    );
+    refused(
+        |d| d.record_domain = "fixture.receipt.v1",
+        "record digest domain",
+    );
+    refused(|d| d.ring = DATA_ATTEST, DATA_ATTEST);
+    refused(|d| d.ring = HOST_OPERATIONS, HOST_OPERATIONS);
+    refused(|d| d.task = Some(&ANOTHERS), "other.ship");
+    refused(|d| d.task = Some(&UNDER_ANOTHER_RING), "fixture.ship");
+    refused(|d| d.task = Some(&POLICY_MIRROR), "policy.mirror");
+    // A Plane called as Permguard or as the Host names nothing of its own.
+    refused(
+        |d| {
+            d.plane = "permguard".to_owned();
+            d.batch_typ = "permguard.receipt.batch.v1";
+        },
+        "permguard.receipt.batch.v1",
+    );
+    refused(
+        |d| {
+            d.plane = "host".to_owned();
+            d.batch_typ = "host.receipt.batch.v1";
+        },
+        "host.receipt.batch.v1",
+    );
+
+    // It is kept and sealed as Permguard's are, and read as nobody else's.
+    let host = Host::new("fixture");
+    let ring = host.ring("fixture.attest");
+    let producer = host
+        .streams()
+        .register_producer(PlaneId::HOST, own(), Text)
+        .expect("registered")
+        .with_signer(Arc::clone(&ring))
+        .expect("its own ring");
+    let plane = Resource::plane("fixture");
+    producer.append(&plane, &"a".to_owned()).expect("appended");
+    let (_, _, _, bytes) = sealed(producer.seal(&plane, 10).expect("sealed"));
+    let batch = batch::SealedBatch::decode(&bytes).expect("a canonical batch");
+    let keys = ring.statement().expect("a statement").keys;
+    let (_, records) = batch
+        .verify(&keys, "fixture.receipt.batch.v1", "fixture.receipt.v1\n")
+        .expect("under its own names");
+    assert_eq!(records, [b"a".to_vec()]);
+    assert!(
+        batch
+            .verify(&keys, protected::DECISION_BATCH, digest::DECISION_RECORD)
+            .is_err(),
+        "never as a decision's batch"
+    );
+    // And a Plane of Permguard takes no name outside the registry.
+    let mut data = descriptor();
+    data.batch_typ = "data.receipt.batch.v1";
+    assert!(matches!(data.check(), Err(StreamError::Descriptor(_))));
 }
 
 /// WP-5.1: one engine registers a stream and role once; a consumer of the same stream is
@@ -357,6 +497,111 @@ fn several_engines_live_on_one_volume_one_for_each_plane() {
     producer
         .append(&ledger(1), &"after".to_owned())
         .expect("the producer goes on");
+}
+
+/// What a Plane opens of its streams (iteration 6, WP-04): it seals under the key set of its own
+/// space alone, whatever Planes of its kind run beside it; under none when its configuration turns
+/// that set off, or for another Plane's stream; and is refused when it names one it did not declare.
+/// Without a space its streams live in the Host's.
+#[test]
+fn a_plane_opens_its_streams_under_its_own_key_set() {
+    use super::open::PlaneStreams;
+    use permguard_host::composition::{
+        Backend, DATA_ATTEST as DATA_SET, Opening, RingId, StreamOpening,
+    };
+    use permguard_host::keys::ring::testing::{DATA_SPACE, spaces};
+    use permguard_host::spaces::Space;
+
+    struct Silent;
+    impl permguard_host::streams::Retention for Silent {
+        fn seconds(&self, _: TaskType, _: &str, _: &HostId) -> Option<u64> {
+            None
+        }
+        fn receives(&self, _: TaskType, _: &str) -> bool {
+            false
+        }
+    }
+
+    let host = Host::new("opened");
+    let first = spaces()
+        .into_iter()
+        .find(|space| space.plane_id() == DATA_SPACE)
+        .expect("a Data Plane's space");
+    let second = Space::new(
+        PlaneId::from_bytes([0x02; 16]),
+        permguard_core::identifier::PermguardId::parse(
+            "permguard://cluster.local/global/local-region/platform/data-plane/second",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a second Data Plane's space");
+    let beside = host.ring(permguard_host_core::rings::in_space(
+        second.plane_id(),
+        DATA_ATTEST,
+    ));
+    let config = permguard_core::Config::default();
+    let retention: Arc<dyn permguard_host::streams::Retention> = Arc::new(Silent);
+    let opened =
+        |plane: &'static str, space: Option<&Space>, rings: &[(RingId, Option<Arc<Ring>>)]| {
+            PlaneStreams::open(&Opening {
+                plane,
+                config: &config,
+                space,
+                backend: Backend::Volume(&host.volume),
+                streams: Some(StreamOpening {
+                    identity: &host.identity,
+                    operations: &host.operations,
+                    time: &host.time,
+                    retention: &retention,
+                    rings,
+                    planes: &["data"],
+                }),
+            })
+            .expect("opened")
+            .expect("a Host with its operations ring")
+            .producer(descriptor(), Text)
+            .map(|producer| producer.expect("on a volume"))
+        };
+    for (space, ring) in [(&first, &host.attest), (&second, &beside)] {
+        let producer = opened("data", Some(space), &[(DATA_SET, Some(Arc::clone(ring)))])
+            .expect("under its own key set");
+        producer
+            .append(&ledger(1), &"a".to_owned())
+            .expect("appended");
+        let (_, _, _, bytes) = sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+        open_batch(&bytes, &ring.statement().expect("a statement").keys);
+        assert!(
+            host.root
+                .join("spaces")
+                .join(space.plane_id().to_string())
+                .join(STREAMS)
+                .join("decisions")
+                .is_dir(),
+            "in its space"
+        );
+    }
+    let refused = opened("data", Some(&first), &[]).expect_err("a key set it did not declare");
+    assert!(format!("{refused:#}").contains(DATA_ATTEST), "{refused:#}");
+    for (plane, rings) in [("data", &[(DATA_SET, None)][..]), ("control", &[])] {
+        let producer = opened(plane, Some(&first), rings).expect("sealing nothing");
+        producer
+            .append(&ledger(2), &"a".to_owned())
+            .expect("appended");
+        assert!(
+            producer.seal(&ledger(2), 10).is_err(),
+            "{plane} holds no key of the stream"
+        );
+    }
+    opened("data", None, &[(DATA_SET, Some(Arc::clone(&host.attest)))]).expect("in no space");
+    assert!(
+        host.root
+            .join("spaces")
+            .join(PlaneId::HOST.to_string())
+            .join(STREAMS)
+            .join("decisions")
+            .is_dir(),
+        "in the Host's"
+    );
 }
 
 /// WP-5.1: the stream key is `(plane, type, resource, producer_host_id)`; a resource of another
@@ -4080,7 +4325,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: super::ingest::VERSION,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4137,7 +4382,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: super::ingest::VERSION,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4211,7 +4456,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: super::ingest::VERSION,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -9076,8 +9321,10 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        ingest(),
-        ingest(),
+        vec![
+            ((TaskType::DECISIONS_SHIP, 1), ingest()),
+            ((TaskType::EVENTS_SHIP, 1), ingest()),
+        ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
@@ -9171,8 +9418,10 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        ingest(),
-        ingest(),
+        vec![
+            ((TaskType::DECISIONS_SHIP, 1), ingest()),
+            ((TaskType::EVENTS_SHIP, 1), ingest()),
+        ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
@@ -9369,8 +9618,10 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        ingest(),
-        ingest(),
+        vec![
+            ((TaskType::DECISIONS_SHIP, 1), ingest()),
+            ((TaskType::EVENTS_SHIP, 1), ingest()),
+        ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
@@ -9464,8 +9715,10 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        ingest(),
-        ingest(),
+        vec![
+            ((TaskType::DECISIONS_SHIP, 1), ingest()),
+            ((TaskType::EVENTS_SHIP, 1), ingest()),
+        ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
@@ -9576,8 +9829,10 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        ingest(),
-        ingest(),
+        vec![
+            ((TaskType::DECISIONS_SHIP, 1), ingest()),
+            ((TaskType::EVENTS_SHIP, 1), ingest()),
+        ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
@@ -10225,7 +10480,7 @@ fn an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays() {
             read.fetch_add(1, Ordering::SeqCst);
         }));
         let relayed = Arc::clone(&relayed);
-        consumer.add_relay(Arc::new(move || {
+        consumer.relay_to(Arc::new(move || {
             relayed.fetch_add(1, Ordering::SeqCst);
         }));
     }

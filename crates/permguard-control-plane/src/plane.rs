@@ -986,13 +986,15 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
     // off" are different answers, and discovery serves the second one too. What this plane
     // receives is kept by the Host's consumer in its space; the registry names each stream by
     // the versioned layout.
-    for (stream_type, record_type, enabled) in [
+    for (stream, stream_type, record_type, enabled) in [
         (
+            permguard_decisions::stream::STREAM,
             "decisions",
             permguard_core::domains::record::DECISION_V1,
             config.decision_store_enabled(),
         ),
         (
+            permguard_events::stream::STREAM,
             "events",
             permguard_events::RECORD_TYPE,
             events_served(config),
@@ -1008,6 +1010,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::
             );
             streams.push(permguard_host::streams::StreamDescriptor {
                 identity,
+                stream: stream.to_owned(),
                 role: permguard_host::streams::Role::Consumer,
                 record_type: record_type.to_owned(),
                 directory,

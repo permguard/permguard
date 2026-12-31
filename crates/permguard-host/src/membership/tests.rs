@@ -3398,6 +3398,7 @@ static REPORT: crate::membership::contracts::Contract = crate::membership::contr
     version: 1,
     provider: Role::Member,
     kind: None,
+    ring: crate::composition::HOST_OPERATIONS,
     messages: "the tests of the memberships",
 };
 
