@@ -12,7 +12,8 @@
 //! | What a list or a record names and the build no longer holds is refused: both only say what is so    |
 //! | A released binary is resolved with the flags of the command that releases it, read from there       |
 //! | Each released binary has a command of its own: one that names two ships in each what the other asks |
-//! | Every feature of the client, of the embedded library and of the command line is in some build       |
+//! | Every package with a program is in some build, and every Plane's server as a library too            |
+//! | Every feature of the client, of the server kit, of the embedded library and of the command line too |
 //!
 //! `cargo tree` resolves each build, normal and build dependencies alone and for every platform, so
 //! that a dependency of one platform is not missed on another. What a crate may link by its
@@ -475,6 +476,30 @@ const BUILDS: &[Build] = &[
         package: "permguard-server",
         selected: Selected::Only(""),
         holds: &[KIT],
+        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+    },
+    Build {
+        package: "permguard-server",
+        selected: Selected::Only("authority-refresh cli kms otel signals"),
+        holds: &[KIT, BINARY],
+        until: &[
+            ("WP-03", CLIENT_UNTIL_03),
+            ("WP-03", REFRESH_UNTIL_03),
+            ("WP-04", EVIDENCE_UNTIL_04),
+        ],
+    },
+    // The custody no released binary selects.
+    Build {
+        package: "permguard-server",
+        selected: Selected::Only("pkcs11"),
+        holds: &[KIT, &[("offline", "pkcs11"), ("server", "pkcs11")]],
+        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+    },
+    // A Plane with a database of its own, as those of the Enterprise platform.
+    Build {
+        package: "permguard-server",
+        selected: Selected::Only("database"),
+        holds: &[KIT, TABLES, &[("server", "database")]],
         until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
@@ -1039,7 +1064,11 @@ const WHOLE: &[(&str, &[&str])] = &[
     ("permguard-cli", &["crash-points"]),
     ("permguard-client", &[]),
     ("permguard-embedded", &[]),
+    ("permguard-server", &[]),
 ];
+
+/// The packages whose programs are run from the repository and never shipped.
+const HARNESSES: &[&str] = &["permguard-conformance"];
 
 /// The files that hold a command building what is released, or what the lab runs in its place.
 const RELEASES: &[&str] = &[
@@ -1197,9 +1226,13 @@ struct ReleaseCommand {
     flags: Vec<String>,
 }
 
+/// The words by which cargo builds a program, wherever they are in its command.
+const BUILDING: &[&str] = &["build", "b", "zigbuild", "rustc"];
+
 /// The `cargo build` and `cargo zigbuild` commands of `text`, a script, a workflow or a
 /// Dockerfile: continued lines joined, and the arrays of a script put in their place. Panics on a
-/// package it cannot read, so that a command written in another way is not taken for none.
+/// command that builds and that it cannot read, `cargo +stable build` or `cargo auditable build`
+/// as a package it does not know: one written in another way is not taken for none.
 fn release_commands(text: &str) -> Vec<ReleaseCommand> {
     let joined = text
         .lines()
@@ -1226,6 +1259,16 @@ fn release_commands(text: &str) -> Vec<ReleaseCommand> {
             .windows(2)
             .position(|pair| pair[0] == "cargo" && matches!(pair[1], "build" | "zigbuild"))
         else {
+            // `cargo`, by its path or by a variable too, and what builds after it.
+            let named = words.iter().position(|word| {
+                let word = word.trim_matches(|c| matches!(c, '"' | '\'' | '$' | '{' | '}'));
+                let word = word.rsplit('/').next().unwrap_or(word);
+                word.eq_ignore_ascii_case("cargo")
+            });
+            assert!(
+                !named.is_some_and(|at| words[at + 1..].iter().any(|word| BUILDING.contains(word))),
+                "not read: `{line}`"
+            );
             continue;
         };
         let mut command = ReleaseCommand {
@@ -1375,11 +1418,49 @@ fn graphs() -> Vec<BTreeSet<Fact>> {
     graphs.into_iter().map(|(_, graph)| graph).collect()
 }
 
-/// The features of [`WHOLE`] no build of `graphs` turns on.
-fn unlisted(graphs: &[BTreeSet<Fact>]) -> Vec<String> {
+/// The packages of the workspace, as `cargo metadata` describes them.
+fn metadata() -> serde_json::Value {
     let printed =
         output(cargo().args(["metadata", "--format-version", "1", "--no-deps", "--locked"]));
-    let metadata: serde_json::Value = serde_json::from_str(&printed).expect("JSON");
+    serde_json::from_str(&printed).expect("JSON")
+}
+
+/// The packages of `metadata` that must be in a build and are in none: each with a program, but
+/// for [`HARNESSES`], and each Plane's server as a library.
+fn missing(metadata: &serde_json::Value) -> Vec<String> {
+    let built = |package: &str, program: bool| {
+        BUILDS.iter().any(|build| {
+            // A program is built as it is released, or by its defaults.
+            build.package == package && matches!(build.selected, Selected::Only(_)) != program
+        })
+    };
+    let mut problems = Vec::new();
+    for package in metadata["packages"].as_array().expect("packages") {
+        let name = package["name"].as_str().expect("a name");
+        let has = |kind: &str| {
+            package["targets"]
+                .as_array()
+                .expect("targets")
+                .iter()
+                .flat_map(|target| target["kind"].as_array().expect("kinds"))
+                .any(|of| of == kind)
+        };
+        if has("bin") && !HARNESSES.contains(&name) && !built(name, true) {
+            problems.push(format!(
+                "{name} has a program and is in no build: give it a list in BUILDS"
+            ));
+        }
+        if has("lib") && name.ends_with("-plane-server") && !built(name, false) {
+            problems.push(format!(
+                "{name} is a Plane's server and is in no build as a library: give it a list in BUILDS"
+            ));
+        }
+    }
+    problems
+}
+
+/// The features of [`WHOLE`] no build of `graphs` turns on.
+fn unlisted(metadata: &serde_json::Value, graphs: &[BTreeSet<Fact>]) -> Vec<String> {
     let mut problems = Vec::new();
     for (package, aside) in WHOLE {
         let features = metadata["packages"]
@@ -1424,7 +1505,9 @@ fn every_build_holds_only_what_is_allowed_to_it() {
         .zip(&graphs)
         .flat_map(|(build, graph)| problems(build, graph))
         .collect();
-    problems.extend(unlisted(&graphs));
+    let metadata = metadata();
+    problems.extend(missing(&metadata));
+    problems.extend(unlisted(&metadata, &graphs));
     assert!(
         problems.is_empty(),
         "the builds of the workspace hold what they should not, or their lists are stale:\n  {}",
@@ -1512,6 +1595,55 @@ fn each_rule_refuses_what_crosses_it() {
     );
 }
 
+/// A server or a program added is refused before it is released, and a feature of the kit no build
+/// turns on.
+#[test]
+fn what_no_build_holds_is_refused() {
+    let mut metadata = metadata();
+    assert_eq!(missing(&metadata), [""; 0]);
+    let packages = metadata["packages"].as_array_mut().expect("packages");
+    for (name, kinds) in [
+        ("permguard-treaty-plane-server", &["lib", "bin"][..]),
+        ("permguard-auditor", &["bin"]),
+        ("permguard-treaty-plane", &["lib"]),
+    ] {
+        let targets: Vec<_> = kinds
+            .iter()
+            .map(|kind| serde_json::json!({ "kind": [kind] }))
+            .collect();
+        packages.push(serde_json::json!({ "name": name, "targets": targets }));
+    }
+    assert_eq!(
+        missing(&metadata),
+        [
+            "permguard-treaty-plane-server has a program and is in no build: give it a list in \
+             BUILDS",
+            "permguard-treaty-plane-server is a Plane's server and is in no build as a library: \
+             give it a list in BUILDS",
+            "permguard-auditor has a program and is in no build: give it a list in BUILDS",
+        ]
+    );
+
+    let server = metadata["packages"]
+        .as_array_mut()
+        .expect("packages")
+        .iter_mut()
+        .find(|package| package["name"] == "permguard-server")
+        .expect("the server kit");
+    server["features"]["treaty"] = serde_json::json!([]);
+    let graphs: Vec<_> = BUILDS
+        .iter()
+        .map(|build| {
+            let until = build.until.iter().flat_map(|(_, held)| held.iter());
+            facts(build.holds.iter().copied().flatten().chain(until).copied())
+        })
+        .collect();
+    assert_eq!(
+        unlisted(&metadata, &graphs),
+        ["permguard-server/treaty is in no build: give it a list in BUILDS"]
+    );
+}
+
 #[test]
 fn a_release_command_is_read_as_it_is_written() {
     let commands = |text: &str| release_commands(text);
@@ -1545,12 +1677,23 @@ fn a_release_command_is_read_as_it_is_written() {
         "cargo build --release --package \"${package}\"",
         "cargo build --release",
         "cargo build --release --workspace",
+        "cargo +stable build --release --package permguard-new",
+        "RUN x=y cargo auditable build --release --package permguard-new",
+        "\"${CARGO}\" build --release --package permguard-new",
+        "/usr/bin/cargo b --release --package permguard-new",
+        "cargo --locked build --package permguard-new",
     ] {
         assert!(
             std::panic::catch_unwind(|| release_commands(unread)).is_err(),
             "{unread}"
         );
     }
+
+    // What installs a tool, and what tests, builds no program that is released.
+    assert_eq!(
+        commands("run: cargo install --locked cargo-zigbuild\nrun: cargo test --locked\n"),
+        []
+    );
 
     // On the real files, with one thing changed.
     let problems = |file: &str, change: &dyn Fn(&str) -> String| {
