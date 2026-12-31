@@ -22,8 +22,8 @@ pub type Handle = Arc<dyn Any + Send + Sync>;
 /// A Plane kept on the backend: its tables, its stores and what an import and a backup must know
 /// of it. A constant of the Plane's own adapter package.
 pub struct Plane {
-    /// The kind of the spaces it keeps.
-    pub kind: Kind,
+    /// The kind of the spaces it keeps; `None` for a Plane that runs in no space.
+    pub kind: Option<Kind>,
     /// Its tables, in the deployment's schema beside the Host's.
     pub schema: Schema,
     /// Its stores over the connection, reading the outage the Host's running check holds.

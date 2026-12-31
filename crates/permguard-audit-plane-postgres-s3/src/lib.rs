@@ -17,7 +17,7 @@ use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
 /// The Audit Plane, as the backend of a Host composes it. An import carries nothing of it: its
 /// trails are the records its Hosts shipped to its volume, which stay there.
 pub const PLANE: Plane = Plane {
-    kind: Kind::AuditPlane,
+    kind: Some(Kind::AuditPlane),
     schema: permguard_audit_plane::database::SCHEMA,
     stores,
     import: None,

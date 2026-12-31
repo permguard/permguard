@@ -35,6 +35,8 @@ pub mod receipts;
 pub mod reports;
 pub mod routes;
 pub mod settings;
+#[cfg(feature = "postgresql-s3")]
+pub mod table;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,18 +159,22 @@ impl PlaneTask for Working {
     }
 }
 
-/// The edition: the fixture's Plane at the addresses its own section names, beside the
-/// open-source Data Plane at the addresses its section names, with the fixture's business
-/// section registered.
-pub fn edition(working: Arc<AtomicBool>) -> App {
-    let identity = ProductIdentity::new(
+/// What the binary calls itself.
+fn identity() -> ProductIdentity {
+    ProductIdentity::new(
         "external-edition",
         "External Edition",
         "",
         "a server assembled outside the workspace",
         "",
-    );
-    PlaneServer::new(identity, build_settings("9.9.9"))
+    )
+}
+
+/// The edition: the fixture's Plane at the addresses its own section names, beside the
+/// open-source Data Plane at the addresses its section names, with the fixture's business
+/// section registered.
+pub fn edition(working: Arc<AtomicBool>) -> App {
+    PlaneServer::new(identity(), build_settings("9.9.9"))
         .with_plane(
             Box::new(FixturePlane { working }),
             settings::KEYS.addresses(),
@@ -180,5 +186,20 @@ pub fn edition(working: Arc<AtomicBool>) -> App {
         .compose()
         .with_config_section::<FixtureSettings>()
         // The Platform Plane's client every Host reads its document with.
+        .with_authority_client()
+}
+
+/// The fixture's Plane alone, in a server that keeps its state on `postgresql-s3`, the Plane's in
+/// its own [`table`]. The open-source Data Plane keeps its state on files alone, so it is not here.
+#[cfg(feature = "postgresql-s3")]
+pub fn shared_edition(working: Arc<AtomicBool>) -> App {
+    PlaneServer::new(identity(), build_settings("9.9.9"))
+        .with_plane(
+            Box::new(FixturePlane { working }),
+            settings::KEYS.addresses(),
+        )
+        .with_shared_backend(permguard_host_postgres_s3::open_with(&[table::BACKEND]))
+        .compose()
+        .with_config_section::<FixtureSettings>()
         .with_authority_client()
 }

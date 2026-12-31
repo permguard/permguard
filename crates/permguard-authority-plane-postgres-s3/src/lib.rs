@@ -21,7 +21,7 @@ use permguard_s3::Put;
 /// spend are added past the prepare, and the status lists and their signing marks are replaced with
 /// a later value (BUG-0206).
 pub const PLANE: Plane = Plane {
-    kind: Kind::AuthorityPlane,
+    kind: Some(Kind::AuthorityPlane),
     schema: permguard_authority_plane::database::SCHEMA,
     stores,
     import: Some(import::stores),

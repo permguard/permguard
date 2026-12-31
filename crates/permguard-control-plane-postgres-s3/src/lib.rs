@@ -33,7 +33,7 @@ pub use ledgers::PostgresLedgers;
 
 /// The Control Plane, as the backend of a Host composes it.
 pub const PLANE: Plane = Plane {
-    kind: Kind::ControlPlane,
+    kind: Some(Kind::ControlPlane),
     schema: permguard_control_plane::database::SCHEMA,
     stores,
     import: Some(import::stores),

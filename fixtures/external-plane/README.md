@@ -19,6 +19,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | a ring of its own and its custody rule         | the ring opened, rotated, journaled and published              |
 | an artifact signed under that ring             | the protected header and the signature                         |
 | what it keeps of its own                       | opened in its space, handed back to its routes and tasks alone |
+| a table of its own, on `postgresql-s3`         | made and versioned beside the Host's, in its backups           |
 | a stream of its own, sealed under that ring    | the stream run, shown and verified as Permguard's are          |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
@@ -34,11 +35,14 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
 | `src/evidence.rs`        | its ring, the receipt it signs under it, and its audit schema               |
 | `src/receipts.rs`        | what it keeps of its own, a count of its receipts on the volume             |
+| `src/table.rs`           | the same count on `postgresql-s3`, in a table of its own                    |
 | `src/journal.rs`         | a stream of its own, `fixture/receipts`, a line for each receipt            |
 | `src/reports.rs`         | the contract of its own task, `fixture.report`, and what answers it         |
 | `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
 | `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
+| `migrations/`            | the steps of its table, never edited once released                          |
 | `tests/edition.rs`       | the whole server served, asked, and stopped, from a program that owns it    |
+| `tests/table.rs`         | its Plane served from `postgresql-s3`, its table read back                  |
 
 ## Starting a new host from it
 
@@ -66,10 +70,14 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    The kit has no client yet for the member's side of such a task: only a coordinator's side is answered.
 5. Open what the Plane keeps of its own in `PlaneModule::open`: it is called when the Host holds its storage, once for each space the Plane runs in, and before anything is served.
    `Opening::data` says where on the volume, a directory a backup takes; on `postgresql-s3`, `Opening::backend` carries the handles the backend's adapters made.
+   There its tables are its own too, as `src/table.rs` shows: a `Schema` under the Plane's id, handed to the backend with `permguard_host_postgres_s3::open_with`, whose `Plane::kind` is `None` for a Plane that runs in no space.
+   The Host records their version under that id, checks it at every start and takes the tables in its backups; it names no Plane and reads none of them.
+   A development server that generates its material there selects its Planes with `runtime.planes`: left out, a credential is made for every Plane of Permguard, and their names are asked for.
    Its routes and tasks read it back by its type, with `PlaneContext::state`; no other Plane reaches it, and an error stops the start, naming the Plane.
 6. Open each stream of its own there too, with `PlaneStreams` of `permguard-stream`, as `src/journal.rs` does, and declare it with `Declaration::stream`.
    A stream's batch `typ`, its record domain, its ring and its task are named under the Plane, `reme.<name>`, and the engine refuses any that is not.
    The start is refused when the Plane opens a stream it does not declare, or seals one under a key set it does not declare.
+   The engine keeps what a Host writes on files alone: on `postgresql-s3` a Plane writes no stream, and declares none.
    A Plane that runs in no space keeps its streams in the Host's, and `GET /host/v1/streams` shows them beside Permguard's.
    Give the engine's check of them in `PlaneModule::stream_verifier`: the binary's `streams verify` reads a copy of one with it, and a binary none of whose Planes gives one has no such command.
 7. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.

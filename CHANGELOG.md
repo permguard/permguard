@@ -83,6 +83,9 @@ is cut.
   `Declaration::holds_tenants` says which tenants the Host reports for it, `Declaration::spools` which gauge and bounds `spool_headroom` is judged by, and `Declaration::keeps_files_alone` that it runs on no shared backend.
   A Plane that has no space and declares what the Host holds in one is refused when it registers.
   `backup::Backups::open`, `backup::inventory`, `backup::verify` and `restore::awaiting` take the rules of the Planes the process knows; a space of any other is read strictly.
+- **For Rust callers, a Plane that runs in no space may keep tables on `postgresql-s3`.**
+  `permguard_host_postgres_s3::Plane::kind` is an `Option`: `None` for such a Plane, `Some` of the kind it was before.
+  An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
 
 ### Fixed
 

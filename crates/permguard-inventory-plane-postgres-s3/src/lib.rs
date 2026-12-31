@@ -17,7 +17,7 @@ use permguard_inventory_plane::plane::InventoryStores;
 /// The Inventory Plane, as the backend of a Host composes it. An import carries nothing of it: the
 /// Hosts report themselves again.
 pub const PLANE: Plane = Plane {
-    kind: Kind::InventoryPlane,
+    kind: Some(Kind::InventoryPlane),
     schema: permguard_inventory_plane::database::SCHEMA,
     stores,
     import: None,

@@ -258,6 +258,8 @@ jobs:
         run: ./scripts/test-s3.sh
       - name: every test of the backend, against PostgreSQL and S3 with TLS on
         run: ./scripts/test-s3.sh --then ./scripts/test-postgres.sh
+      - name: the table of a Plane assembled outside the workspace, against the same servers
+        run: ./scripts/test-s3.sh --then ./scripts/test-postgres.sh --then ./scripts/check-external-plane-fixture.sh
 
   supply-chain:
     name: advisories, licences, sources

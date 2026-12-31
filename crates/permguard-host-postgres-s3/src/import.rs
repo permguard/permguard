@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 
 use permguard_core::Config;
 use permguard_host::secrets::sealed::Sealer;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::Dir;
 use permguard_host_core::storage::volume::Volume;
 use permguard_postgres as pg;
@@ -112,21 +113,36 @@ pub fn volume(import: &Import<'_>, planes: &[Plane]) -> Result<Imported> {
     Ok(imported)
 }
 
-/// Says the state of `plane` that stays on `volume`, for each of its spaces there.
-fn say_left(volume: &Volume, plane: &Plane) -> Result<()> {
+/// The spaces of `volume` that hold state of `plane`: those of its kind, or the Host's for a Plane
+/// that runs in none and keeps something there.
+fn left(volume: &Volume, plane: &Plane) -> Result<Vec<PlaneId>> {
     use permguard_host::spaces::SpaceStore as _;
 
+    let Some(kind) = plane.kind else {
+        let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
+        return Ok(kept.exists().then_some(PlaneId::HOST).into_iter().collect());
+    };
     let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
         .load()
         .map_err(anyhow::Error::msg)
         .context("reading the space registry")?
         .unwrap_or_default();
-    for space in spaces.iter().filter(|space| space.kind() == plane.kind) {
+
+    Ok(spaces
+        .iter()
+        .filter(|space| space.kind() == kind)
+        .map(|space| space.plane_id())
+        .collect())
+}
+
+/// Says the state of `plane` that stays on `volume`, for each space that holds some.
+fn say_left(volume: &Volume, plane: &Plane) -> Result<()> {
+    for space in left(volume, plane)? {
         tracing::warn!(
             event.name = "storage.import_left",
             component = "host",
             store = plane.schema.scope,
-            space = %space.plane_id(),
+            %space,
             "the import carries nothing of this Plane: what its space holds stays on the volume, \
              and it starts empty on the backend"
         );
@@ -567,7 +583,6 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
 /// under. A producer is the Data Plane's, and stays on files (decision X103).
 fn streams(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
     use permguard_host::spaces::SpaceStore as _;
-    use permguard_host_core::ids::PlaneId;
     use permguard_stream::engine::{Place, STREAMS};
 
     let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
@@ -649,4 +664,44 @@ fn existing(dir: &Dir, name: &str) -> Result<Option<Dir>> {
         return Ok(None);
     }
     Ok(Some(dir.subdir(name, false)?))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::assurance::AssuranceProfile;
+
+    use super::*;
+    use crate::Unpaused;
+
+    /// A Plane that runs in no space leaves what it keeps in the Host's, below its own name: an
+    /// import says so for a volume that holds some, and says nothing for one that holds none.
+    #[test]
+    fn what_a_plane_of_no_space_leaves_on_the_volume_is_in_the_hosts() {
+        let root = std::env::temp_dir().join(format!("permguard-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let plane = |scope| Plane {
+            kind: None,
+            schema: permguard_database::Schema {
+                scope,
+                name: "",
+                migrations: &[],
+            },
+            stores: |_, _| Vec::new(),
+            import: None,
+            unpaused: Unpaused::NONE,
+        };
+        assert_eq!(left(&volume, &plane("reme")).expect("read"), []);
+        std::fs::create_dir_all(root.join(format!("spaces/{}/data/reme", PlaneId::HOST)))
+            .expect("what it keeps");
+        assert_eq!(
+            left(&volume, &plane("reme")).expect("read"),
+            [PlaneId::HOST]
+        );
+        assert_eq!(left(&volume, &plane("other")).expect("read"), []);
+        drop(volume);
+        std::fs::remove_dir_all(root).expect("removed");
+    }
 }

@@ -91,14 +91,18 @@ impl Opening<'_> {
                 .root()
                 .join(space.directory())
                 .join(crate::spaces::DATA),
-            None => volume
-                .root()
-                .join(crate::spaces::DIRECTORY)
-                .join(PlaneId::HOST.to_string())
-                .join(crate::spaces::DATA)
-                .join(self.plane),
+            None => spaceless_data(volume.root(), self.plane),
         })
     }
+}
+
+/// Where the Plane `plane`, which runs in no space, keeps its state on the volume at `root`: a
+/// directory of its own in the data of the Host's space, `spaces/<nil>/data/<plane>/`.
+pub fn spaceless_data(root: &std::path::Path, plane: &str) -> std::path::PathBuf {
+    root.join(crate::spaces::DIRECTORY)
+        .join(PlaneId::HOST.to_string())
+        .join(crate::spaces::DATA)
+        .join(plane)
 }
 
 /// What a Plane opened: the Host holds it until it stops.

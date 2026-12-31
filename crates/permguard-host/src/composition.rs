@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-pub use opening::{Backend, Open, Opened, Opening, StreamOpening};
+pub use opening::{Backend, Open, Opened, Opening, StreamOpening, spaceless_data};
 use permguard_core::identifier::{HostId, Uuid, host_id};
 #[cfg(test)]
 use permguard_core::keys::Signature;

@@ -19,6 +19,22 @@ publish = false
 # Its own workspace: the repository's would otherwise claim it, and unify its features.
 [workspace]
 
+[features]
+# The Plane's table on the `postgresql-s3` backend, and the edition that serves from it. Without it
+# neither the table nor the backend is linked.
+postgresql-s3 = ["dep:permguard-database", "dep:permguard-host-postgres-s3", "dep:permguard-postgres"]
+# What `tests/table.rs` finds its two servers with. Tests only.
+test-postgresql-s3 = [
+    "postgresql-s3",
+    "dep:permguard-s3",
+    "permguard-postgres/test-support",
+    "permguard-s3/test-support",
+]
+
+[[test]]
+name = "table"
+required-features = ["test-postgresql-s3"]
+
 [dependencies]
 # The server kit, with no feature: no command line, no signal handler, no exporter.
 permguard-server = { path = "../../crates/permguard-server", default-features = false, features = ["authority-refresh"] }
@@ -31,6 +47,11 @@ permguard-host = { path = "../../crates/permguard-host" }
 permguard-host-core = { path = "../../crates/permguard-host-core" }
 # The engine the Plane opens its own stream with.
 permguard-stream = { path = "../../crates/permguard-stream" }
+# The shared backend a Plane adds its table to, the versions its table is kept at and the connection.
+permguard-database = { path = "../../crates/permguard-database", optional = true }
+permguard-host-postgres-s3 = { path = "../../crates/permguard-host-postgres-s3", optional = true }
+permguard-postgres = { path = "../../crates/permguard-postgres", optional = true }
+permguard-s3 = { path = "../../crates/permguard-s3", optional = true }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 serde = { version = "1", features = ["derive"] }

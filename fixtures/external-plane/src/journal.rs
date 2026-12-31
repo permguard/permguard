@@ -10,6 +10,9 @@
 //! named one of theirs would be refused. The Host learns only the stream's name, from the
 //! declaration, and from then on runs it as it runs Permguard's: it collects what is past its
 //! retention and shows it at `GET /host/v1/streams`.
+//!
+//! The engine keeps what a Host writes of a stream on files alone, so on the shared backend the
+//! Plane declares no stream, and its receipts are counted without a line each.
 
 use std::sync::Arc;
 
@@ -70,8 +73,16 @@ fn descriptor() -> Descriptor {
     }
 }
 
-/// The stream as the Plane declares it to the Host.
+/// Whether the Plane writes the stream under `config`: on a volume.
+pub fn written(config: &Config) -> bool {
+    config.storage_backend().has_volume()
+}
+
+/// The stream as the Plane declares it to the Host; none where it writes none.
 pub fn declared(config: &Config) -> Vec<StreamDescriptor> {
+    if !written(config) {
+        return Vec::new();
+    }
     StreamIdentity::new(crate::COMPONENT, "receipts")
         .map(|identity| StreamDescriptor {
             directory: stream_directory(&config.data_directory(), &identity, Role::Producer),

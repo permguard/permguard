@@ -23,10 +23,11 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -44,38 +45,7 @@ use permguard_host::membership::record::Limits;
 use permguard_host::membership::task::{Deferred, TaskContext, TaskHandler as _};
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::plane::{PlaneModule as _, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-/// A loopback address nothing listens on yet.
-fn free_address() -> &'static str {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let address = listener.local_addr().expect("its address").to_string();
-    Box::leak(address.into_boxed_str())
-}
-
-/// `method path` over plain HTTP/1.1: the status line and the body.
-async fn call(address: &str, method: &str, path: &str) -> (String, String) {
-    let mut last = String::new();
-    for _ in 0..100 {
-        match tokio::net::TcpStream::connect(address).await {
-            Ok(mut stream) => {
-                let request = format!(
-                    "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                stream.write_all(request.as_bytes()).await.expect("sent");
-                let mut answer = Vec::new();
-                stream.read_to_end(&mut answer).await.expect("answered");
-                let answer = String::from_utf8_lossy(&answer).into_owned();
-                let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
-                let status = head.lines().next().unwrap_or_default().to_owned();
-                return (status, body.to_owned());
-            }
-            Err(error) => last = error.to_string(),
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("{address} never listened: {last}");
-}
+use support::{call, free_address};
 
 /// What anybody may do without a token on this Host: ask for a receipt, the fixture's own
 /// operation on its own Plane. A write, so granted publicly under `development` alone.
@@ -295,7 +265,8 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
     })
     .expect("what the Plane keeps");
     let receipts = opened.state.expect("its state").downcast::<Receipts>();
-    assert_eq!(receipts.expect("the Plane's own").issued(), 1);
+    let issued = receipts.expect("the Plane's own").issued();
+    assert_eq!(issued.expect("the count reads"), 1);
 }
 
 /// The Plane keeps one ring, its own, under the rule the open-source Planes' rings are opened

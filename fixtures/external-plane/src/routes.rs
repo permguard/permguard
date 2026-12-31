@@ -47,6 +47,8 @@ struct Served {
     audit: Option<AuditHandle<FixtureAudit>>,
     receipts: Option<Arc<Receipts>>,
     lines: Option<StreamProducer>,
+    /// Whether each receipt has a line in the Plane's stream.
+    writes_lines: bool,
     authorization: Arc<Authorization>,
 }
 
@@ -85,6 +87,7 @@ pub fn routes(context: &PlaneContext<'_>) -> Routes {
         audit,
         receipts: context.state::<Receipts>(),
         lines,
+        writes_lines: journal::written(config),
         authorization,
     };
 
@@ -106,11 +109,21 @@ async fn ping(State(served): State<Served>) -> String {
     format!("{} {}", served.greeting, served.version)
 }
 
-/// How many receipts the Plane issued since its volume was made.
+/// How many receipts the Plane issued, ever.
 async fn receipts(State(served): State<Served>) -> Response {
-    match served.receipts {
-        Some(receipts) => Json(serde_json::json!({ "issued": receipts.issued() })).into_response(),
-        None => NOT_COMPOSED.into_response(),
+    let Some(receipts) = served.receipts else {
+        return NOT_COMPOSED.into_response();
+    };
+    match tokio::task::spawn_blocking(move || receipts.issued()).await {
+        Ok(Ok(issued)) => Json(serde_json::json!({ "issued": issued })).into_response(),
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "the count could not be read");
+            (StatusCode::SERVICE_UNAVAILABLE, "the count was not read\n").into_response()
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "the count could not be read");
+            (StatusCode::INTERNAL_SERVER_ERROR, "the count failed\n").into_response()
+        }
     }
 }
 
@@ -137,14 +150,17 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
             return (status, Json(denial.on_the_wire())).into_response();
         }
     };
-    let (Some(signer), Some(audit), Some(receipts), Some(lines)) = (
+    let (Some(signer), Some(audit), Some(receipts)) = (
         served.signer.as_ref(),
         served.audit.as_ref(),
         served.receipts.as_ref(),
-        served.lines.clone(),
     ) else {
         return NOT_COMPOSED.into_response();
     };
+    let lines = served.lines.clone();
+    if served.writes_lines && lines.is_none() {
+        return NOT_COMPOSED.into_response();
+    }
 
     let payload = serde_json::json!({
         "greeting": served.greeting,
@@ -167,7 +183,7 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
     let counting = Arc::clone(receipts);
     let counted = tokio::task::spawn_blocking(move || {
         let receipt = counting.note().map_err(|error| error.to_string())?;
-        journal::note(&lines, receipt)
+        lines.map_or(Ok(()), |lines| journal::note(&lines, receipt))
     });
     match counted.await {
         Ok(Ok(())) => {}

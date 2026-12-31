@@ -7,7 +7,8 @@
 # It starts one PostgreSQL container on a free port of the loopback interface, with a password
 # made for this run and room for the connections of the tests that run side by side, points
 # `PERMGUARD_TEST_POSTGRES` at it, runs the tests, and removes the container whatever happened. Arguments replace the selection of tests, so
-# `scripts/test-postgres.sh -E 'test(lease)'` runs a part of them.
+# `scripts/test-postgres.sh -E 'test(lease)'` runs a part of them, and
+# `scripts/test-postgres.sh --then <command…>` runs the command with the server up in their place.
 #
 # Without Docker, start a server yourself and set `PERMGUARD_TEST_POSTGRES` to its connection
 # string: the tests need nothing else. Every test works in a schema of its own and drops it.
@@ -83,6 +84,17 @@ docker exec --user postgres "${NAME}" sh -c '
 '
 docker exec "${NAME}" cat /var/lib/postgresql/tls/ca.crt > "${CA_FILE}"
 
+export PERMGUARD_TEST_SERVERS="${PERMGUARD_TEST_SERVERS:+${PERMGUARD_TEST_SERVERS} }postgres"
+export PERMGUARD_TEST_POSTGRES_CA="${CA_FILE}"
+export PERMGUARD_TEST_POSTGRES="host=127.0.0.1 port=${PORT} user=permguard password=${PASSWORD} dbname=permguard"
+
+cd "${ROOT}"
+if [ "${1:-}" = "--then" ]; then
+    shift
+    "$@"
+    exit $?
+fi
+
 # Every test of the backend's own crate, and every test of a store kept on it in another crate,
 # which says so in its name; with an S3 server, every test of the packages named `…-s3` too, and
 # without one none that needs it, each naming `_and_s3` as a word of its name, at its end or before
@@ -95,8 +107,4 @@ else
     FILTER=(-E '(package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | test(/postgresql/)) & !package(/-s3$/) & !test(/_and_s3(_|$)/)')
 fi
 
-cd "${ROOT}"
-PERMGUARD_TEST_SERVERS="${PERMGUARD_TEST_SERVERS:+${PERMGUARD_TEST_SERVERS} }postgres" \
-PERMGUARD_TEST_POSTGRES_CA="${CA_FILE}" \
-PERMGUARD_TEST_POSTGRES="host=127.0.0.1 port=${PORT} user=permguard password=${PASSWORD} dbname=permguard" \
-    cargo nextest run --workspace --all-features --locked "${FILTER[@]}"
+cargo nextest run --workspace --all-features --locked "${FILTER[@]}"
