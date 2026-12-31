@@ -41,6 +41,8 @@ permguard-core = { path = "../../crates/permguard-core" }
 # `test-support`: the zone keys a test knows in advance (`secrets::suite`), which the Data Plane's
 # test support composes the Host with.
 permguard-host = { path = "../../crates/permguard-host", features = ["test-support"] }
+# The volume that Host is composed on and the identity of its space.
+permguard-host-core = { path = "../../crates/permguard-host-core" }
 permguard-std = { path = "../../crates/permguard-std", default-features = false, features = ["audit", "storage"] }
 # The repository's examples as verified mirrors, read by the Data Plane's own test support.
 # No language is named here: the tests decide with what the profile selected, and no more.

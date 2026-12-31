@@ -33,7 +33,7 @@ MANIFEST="${FIXTURE}/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target/evaluator-fixture}"
 
 # What no profile of the evaluator links, by library name as `cargo tree` prints it.
-NEVER="permguard_host permguard_runtime permguard_std permguard_offline permguard_embedded
+NEVER="permguard_host permguard_host_core permguard_runtime permguard_std permguard_offline permguard_embedded
 permguard_data_plane permguard_data_plane_server permguard_control_plane
 permguard_control_plane_server permguard_authority_plane permguard_authority_plane_server
 permguard_server permguard_transport permguard_telemetry permguard_client permguard_peer_client
