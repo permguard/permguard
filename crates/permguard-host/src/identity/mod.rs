@@ -141,6 +141,12 @@ impl From<RecordError> for IdentityError {
     }
 }
 
+impl From<PublishedError> for IdentityError {
+    fn from(error: PublishedError) -> Self {
+        Self::Corrupt(error.0)
+    }
+}
+
 fn corrupt(detail: impl std::fmt::Display) -> IdentityError {
     IdentityError::Corrupt(detail.to_string())
 }
@@ -357,6 +363,29 @@ impl Verified {
     }
 }
 
+/// Why an identity another Host published does not verify: its chain, its document, or what they
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedError(pub String);
+
+impl std::fmt::Display for PublishedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the Host identity does not verify: {}", self.0)
+    }
+}
+
+impl std::error::Error for PublishedError {}
+
+impl From<RecordError> for PublishedError {
+    fn from(error: RecordError) -> Self {
+        Self(error.0)
+    }
+}
+
+fn unproven(detail: impl std::fmt::Display) -> PublishedError {
+    PublishedError(detail.to_string())
+}
+
 /// Verifies an identity another Host published: its epoch-1 public key, its succession records
 /// in order and its current document, as `GET /host/v1/identity` answers them. The chain is
 /// walked from the epoch-1 key, every record verified under the key of the epoch before; the
@@ -368,15 +397,17 @@ pub fn verify_published(
     document: &[u8],
     successions: &[Vec<u8>],
     first_public_key: &[u8],
-) -> Result<Verified, IdentityError> {
+) -> Result<Verified, PublishedError> {
     if successions.len() > MAX_SUCCESSIONS {
-        return Err(corrupt("more succession records than any identity carries"));
+        return Err(unproven(
+            "more succession records than any identity carries",
+        ));
     }
-    let sign1 = Sign1::decode(document).map_err(corrupt)?;
+    let sign1 = Sign1::decode(document).map_err(unproven)?;
     let claimed = Document::decode(sign1.payload_unverified())?;
     let suite = claimed.suite;
     if first_public_key.len() != suite.public_key_len() {
-        return Err(corrupt(
+        return Err(unproven(
             "the epoch-1 public key is not a key of the document's suite",
         ));
     }
@@ -389,11 +420,11 @@ pub fn verify_published(
     let mut epoch = 1;
     let mut last = None;
     for bytes in successions {
-        let envelope = Sign1::decode(bytes).map_err(corrupt)?;
+        let envelope = Sign1::decode(bytes).map_err(unproven)?;
         check_kid(&envelope, epoch)?;
         let payload = envelope
             .verify(suite, &key.bytes, protected::HOST_SUCCESSION)
-            .map_err(|error| corrupt(format!("succession to epoch {}: {error}", epoch + 1)))?;
+            .map_err(|error| unproven(format!("succession to epoch {}: {error}", epoch + 1)))?;
         let record = Succession::decode(payload)?;
         let next = PublicKey {
             suite,
@@ -406,7 +437,7 @@ pub fn verify_published(
             || record.fingerprint != next.fingerprint()
             || next.bytes.len() != suite.public_key_len()
         {
-            return Err(corrupt(format!(
+            return Err(unproven(format!(
                 "the succession to epoch {} does not continue the chain",
                 epoch + 1
             )));
@@ -420,7 +451,7 @@ pub fn verify_published(
     check_kid(&sign1, epoch)?;
     let payload = sign1
         .verify(suite, &key.bytes, protected::HOST_IDENTITY)
-        .map_err(|error| corrupt(format!("the identity document: {error}")))?;
+        .map_err(|error| unproven(format!("the identity document: {error}")))?;
     let verified = Document::decode(payload)?;
     if verified.epoch != epoch
         || !verified.host_id.uuid().is_v7()
@@ -430,7 +461,7 @@ pub fn verify_published(
         || verified.last_succession != last
         || verified.suite != suite
     {
-        return Err(corrupt(
+        return Err(unproven(
             "the document does not name the key and chain it was published with",
         ));
     }
@@ -1344,10 +1375,10 @@ impl Domain for Identities<'_> {
 }
 
 /// The `kid` of an identity envelope is its signing epoch, in decimal.
-fn check_kid(envelope: &Sign1, epoch: u64) -> Result<(), IdentityError> {
-    let header = envelope.header().map_err(corrupt)?;
+fn check_kid(envelope: &Sign1, epoch: u64) -> Result<(), PublishedError> {
+    let header = envelope.header().map_err(unproven)?;
     if header.kid != epoch.to_string().into_bytes() {
-        return Err(corrupt(format!(
+        return Err(unproven(format!(
             "an envelope signed at epoch {epoch} names another kid"
         )));
     }

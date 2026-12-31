@@ -23,6 +23,11 @@ use super::volume::Volume;
 use super::write::{read_view, replace_view};
 use super::{Result, StorageError};
 
+/// The area of the audit trails, below `host/` and below each space: what the quota gate lets use
+/// the maintenance reserve ([`super::gate`]).
+pub const AUDIT_AREA: &str = "audit";
+/// The area below the volume root every space keeps its files under, `spaces/<plane_id>/`.
+pub const SPACES_AREA: &str = "spaces";
 /// The directory below `host/` holding one subdirectory per subsystem.
 pub const LAYOUT: &str = "layout";
 /// The view naming a subsystem's layout version.

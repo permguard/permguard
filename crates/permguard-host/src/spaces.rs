@@ -40,7 +40,7 @@ use crate::storage::{format, write};
 /// The registry's file below `host/`.
 pub const FILE: &str = "spaces.cbor";
 /// The directory below the volume root every space keeps its files under, `spaces/<plane_id>/`.
-pub const DIRECTORY: &str = "spaces";
+pub const DIRECTORY: &str = crate::storage::layout::SPACES_AREA;
 /// The directory below a space every Plane keeps its own state in, `spaces/<plane_id>/data/`.
 pub const DATA: &str = "data";
 /// The directory below a space its zone key roots live in, `secrets/tenants/<tenant>/`.

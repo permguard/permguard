@@ -325,6 +325,15 @@ impl From<RecordError> for MembershipError {
     }
 }
 
+impl From<StatementError> for MembershipError {
+    fn from(error: StatementError) -> Self {
+        match error {
+            StatementError::Unverified(detail) => Self::Unverified(detail),
+            StatementError::Malformed(error) => Self::from(error),
+        }
+    }
+}
+
 impl MembershipError {
     /// Whether the store may have written before failing: the engine leaves the intent for
     /// recovery.
@@ -848,31 +857,58 @@ fn fresh_id(now: u64) -> Result<[u8; 16], MembershipError> {
     Ok(*Uuid::v7(now.saturating_mul(1000), random()?).as_bytes())
 }
 
+/// Why a ring statement does not verify under the identity that presents it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementError {
+    /// It names another ring, Host, epoch or key set than its binding, or its binding is not
+    /// signed by that identity.
+    Unverified(String),
+    /// Its binding is signed and does not read.
+    Malformed(RecordError),
+}
+
+impl fmt::Display for StatementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unverified(detail) => write!(f, "does not verify: {detail}"),
+            Self::Malformed(error) => write!(f, "does not verify: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StatementError {}
+
+impl From<RecordError> for StatementError {
+    fn from(error: RecordError) -> Self {
+        Self::Malformed(error)
+    }
+}
+
 /// Verifies a ring statement presented by `owner` (a verified identity chain) at `now`: the
 /// binding under the identity key its `kid` names, and the keys digesting to the set it binds.
 pub fn verify_statement(
     statement: &RingStatement,
     owner: &identity::Verified,
     now: Option<u64>,
-) -> Result<Binding, MembershipError> {
+) -> Result<Binding, StatementError> {
     if !crate::keys::ring::has_keys(&statement.ring) {
-        return Err(MembershipError::Unverified(format!(
+        return Err(StatementError::Unverified(format!(
             "`{}` is not a ring a membership verifies under",
             statement.ring
         )));
     }
     let sign1 = Sign1::decode(&statement.binding)
-        .map_err(|error| MembershipError::Unverified(error.to_string()))?;
+        .map_err(|error| StatementError::Unverified(error.to_string()))?;
     let header = sign1
         .header()
-        .map_err(|error| MembershipError::Unverified(error.to_string()))?;
+        .map_err(|error| StatementError::Unverified(error.to_string()))?;
     let signer = std::str::from_utf8(&header.kid)
         .ok()
         .filter(|text| !text.is_empty() && !text.starts_with('0'))
         .and_then(|text| text.parse::<usize>().ok())
         .filter(|epoch| *epoch >= 1 && *epoch <= owner.public_keys.len())
         .ok_or_else(|| {
-            MembershipError::Unverified(format!(
+            StatementError::Unverified(format!(
                 "the binding of `{}` names no identity epoch of its Host",
                 statement.ring
             ))
@@ -886,7 +922,7 @@ pub fn verify_statement(
             &statement.ring,
             now,
         )
-        .map_err(MembershipError::Unverified)?,
+        .map_err(StatementError::Unverified)?,
         None => {
             let payload = sign1
                 .verify(
@@ -894,10 +930,10 @@ pub fn verify_statement(
                     &owner.public_keys[signer - 1],
                     protected::HOST_RING_BINDING,
                 )
-                .map_err(|error| MembershipError::Unverified(error.to_string()))?;
+                .map_err(|error| StatementError::Unverified(error.to_string()))?;
             let binding = Binding::decode(payload)?;
             if binding.host_id != owner.host_id || binding.ring != statement.ring {
-                return Err(MembershipError::Unverified(
+                return Err(StatementError::Unverified(
                     "the binding names another Host or ring".to_owned(),
                 ));
             }
@@ -905,14 +941,14 @@ pub fn verify_statement(
         }
     };
     if binding.epoch != statement.epoch || binding.suite != statement.suite {
-        return Err(MembershipError::Unverified(format!(
+        return Err(StatementError::Unverified(format!(
             "the binding of `{}` is of another epoch or suite than the statement",
             statement.ring
         )));
     }
     let digest = keys_digest(statement)?;
     if digest != binding.key_set_digest {
-        return Err(MembershipError::Unverified(format!(
+        return Err(StatementError::Unverified(format!(
             "the keys of `{}` do not digest to the set its binding names",
             statement.ring
         )));
@@ -921,21 +957,21 @@ pub fn verify_statement(
 }
 
 /// The digest of the key set `statement` presents, each key's `kid` its thumbprint in the ring.
-fn keys_digest(statement: &RingStatement) -> Result<[u8; 32], MembershipError> {
+fn keys_digest(statement: &RingStatement) -> Result<[u8; 32], StatementError> {
     let mut thumbprints = Vec::with_capacity(statement.keys.len());
     for text in &statement.keys {
         let jwk: Jwk = serde_json::from_str(text).map_err(|error| {
-            MembershipError::Unverified(format!("a key of `{}`: {error}", statement.ring))
+            StatementError::Unverified(format!("a key of `{}`: {error}", statement.ring))
         })?;
         let thumbprint = thumbprint::jwk_thumbprint_of(&jwk).ok_or_else(|| {
-            MembershipError::Unverified(format!(
+            StatementError::Unverified(format!(
                 "a key of `{}` is no key of a suite",
                 statement.ring
             ))
         })?;
         // Its `kid` names the key it holds, in the ring it is presented for.
         if jwk.kid != format!("{}:{thumbprint}", statement.ring) {
-            return Err(MembershipError::Unverified(format!(
+            return Err(StatementError::Unverified(format!(
                 "a key of `{}` names another kid than its thumbprint",
                 statement.ring
             )));
@@ -945,7 +981,7 @@ fn keys_digest(statement: &RingStatement) -> Result<[u8; 32], MembershipError> {
     let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
     KeySet::new(&statement.ring, statement.epoch, statement.suite, &refs)
         .and_then(|set| set.digest())
-        .map_err(|error| MembershipError::Unverified(error.to_string()))
+        .map_err(|error| StatementError::Unverified(error.to_string()))
 }
 
 /// `statement`, a key set of `kind` of the coordinator `coordinator`, its binding verified under

@@ -300,7 +300,7 @@ fn a_certificate_of_a_held_key_mid_rotation_keeps_the_pair_held() {
         .with_hsm(Arc::new(Hsm(pkcs8.to_vec())));
     let reference = format!("{}:orders", permguard_host::credential::HELD);
     let held_key = Arc::new(
-        permguard_host::credential::HeldKey::in_custody(
+        permguard_host::credential::held_in_custody(
             &custodian,
             KeyCustodian::Pkcs11,
             &reference,

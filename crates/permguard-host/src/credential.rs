@@ -651,36 +651,31 @@ impl std::fmt::Debug for HeldKey {
 }
 
 impl HeldKey {
-    /// The key `custody` holds under `reference`, the key of the certificate at `certificate`:
-    /// refused when the custody holds no such key, or holds another key under it.
-    pub fn in_custody(
-        custodian: &crate::keys::custody::Custodian,
+    /// The key of the certificate at `certificate`, held by `custody` under `reference`: `provider`
+    /// opens the custody over the slot it is given, the key's thumbprint. Refused when the custody
+    /// holds no such key, or holds another one under it, so a held key is always its certificate's.
+    pub fn of_certificate(
         custody: permguard_core::credential::KeyCustodian,
         reference: &str,
         certificate: &Path,
+        provider: impl FnOnce(
+            &str,
+        ) -> Result<
+            std::sync::Arc<dyn crate::keys::KeyProvider>,
+            crate::keys::KeyError,
+        >,
     ) -> Result<Self, String> {
-        use permguard_core::config::KeyCustody;
-        use permguard_core::credential::KeyCustodian;
-
         let (suite, public) = public_key_of(certificate)?;
         // A slot is the key's thumbprint, so a reference names the certificate's key or nothing.
         let slot = permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public)
             .map_err(|error| format!("{}: {error}", certificate.display()))?;
-        let slots = std::sync::Arc::new(OneReference {
-            slot: slot.clone(),
-            reference: reference.to_owned(),
-        });
-        let held = match custody {
-            KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,
-            KeyCustodian::Kms => KeyCustody::Kms,
-        };
         let refused = |error: crate::keys::KeyError| {
             format!(
                 "the credential key `{}:{reference}`: {error}",
                 custody.as_str()
             )
         };
-        let provider = custodian.held(held, HELD, slots).map_err(refused)?;
+        let provider = provider(&slot).map_err(refused)?;
         let found = provider.public(&slot, suite).map_err(refused)?;
         if found.bytes != public {
             return Err(format!(
@@ -720,6 +715,30 @@ impl HeldKey {
             .sign(&self.slot, self.suite, message)
             .map_err(|error| error.to_string())
     }
+}
+
+/// The key the Host's `custodian` holds in `custody` under `reference`, the key of the certificate
+/// at `certificate`: refused when the custody holds no such key, or holds another key under it.
+pub fn held_in_custody(
+    custodian: &crate::keys::custody::Custodian,
+    custody: permguard_core::credential::KeyCustodian,
+    reference: &str,
+    certificate: &Path,
+) -> Result<HeldKey, String> {
+    use permguard_core::config::KeyCustody;
+    use permguard_core::credential::KeyCustodian;
+
+    let held = match custody {
+        KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,
+        KeyCustodian::Kms => KeyCustody::Kms,
+    };
+    HeldKey::of_certificate(custody, reference, certificate, |slot| {
+        let slots = std::sync::Arc::new(OneReference {
+            slot: slot.to_owned(),
+            reference: reference.to_owned(),
+        });
+        custodian.held(held, HELD, slots)
+    })
 }
 
 /// The one reference of a credential's held key, in the slot its thumbprint names: the custody
@@ -868,7 +887,7 @@ impl SpaceCredential {
                     .ok_or_else(|| format!("{} has no credential certificate", space.what))?;
                 let key = match held_key_of(config, space)? {
                     Some((custody, reference)) => KeyAt::Held(std::sync::Arc::new(
-                        HeldKey::in_custody(custodian, custody, &reference, &certificate)?,
+                        held_in_custody(custodian, custody, &reference, &certificate)?,
                     )),
                     None => KeyAt::File(
                         key_of(config, space)?
@@ -1588,7 +1607,7 @@ mod tests {
             permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public).expect("a jkt");
         let reference = format!("{HELD}:{thumbprint}");
 
-        let key = HeldKey::in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &certificate)
+        let key = held_in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &certificate)
             .expect("the custody holds the certificate's key");
         assert_eq!(
             (key.suite(), key.public(), key.custody()),
@@ -1601,7 +1620,7 @@ mod tests {
 
         // A reference naming another key, a certificate of another key, a custody this process
         // has no provider for: each refused, so the start stops.
-        let refused = HeldKey::in_custody(
+        let refused = held_in_custody(
             &custodian,
             KeyCustodian::Pkcs11,
             &format!("{HELD}:another"),
@@ -1618,10 +1637,10 @@ mod tests {
             "permguard://acme.com/global/eu-west-1/platform/control-plane/billing",
         );
         assert!(
-            HeldKey::in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &stranger).is_err(),
+            held_in_custody(&custodian, KeyCustodian::Pkcs11, &reference, &stranger).is_err(),
             "the custody holds another key than the certificate's"
         );
-        let refused = HeldKey::in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
+        let refused = held_in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
             .expect_err("no KMS here");
         assert!(
             refused.contains("has no provider in this process"),
@@ -1653,7 +1672,7 @@ mod tests {
         let thumbprint =
             permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public).expect("a jkt");
         let key = std::sync::Arc::new(
-            HeldKey::in_custody(
+            held_in_custody(
                 &custodian,
                 KeyCustodian::Pkcs11,
                 &format!("{HELD}:{thumbprint}"),

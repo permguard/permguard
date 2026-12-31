@@ -203,8 +203,8 @@ impl ProofKey {
     }
 
     /// The key the Host's custody holds for a credential, already matched to its certificate
-    /// ([`HeldKey::in_custody`](permguard_host::credential::HeldKey::in_custody)): `ES256` or `EdDSA`, each
-    /// proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
+    /// ([`HeldKey::of_certificate`](permguard_host::credential::HeldKey::of_certificate)): `ES256`
+    /// or `EdDSA`, each proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
     /// space's credential key, kept in the Host's custody).
     pub fn held(key: std::sync::Arc<permguard_host::credential::HeldKey>) -> Result<Self, String> {
         use permguard_host::identity::Suite;

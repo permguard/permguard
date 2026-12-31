@@ -79,7 +79,7 @@ use store::{Listed, Trails};
 use trail::{Trail, Unsealed};
 
 /// The directory below `host/`, and below each `spaces/<plane_id>/`, the trails live in.
-pub const DIRECTORY: &str = "audit";
+pub const DIRECTORY: &str = crate::storage::layout::AUDIT_AREA;
 /// The directory below [`DIRECTORY`] holding one directory per class.
 pub const TRAILS: &str = "trails";
 /// The capability the Host reports degraded when an `operations` record was lost.

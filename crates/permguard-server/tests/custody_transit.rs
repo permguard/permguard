@@ -598,7 +598,7 @@ fn credential_for(public: &[u8], identifier: &str, name: &str) -> (String, Strin
 async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proofs() {
     use permguard_core::credential::KeyCustodian;
     use permguard_host::credential::{
-        HELD, HeldKey, KeyAt, PeerApiSpaces, Source, SpaceCredential,
+        HELD, KeyAt, PeerApiSpaces, Source, SpaceCredential, held_in_custody,
     };
 
     let identifier = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
@@ -622,7 +622,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
     let custodian = permguard_host::keys::custody::Custodian::development()
         .with_kms(Arc::clone(&mount) as Arc<dyn permguard_host::keys::custody::Remote>);
     let held = Arc::new(
-        HeldKey::in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
+        held_in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
             .expect("the KMS holds the certificate's key"),
     );
     assert_eq!(held.custody(), "kms");
