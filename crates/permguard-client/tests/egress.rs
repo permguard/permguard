@@ -7,9 +7,9 @@
 
 #![allow(clippy::expect_used)]
 
-use permguard_client::narrate::Silent;
+use permguard_client::TlsOptions;
 use permguard_client::pdp;
-use permguard_client::tls::TlsOptions;
+use permguard_peer_client::narrate::Silent;
 
 fn payload() -> serde_json::Value {
     serde_json::json!({
@@ -37,8 +37,12 @@ fn a_decision_reaches_no_plane_over_http_or_grpc() {
                 client.evaluate(&payload())
             }))
             .expect_err("refused on the decision path");
+        // True for whoever calls: neither the caller nor what it reaches is said to be a Host.
         assert!(
-            refused.detail.contains("decision path"),
+            refused
+                .detail
+                .contains("a Permguard server call on the decision path was refused")
+                && !refused.detail.contains("Host"),
             "{endpoint}: {}",
             refused.detail
         );

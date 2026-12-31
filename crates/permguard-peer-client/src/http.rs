@@ -696,7 +696,7 @@ impl<T: Read + Write> ReadWrite for T {}
 fn connect(endpoint: &Endpoint, address: &str, timeout: Duration) -> Result<TcpStream, Error> {
     // Never from a decision (TS-4): refused before the name is resolved, so nothing leaves the
     // process.
-    permguard_core::egress::check(permguard_core::egress::Target::HostPeer).map_err(|source| {
+    permguard_core::egress::check(permguard_core::egress::Target::Server).map_err(|source| {
         Error::Connect {
             address: address.to_owned(),
             source,

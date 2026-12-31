@@ -50,7 +50,9 @@ use crate::metrics::{Metric, Metrics};
 pub enum Target {
     /// A name resolution.
     Resolve,
-    /// A Host's listener, whatever it serves.
+    /// A Permguard server's listener, whoever calls it and whatever it serves.
+    Server,
+    /// A session between two Hosts.
     HostPeer,
     /// A remote key-management service.
     Kms,
@@ -63,6 +65,7 @@ impl Target {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Resolve => "name resolution",
+            Self::Server => "Permguard server",
             Self::HostPeer => "peer Host",
             Self::Kms => "remote KMS",
             Self::Authority => "Authority Plane",
@@ -202,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn outside_the_decision_path_every_call_is_allowed() {
         assert!(!on_decision_path());
-        assert!(check(Target::HostPeer).is_ok());
+        assert!(check(Target::Server).is_ok());
     }
 
     #[tokio::test]

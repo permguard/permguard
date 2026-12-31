@@ -692,8 +692,7 @@ impl GrpcChannel {
     {
         // Never from a decision (TS-4): the channel dials on its first call, so the call is where
         // the network would be reached.
-        if let Err(refused) =
-            permguard_core::egress::check(permguard_core::egress::Target::HostPeer)
+        if let Err(refused) = permguard_core::egress::check(permguard_core::egress::Target::Server)
         {
             self.narrate(rpc, "refused on the decision path");
             return Err(tonic::Status::unavailable(refused.to_string()));
