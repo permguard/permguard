@@ -10,9 +10,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use permguard_objects::crypto::suite::SigningKey;
@@ -22,7 +22,10 @@ use permguard_peer_client::credentials::CertificateCredential;
 const ORDERS: &str =
     "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
 
+/// A directory of the test's own, with the log every test here shares in place: installed before
+/// any credential is read, whichever test is first.
 fn scratch(tag: &str) -> PathBuf {
+    install_log();
     let dir = std::env::temp_dir().join(format!(
         "permguard-client-rotation-{tag}-{}",
         std::process::id()
@@ -56,10 +59,26 @@ fn cut(text: &str) -> &str {
     &text[..text.len() / 2]
 }
 
-/// Counts the events named `name` the log is given, on the thread it is the default of.
-struct Counted {
-    name: &'static str,
-    count: Arc<AtomicUsize>,
+/// The event a pair kept past a rotation half done is said with.
+const NOT_RELOADED: &str = "client.credential_not_reloaded";
+
+thread_local! {
+    /// How many [`NOT_RELOADED`] this thread has logged: each test reads on its own.
+    static SAID: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The one log of this process, which counts [`NOT_RELOADED`] for the thread that says it.
+///
+/// One for the process, and not one a thread is given while a test counts: whether an event is
+/// recorded is kept once for the process, and is asked of the log of the first thread to reach it.
+/// A test with no log, in another thread, then turned the event off for all.
+struct Counted;
+
+fn install_log() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(Counted).expect("the only log of the process");
+    });
 }
 
 struct EventName(Option<String>);
@@ -94,8 +113,8 @@ impl tracing::Subscriber for Counted {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut name = EventName(None);
         event.record(&mut name);
-        if name.0.as_deref() == Some(self.name) {
-            self.count.fetch_add(1, Ordering::SeqCst);
+        if name.0.as_deref() == Some(NOT_RELOADED) {
+            SAID.with(|said| said.set(said.get() + 1));
         }
     }
 
@@ -104,16 +123,11 @@ impl tracing::Subscriber for Counted {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Runs `body` with a log that counts `client.credential_not_reloaded`: what it answers, and the
-/// count.
+/// Runs `body`: what it answers, and how many [`NOT_RELOADED`] it logged.
 fn counting_kept<T>(body: impl FnOnce() -> T) -> (T, usize) {
-    let count = Arc::new(AtomicUsize::new(0));
-    let subscriber = Counted {
-        name: "client.credential_not_reloaded",
-        count: Arc::clone(&count),
-    };
-    let answer = tracing::subscriber::with_default(subscriber, body);
-    (answer, count.load(Ordering::SeqCst))
+    let before = SAID.get();
+    let answer = body();
+    (answer, SAID.get() - before)
 }
 
 fn write(path: &Path, text: &str) {
