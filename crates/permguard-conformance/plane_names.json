@@ -453,15 +453,6 @@
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
-      "source": "crates/permguard-host/src/membership/contracts.rs",
-      "names": {
-        "control attest": 3,
-        "data attest": 3
-      },
-      "part": "ids",
-      "reason": "a ring's name, which every Host reads in what another signed"
-    },
-    {
       "source": "crates/permguard-host/src/membership/registration/host.rs",
       "within": ["InProcess", "at_control_planes", "audit", "audit_link", "fmt", "inventory", "inventory_link", "publish_audit_link", "publish_inventory_link"],
       "names": {
@@ -1231,6 +1222,8 @@
       "source": "crates/permguard-host/src/membership/contracts.rs",
       "until": "WP-05",
       "names": {
+        "control attest": 3,
+        "data attest": 3,
         "decisions ship": 3,
         "events import": 4,
         "events ship": 3,
