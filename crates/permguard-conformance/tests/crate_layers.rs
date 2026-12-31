@@ -7,7 +7,7 @@
 //! | ----- | -------------------------------------------------------------------------------------- |
 //! | L4    | the Plane servers, the binaries and the checks: what composes                          |
 //! | L3    | the Planes' domains and their storage adapters, the server kit, the client, the embed  |
-//! | L2    | the Host, its runtime, its storage, and the evidence and mirrors built on it           |
+//! | L2    | the Host, its runtime, its storage, the evidence and the synchronization of mirrors    |
 //! | L1    | the core, what is beneath the Host, and infrastructure that knows none                 |
 //! | L0    | leaves: ids, contracts, and what links nothing of the workspace                        |
 //!
@@ -49,8 +49,8 @@ const LAYERS: &[&[&str]] = &[
         "permguard-owner-only",
     ],
     // L1: the core, what the Host shares with a program that runs none, the clients of a store,
-    // the TLS and transport every endpoint shares, the policy languages and what evaluates them.
-    // None knows a Host.
+    // the TLS and transport every endpoint shares, the policy languages and what evaluates them, and
+    // the mirror of a ledger. None knows a Host.
     &[
         "permguard-core",
         "permguard-database",
@@ -61,6 +61,7 @@ const LAYERS: &[&[&str]] = &[
         "permguard-language-dogwood",
         "permguard-language-rego",
         "permguard-languages",
+        "permguard-mirror",
         "permguard-notp",
         "permguard-objects",
         "permguard-postgres",
@@ -76,7 +77,6 @@ const LAYERS: &[&[&str]] = &[
         "permguard-host",
         "permguard-host-postgres",
         "permguard-host-postgres-s3",
-        "permguard-mirror",
         "permguard-offline",
         "permguard-runtime",
         "permguard-std",
@@ -220,9 +220,9 @@ struct Apart {
 
 const APART: &[Apart] = &[
     Apart {
-        from: &["permguard-client", "permguard-mirror"],
+        from: &["permguard-client"],
         to: "permguard-host",
-        why: "a program with no Host links them",
+        why: "a program with no Host links it",
     },
     Apart {
         from: &[
@@ -257,11 +257,6 @@ const KNOWN_EXCEPTIONS: &[Exception] = &[
         from: "permguard-client",
         to: "permguard-host",
         until: "WP-05",
-    },
-    Exception {
-        from: "permguard-mirror",
-        to: "permguard-host",
-        until: "WP-03",
     },
     // What the server kit speaks to a peer with is the client's library today.
     Exception {
@@ -580,6 +575,11 @@ fn each_rule_refuses_what_crosses_it() {
     assert_eq!(
         added("permguard-s3", "permguard-host"),
         ["permguard-s3 (L1) links permguard-host (L2), a layer above its own"]
+    );
+    // Nor may the mirror, which a program with no Host fills.
+    assert_eq!(
+        added("permguard-mirror", "permguard-host"),
+        ["permguard-mirror (L1) links permguard-host (L2), a layer above its own"]
     );
     assert_eq!(
         added("permguard-cli", "permguard-data-plane-server"),

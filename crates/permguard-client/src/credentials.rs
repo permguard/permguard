@@ -245,7 +245,7 @@ fn client_id_of(uris: &[&str]) -> Result<Option<String>, String> {
 pub fn held_signing_key(
     key: &Arc<permguard_host_core::keys::HeldKey>,
 ) -> Result<Arc<dyn rustls::sign::SigningKey>, String> {
-    use permguard_host::identity::Suite;
+    use permguard_objects::crypto::suite::Suite;
     let algorithm = match key.suite() {
         Suite::Ed25519Sha256V1 => permguard_tls::HeldAlgorithm::Ed25519,
         Suite::P256Sha256V1 => permguard_tls::HeldAlgorithm::EcdsaP256,

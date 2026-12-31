@@ -207,7 +207,7 @@ impl ProofKey {
     /// or `EdDSA`, each proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
     /// space's credential key, kept in the Host's custody).
     pub fn held(key: std::sync::Arc<permguard_host_core::keys::HeldKey>) -> Result<Self, String> {
-        use permguard_host::identity::Suite;
+        use permguard_objects::crypto::suite::Suite;
         let (alg, jwk) = match key.suite() {
             Suite::P256Sha256V1 => ("ES256", point_jwk(key.public(), "P-256", 32)),
             Suite::Ed25519Sha256V1 => (

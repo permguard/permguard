@@ -9,7 +9,7 @@
 use libfuzzer_sys::fuzz_target;
 
 use permguard_host_core::records::{Document, Succession};
-use permguard_host::identity::Suite;
+use permguard_objects::crypto::suite::Suite;
 use permguard_host_core::published::verify_published;
 use permguard_host::session::record::{Open, Proved};
 use permguard_host_core::published::Presentation;
