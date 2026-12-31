@@ -184,10 +184,17 @@ fn what_only_resembles_a_plane_is_not_one() {
         fn after() {}
     "#;
     assert_eq!(found(source), pairs(&[]));
-    // Production all the same.
+    // Production all the same, a feature whose name merely holds the word too.
     assert_eq!(
-        found("#[cfg(not(test))] fn data_plane() {} #[cfg(unix)] fn b() { control_plane() }"),
-        pairs(&[("data_plane", "data plane"), ("b", "control plane")])
+        found(
+            "#[cfg(not(test))] fn data_plane() {} #[cfg(unix)] fn b() { control_plane() }\n\
+             #[cfg(feature = \"attest\")] fn c() { audit_plane() }"
+        ),
+        pairs(&[
+            ("data_plane", "data plane"),
+            ("b", "control plane"),
+            ("c", "audit plane")
+        ])
     );
 }
 

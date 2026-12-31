@@ -190,7 +190,10 @@ pub fn scan(source: &str, text: &str) -> Vec<Hit> {
     scanner.found
 }
 
-/// The files the `mod name;` items of `path` load under a gate of a feature named for tests,
+/// The feature under which a crate gives its doubles and fixtures to the tests of others.
+const TEST_SUPPORT: &str = "test-support";
+
+/// The files the `mod name;` items of `path` load under the gate of [`TEST_SUPPORT`],
 /// `#[cfg(feature = "test-support")]` or `any(test, feature = "test-support")`: the doubles and
 /// fixtures other crates' tests use, never compiled into a release.
 pub(crate) fn test_support_files(path: &Path, text: &str) -> Vec<std::path::PathBuf> {
@@ -227,7 +230,7 @@ pub(crate) fn test_support_files(path: &Path, text: &str) -> Vec<std::path::Path
 }
 
 /// Whether an item is test code: `#[test]` or `#[<runtime>::test]`, or gated by a `cfg` that
-/// holds only when testing, `test` or a feature whose name holds `test`, alone, in an `all(…)`,
+/// holds only when testing, `test` or the feature [`TEST_SUPPORT`], alone, in an `all(…)`,
 /// or as every leaf of an `any(…)`. `not(test)` is production.
 fn is_test_code(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| is_test_attribute(&attr.meta))
@@ -256,7 +259,7 @@ fn cfg_is_test(meta: &syn::Meta) -> bool {
         syn::Meta::Path(path) => path.is_ident("test"),
         syn::Meta::NameValue(pair) if pair.path.is_ident("feature") => matches!(
             &pair.value,
-            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) if name.value().contains("test")
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) if name.value() == TEST_SUPPORT
         ),
         syn::Meta::List(list) if list.path.is_ident("all") => {
             leaves(list).is_some_and(|leaves| leaves.iter().any(cfg_is_test))

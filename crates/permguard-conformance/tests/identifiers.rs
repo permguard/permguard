@@ -78,6 +78,12 @@ fn the_check_refuses_the_three_forms_and_nothing_else() {
         fn support(identifier: &str) -> Vec<&str> {
             identifier.split('/').collect()
         }
+
+        // A feature whose name merely holds the word ships.
+        #[cfg(feature = "attest")]
+        fn attested(identifier: &str) -> Vec<&str> {
+            identifier.split('/').collect()
+        }
     "#;
     let hits: Vec<(usize, String)> = scan("x.rs", source)
         .into_iter()
@@ -103,6 +109,7 @@ fn the_check_refuses_the_three_forms_and_nothing_else() {
             (10, "`.split` on `/`".to_owned()),
             (11, "`.rsplit_once` on `/`".to_owned()),
             (12, "`.starts_with` on the".to_owned()),
+            (42, "`.split` on `/`".to_owned()),
         ]
     );
 }
