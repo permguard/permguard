@@ -795,6 +795,7 @@ dependencies = [
 name = "permguard-host"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "hmac",
  "permguard-authority-contract",
@@ -881,6 +882,7 @@ dependencies = [
 name = "permguard-stream"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "permguard-canonical",
  "permguard-core",
