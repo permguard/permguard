@@ -18,8 +18,10 @@
 
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::{ReplayedZone, TenantTombstone, Write};
 use permguard_core::audit::Fact;
-use permguard_core::catalog::{Catalog, ReplayedZone, TenantTombstone, Tombstone, Write, Zone};
+use permguard_core::catalog::{Tombstone, Zone};
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{Tenant, ZoneId};
 use permguard_core::security::Taken;
@@ -169,7 +171,7 @@ fn after<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T, St
 /// A zone the Control Plane could have written: of `platform` or an Account ID and by an id it
 /// mints, which the record's types already hold, and by a valid name.
 fn check_zone(name: &str) -> Result<(), String> {
-    permguard_core::catalog::validate_name(name).map_err(|error| error.to_string())
+    crate::catalog::validate_name(name).map_err(|error| error.to_string())
 }
 
 fn decode_zone(record: &[u8]) -> Result<Mutation, String> {

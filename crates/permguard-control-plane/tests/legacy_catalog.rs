@@ -21,8 +21,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use permguard_core::{Catalog, Selector};
-use permguard_std::catalog::FileCatalog;
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::files::FileCatalog;
+use permguard_core::Selector;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy/v1");
 

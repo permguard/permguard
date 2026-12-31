@@ -29,7 +29,7 @@ pub struct EventFacade {
     ///
     /// Optional because the contract makes it optional: a build that composes no catalog has no
     /// names to resolve, and a reader there addresses records by identity or not at all.
-    pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+    pub catalog: Option<Arc<dyn crate::catalog::Catalog>>,
     /// The tenants' fences, composed with the catalog: a read of a zone's evidence is served
     /// only as its tenant's fence serves it (Tenants).
     pub fences: Option<Arc<crate::fences::Fences>>,

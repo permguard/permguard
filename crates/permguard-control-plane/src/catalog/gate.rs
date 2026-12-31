@@ -21,8 +21,10 @@
 //! checked to be of that tenant, and one of another answers as one that does not exist. Once the
 //! call is authorized, the fence of its tenant is read and must serve it (Tenants).
 
+use crate::catalog::Catalog;
+use crate::catalog::CatalogError;
 use permguard_core::authz::{Actor, Resource};
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{Ledger, Refusal, Zone};
@@ -332,11 +334,11 @@ impl Gate<'_> {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::catalog::files::FileCatalog;
     use permguard_core::authz::{
         ActorContext, AuthorizationDetail, Confirmation, Principal, Selector as Granted,
         TokenGrant, operations,
     };
-    use permguard_std::catalog::FileCatalog;
 
     use super::*;
 

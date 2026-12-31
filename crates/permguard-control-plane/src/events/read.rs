@@ -336,7 +336,7 @@ pub type Page = Block<Value>;
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub host: Option<&'a StreamConsumer>,
-    pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    pub catalog: Option<&'a std::sync::Arc<dyn crate::catalog::Catalog>>,
     /// The event-type index; `None` on a backend with no volume, where a typed read walks the
     /// runs.
     pub index: Option<&'a EventIndex>,
@@ -794,7 +794,7 @@ const SEARCH_PAGES: usize = 10_000;
 /// more. So an identity addresses the store directly, and only a *name* needs the catalog to say
 /// what it stands for.
 fn identify(
-    catalog: &std::sync::Arc<dyn permguard_core::catalog::Catalog>,
+    catalog: &std::sync::Arc<dyn crate::catalog::Catalog>,
     tenant: Tenant,
     zone: &str,
     ledger: &str,
@@ -827,7 +827,7 @@ fn identify(
 /// answered `scope_unknown`, never an empty page; a ledger deleted from the catalog keeps its
 /// events readable by its old ids (BUG-0150).
 pub fn held_by_ids(
-    catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    catalog: Option<&std::sync::Arc<dyn crate::catalog::Catalog>>,
     sources: &Sources<'_>,
     tenant: Tenant,
     zone: &str,
@@ -862,7 +862,7 @@ pub fn held_by_ids(
 /// read — the one an auditor reaches for — answered a named scope with an empty page while the
 /// records sat under their identities.
 pub fn canonical(
-    catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    catalog: Option<&std::sync::Arc<dyn crate::catalog::Catalog>>,
     scope: Scope,
 ) -> Result<Scope, ReadError> {
     let Some(catalog) = catalog else {
@@ -931,8 +931,9 @@ mod tests {
             Ok(Some("9999-12-31T23:59:59Z".to_owned()))
         );
     }
-    use permguard_core::catalog::{Catalog, Selector};
-    use permguard_std::catalog::FileCatalog;
+    use crate::catalog::Catalog;
+    use crate::catalog::files::FileCatalog;
+    use permguard_core::catalog::Selector;
 
     /// A catalog holding one zone and one ledger, so a test can ask for either form.
     pub(super) fn catalog(tag: &str) -> (std::sync::Arc<dyn Catalog>, String, String) {

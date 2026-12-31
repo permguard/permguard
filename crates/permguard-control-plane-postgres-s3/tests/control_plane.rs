@@ -300,7 +300,8 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
 /// and left as it is; the others are read.
 #[test]
 fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
-    use permguard_core::catalog::{Catalog as _, Selector};
+    use permguard_control_plane::catalog::Catalog as _;
+    use permguard_core::catalog::Selector;
     use permguard_host_core::storage::verify::{Budget, Mode};
 
     let test = "the_deep_verification_finds_an_object_altered_in_the_bucket";
@@ -466,9 +467,11 @@ fn the_bytes_no_archive_record_names_are_swept() {
 /// under one state commits after a change of it.
 #[test]
 fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql() {
+    use permguard_control_plane::catalog::Catalog as _;
     use permguard_control_plane::catalog::postgres::FenceGuard as _;
+    use permguard_control_plane::catalog::{CatalogError, Write, WriteFence};
     use permguard_control_plane::fences::FenceStore as _;
-    use permguard_core::catalog::{Catalog as _, CatalogError, Selector, Write, WriteFence};
+    use permguard_core::catalog::Selector;
     use permguard_core::fence::{FenceState, Fenced, FencedCall};
     use permguard_core::identifier::Tenant;
 
@@ -607,9 +610,10 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
 /// fence serves writes again the same update moves it.
 #[test]
 fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgresql() {
+    use permguard_control_plane::catalog::Catalog as _;
+    use permguard_control_plane::catalog::Write;
     use permguard_control_plane::fences::FenceStore as _;
     use permguard_control_plane::store::{RefUpdate, StoreError};
-    use permguard_core::catalog::{Catalog as _, Write};
     use permguard_core::fence::{FenceState, Fenced};
     use permguard_core::identifier::Tenant;
     use permguard_objects::digest::Digest;
@@ -868,8 +872,9 @@ fn tenant_data_on_the_shared_backend(
 fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql() {
     use std::collections::BTreeSet;
 
+    use permguard_control_plane::catalog::Catalog;
     use permguard_control_plane::fences::{Fences, Report as Round};
-    use permguard_core::catalog::{Catalog, Selector};
+    use permguard_core::catalog::Selector;
     use permguard_core::fence::FenceState;
     use permguard_core::identifier::Tenant;
     use permguard_host::gc::GcJob as _;

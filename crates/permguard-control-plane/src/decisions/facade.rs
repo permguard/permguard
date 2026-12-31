@@ -35,7 +35,7 @@ pub struct DecisionFacade {
     pub host: Option<permguard_host::composition::StreamConsumer>,
     /// The catalog, turning a tenant route's names into the ids, and the tenant, the consumer's
     /// runs are filed by (owner decision of 2026-10-18).
-    pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+    pub catalog: Option<Arc<dyn crate::catalog::Catalog>>,
     /// The tenants' fences, composed with the catalog: a read of a zone's evidence is served
     /// only as its tenant's fence serves it (Tenants).
     pub fences: Option<Arc<crate::fences::Fences>>,

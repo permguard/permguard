@@ -33,7 +33,6 @@ permguard-host-core.workspace = true
 permguard-postgres.workspace = true
 # The versions of the Plane's own tables, beside the Host's and the other Planes'.
 permguard-database.workspace = true
-permguard-std = { workspace = true, features = ["catalog"] }
 permguard-stream.workspace = true
 # The randomness a fresh offset-signing key is minted from.
 ring.workspace = true
@@ -69,10 +68,10 @@ name = "push_crash"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# The conformance suites, for the tests of this crate's own backends.
+permguard-control-plane = { path = ".", features = ["test-support"] }
 # `start_paused` lets the waits of a tail be tested without waiting, whatever the machine's load.
 tokio = { workspace = true, features = ["test-util"] }
-# The catalog's conformance suite, `permguard_core::catalog::suite`, run on the PostgreSQL catalog.
-permguard-core = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
@@ -85,5 +84,5 @@ base64.workspace = true
 # Transport parity, fault injection and the boundary registry, shared by every plane.
 permguard-conformance.workspace = true
 ring.workspace = true
-# The file catalog and the key manager the tests compose stores and Host handles with.
-permguard-std = { workspace = true, features = ["catalog", "keys", "test-support"] }
+# The key manager the tests compose stores and Host handles with.
+permguard-std = { workspace = true, features = ["keys", "test-support"] }

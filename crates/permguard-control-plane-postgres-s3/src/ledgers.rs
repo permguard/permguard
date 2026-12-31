@@ -37,12 +37,12 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use permguard_control_plane::catalog::postgres::FenceGuard;
+use permguard_control_plane::catalog::{CatalogError, WriteFence};
 use permguard_control_plane::store::{
     Exported, Landed, LedgerStore, Ledgers, RefState, RefUpdate, StoreError, StoredObject,
     TransferSessions, ref_digest,
 };
 use permguard_control_plane::transfer::Transfers;
-use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_host::operations::mutation::Applying;

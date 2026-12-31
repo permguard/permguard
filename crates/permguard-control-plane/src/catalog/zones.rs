@@ -20,8 +20,9 @@
 //! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it: a
 //! listing or a get of a zone is, under `deleting`, a step of the deletion sequence (Tenants).
 
+use crate::catalog::Write;
 use permguard_core::authz::{Actor, operations};
-use permguard_core::catalog::{Selector, Write};
+use permguard_core::catalog::Selector;
 use permguard_core::fence::FencedCall;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
@@ -76,7 +77,7 @@ pub async fn create(
         .is_some()
     {
         return Err(super::catalog_refusal(
-            permguard_core::catalog::CatalogError::TenantDeleted { tenant },
+            crate::catalog::CatalogError::TenantDeleted { tenant },
         ));
     }
     facade

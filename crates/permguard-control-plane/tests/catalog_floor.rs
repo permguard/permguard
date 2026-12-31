@@ -11,9 +11,11 @@ use permguard_core::idempotency::Idempotency;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::files::FileCatalog;
 use permguard_control_plane::catalog::{self, CatalogFacade, ledgers, zones};
 use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::fault::{self, Fault};
 use permguard_core::volume::{Floors, Limit};
 use permguard_core::{Disclosure, ErrorClass, Refusal, codes};
@@ -22,7 +24,6 @@ use permguard_host::operations::mutation::Mutations;
 use permguard_host_core::storage::Dir;
 use permguard_host_core::storage::gate;
 use permguard_host_core::storage::quota::Quota;
-use permguard_std::catalog::FileCatalog;
 
 fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(

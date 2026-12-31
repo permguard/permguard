@@ -81,9 +81,7 @@ pub use audit::{
     AuditDestination, AuditEvent, AuditOutcome, AuditPhase, AuditSink, Fact, Sensitivity, Subject,
 };
 pub use authz::NoRules;
-pub use catalog::{
-    Catalog, CatalogError, ImportedHead, Ledger, LedgerState, Provenance, Selector, Tombstone, Zone,
-};
+pub use catalog::{ImportedHead, Ledger, LedgerState, Provenance, Selector, Tombstone, Zone};
 pub use config::{BuildSettings, Config, Layers};
 pub use config_file::ConfigFile;
 pub use config_section::{AnyConfigSection, ConfigSection};

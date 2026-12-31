@@ -37,7 +37,6 @@ zeroize.workspace = true
 permguard-host-postgres = { path = ".", features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-core = { workspace = true, features = ["test-support"] }
-permguard-std = { workspace = true, features = ["catalog"] }
 # A platform record as the Platform Plane publishes it, from its YAML section.
 serde_norway.workspace = true
 # The foundations' tests: a unit of work run from inside a runtime, and a verified connection.

@@ -25,10 +25,10 @@
 use std::cell::RefCell;
 
 use permguard_control_plane::catalog::postgres::{FenceGuard, Step};
+use permguard_control_plane::catalog::{CatalogError, WriteFence};
 use permguard_control_plane::fences::{
     Failed, FenceHold, FenceRecord, FenceStore, Refused, Round, Updated,
 };
-use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::{HostId, Tenant};
 use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure, Unit};

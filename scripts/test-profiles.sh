@@ -235,7 +235,7 @@ for package in ${libraries}; do
     cargo check --locked -p "${package}" --no-default-features --lib
 done
 # The adapters a program selects one at a time.
-for adapter in audit catalog keys metrics provision pseudonym secrets storage; do
+for adapter in audit keys metrics provision pseudonym secrets storage; do
     printf '==> permguard-std built with `%s`\n' "${adapter}"
     cargo check --locked -p permguard-std --no-default-features --features "${adapter}" --lib
 done

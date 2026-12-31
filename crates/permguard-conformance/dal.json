@@ -282,8 +282,8 @@
       "reason": "the server's commands that act on a volume, refused `storage_backend_unsupported` where the process keeps none"
     },
     {
-      "path": "crates/permguard-std/src/catalog.rs",
-      "reason": "the file implementation of `permguard_core::Catalog`"
+      "path": "crates/permguard-control-plane/src/catalog/files.rs",
+      "reason": "the file implementation of `permguard_control_plane::catalog::Catalog`"
     },
     {
       "path": "crates/permguard-std/src/keys.rs",

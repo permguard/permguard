@@ -440,7 +440,7 @@ fn keep(
         (None, [only]) => only.name.clone(),
         (None, _) => manifest.zone_name.clone(),
     };
-    permguard_core::catalog::validate_name(&name).map_err(super::catalog_refusal)?;
+    crate::catalog::validate_name(&name).map_err(super::catalog_refusal)?;
     let asked = Requested {
         request_id: request.request_id().to_owned(),
         name: name.clone(),
@@ -791,12 +791,12 @@ mod tests {
 
     use std::sync::Arc;
 
+    use crate::catalog::Catalog as _;
+    use crate::catalog::files::FileCatalog;
     use permguard_core::Disclosure;
     use permguard_core::authz::{ActorContext, Authentication, Principal};
-    use permguard_core::catalog::Catalog as _;
     use permguard_core::domains::protected;
     use permguard_objects::cose::Sign1;
-    use permguard_std::catalog::FileCatalog;
 
     use super::super::archives::FileArchives;
     use super::super::archives::files::{ARCHIVE, ARCHIVES};

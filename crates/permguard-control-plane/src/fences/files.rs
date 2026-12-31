@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use permguard_core::catalog::{CatalogError, WriteFence};
+use crate::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::{HostId, Tenant};
 
 use super::{FenceHold, FenceRecord, FenceStore, Round, Updated};
@@ -155,7 +155,7 @@ impl FenceStore for FileFences {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::catalog::{CatalogError, WriteFence};
+    use crate::catalog::{CatalogError, WriteFence};
     use permguard_core::fence::{FenceState, Fenced, FencedCall};
     use permguard_core::identifier::Tenant;
 

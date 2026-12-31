@@ -3,7 +3,8 @@
 
 # Legacy volume fixtures
 
-Each directory under `v1/` is a volume fragment, read back by `tests/legacy_fixtures.rs`:
+Each directory under `v1/` is a volume fragment.
+`v1/data`, a Control Plane's whole data, is read back by `tests/legacy_fixtures.rs`; the catalog alone by `tests/legacy_catalog.rs`:
 
 | Fragment     | Written by                                             | Read by                                                                           |
 | ------------ | ------------------------------------------------------ | --------------------------------------------------------------------------------- |

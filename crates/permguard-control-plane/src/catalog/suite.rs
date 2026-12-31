@@ -33,11 +33,12 @@
 
 use std::sync::{Arc, Barrier};
 
-use super::{
-    Catalog, CatalogError, FIRST_REVISION, ImportedHead, LedgerState, Provenance, ReplayedZone,
-    Selector, Tombstone, Write, Zone,
+use super::Catalog;
+use crate::catalog::{CatalogError, ReplayedZone, Write};
+use permguard_core::catalog::{
+    FIRST_REVISION, ImportedHead, LedgerState, Provenance, Selector, Tombstone, Zone,
 };
-use crate::identifier::{HostId, LedgerId, Tenant, ZoneId};
+use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 
 /// How many callers a concurrency case releases at once.
 const TOGETHER: usize = 8;

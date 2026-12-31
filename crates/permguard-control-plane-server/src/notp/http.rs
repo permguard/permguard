@@ -312,8 +312,9 @@ mod tests {
     };
     use axum::body::Body;
     use http::Request as HttpRequest;
+    use permguard_control_plane::catalog::Catalog;
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_core::Disclosure;
-    use permguard_core::catalog::Catalog;
     use permguard_notp::{
         CommitPushResponse, NegotiatePullResponse, NegotiatePushResponse, ObjectClaim,
         UploadObjectsResponse,
@@ -325,7 +326,6 @@ mod tests {
     use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
     use permguard_objects::policy_id::derive_policy_id;
     use permguard_objects::semver::Constraint;
-    use permguard_std::catalog::FileCatalog;
     use permguard_std::keys::testing::TestRing;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1738,7 +1738,8 @@ mod tests {
     /// `ledger_archived` and keeps answering its refs; restored, it takes pushes again.
     #[tokio::test]
     async fn an_archived_ledger_refuses_a_push_and_still_serves() {
-        use permguard_core::catalog::{LedgerState, Selector, Write};
+        use permguard_control_plane::catalog::Write;
+        use permguard_core::catalog::{LedgerState, Selector};
 
         let (facade, zone, ledger) = testing_facade_with(None, None);
         let routes = routes(facade.clone());
@@ -1829,7 +1830,8 @@ mod tests {
     /// its imported head is kept as a root, it serves that head and takes a push.
     #[tokio::test]
     async fn a_ledger_its_rehome_did_not_fill_serves_nothing_and_takes_nothing() {
-        use permguard_core::catalog::{Selector, Write};
+        use permguard_control_plane::catalog::Write;
+        use permguard_core::catalog::Selector;
 
         let (facade, zone, _) = testing_facade_with(None, None);
         let routes = routes(facade.clone());

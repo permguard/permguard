@@ -338,8 +338,8 @@ mod tests {
     use permguard_core::Disclosure;
     use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
 
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_host::composition::Authorization;
-    use permguard_std::catalog::FileCatalog;
     use permguard_std::keys::testing::TestRing;
     use tonic::Request;
 

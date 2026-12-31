@@ -1390,14 +1390,16 @@ mod strict {
     /// cover the whole plane, which learns it is `not_found`.
     #[tokio::test]
     async fn an_unknown_and_a_foreign_ledger_are_refused_alike() {
-        use permguard_core::catalog::{Catalog as _, Selector};
+        use permguard_control_plane::catalog::Catalog as _;
+        use permguard_core::catalog::Selector;
 
         let root = std::env::temp_dir().join(format!(
             "permguard-decisions-gate-catalog-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
+        let catalog =
+            permguard_control_plane::catalog::files::FileCatalog::new(root.join("catalog"));
         let zone = catalog
             .create_zone("acme", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");
@@ -1415,7 +1417,7 @@ mod strict {
                 "audit",
             )
             .expect("another");
-        let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
+        let catalog: Arc<dyn permguard_control_plane::catalog::Catalog> = Arc::new(catalog);
         let on = |selector: &str| {
             as_actor(
                 DecisionFacade {

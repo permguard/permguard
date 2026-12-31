@@ -112,7 +112,7 @@ pub const FAULTS: [&str; 4] = ["panic", "timeout", "memory", "cache"];
 const SHARED_STORED: [&str; 3] = [
     "permguard-data-plane/tests/legacy_fixtures.rs::test_the_v1_mirror_fixture_is_read_by_the_current_code",
     "permguard-languages/src/registry.rs::the_interfaces_former_name_still_loads_and_means_the_same_thing",
-    "permguard-std/tests/legacy_fixtures.rs::test_the_v1_catalog_fixture_is_read_by_the_current_code",
+    "permguard-control-plane/tests/legacy_catalog.rs::test_the_v1_catalog_fixture_is_read_by_the_current_code",
 ];
 
 const CEDAR: &[Record] = &[

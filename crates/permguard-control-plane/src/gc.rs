@@ -66,8 +66,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::catalog::Catalog;
 use anyhow::{Result, anyhow};
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::metrics::{Metric, SECONDS};
 use permguard_core::{BoxFuture, Metrics, PlaneContext, PlaneTask, Subject, ready};
@@ -1311,6 +1312,7 @@ pub fn reachable_from(
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::catalog::files::FileCatalog;
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::holds::files::FileHolds;
     use permguard_host::holds::{Deadline, HoldStore, NewHold};
@@ -1318,7 +1320,6 @@ mod tests {
     use permguard_host::operations::mutation::Mutations;
     use permguard_host_core::storage::volume::Volume;
     use permguard_objects::object::Blob;
-    use permguard_std::catalog::FileCatalog;
 
     use super::*;
     use crate::store::{FileLedgers, FileObjectStore};

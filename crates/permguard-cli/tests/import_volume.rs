@@ -15,13 +15,14 @@ use std::collections::BTreeMap;
 use permguard_authority_plane::tokens::files::FileTokens;
 use permguard_authority_plane::tokens::{TokenDraft, TokenStore as _};
 use permguard_cli::backend::PLANES;
+use permguard_control_plane::catalog::Catalog as _;
 use permguard_control_plane::decisions::cursorkey::CursorRoots as _;
 use permguard_control_plane::decisions::cursorkey::files::FileCursorRoots;
 use permguard_control_plane::store::{FileLedgers, LedgerStore as _};
 use permguard_core::Config;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{AuthorizationDetail, Selector};
-use permguard_core::catalog::{Catalog as _, Selector as Named};
+use permguard_core::catalog::Selector as Named;
 use permguard_core::identifier::HostId;
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::ship::{
@@ -213,7 +214,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
             .expect("a directory")
             .path()
             .to_path_buf();
-    let catalog = permguard_std::catalog::FileCatalog::new(&zones);
+    let catalog = permguard_control_plane::catalog::files::FileCatalog::new(&zones);
     let zone = catalog
         .create_zone("payments", permguard_core::identifier::Tenant::Platform)
         .expect("created");

@@ -21,8 +21,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::catalog::Catalog;
 use anyhow::Result;
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::{BoxFuture, PlaneContext, PlaneHealth, PlaneTask, ready};
 use tokio::task::JoinHandle;
 
@@ -276,7 +277,7 @@ mod tests {
 
     /// A catalog with one zone and one ledger, and that ledger's directory.
     fn catalog(root: &Path) -> (Arc<dyn Catalog>, PathBuf) {
-        let catalog = permguard_std::catalog::FileCatalog::new(root.join("zones"));
+        let catalog = crate::catalog::files::FileCatalog::new(root.join("zones"));
         let zone = catalog
             .create_zone("delivery", permguard_core::identifier::Tenant::Platform)
             .expect("a zone");

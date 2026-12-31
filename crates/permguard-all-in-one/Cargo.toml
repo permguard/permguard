@@ -125,7 +125,7 @@ permguard-events = { workspace = true, features = ["stream"] }
 permguard-stream.workspace = true
 permguard-mirror.workspace = true
 permguard-objects.workspace = true
-permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage", "test-support"] }
+permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "storage", "test-support"] }
 permguard-transport.workspace = true
 anyhow.workspace = true
 axum.workspace = true

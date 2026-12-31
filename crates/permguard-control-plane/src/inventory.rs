@@ -37,8 +37,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::catalog::Catalog;
 use anyhow::{Result, anyhow};
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::metrics::{Metric, SECONDS};
 use permguard_core::{BoxFuture, Metrics, PlaneContext, PlaneTask, ready};
 use tokio::sync::watch;

@@ -68,9 +68,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::Catalog;
+use crate::catalog::{CatalogError, Exported, ReplayedZone, Write, validate_name};
 use permguard_core::catalog::{
-    Catalog, CatalogError, CatalogId, Exported, FIRST_REVISION, Ledger, LedgerState, ReplayedZone,
-    Selector, Tombstone, Write, Zone, validate_name,
+    CatalogId, FIRST_REVISION, Ledger, LedgerState, Selector, Tombstone, Zone,
 };
 use permguard_core::identifier::{LedgerId, Tenant, Uuid, ZoneId};
 
@@ -302,9 +303,7 @@ impl FileCatalog {
     }
 
     /// The tenant tombstone at `path`, when there is one.
-    fn read_tenant_tombstone(
-        path: &Path,
-    ) -> Result<Option<permguard_core::catalog::TenantTombstone>> {
+    fn read_tenant_tombstone(path: &Path) -> Result<Option<crate::catalog::TenantTombstone>> {
         match fs::read_to_string(path) {
             Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
                 CatalogError::backend(format!("{} is not a tombstone: {error}", path.display()))
@@ -1131,18 +1130,15 @@ impl Catalog for FileCatalog {
         Ok(found)
     }
 
-    fn tenant_tombstone(
-        &self,
-        tenant: Tenant,
-    ) -> Result<Option<permguard_core::catalog::TenantTombstone>> {
+    fn tenant_tombstone(&self, tenant: Tenant) -> Result<Option<crate::catalog::TenantTombstone>> {
         Self::read_tenant_tombstone(&self.tenant_tombstone_path(tenant))
     }
 
     fn delete_tenant_with(
         &self,
-        tombstone: &permguard_core::catalog::TenantTombstone,
+        tombstone: &crate::catalog::TenantTombstone,
         write: &Write<'_>,
-    ) -> Result<permguard_core::catalog::TenantTombstone> {
+    ) -> Result<crate::catalog::TenantTombstone> {
         // The zones' lock: `zones create` and a tenant's deletion are one mutation domain, so a
         // zone created during the deletion stops it.
         let _guard = self
@@ -1163,7 +1159,7 @@ impl Catalog for FileCatalog {
                 zones,
             });
         }
-        let kept = permguard_core::catalog::TenantTombstone {
+        let kept = crate::catalog::TenantTombstone {
             operation: write.operation.map(str::to_owned),
             ..tombstone.clone()
         };

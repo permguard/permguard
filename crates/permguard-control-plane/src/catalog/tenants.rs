@@ -9,17 +9,18 @@
 
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::files::FileCatalog;
 use permguard_core::authz::{
     Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector as Granted,
     TenantClaim, TokenGrant, operations,
 };
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::fence::FenceState;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{HostId, Tenant, TenantType};
 use permguard_core::{Refusal, codes};
 use permguard_host::composition::Authorization;
-use permguard_std::catalog::FileCatalog;
 
 use super::{CatalogFacade, ZoneRef, zone_resource, zones};
 
@@ -758,14 +759,14 @@ async fn sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so()
     facade
         .catalog
         .delete_tenant_with(
-            &permguard_core::catalog::TenantTombstone {
+            &crate::catalog::TenantTombstone {
                 tenant,
                 deleted_at: permguard_core::time::unix_now(),
                 generation: fence.generation,
                 participants: "[]".to_owned(),
                 operation: None,
             },
-            &permguard_core::catalog::Write::default(),
+            &crate::catalog::Write::default(),
         )
         .expect("the tombstone");
     let refused = zones::create(&facade, &admin, "again", tenant, &Idempotency::keyed("4"))

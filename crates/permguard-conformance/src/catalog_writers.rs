@@ -57,11 +57,11 @@ pub const ALLOWED: &[(&str, &str)] = &[
         "the facade: every write runs inside `CatalogFacade::mutate`, the WP-3.6 transaction",
     ),
     (
-        "crates/permguard-core/src/catalog.rs",
+        "crates/permguard-control-plane/src/catalog/contract.rs",
         "the trait: a plain method delegates to the one carrying a revision",
     ),
     (
-        "crates/permguard-core/src/catalog/suite.rs",
+        "crates/permguard-control-plane/src/catalog/suite.rs",
         "the contract's conformance suite: it writes the catalog a backend's test made for it, and is compiled for tests only",
     ),
     (

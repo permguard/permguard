@@ -30,8 +30,6 @@ permguard-notp.workspace = true
 permguard-objects.workspace = true
 permguard-postgres.workspace = true
 permguard-s3.workspace = true
-# The file catalog an import reads.
-permguard-std = { workspace = true, features = ["catalog"] }
 serde.workspace = true
 serde_json.workspace = true
 

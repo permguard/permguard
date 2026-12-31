@@ -1542,7 +1542,7 @@ sections:
       - crates/permguard-host/src/identity/files.rs
       - crates/permguard-host/src/membership/files.rs
       - crates/permguard-host/src/authz/authority.rs
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-authority-plane/src/state/postgres.rs
       - crates/permguard-authority-plane/src/tokens/postgres.rs
       - crates/permguard-control-plane/src/store.rs
@@ -2008,14 +2008,14 @@ sections:
       - "open (code): ledgers live under the configured zones directory, not a namespaced Host file handle under planes/control"
   "3-control-plane/1-control-plane.md#identity-and-catalog":
     paths:
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-core/src/catalog.rs
       - crates/permguard-control-plane-server/src/catalog/http.rs
       - crates/permguard-control-plane/src/catalog/ledgers.rs
       - crates/permguard-control-plane/src/catalog/serving.rs
     tests:
-      - crates/permguard-std/tests/catalog.rs::a_stale_revision_is_a_conflict_and_changes_nothing
-      - crates/permguard-std/src/catalog.rs::a_minted_id_that_has_a_tombstone_is_never_used
+      - crates/permguard-control-plane/tests/catalog_files.rs::a_stale_revision_is_a_conflict_and_changes_nothing
+      - crates/permguard-control-plane/src/catalog/files.rs::a_minted_id_that_has_a_tombstone_is_never_used
       - crates/permguard-control-plane-server/src/notp/http.rs::a_deleted_ledger_serves_no_ref
       - crates/permguard-control-plane-server/src/catalog/http.rs::a_retry_with_the_same_idempotency_key_learns_the_first_answer
       - crates/permguard-core/src/catalog.rs::test_what_a_name_may_be
@@ -2067,24 +2067,26 @@ sections:
   "3-control-plane/1-control-plane.md#stores":
     paths:
       - crates/permguard-core/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/contract.rs
       - crates/permguard-control-plane/src/store.rs
       - crates/permguard-control-plane/src/catalog/archives.rs
       - crates/permguard-control-plane/src/plane.rs
       - scripts/check-composition-root.sh
     tests:
-      - crates/permguard-std/tests/catalog.rs::the_file_backend_keeps_the_contract
+      - crates/permguard-control-plane/tests/catalog_files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-control-plane/src/store/files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-control-plane/src/catalog/archives/files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-conformance/tests/dal.rs::test_no_source_reaches_storage_outside_the_lists
   "3-control-plane/1-control-plane.md#catalog":
     paths:
       - crates/permguard-core/src/catalog.rs
-      - crates/permguard-core/src/catalog/suite.rs
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/contract.rs
+      - crates/permguard-control-plane/src/catalog/suite.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-control-plane/src/catalog/mod.rs
     tests:
-      - crates/permguard-std/tests/catalog.rs::the_file_backend_keeps_the_contract
-      - crates/permguard-std/tests/catalog.rs::a_tombstone_an_interrupted_delete_left_leaves_the_record_live
+      - crates/permguard-control-plane/tests/catalog_files.rs::the_file_backend_keeps_the_contract
+      - crates/permguard-control-plane/tests/catalog_files.rs::a_tombstone_an_interrupted_delete_left_leaves_the_record_live
       - crates/permguard-control-plane/tests/catalog_crash.rs::a_catalog_change_interrupted_at_every_step_recovers
     gaps:
       - "open (code): a deletion that landed and whose answer a crash lost is answered `not_found` at its retry, because the tombstone does not keep the record; closing it changes the tombstone's format"
@@ -2120,7 +2122,7 @@ sections:
   "3-control-plane/1-control-plane.md#files":
     paths:
       - crates/permguard-control-plane/src/store.rs
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-control-plane/src/transfer.rs
       - crates/permguard-stream/src/engine/consumer.rs
     tests:
@@ -2169,7 +2171,7 @@ sections:
       - "open (code): readiness does not require the control.attest active key and binding, catalog index consistency or verified ref closures of opened ledgers"
   "3-control-plane/1-control-plane.md#current-implementation-and-target":
     paths:
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-control-plane-server/src/catalog/http.rs
       - crates/permguard-control-plane/src/transfer.rs
       - crates/permguard-control-plane/src/evidence.rs
@@ -2177,7 +2179,7 @@ sections:
       - crates/permguard-control-plane-server/src/service.rs
     tests:
       - crates/permguard-control-plane-server/src/catalog/http.rs::a_catalog_mutation_is_an_operation_of_the_transaction
-      - crates/permguard-std/tests/catalog.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
+      - crates/permguard-control-plane/tests/catalog_files.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
       - crates/permguard-control-plane/tests/gc_sweep.rs::a_transfer_session_pins_its_closure_however_old
       - crates/permguard-control-plane-server/tests/authorization.rs::f21_the_catalog_answers_401_to_nobody_and_a_stranger_and_nothing_is_readable_without_a_grant
       - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
@@ -2298,12 +2300,12 @@ sections:
       - crates/permguard-host/src/api/gc/tests.rs::a_plan_changes_nothing_and_its_run_spends_it_once
   "3-control-plane/2-control-plane-ledger-notp.md#catalog-deletion-and-holds":
     paths:
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-host/src/holds.rs
       - crates/permguard-control-plane/src/gc.rs
     tests:
-      - crates/permguard-std/tests/catalog.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
-      - crates/permguard-std/src/catalog.rs::a_minted_id_that_has_a_tombstone_is_never_used
+      - crates/permguard-control-plane/tests/catalog_files.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
+      - crates/permguard-control-plane/src/catalog/files.rs::a_minted_id_that_has_a_tombstone_is_never_used
       - crates/permguard-control-plane/src/decisions/read.rs::f05_a_recreated_ledger_has_a_new_id_and_the_old_ones_evidence_stays_with_it
       - crates/permguard-host/src/holds/tests.rs::a_hold_names_ids_and_exactly_one_deadline
       - crates/permguard-host/src/holds/tests.rs::a_hold_change_is_an_operation_of_the_transaction_and_names_no_free_text
@@ -4654,13 +4656,13 @@ sections:
       - crates/permguard-control-plane-server/src/catalog/http.rs
       - crates/permguard-control-plane-server/src/catalog/grpc.rs
       - crates/permguard-control-plane/src/catalog/serving.rs
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
     tests:
       - crates/permguard-core/src/catalog.rs::test_what_a_name_may_be
       - crates/permguard-core/src/catalog.rs::test_a_reference_is_an_id_or_a_name_and_never_a_guess
       - crates/permguard-control-plane/src/catalog/mod.rs::pages_count_from_zero_and_partition_the_listing_without_overlap
       - crates/permguard-control-plane-server/src/catalog/parity.rs::test_one_script_gets_the_same_outcome_at_every_step_over_rest_and_grpc
-      - crates/permguard-std/src/catalog.rs::a_minted_id_that_has_a_tombstone_is_never_used
+      - crates/permguard-control-plane/src/catalog/files.rs::a_minted_id_that_has_a_tombstone_is_never_used
       - crates/permguard-control-plane-server/src/catalog/http.rs::get_ledger_lists_the_members_serving_it_with_their_reported_progress
   "7-contracts/7-contract-catalog-discovery.md#discovery-chain":
     paths:
@@ -4709,14 +4711,14 @@ sections:
   "7-contracts/7-contract-catalog-discovery.md#current-implementation-and-target":
     paths:
       - crates/permguard-control-plane-server/src/catalog/http.rs
-      - crates/permguard-std/src/catalog.rs
+      - crates/permguard-control-plane/src/catalog/files.rs
       - crates/permguard-server/src/plane/discovery.rs
       - crates/permguard-control-plane-server/src/service.rs
     tests:
       - crates/permguard-control-plane-server/src/catalog/http.rs::a_stale_revision_over_rest_is_a_conflict_and_changes_nothing
       - crates/permguard-control-plane-server/src/catalog/http.rs::test_a_name_body_is_closed_and_refused_in_the_shared_shape
       - crates/permguard-control-plane-server/src/catalog/http.rs::an_unknown_duplicated_or_malformed_parameter_is_refused
-      - crates/permguard-std/tests/catalog.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
+      - crates/permguard-control-plane/tests/catalog_files.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
       - crates/permguard-server/src/plane/discovery.rs::the_process_document_names_the_host_and_every_state
       - crates/permguard-control-plane-server/src/service.rs::test_the_health_bodies_match_openapi_health
   "7-contracts/7-contract-catalog-discovery.md#membership-kinds-in-discovery":
@@ -5814,7 +5816,7 @@ legacy:
       - crates/permguard-host-core/src/storage
     tests:
       - crates/permguard-conformance/tests/durability.rs::test_no_durability_primitive_lives_outside_the_storage_library
-      - crates/permguard-std/tests/legacy_fixtures.rs::test_the_v1_catalog_fixture_is_read_by_the_current_code
+      - crates/permguard-control-plane/tests/legacy_catalog.rs::test_the_v1_catalog_fixture_is_read_by_the_current_code
       - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_the_v1_mirror_fixture_is_read_by_the_current_code
   "daily-jsonl-audit-chain-and-seal":
     paths:
@@ -6117,7 +6119,7 @@ gate:
       - crates/permguard-control-plane-postgres-s3/tests/control_plane.rs::sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_postgresql_and_s3
       - crates/permguard-control-plane-postgres-s3/tests/control_plane.rs::sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql
       - crates/permguard-host-postgres-s3/tests/streams.rs::sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3
-      - crates/permguard-std/tests/catalog.rs::sec_023_a_tenants_reads_open_only_its_own_directory
+      - crates/permguard-control-plane/tests/catalog_files.rs::sec_023_a_tenants_reads_open_only_its_own_directory
       - crates/permguard-stream/src/engine/tests.rs::sec_023_a_resources_runs_are_read_from_its_own_directory_alone
   "SEC-024":
     tests:
@@ -6674,7 +6676,7 @@ gate:
       - crates/permguard-host/src/keys/ring/tests.rs::arch_010_a_key_sets_name_kid_and_directory_carry_no_profile
       - crates/permguard-cli/tests/shared_profile.rs::arch_010_no_table_or_column_is_a_profile_on_postgresql
       - crates/permguard-cli/tests/shared_profile.rs::sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_and_s3
-      - crates/permguard-std/tests/catalog.rs::arch_010_no_directory_is_a_profile
+      - crates/permguard-control-plane/tests/catalog_files.rs::arch_010_no_directory_is_a_profile
       - crates/permguard-stream/src/engine/tests.rs::arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile
   "ARCH-011":
     tests:

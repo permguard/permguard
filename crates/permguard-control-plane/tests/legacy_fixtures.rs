@@ -20,10 +20,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::files::FileCatalog;
 use permguard_control_plane::store::{FileObjectStore, LedgerStore};
-use permguard_core::{Catalog, Selector, domains};
+use permguard_core::{Selector, domains};
 use permguard_objects::object::Blob;
-use permguard_std::catalog::FileCatalog;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy/v1/data");
 

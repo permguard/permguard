@@ -84,9 +84,7 @@ pub struct ComposedStores(
 
 /// The catalog of zones and ledgers this plane opened in its space, for whatever reads or changes
 /// it; `None` for a plane registered with no space.
-pub fn catalog(
-    context: &PlaneContext<'_>,
-) -> Option<std::sync::Arc<dyn permguard_core::catalog::Catalog>> {
+pub fn catalog(context: &PlaneContext<'_>) -> Option<std::sync::Arc<dyn crate::catalog::Catalog>> {
     context
         .state::<crate::open::ControlState>()
         .map(|state| std::sync::Arc::clone(&state.catalog))
@@ -477,7 +475,7 @@ fn composed<T: Clone>(
 /// Host composes none or the recovery fails.
 fn catalog_mutations(
     context: &PlaneContext<'_>,
-    catalog: &std::sync::Arc<dyn permguard_core::catalog::Catalog>,
+    catalog: &std::sync::Arc<dyn crate::catalog::Catalog>,
 ) -> Option<permguard_host::composition::MutationHandle> {
     crate::catalog::recovered(crate::handles::catalog_mutations(context)?, catalog)
 }

@@ -27,9 +27,10 @@
 
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::{CatalogError, Exported, ReplayedZone, Write, WriteFence, validate_name};
 use permguard_core::catalog::{
-    Catalog, CatalogError, CatalogId, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance,
-    ReplayedZone, Selector, Tombstone, Write, WriteFence, validate_name,
+    CatalogId, FIRST_REVISION, Ledger, LedgerState, Provenance, Selector, Tombstone,
 };
 use permguard_core::identifier::{LedgerId, Tenant, Uuid, ZoneId};
 use permguard_host_core::ids::PlaneId;
@@ -472,14 +473,14 @@ fn tenant_tombstone(
     unit: &Unit,
     at: In<'_>,
     tenant: Tenant,
-) -> Step<Option<permguard_core::catalog::TenantTombstone>> {
+) -> Step<Option<crate::catalog::TenantTombstone>> {
     unit.query_opt(
         "SELECT deleted_at, generation, participants, operation
          FROM permguard_catalog_tenant_tombstones WHERE plane_id = $1 AND tenant = $2",
         &[&at.space, &tenant.to_string()],
     )?
     .map(|row| {
-        Ok(permguard_core::catalog::TenantTombstone {
+        Ok(crate::catalog::TenantTombstone {
             tenant,
             deleted_at: number(&row, 0)?,
             generation: number(&row, 1)?,
@@ -1134,16 +1135,16 @@ impl Catalog for PostgresCatalog {
     fn tenant_tombstone(
         &self,
         tenant: Tenant,
-    ) -> Result<Option<permguard_core::catalog::TenantTombstone>, CatalogError> {
+    ) -> Result<Option<crate::catalog::TenantTombstone>, CatalogError> {
         let at = self.at();
         self.unit(|unit| tenant_tombstone(unit, at, tenant))
     }
 
     fn delete_tenant_with(
         &self,
-        tombstone: &permguard_core::catalog::TenantTombstone,
+        tombstone: &crate::catalog::TenantTombstone,
         write: &Write<'_>,
-    ) -> Result<permguard_core::catalog::TenantTombstone, CatalogError> {
+    ) -> Result<crate::catalog::TenantTombstone, CatalogError> {
         let at = self.at();
         self.unit(|unit| {
             if let Some(held) = tenant_tombstone(unit, at, tombstone.tenant)? {
@@ -1161,7 +1162,7 @@ impl Catalog for PostgresCatalog {
                     zones: usize::try_from(zones).unwrap_or(usize::MAX),
                 });
             }
-            let kept = permguard_core::catalog::TenantTombstone {
+            let kept = crate::catalog::TenantTombstone {
                 operation: write.operation.map(str::to_owned),
                 ..tombstone.clone()
             };

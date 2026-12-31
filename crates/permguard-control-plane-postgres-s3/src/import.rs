@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
-use permguard_core::catalog::{Catalog as _, Selector};
+use permguard_control_plane::catalog::Catalog as _;
+use permguard_core::catalog::Selector;
 use permguard_host_postgres_s3::import::{Import, Imported, said};
 
 use crate::{PostgresArchives, PostgresLedgers};
@@ -50,7 +51,7 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
         .join(space.directory())
         .join(permguard_host::spaces::DATA);
     let plane_id = space.plane_id();
-    let catalog = permguard_std::catalog::FileCatalog::new(&zones_root);
+    let catalog = permguard_control_plane::catalog::files::FileCatalog::new(&zones_root);
     permguard_control_plane::catalog::postgres::PostgresCatalog::new(database.clone(), plane_id)
         .import(&catalog.export().context("reading the catalog")?)
         .map_err(said)

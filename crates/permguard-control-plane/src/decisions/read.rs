@@ -218,7 +218,7 @@ pub fn refusal(error: &ReadError) -> (permguard_core::ErrorClass, &'static str) 
 pub struct Sources<'a> {
     pub host: Option<&'a StreamConsumer>,
     /// What turns a tenant route's names into the ids the consumer's runs are filed by.
-    pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    pub catalog: Option<&'a std::sync::Arc<dyn crate::catalog::Catalog>>,
 }
 
 /// One run of the Host's consumer a read covers, and the name its position is kept under.
@@ -328,7 +328,8 @@ fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadErr
 /// zone of another tenant included, `not_found`. A stream scope, and any scope with no catalog
 /// composed, is returned as it is.
 pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError> {
-    use permguard_core::catalog::{CatalogError, Selector};
+    use crate::catalog::CatalogError;
+    use permguard_core::catalog::Selector;
 
     let Scope::Tenant {
         tenant,
@@ -720,12 +721,13 @@ mod host_reads {
 
     use std::sync::{Arc, Mutex};
 
+    use crate::catalog::Catalog;
+    use crate::catalog::files::FileCatalog;
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-    use permguard_core::catalog::{Catalog, Selector};
+    use permguard_core::catalog::Selector;
     use permguard_decisions::record;
     use permguard_host::composition::{ConsumedPage, StreamConsumerReads};
-    use permguard_std::catalog::FileCatalog;
     use permguard_stream::engine::batch::{Envelope, Jws, KeyView};
     use serde_json::json;
 

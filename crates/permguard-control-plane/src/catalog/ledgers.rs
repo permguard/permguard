@@ -4,8 +4,9 @@
 //! What each ledger operation *means* — the ledger twin of [`super::zones`], same rules:
 //! one implementation, both transports, no wire in sight, authorization before lookup.
 
+use crate::catalog::Write;
 use permguard_core::authz::{Actor, operations};
-use permguard_core::catalog::{Selector, Write};
+use permguard_core::catalog::Selector;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::{Ledger, LedgerState, Refusal};
 

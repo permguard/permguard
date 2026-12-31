@@ -689,9 +689,9 @@ mod tests {
     use tower::util::ServiceExt;
 
     use permguard_control_plane::catalog::CatalogFacade;
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_core::{Disclosure, Metrics};
     use permguard_host::composition::{Authorization, MutationHandle};
-    use permguard_std::catalog::FileCatalog;
 
     use crate::v1;
     use crate::v1::tenant_fence_service_server::TenantFenceService as _;

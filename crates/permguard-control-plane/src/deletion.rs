@@ -23,8 +23,9 @@
 
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::{CatalogError, TenantTombstone};
 use permguard_core::authz::Resource;
-use permguard_core::catalog::{Catalog, CatalogError, TenantTombstone};
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{Tenant, ZoneId};
@@ -205,9 +206,9 @@ impl TenantJob {
                 };
                 match self.catalog.delete_tenant_with(
                     &tombstone,
-                    &permguard_core::catalog::Write {
+                    &crate::catalog::Write {
                         operation: Some(&operation_id),
-                        ..permguard_core::catalog::Write::default()
+                        ..crate::catalog::Write::default()
                     },
                 ) {
                     Ok(kept) => {
@@ -342,8 +343,8 @@ mod tests {
 
     use permguard_core::catalog::Selector;
 
+    use crate::catalog::files::FileCatalog;
     use permguard_host::composition::{Authorization, MutationHandle};
-    use permguard_std::catalog::FileCatalog;
 
     use super::*;
     use crate::fences::Report as Round;

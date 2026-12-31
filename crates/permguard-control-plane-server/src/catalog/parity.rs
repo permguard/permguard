@@ -12,9 +12,9 @@ mod tests {
     use permguard_conformance::parity::{
         Outcome, Served, assert_parity, assert_statuses, outcome, serve,
     };
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_core::Disclosure;
     use permguard_core::metrics::Metrics;
-    use permguard_std::catalog::FileCatalog;
 
     use crate::catalog::CatalogFacade;
 

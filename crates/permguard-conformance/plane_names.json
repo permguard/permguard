@@ -977,6 +977,7 @@
     {
       "source": "crates/permguard-languages/src/conformance.rs",
       "names": {
+        "control plane": 8,
         "data plane": 11
       },
       "reason": "the path of the test that proves a cell of the matrix"
@@ -1068,13 +1069,6 @@
     }
   ],
   "exceptions": [
-    {
-      "source": "crates/permguard-core/src/catalog.rs",
-      "until": "WP-04",
-      "names": {
-        "control plane": 1
-      }
-    },
     {
       "source": "crates/permguard-host/src/composition.rs",
       "until": "WP-04",

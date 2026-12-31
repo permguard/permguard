@@ -78,9 +78,9 @@ fn control_data(volume: &Path) -> PathBuf {
 
 /// A zone of the volume's catalog and a ledger of it, by ids, where the server keeps them.
 fn catalogued(volume: &Path, zone: &str) -> (String, String) {
-    use permguard_core::Catalog as _;
+    use permguard_control_plane::catalog::Catalog as _;
 
-    let catalog = permguard_std::catalog::FileCatalog::new(control_data(volume));
+    let catalog = permguard_control_plane::catalog::files::FileCatalog::new(control_data(volume));
     let zone = catalog
         .create_zone(zone, permguard_core::identifier::Tenant::Platform)
         .expect("a zone");

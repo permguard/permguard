@@ -15,7 +15,8 @@ pub mod mirror;
 use permguard_core::keys::PublicSet as _;
 use std::sync::Arc;
 
-use permguard_core::catalog::{Catalog, Selector};
+use crate::catalog::Catalog;
+use permguard_core::catalog::Selector;
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 use permguard_core::metrics::labels;
@@ -992,7 +993,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use permguard_core::catalog::CatalogError;
+    use crate::catalog::CatalogError;
+    use crate::catalog::files::FileCatalog;
     use permguard_core::keys::{Jwk, KeyId, KeyManager, Maintenance, PublicSet, Sign, Signature};
     use permguard_core::time::Clock as _;
     use permguard_host::composition::{
@@ -1000,7 +1002,6 @@ mod tests {
     };
     use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
     use permguard_objects::digest::Digest;
-    use permguard_std::catalog::FileCatalog;
 
     use super::*;
 

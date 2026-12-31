@@ -838,8 +838,8 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
     let mut facade = facade(&fixture);
     facade.authorization = Arc::new(permguard_host::composition::Authorization::closed());
     let root = scratch("signers-oracle-catalog");
-    let catalog: Arc<dyn permguard_core::catalog::Catalog> =
-        Arc::new(permguard_std::catalog::FileCatalog::new(root.join("zones")));
+    let catalog: Arc<dyn crate::catalog::Catalog> =
+        Arc::new(crate::catalog::files::FileCatalog::new(root.join("zones")));
     let platform = permguard_core::identifier::Tenant::Platform;
     let zone = catalog.create_zone("acme", platform).expect("a zone");
     catalog

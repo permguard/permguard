@@ -96,8 +96,6 @@ const EVIDENCE_UNTIL_04: &[Held] = &[
 const EVIDENCE_UNTIL_04_STREAM_ASIDE: &[Held] =
     &[("decisions", "stream"), ("events", "storage stream")];
 const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
-/// The file catalog, a feature of the standard adapters until it is the Control Plane's own.
-const CATALOG_UNTIL_04: &[Held] = &[("std", "catalog")];
 
 /// What a binary adds to the kit: its command line, its signals, its custodies and its exporter.
 const BINARY: &[Held] = &[
@@ -325,7 +323,6 @@ const BUILDS: &[Build] = &[
         ],
         until: &[
             ("WP-04", &[("events", "storage")]),
-            ("WP-04", CATALOG_UNTIL_04),
             // The Authority Plane the binary may serve beside it (`runtime.planes`).
             ("WP-09", AUTHORITY),
             ("WP-09", &[("authority-plane-postgres-s3", "")]),
@@ -396,7 +393,7 @@ const BUILDS: &[Build] = &[
                 ("platform-plane-server", "bin"),
             ],
         ],
-        until: &[("WP-04", CATALOG_UNTIL_04)],
+        until: &[],
     },
     // The operator's command line: every surface of the client, every language, and what it does
     // offline on the stores of every Plane, on either backend.
@@ -425,7 +422,7 @@ const BUILDS: &[Build] = &[
                 ("inventory-plane-postgres-s3", ""),
             ],
         ],
-        until: &[("WP-04", CATALOG_UNTIL_04)],
+        until: &[],
     },
     // The worker an embedded Data Plane starts: the languages and nothing else.
     Build {
@@ -487,10 +484,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, CONTROL],
-        until: &[
-            ("WP-04", &[("events", "storage")]),
-            ("WP-04", CATALOG_UNTIL_04),
-        ],
+        until: &[("WP-04", &[("events", "storage")])],
     },
     Build {
         package: "permguard-data-plane-server",
@@ -1053,7 +1047,7 @@ const BUILDS: &[Build] = &[
                 ("control-plane", ""),
             ],
         ],
-        until: &[("WP-04", CATALOG_UNTIL_04)],
+        until: &[],
     },
 ];
 

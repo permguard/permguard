@@ -24,7 +24,6 @@ publish = false
 # exactly what it wrote down.
 default = []
 audit = []
-catalog = ["dep:ring", "dep:serde", "dep:serde_json", "dep:permguard-host", "dep:permguard-host-core"]
 keys = ["dep:tokio", "dep:permguard-host"]
 metrics = []
 provision = ["dep:rcgen", "dep:ring", "dep:permguard-host", "dep:permguard-host-core"]
@@ -37,7 +36,7 @@ test-support = ["keys", "dep:base64", "dep:ring"]
 [dependencies]
 anyhow.workspace = true
 permguard-core.workspace = true
-# The Host's jobs, spaces and credentials, for `catalog`, `keys` and `provision`.
+# The Host's jobs, spaces and credentials, for `keys` and `provision`.
 permguard-host = { workspace = true, optional = true }
 # The storage library: every temporary, rename, flush and torn-tail cut goes through it (WP-1.11).
 permguard-host-core = { workspace = true, optional = true }
@@ -52,15 +51,13 @@ hmac = { workspace = true, optional = true }
 # algorithm rather than a second cryptographic stack to keep an eye on.
 ring = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests exercise every implementation.
-permguard-std = { path = ".", features = ["audit", "catalog", "keys", "metrics", "provision", "pseudonym", "secrets", "storage", "test-support"] }
+permguard-std = { path = ".", features = ["audit", "keys", "metrics", "provision", "pseudonym", "secrets", "storage", "test-support"] }
 # The conformance suites of the contracts the implementations keep.
 permguard-core = { workspace = true, features = ["test-support"] }
 base64.workspace = true

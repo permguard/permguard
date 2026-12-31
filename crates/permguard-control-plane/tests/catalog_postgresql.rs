@@ -13,13 +13,15 @@
 
 use std::sync::{Arc, Barrier};
 
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::files::FileCatalog;
 use permguard_control_plane::catalog::postgres::PostgresCatalog;
+use permguard_control_plane::catalog::{CatalogError, Write};
 use permguard_control_plane::database::SCHEMA;
-use permguard_core::catalog::{Catalog, CatalogError, Selector, Write};
+use permguard_core::catalog::Selector;
 use permguard_database::Schema;
 use permguard_host_postgres::testing::{Cases, Server, config, scratch_for, server};
 use permguard_postgres::Database;
-use permguard_std::catalog::FileCatalog;
 
 /// The owners of the tables these tests read and write, beside the Host's.
 const OWNERS: &[Schema] = &[SCHEMA];
@@ -70,7 +72,9 @@ fn the_catalog_keeps_its_contract_on_postgresql() {
         return;
     };
     let cases = Cases::with(server, OWNERS);
-    permguard_core::catalog::suite::run(&|| Arc::new(PostgresCatalog::new(cases.next(), SPACE)));
+    permguard_control_plane::catalog::suite::run(&|| {
+        Arc::new(PostgresCatalog::new(cases.next(), SPACE))
+    });
 }
 
 /// SEC-023 and SEC-042: the catalog's rows name their space and their tenant beside it, as a
@@ -79,7 +83,9 @@ fn the_catalog_keeps_its_contract_on_postgresql() {
 /// a tenant's listing opens only its own rows, and its deletion removes only its own.
 #[test]
 fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql() {
-    use permguard_core::catalog::{Catalog, CatalogError, Selector, TenantTombstone, Write};
+    use permguard_control_plane::catalog::Catalog;
+    use permguard_control_plane::catalog::{CatalogError, TenantTombstone, Write};
+    use permguard_core::catalog::Selector;
     use permguard_core::identifier::Tenant;
 
     let Some(server) =

@@ -134,7 +134,7 @@ pub fn permissive() -> std::sync::Arc<Authorization> {
 pub struct Untouchable;
 
 #[cfg(test)]
-impl permguard_core::catalog::Catalog for Untouchable {
+impl crate::catalog::Catalog for Untouchable {
     fn name(&self) -> &'static str {
         "untouchable"
     }
@@ -143,15 +143,15 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _: &str,
         _: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn list_zones(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Zone>, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -159,7 +159,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Zone, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -168,8 +168,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -177,8 +177,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -187,8 +187,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -196,7 +196,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Ledger>, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -205,7 +205,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Ledger, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -215,8 +215,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -225,8 +225,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -236,15 +236,14 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &crate::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn tenants(
         &self,
-    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
-    {
+    ) -> Result<Vec<permguard_core::identifier::Tenant>, crate::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 }
@@ -307,7 +306,7 @@ mod tests {
     /// A catalog holding the zones `z1` and `z2` of `platform`, each with the ledgers `l1` and
     /// `l2`, and its ids by name.
     fn held() -> (
-        std::sync::Arc<dyn permguard_core::catalog::Catalog>,
+        std::sync::Arc<dyn crate::catalog::Catalog>,
         std::collections::BTreeMap<String, String>,
     ) {
         use permguard_core::catalog::Selector as Named;
@@ -317,8 +316,8 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let catalog: std::sync::Arc<dyn permguard_core::catalog::Catalog> =
-            std::sync::Arc::new(permguard_std::catalog::FileCatalog::new(root));
+        let catalog: std::sync::Arc<dyn crate::catalog::Catalog> =
+            std::sync::Arc::new(crate::catalog::files::FileCatalog::new(root));
         let mut ids = std::collections::BTreeMap::new();
         for zone in ["zone-z1", "zone-z2"] {
             let created = catalog

@@ -616,8 +616,9 @@ fn holds_to_read(
 /// says what one is.
 #[cfg(feature = "volume-restore")]
 fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
+    use permguard_control_plane::catalog::CatalogError;
     use permguard_core::authz::Resource;
-    use permguard_core::catalog::{CatalogError, Selector};
+    use permguard_core::catalog::Selector;
 
     let (tenant, zone_id, ledger_id) = match Resource::parse(resource) {
         Ok(Resource::Zone {

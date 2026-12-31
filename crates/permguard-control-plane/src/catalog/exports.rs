@@ -343,12 +343,12 @@ pub mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use permguard_core::catalog::Catalog as _;
+    use crate::catalog::Catalog as _;
+    use crate::catalog::files::FileCatalog;
     use permguard_core::domains::protected;
     use permguard_objects::Digest;
     use permguard_objects::cose::Sign1;
     use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
-    use permguard_std::catalog::FileCatalog;
 
     use crate::store::LedgerStore as _;
 

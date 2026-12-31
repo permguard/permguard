@@ -18,8 +18,10 @@
 
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::CatalogError;
 use permguard_core::authz::Resource;
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{LedgerId, ZoneId};
@@ -119,9 +121,9 @@ impl permguard_host::composition::RunReceipt for Receipt {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::catalog::files::FileCatalog;
     use permguard_core::identifier::Tenant;
     use permguard_host::composition::RunReceipt as _;
-    use permguard_std::catalog::FileCatalog;
 
     use super::*;
     use crate::fences::{FenceRecord, FileFences};

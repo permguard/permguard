@@ -50,6 +50,8 @@ is cut.
 - **For Rust callers, a Plane opens what it keeps of its own.**
   `PlaneModule::open` is called once for each space the Plane runs in, when the Host holds its storage and before anything is served; the Plane's routes and tasks read what it answers with `PlaneContext::state`.
   `PlaneContext::catalog`, `App::with_catalog_factory` and `Composition::with_catalog_factory` are gone: the Control Plane opens its own catalog, `permguard_control_plane::open`.
+  The catalog itself is the Control Plane's: `permguard_core::Catalog`, its errors and what a write is held to are `permguard_control_plane::catalog`'s, and `permguard_std::catalog::FileCatalog` is `permguard_control_plane::catalog::files::FileCatalog`.
+  `permguard-std` has no `catalog` feature any more; zones, ledgers, how one is referred to and the rule of their names stay in `permguard_core::catalog`.
   A build of the `permguard-cli` library without its `volume-restore` feature links no Control Plane, so `host holds add` on a zone or a ledger is refused there, where nothing can say whether it exists.
   The `permguard` binary carries the feature, and nothing changes in it.
 

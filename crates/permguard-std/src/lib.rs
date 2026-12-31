@@ -42,8 +42,6 @@
 
 #[cfg(feature = "audit")]
 pub mod audit;
-#[cfg(feature = "catalog")]
-pub mod catalog;
 #[cfg(feature = "keys")]
 pub mod keys;
 #[cfg(feature = "metrics")]

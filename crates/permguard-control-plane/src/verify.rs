@@ -92,7 +92,7 @@ pub fn pass(zones: &Path, mode: Mode, budget: &mut Budget) -> Report {
 /// (iteration 03, WP-28.2): each selected object read through its store, which refuses one that
 /// does not hold what its digest names. A finding is named by the object's place, never repaired.
 pub fn pass_stores(
-    catalog: &dyn permguard_core::catalog::Catalog,
+    catalog: &dyn crate::catalog::Catalog,
     ledgers: &dyn crate::store::Ledgers,
     mode: Mode,
     budget: &mut Budget,

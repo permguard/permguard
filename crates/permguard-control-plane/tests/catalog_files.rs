@@ -7,9 +7,11 @@
 use std::sync::Arc;
 use std::thread;
 
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::CatalogError;
+use permguard_control_plane::catalog::files::FileCatalog;
+use permguard_core::catalog::Selector;
 use permguard_core::identifier::{LedgerId, ZoneId};
-use permguard_std::catalog::FileCatalog;
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let path =
@@ -22,7 +24,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 #[test]
 fn the_file_backend_keeps_the_contract() {
     let made = std::sync::atomic::AtomicUsize::new(0);
-    permguard_core::catalog::suite::run(&|| {
+    permguard_control_plane::catalog::suite::run(&|| {
         let case = made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Arc::new(FileCatalog::new(scratch(&format!("suite-{case}"))))
     });
@@ -230,7 +232,7 @@ fn test_the_catalog_is_the_disk_and_not_the_process() {
     assert_eq!(ledgers[0].name, "kept");
 
     // And the ledger's future home exists on disk, addressed by ids that never change.
-    let home = permguard_std::catalog::zone_directory(
+    let home = permguard_control_plane::catalog::files::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
         zones[0].id,
@@ -260,7 +262,7 @@ fn test_ids_mint_in_creation_order() {
 /// that wrote it.
 #[test]
 fn a_record_starts_at_revision_1_and_moves_by_one() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let catalog = FileCatalog::new(scratch("revisions"));
     let zone = catalog
@@ -342,7 +344,7 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
 /// WP-7.3a: a change that expected another revision is refused and applies nothing.
 #[test]
 fn a_stale_revision_is_a_conflict_and_changes_nothing() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let catalog = FileCatalog::new(scratch("conflict"));
     let zone = catalog
@@ -489,7 +491,7 @@ fn scratch_kept(name: &str) -> std::path::PathBuf {
 /// and lookup; what it held stays on disk.
 #[test]
 fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let root = scratch("ledger-tombstone");
     let catalog = FileCatalog::new(&root);
@@ -503,7 +505,7 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
             "policies",
         )
         .expect("a ledger");
-    let held = permguard_std::catalog::zone_directory(
+    let held = permguard_control_plane::catalog::files::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
         zone.id,
@@ -652,7 +654,7 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
             .is_err()
     );
     assert!(
-        permguard_std::catalog::zone_directory(
+        permguard_control_plane::catalog::files::zone_directory(
             &root,
             permguard_core::identifier::Tenant::Platform,
             zone.id
@@ -678,7 +680,8 @@ fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
 /// each time, held to the revision expected; a record written before reads as active.
 #[test]
 fn a_ledger_is_archived_and_restored_in_the_store() {
-    use permguard_core::catalog::{LedgerState, Write};
+    use permguard_control_plane::catalog::Write;
+    use permguard_core::catalog::LedgerState;
 
     let catalog = FileCatalog::new(scratch("ledger-state"));
     let zone = catalog
@@ -756,7 +759,7 @@ fn a_ledger_is_archived_and_restored_in_the_store() {
 /// writes left; the record stays live, listed and found, and the next delete replaces it.
 #[test]
 fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let root = scratch("stray-tombstone");
     let catalog = FileCatalog::new(&root);
@@ -771,7 +774,7 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
             "policies",
         )
         .expect("a ledger");
-    let stray = permguard_std::catalog::zone_directory(
+    let stray = permguard_control_plane::catalog::files::zone_directory(
         &root,
         permguard_core::identifier::Tenant::Platform,
         zone.id,
@@ -843,7 +846,7 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
 /// too.
 #[test]
 fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let root = scratch("successor");
     let catalog = FileCatalog::new(&root);
@@ -1005,7 +1008,7 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
 /// reopened catalog as well.
 #[test]
 fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
-    use permguard_core::catalog::Write;
+    use permguard_control_plane::catalog::Write;
 
     let root = scratch("successor-through-zone");
     let catalog = FileCatalog::new(&root);
@@ -1229,7 +1232,7 @@ fn a_record_named_by_no_id_is_refused() {
         .create_zone("delivery", Tenant::Platform)
         .expect("a zone");
     catalog.export().expect("exports");
-    let tenant = permguard_std::catalog::tenant_directory(&root, Tenant::Platform);
+    let tenant = permguard_control_plane::catalog::files::tenant_directory(&root, Tenant::Platform);
 
     let directory = tenant.join("zones").join("delivery");
     std::fs::create_dir_all(&directory).expect("the directory");

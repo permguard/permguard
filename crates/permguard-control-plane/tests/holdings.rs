@@ -12,9 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use permguard_control_plane::catalog::Catalog;
 use permguard_control_plane::inventory::TenantHoldings;
 use permguard_control_plane::store::Ledgers;
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::identifier::Tenant;
 use permguard_host::inventory::Holdings as _;
 
@@ -129,7 +130,9 @@ fn holdings_follow_the_catalog_and_the_ledgers(
 fn sec_042_a_control_planes_holdings_by_tenant_on_a_volume() {
     let data = scratch("volume");
     holdings_follow_the_catalog_and_the_ledgers(
-        Arc::new(permguard_std::catalog::FileCatalog::new(&data)),
+        Arc::new(permguard_control_plane::catalog::files::FileCatalog::new(
+            &data,
+        )),
         Arc::new(permguard_control_plane::store::FileLedgers::new(&data)),
     );
     let _ = std::fs::remove_dir_all(&data);

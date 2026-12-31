@@ -16,10 +16,11 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_control_plane::catalog::Catalog as _;
 use permguard_core::authz::operations;
 use permguard_core::config::SETTING_WORKING_DIR;
 use permguard_core::identifier::HostId;
-use permguard_core::{Catalog as _, Config, PlaneContext, ProductIdentity, ServerContext};
+use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_host::authz::PrincipalMapper;
 use permguard_host::authz::testing::TestAuthority;
 use permguard_host::composition::{Authorization, CONTROL_ATTEST, Host};
@@ -160,7 +161,7 @@ fn serve_as(
         .expect("an identifier"),
     )
     .expect("a Plane's space");
-    let catalog = Arc::new(permguard_std::catalog::FileCatalog::new(
+    let catalog = Arc::new(permguard_control_plane::catalog::files::FileCatalog::new(
         dir.join(space.directory())
             .join(permguard_host::spaces::DATA),
     ));

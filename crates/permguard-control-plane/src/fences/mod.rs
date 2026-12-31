@@ -35,8 +35,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::catalog::{CatalogError, WriteFence};
 use permguard_core::authz::{Actor, Resource, operations};
-use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::{Barrier, FenceState, Fenced, FencedCall};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{HostId, Tenant, host_id};
@@ -517,7 +517,7 @@ pub struct Fences {
     pub authorization: Arc<permguard_host::composition::Authorization>,
     /// The catalog whose tenant tombstones say a deletion ended: `GetFence` answers `deleted`
     /// once `gc tenant run` left one. `None` where no catalog is composed.
-    pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+    pub catalog: Option<Arc<dyn crate::catalog::Catalog>>,
 }
 
 /// A tenant's fence as `GetFence` answers it: its record, and whether this Control Plane's catalog

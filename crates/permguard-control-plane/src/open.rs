@@ -7,13 +7,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::catalog::Catalog;
+use crate::catalog::files::FileCatalog;
 use anyhow::Context as _;
-use permguard_core::catalog::Catalog;
 use permguard_core::identifier::Kind;
 use permguard_host::backend::Shared;
 use permguard_host::composition::{Backend, Opened, Opening};
 use permguard_host_core::ids::PlaneId;
-use permguard_std::catalog::FileCatalog;
 
 /// What a Control Plane keeps open: `PlaneContext::state` hands it to this Plane alone.
 pub struct ControlState {

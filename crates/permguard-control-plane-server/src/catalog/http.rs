@@ -758,8 +758,8 @@ mod tests {
     }
     use axum::body::Body;
     use http::Request as HttpRequest;
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_core::Disclosure;
-    use permguard_std::catalog::FileCatalog;
     use std::sync::Arc;
     use tower::util::ServiceExt;
 
@@ -1186,7 +1186,7 @@ mod tests {
     /// The routes over `catalog`, every change in a transaction over `trail` on `root`'s volume.
     fn transacted(
         root: &std::path::Path,
-        catalog: Arc<dyn permguard_core::Catalog>,
+        catalog: Arc<dyn permguard_control_plane::catalog::Catalog>,
         trail: &Arc<Trail>,
     ) -> Router {
         let mutations = crate::testing::catalog_mutations_over(
@@ -1218,7 +1218,7 @@ mod tests {
     async fn a_backup_barrier_holds_a_catalog_change() {
         let root = scratch("barrier");
         let trail = Arc::new(Trail::default());
-        let catalog: Arc<dyn permguard_core::Catalog> =
+        let catalog: Arc<dyn permguard_control_plane::catalog::Catalog> =
             Arc::new(FileCatalog::new(root.join("catalog")));
         let volume = permguard_host_core::storage::volume::Volume::claim(
             &root.join("host"),
@@ -1291,7 +1291,7 @@ mod tests {
     async fn a_catalog_mutation_is_an_operation_of_the_transaction() {
         let root = scratch("transaction");
         let trail = Arc::new(Trail::default());
-        let catalog: Arc<dyn permguard_core::Catalog> =
+        let catalog: Arc<dyn permguard_control_plane::catalog::Catalog> =
             Arc::new(FileCatalog::new(root.join("catalog")));
         let routes = transacted(&root, Arc::clone(&catalog), &trail);
 
@@ -1700,7 +1700,8 @@ mod tests {
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
-            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            catalog: Arc::clone(&fixture.catalog)
+                as Arc<dyn permguard_control_plane::catalog::Catalog>,
             recorder: None,
             disclosure: Disclosure::Minimal,
             audit_refusals: false,
@@ -1781,7 +1782,8 @@ mod tests {
                 PublicGrant::new(&[operation], Granted::parse(&selector).expect("a selector")),
             ])),
             mutations: None,
-            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            catalog: Arc::clone(&fixture.catalog)
+                as Arc<dyn permguard_control_plane::catalog::Catalog>,
             recorder: None,
             disclosure: Disclosure::Minimal,
             audit_refusals: false,
@@ -1847,7 +1849,8 @@ mod tests {
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
-            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            catalog: Arc::clone(&fixture.catalog)
+                as Arc<dyn permguard_control_plane::catalog::Catalog>,
             recorder: None,
             disclosure: Disclosure::Minimal,
             audit_refusals: false,
@@ -1892,7 +1895,8 @@ mod tests {
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
-            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            catalog: Arc::clone(&fixture.catalog)
+                as Arc<dyn permguard_control_plane::catalog::Catalog>,
             recorder: None,
             disclosure: Disclosure::Minimal,
             audit_refusals: false,
@@ -2221,9 +2225,9 @@ mod tests {
     /// after the write landed.
     struct LosingAnswers(FileCatalog);
 
-    use permguard_core::catalog::CatalogError;
+    use permguard_control_plane::catalog::CatalogError;
 
-    impl permguard_core::Catalog for LosingAnswers {
+    impl permguard_control_plane::catalog::Catalog for LosingAnswers {
         fn name(&self) -> &'static str {
             "losing-answers"
         }
@@ -2231,7 +2235,7 @@ mod tests {
             &self,
             name: &str,
             tenant: permguard_core::identifier::Tenant,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
             self.0.create_zone_with(name, tenant, write)?;
             Err(CatalogError::backend("the answer was lost"))
@@ -2257,7 +2261,7 @@ mod tests {
             tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector<ZoneId>,
             name: &str,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
             self.0.rename_zone_with(tenant, zone, name, write)
         }
@@ -2265,7 +2269,7 @@ mod tests {
             &self,
             tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector<ZoneId>,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
             self.0.delete_zone_with(tenant, zone, write)?;
             Err(CatalogError::backend("the answer was lost"))
@@ -2275,7 +2279,7 @@ mod tests {
             tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector<ZoneId>,
             name: &str,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
             self.0.create_ledger_with(tenant, zone, name, write)
         }
@@ -2300,7 +2304,7 @@ mod tests {
             zone: &permguard_core::Selector<ZoneId>,
             ledger: &permguard_core::Selector<LedgerId>,
             name: &str,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
             self.0.rename_ledger_with(tenant, zone, ledger, name, write)
         }
@@ -2309,7 +2313,7 @@ mod tests {
             tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector<ZoneId>,
             ledger: &permguard_core::Selector<LedgerId>,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
             self.0.delete_ledger_with(tenant, zone, ledger, write)
         }
@@ -2319,7 +2323,7 @@ mod tests {
             zone: &permguard_core::Selector<ZoneId>,
             ledger: &permguard_core::Selector<LedgerId>,
             state: permguard_core::LedgerState,
-            write: &permguard_core::catalog::Write<'_>,
+            write: &permguard_control_plane::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
             self.0
                 .set_ledger_state_with(tenant, zone, ledger, state, write)
@@ -2589,7 +2593,8 @@ mod tests {
     #[test]
     fn test_the_catalog_wire_types_match_openapi_catalog() {
         use permguard_conformance::schema::Document;
-        use permguard_core::{Catalog, Selector};
+        use permguard_control_plane::catalog::Catalog;
+        use permguard_core::Selector;
 
         let doc = Document::load("catalog.json");
 

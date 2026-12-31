@@ -5,11 +5,12 @@
 
 use std::sync::Arc;
 
-use permguard_core::catalog::{ReplayedZone, Selector, TenantTombstone, Tombstone};
+use crate::catalog::files::FileCatalog;
+use crate::catalog::{ReplayedZone, TenantTombstone};
+use permguard_core::catalog::{Selector, Tombstone};
 use permguard_core::fence::{Barrier, FenceState};
 use permguard_core::identifier::{HostId, Tenant, ZoneId};
 use permguard_core::security::{Gap, MutationRegistry, Taken};
-use permguard_std::catalog::FileCatalog;
 
 use super::{Fence, Mutation, State, apply, register, take};
 use crate::fences::{Exclusion, FileFences, Participant};
@@ -233,7 +234,7 @@ fn sec_039_a_replayed_fence_drops_no_participant_and_a_replayed_tombstone_refuse
     apply(&state, &mutation, "reconcile").expect("replayed");
     assert!(matches!(
         state.catalog.create_zone("payroll", tenant()),
-        Err(permguard_core::catalog::CatalogError::TenantDeleted { .. })
+        Err(crate::catalog::CatalogError::TenantDeleted { .. })
     ));
 }
 

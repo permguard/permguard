@@ -190,21 +190,30 @@ mod window_tests {
 }
 
 pub mod archives;
+pub mod contract;
 pub mod exports;
+pub mod files;
 pub mod gate;
 pub mod imports;
 pub mod ledgers;
 pub mod postgres;
 pub mod serving;
+#[cfg(any(test, feature = "test-support"))]
+pub mod suite;
 #[cfg(test)]
 mod tenants;
 pub mod zones;
+
+pub use contract::{
+    Catalog, CatalogError, Exported, ReplayedZone, TenantTombstone, Write, WriteFence,
+    validate_name,
+};
 
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{LedgerId, Uuid, ZoneId};
 use std::sync::Arc;
 
-use permguard_core::catalog::{Catalog, CatalogError, CatalogId, Selector};
+use permguard_core::catalog::{CatalogId, Selector};
 use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics};
@@ -459,7 +468,7 @@ pub struct Committed<T> {
 
 impl<T> Committed<T> {
     /// `value` as the write `write` committed it.
-    pub fn of(write: &permguard_core::catalog::Write<'_>, value: T) -> Self {
+    pub fn of(write: &crate::catalog::Write<'_>, value: T) -> Self {
         Self {
             operation_id: write.operation.unwrap_or_default().to_owned(),
             value,
@@ -841,7 +850,7 @@ impl CatalogFacade {
         mutation: Mutation,
         change: Change<'_>,
         target: String,
-        mut apply: impl FnMut(&permguard_core::catalog::Write<'_>) -> Result<T, CatalogError>,
+        mut apply: impl FnMut(&crate::catalog::Write<'_>) -> Result<T, CatalogError>,
     ) -> Result<T, Refusal>
     where
         T: Record + serde::Serialize + serde::de::DeserializeOwned,
@@ -851,11 +860,7 @@ impl CatalogFacade {
         let (mutations, begin) = self.begin(actor, mutation, &change, Some(target))?;
         let outcome = mutations.run_checked(
             begin,
-            || {
-                change
-                    .name
-                    .map_or(Ok(()), permguard_core::catalog::validate_name)
-            },
+            || change.name.map_or(Ok(()), crate::catalog::validate_name),
             |applying| {
                 // Every change under `zones.write` is a security mutation: it takes the next
                 // number of the space's `security_seq` (Restore and clone).
@@ -871,12 +876,12 @@ impl CatalogFacade {
                     .hold(change.tenant, mutation.fenced)
                     .map_err(Failure::Refused)?;
                 let operation_id = applying.operation_id().to_string();
-                match apply(&permguard_core::catalog::Write {
+                match apply(&crate::catalog::Write {
                     expected_revision: None,
                     operation: Some(&operation_id),
                     provenance: None,
                     // Held where it commits to the fence its gate read (Tenants).
-                    fence: Some(permguard_core::catalog::WriteFence {
+                    fence: Some(crate::catalog::WriteFence {
                         tenant: change.tenant,
                         call: mutation.fenced,
                     }),
@@ -937,7 +942,7 @@ impl CatalogFacade {
         kind: ZoneChange,
         zone: &Zone,
     ) -> Result<(), String> {
-        use permguard_core::catalog::ReplayedZone;
+        use crate::catalog::ReplayedZone;
 
         let change = match kind {
             ZoneChange::Created => ReplayedZone::Created(zone.clone()),
@@ -1334,10 +1339,11 @@ mod recovery_tests {
 
     use std::sync::Arc;
 
-    use permguard_core::{Catalog, Selector};
+    use crate::catalog::Catalog;
+    use crate::catalog::files::FileCatalog;
+    use permguard_core::Selector;
     use permguard_host::operations::mutation::Domain as _;
     use permguard_host_core::ids::OperationId;
-    use permguard_std::catalog::FileCatalog;
 
     use super::CatalogDomain;
 

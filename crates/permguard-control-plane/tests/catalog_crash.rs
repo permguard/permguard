@@ -26,13 +26,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use permguard_control_plane::catalog::Catalog;
+use permguard_control_plane::catalog::files::FileCatalog;
 use permguard_control_plane::catalog::{self, CatalogFacade, ledgers, zones};
 use permguard_core::authz::{Actor, ActorContext, Authentication, Principal};
-use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::catalog::Selector;
 use permguard_core::{Disclosure, Refusal, Zone, codes};
 use permguard_host::composition::{Authorization, MutationHandle};
 use permguard_host::operations::mutation::Mutations;
-use permguard_std::catalog::FileCatalog;
 
 const CHILD_DIRECTORY: &str = "PERMGUARD_CATALOG_CRASH_DIRECTORY";
 

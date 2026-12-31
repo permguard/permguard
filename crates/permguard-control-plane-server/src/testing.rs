@@ -192,7 +192,7 @@ pub fn audit_for_tests(
 /// review).
 pub struct Untouchable;
 
-impl permguard_core::catalog::Catalog for Untouchable {
+impl permguard_control_plane::catalog::Catalog for Untouchable {
     fn name(&self) -> &'static str {
         "untouchable"
     }
@@ -201,15 +201,16 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _: &str,
         _: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn list_zones(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -217,7 +218,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -226,8 +227,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -235,8 +236,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
@@ -245,8 +246,9 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -254,7 +256,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -263,7 +266,8 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -273,8 +277,9 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -283,8 +288,9 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
@@ -294,15 +300,18 @@ impl permguard_core::catalog::Catalog for Untouchable {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 
     fn tenants(
         &self,
-    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
-    {
+    ) -> Result<
+        Vec<permguard_core::identifier::Tenant>,
+        permguard_control_plane::catalog::CatalogError,
+    > {
         panic!("looked up before the gate")
     }
 }
@@ -312,16 +321,19 @@ impl permguard_core::catalog::Catalog for Untouchable {
 pub struct Slow(pub std::time::Duration);
 
 impl Slow {
-    fn nothing<T>(&self, kind: &'static str) -> Result<T, permguard_core::catalog::CatalogError> {
+    fn nothing<T>(
+        &self,
+        kind: &'static str,
+    ) -> Result<T, permguard_control_plane::catalog::CatalogError> {
         std::thread::sleep(self.0);
-        Err(permguard_core::catalog::CatalogError::NotFound {
+        Err(permguard_control_plane::catalog::CatalogError::NotFound {
             kind,
             selector: "slow".to_owned(),
         })
     }
 }
 
-impl permguard_core::catalog::Catalog for Slow {
+impl permguard_control_plane::catalog::Catalog for Slow {
     fn name(&self) -> &'static str {
         "slow"
     }
@@ -330,15 +342,16 @@ impl permguard_core::catalog::Catalog for Slow {
         &self,
         _: &str,
         _: permguard_core::identifier::Tenant,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         self.nothing("zone")
     }
 
     fn list_zones(
         &self,
         _tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("zone")
     }
 
@@ -346,7 +359,7 @@ impl permguard_core::catalog::Catalog for Slow {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         self.nothing("zone")
     }
 
@@ -355,8 +368,8 @@ impl permguard_core::catalog::Catalog for Slow {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         self.nothing("zone")
     }
 
@@ -364,8 +377,8 @@ impl permguard_core::catalog::Catalog for Slow {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Zone, permguard_control_plane::catalog::CatalogError> {
         self.nothing("zone")
     }
 
@@ -374,8 +387,9 @@ impl permguard_core::catalog::Catalog for Slow {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
@@ -383,7 +397,8 @@ impl permguard_core::catalog::Catalog for Slow {
         &self,
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
-    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
+    ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
@@ -392,7 +407,8 @@ impl permguard_core::catalog::Catalog for Slow {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
@@ -402,8 +418,9 @@ impl permguard_core::catalog::Catalog for Slow {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: &str,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
@@ -412,8 +429,9 @@ impl permguard_core::catalog::Catalog for Slow {
         _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
@@ -423,15 +441,18 @@ impl permguard_core::catalog::Catalog for Slow {
         _: &permguard_core::catalog::Selector<ZoneId>,
         _: &permguard_core::catalog::Selector<LedgerId>,
         _: permguard_core::catalog::LedgerState,
-        _: &permguard_core::catalog::Write<'_>,
-    ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        _: &permguard_control_plane::catalog::Write<'_>,
+    ) -> Result<permguard_core::catalog::Ledger, permguard_control_plane::catalog::CatalogError>
+    {
         self.nothing("ledger")
     }
 
     fn tenants(
         &self,
-    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
-    {
+    ) -> Result<
+        Vec<permguard_core::identifier::Tenant>,
+        permguard_control_plane::catalog::CatalogError,
+    > {
         self.nothing("tenant")
     }
 }
@@ -442,14 +463,15 @@ pub mod exports {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use permguard_control_plane::catalog::Catalog as _;
     use permguard_control_plane::catalog::archives::FileArchives;
     use permguard_control_plane::catalog::exports::*;
+    use permguard_control_plane::catalog::files::FileCatalog;
     use permguard_control_plane::store::{FileLedgers, FileObjectStore, LedgerStore as _};
-    use permguard_core::catalog::{Catalog as _, Selector};
+    use permguard_core::catalog::Selector;
     use permguard_core::{Ledger, Zone};
     use permguard_objects::Digest;
     use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
-    use permguard_std::catalog::FileCatalog;
 
     pub struct Fixture {
         pub catalog: Arc<FileCatalog>,

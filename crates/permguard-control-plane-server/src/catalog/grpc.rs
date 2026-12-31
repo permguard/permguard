@@ -588,13 +588,14 @@ mod tests {
 
     use std::sync::Arc;
 
+    use permguard_control_plane::catalog::Catalog as _;
+    use permguard_control_plane::catalog::files::FileCatalog;
+    use permguard_core::Disclosure;
     use permguard_core::authz::{
         Actor, ActorContext, Authentication, AuthorizationDetail, Principal, Selector, TokenGrant,
         operations,
     };
-    use permguard_core::{Catalog as _, Disclosure};
     use permguard_host::composition::Authorization;
-    use permguard_std::catalog::FileCatalog;
     use tonic::Request;
 
     use super::*;
@@ -769,7 +770,8 @@ mod tests {
             host: None,
             authorization: Arc::new(Authorization::permissive()),
             mutations: None,
-            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            catalog: Arc::clone(&fixture.catalog)
+                as Arc<dyn permguard_control_plane::catalog::Catalog>,
             recorder: None,
             disclosure: Disclosure::Minimal,
             audit_refusals: false,

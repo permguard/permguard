@@ -730,9 +730,9 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
     let snapshot = Snapshot::new("forensic-holds", "");
     // A hold names a zone the volume's catalog holds (BUG-0171).
     let zone = {
-        use permguard_core::Catalog as _;
+        use permguard_control_plane::catalog::Catalog as _;
 
-        permguard_std::catalog::FileCatalog::new(control_data(&snapshot.volume))
+        permguard_control_plane::catalog::files::FileCatalog::new(control_data(&snapshot.volume))
             .create_zone("incident", permguard_core::identifier::Tenant::Platform)
             .expect("a zone")
             .id
