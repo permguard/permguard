@@ -670,7 +670,7 @@ async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
         coordinator.control.identifier(),
         members::TOKEN_LIFETIME,
     );
-    let index = permguard_host::authz::access_tokens::claims_of(&token).expect("claims")["status"]
+    let index = permguard_host_core::token::claims_of(&token).expect("claims")["status"]
         ["status_list"]["idx"]
         .as_u64()
         .expect("its list index");

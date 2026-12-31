@@ -1158,7 +1158,7 @@ mod tests {
         use crate::fetcher::Read;
         use crate::identity_sources::settings::Material;
         use crate::identity_sources::{SPIFFE, X509, from_recorded, recorded};
-        use permguard_host::x509::testing::Ca;
+        use permguard_host_core::x509::testing::Ca;
 
         const CRL: &str = "https://pki.acme.com/acme.crl";
         const BUNDLE: &str = "https://spire.acme.com/bundle";
@@ -1188,7 +1188,7 @@ mod tests {
             let found = issued.find(|(at, _)| *at == year);
             found.expect("issued").1.clone()
         };
-        let der = |pem: &str| permguard_host::x509::pem_crl(pem).expect("a CRL");
+        let der = |pem: &str| permguard_host_core::x509::pem_crl(pem).expect("a CRL");
         let x509 = |year: i32| {
             source(
                 X509,
@@ -1216,8 +1216,11 @@ mod tests {
             )
         };
         let bundle = |sequence: u64| {
-            let text = permguard_host::spiffe::testing::bundle_json(&[ca.der()], sequence, 300);
-            Read::Bundle(permguard_host::spiffe::Bundle::parse(text.as_bytes()).expect("a bundle"))
+            let text =
+                permguard_host_core::spiffe::testing::bundle_json(&[ca.der()], sequence, 300);
+            Read::Bundle(
+                permguard_host_core::spiffe::Bundle::parse(text.as_bytes()).expect("a bundle"),
+            )
         };
         let left = |state: &State, source: &IdentitySource| {
             let left = state.identity_sources.get(&source.reference());

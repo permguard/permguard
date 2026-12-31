@@ -26,7 +26,7 @@ use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServ
 use permguard_core::TlsSettings;
 use permguard_host::authz::testing::{TestAuthority, TestIdentity};
 use permguard_host::first_contact;
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 use serde_json::Value;
 
 const AUTHORITY_PLANE: &str =

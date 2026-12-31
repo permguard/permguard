@@ -227,7 +227,7 @@ fn kept_audiences(first: &Path) -> Vec<String> {
         for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c))) {
             if word.starts_with("eyJ")
                 && word.matches('.').count() == 2
-                && let Some(claims) = permguard_host::authz::access_tokens::claims_of(word)
+                && let Some(claims) = permguard_host_core::token::claims_of(word)
                 && let Some(aud) = claims["aud"].as_str()
             {
                 audiences.push(aud.to_owned());

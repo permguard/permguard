@@ -818,6 +818,7 @@ dependencies = [
 name = "permguard-host-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "permguard-core",
  "permguard-objects",
  "permguard-owner-only",
@@ -826,6 +827,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

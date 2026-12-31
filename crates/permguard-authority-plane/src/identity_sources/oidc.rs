@@ -180,7 +180,7 @@ pub fn check_anchor_in_force(settings: &Settings, now: u64) -> Result<(), String
         return Ok(());
     };
     for der in anchor.der()? {
-        permguard_host::x509::check_valid_at(&der, now)
+        permguard_host_core::x509::check_valid_at(&der, now)
             .map_err(|why| format!("`tls.anchor`: {why}"))?;
     }
     Ok(())
@@ -270,7 +270,7 @@ pub fn counted_keys(bytes: &[u8], algorithms: &[String]) -> Result<Vec<serde_jso
             }
         }
         let kept = serde_json::Value::Object(kept);
-        if permguard_host::authz::dpop::thumbprint(&kept).is_none() {
+        if permguard_host_core::token::thumbprint(&kept).is_none() {
             return Err(format!(
                 "the JWKS key `{kid}` lacks a member its type needs"
             ));
@@ -520,7 +520,7 @@ impl Checked {
         ) {
             return Err(at_once(signature("the JWT's signature does not verify")));
         }
-        let thumbprint = permguard_host::authz::dpop::thumbprint(key)
+        let thumbprint = permguard_host_core::token::thumbprint(key)
             .ok_or_else(|| at_once(signature("the JWKS key has no thumbprint")))?;
         // Step 6.
         let audience = match &assertion.aud {

@@ -1305,7 +1305,7 @@ mod tests {
             "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
         let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
-        let ca = permguard_host::x509::testing::Ca::new("acme", None);
+        let ca = permguard_host_core::x509::testing::Ca::new("acme", None);
         let (der, key) = ca.issue_server(BILLING, &["localhost"]);
         let pem = {
             let body = base64::engine::general_purpose::STANDARD.encode(&der);

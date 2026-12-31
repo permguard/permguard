@@ -136,7 +136,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     let runs = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
     let component = format!(
         "tenants/platform/{}",
-        permguard_host::x509::sha256_hex(ledger().as_bytes())
+        permguard_host_core::x509::sha256_hex(ledger().as_bytes())
     );
     let mut run = runs
         .open(

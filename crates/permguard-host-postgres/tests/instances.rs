@@ -243,9 +243,9 @@ fn a_change_alone_sees_the_one_an_operation_made_on_postgresql() {
 /// slot together, one is kept.
 #[test]
 fn instances_sign_with_one_sealed_key_on_postgresql() {
-    use permguard_host::keys::KeyProvider as _;
     use permguard_host::keys::custody::{Keks, SealedFileKeyProvider, SecretKek, StoredPublic};
     use permguard_host::secrets::{KeyVersion, Root};
+    use permguard_host_core::keys::KeyProvider as _;
     use permguard_host_postgres::slots::PostgresSlots;
     use permguard_objects::crypto::suite::Suite;
 
@@ -517,7 +517,7 @@ fn one_identity_is_every_instances_and_never_goes_back_on_postgresql() {
         generation: 0,
     };
     let databases = instances(&server, &scratch.schema, |database| database);
-    let provider = |database: &Database| -> Arc<dyn permguard_host::keys::KeyProvider> {
+    let provider = |database: &Database| -> Arc<dyn permguard_host_core::keys::KeyProvider> {
         Arc::new(FileKeyProvider::over(Arc::new(PostgresSlots::new(
             database.clone(),
             HOST_IDENTITY,
@@ -632,7 +632,7 @@ fn instances_that_provision_together_make_one_identity_on_postgresql() {
         generation: 0,
     };
     let databases = instances(&server, &scratch.schema, |database| database);
-    let provider = |database: &Database| -> Arc<dyn permguard_host::keys::KeyProvider> {
+    let provider = |database: &Database| -> Arc<dyn permguard_host_core::keys::KeyProvider> {
         Arc::new(FileKeyProvider::over(Arc::new(PostgresSlots::new(
             database.clone(),
             HOST_IDENTITY,

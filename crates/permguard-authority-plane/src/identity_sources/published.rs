@@ -25,7 +25,7 @@ use permguard_authority_contract::published::{
     self as contract, PublishedBundle, PublishedCrl, PublishedIdentity, PublishedIdentitySource,
 };
 use permguard_core::identifier::{Tenant, TenantType};
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 use super::check::rules;
 use super::settings::{self, Material, SpiffeSettings, X509Settings, crl_pem, pem_of};
@@ -150,7 +150,7 @@ mod tests {
     use crate::identity_sources::SourceState;
     use crate::subject::Subject;
     use permguard_core::identifier::Tenant;
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     fn identity(name: &str, identifier: &str, sources: &[&str]) -> Identity {
         Identity {

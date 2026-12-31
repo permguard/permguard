@@ -354,7 +354,7 @@ impl IdentitySourceKind for Example {
 
     /// The issuer's CA, by its SHA-256: the root every token it proves records.
     fn roots(&self, _source: &IdentitySource) -> Option<BTreeSet<String>> {
-        Some(BTreeSet::from([permguard_host::x509::sha256_hex(
+        Some(BTreeSet::from([permguard_host_core::x509::sha256_hex(
             &self.anchor,
         )]))
     }
@@ -398,7 +398,7 @@ impl IdentitySourceKind for Example {
             .strip_prefix("example:")
             .ok_or(Unproved::InvalidClient)?;
         let subject = format!("example://idp/{name}");
-        let named = permguard_host::x509::verify_named(
+        let named = permguard_host_core::x509::verify_named(
             credential.chain,
             std::slice::from_ref(&self.anchor),
             None,
@@ -654,7 +654,7 @@ pub async fn discovery(dir: &std::path::Path, port: u16) -> Option<serde_json::V
 }
 
 /// The issuer's certificate for `example://idp/<name>` and its key, written as PEM files in `dir`.
-pub fn issued(issuer: &permguard_host::x509::testing::Ca, dir: &std::path::Path, name: &str) {
+pub fn issued(issuer: &permguard_host_core::x509::testing::Ca, dir: &std::path::Path, name: &str) {
     use base64::Engine as _;
     let (der, key) = issuer.issue(&format!("example://idp/{name}"));
     let body = base64::engine::general_purpose::STANDARD.encode(der);

@@ -296,7 +296,7 @@ fn scratch(tag: &str) -> PathBuf {
 /// platform anchor a Host and the CLI prove the Authority Plane under, and the authority a DNS
 /// check trusts.
 fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None);
     let (certificate, key) = server_credential(dir, &ca, AUTHORITY_PLANE, "server");
     let path = dir.join("ca.pem");
     std::fs::write(&path, ca.pem()).expect("written");
@@ -307,7 +307,7 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
 /// and `<name>.key` under `dir`.
 fn server_credential(
     dir: &Path,
-    ca: &permguard_host::x509::testing::Ca,
+    ca: &permguard_host_core::x509::testing::Ca,
     identifier: &str,
     name: &str,
 ) -> (PathBuf, PathBuf) {
@@ -975,7 +975,7 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
 #[test]
 fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential() {
     let dir = scratch("anchored");
-    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None);
     let anchor = dir.join("ca.pem");
     std::fs::write(&anchor, ca.pem()).expect("written");
     let anchor = anchor.to_str().expect("a UTF-8 path").to_owned();
@@ -1058,7 +1058,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
 #[test]
 fn platform_show_prints_the_document_the_platform_plane_publishes() {
     let dir = scratch("platform-show");
-    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None);
     let anchor = dir.join("ca.pem");
     std::fs::write(&anchor, ca.pem()).expect("written");
     let platform = format!("{AUTHORITY_PLANE_ROOT}/platform-plane");
@@ -2363,8 +2363,7 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
         file.to_str().expect("a UTF-8 path"),
     ]);
     let token = std::fs::read_to_string(&file).expect("the token is written");
-    let claims =
-        permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims read");
+    let claims = permguard_host_core::token::claims_of(token.trim()).expect("the claims read");
     assert_eq!(claims["sub"], MARIO, "{scheme}: {claims}");
     assert_eq!(claims["aud"], AUTHORITY_PLANE, "{scheme}: {claims}");
     assert_eq!(
@@ -2613,8 +2612,8 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
     // admitted by the administrator, acme-ca by no identity yet.
     let anchor = {
         let pem = std::fs::read_to_string(&acme).expect("the anchor");
-        let der = permguard_host::x509::pem_certificates(&pem).expect("a certificate");
-        permguard_host::x509::sha256_hex(&der[0])
+        let der = permguard_host_core::x509::pem_certificates(&pem).expect("a certificate");
+        permguard_host_core::x509::sha256_hex(&der[0])
     };
     let listed_json = json(&with(&["authority", "identity-sources", "list"]));
     let listed = terminal(&with(&["authority", "identity-sources", "list"]));
@@ -3988,8 +3987,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
         );
         assert!(output.status.success(), "{output:?}");
         let token = std::fs::read_to_string(&file).expect("the token is written");
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims");
+        let claims = permguard_host_core::token::claims_of(token.trim()).expect("the claims");
         claims["authorization_details"]
             .as_array()
             .expect("its elements")

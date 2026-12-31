@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-host-core"
-description = "What the Host shares with a program that runs none: the storage library its files are written through, and the published identity and key rings a Host is verified by. No Host, no Plane, no network."
+description = "What the Host shares with a program that runs none: the storage library, the published identity and key rings a Host is verified by, the keys and certificates a credential is made of. No Host, no Plane, no network."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ publish = false
 # aborts there, at the pass `PERMGUARD_CRASH_HIT` names. Tests only; a release build never carries
 # the check.
 crash-points = []
+# A certificate authority signing credentials (`x509::testing`) and a trust domain's bundle
+# (`spiffe::testing`), for the tests of every crate that verifies one. Tests only.
+test-support = ["dep:rcgen"]
 
 [dependencies]
 permguard-core.workspace = true
@@ -29,11 +32,22 @@ permguard-owner-only.workspace = true
 # The OS CSPRNG, for the ids (`ids`, `storage::volume`).
 ring.workspace = true
 sha2.workspace = true
+# What a token says of itself (`token`), a certificate's digest (`x509`) and a bundle (`spiffe`).
+base64.workspace = true
 # The keys of a ring, RFC 7517 JSON (`statement`).
 serde_json.workspace = true
+# The credentials checked against an authority's anchors, chains, name constraints and CRLs, with
+# the `ring` rustls already links (`x509`, `verify`); the key a certificate names (`keys`).
+x509-parser = { workspace = true, features = ["verify"] }
+# The certificate authority and credentials `x509::testing` makes, under `test-support` only.
+rcgen = { workspace = true, optional = true }
 # A torn tail cut while a file is opened, said in the log (`storage::sequence`).
 tracing.workspace = true
 
 # Directory-relative, no-follow opens and directory flushes (`storage::dir`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
+
+[dev-dependencies]
+# The credentials the tests are proved with (`x509::testing`).
+permguard-host-core = { path = ".", features = ["test-support"] }

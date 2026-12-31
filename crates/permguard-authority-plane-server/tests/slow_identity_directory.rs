@@ -50,7 +50,7 @@ async fn a_slow_identity_directory_holds_the_pool_and_never_the_workers() {
     ));
     let port = free_port();
     let path = configure(&dir, port);
-    let issuer = permguard_host::x509::testing::Ca::new("example issuer", None);
+    let issuer = permguard_host_core::x509::testing::Ca::new("example issuer", None);
     issued(&issuer, &dir, "lucia");
     let (backends, memory) = backends_of(
         vec![Arc::new(Example::named("example", issuer.der()))],

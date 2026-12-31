@@ -81,7 +81,7 @@ fn fixture_with(name: &str, platform: bool) -> (PathBuf, PathBuf) {
     let anchor = dir.join("anchor.pem");
     std::fs::write(
         &anchor,
-        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None).pem(),
     )
     .expect("the anchor");
     let named = if platform {

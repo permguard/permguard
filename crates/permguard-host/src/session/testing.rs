@@ -162,9 +162,13 @@ pub struct UnderCa {
 
 impl ServerTrust for UnderCa {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
-        let proved =
-            crate::x509::verify_server(chain, std::slice::from_ref(&self.anchor), None, now)
-                .map_err(|refused| refused.to_string())?;
+        let proved = permguard_host_core::x509::verify_server(
+            chain,
+            std::slice::from_ref(&self.anchor),
+            None,
+            now,
+        )
+        .map_err(|refused| refused.to_string())?;
         if proved.identifier != self.expected {
             return Err(format!(
                 "the server proves `{}`, not `{}`",

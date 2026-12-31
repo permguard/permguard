@@ -20,7 +20,7 @@ use super::*;
 use crate::authority::{DpopProof, RevokeHost, RevokeToken};
 use crate::revocations::{Revocation, Revoked};
 use crate::security::Mutation;
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// The URL a proof sent to the bench's token endpoint names.
 pub(super) const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";
@@ -60,7 +60,7 @@ impl Prover {
     }
 
     pub(super) fn jkt(&self) -> String {
-        dpop::thumbprint(&self.jwk()).expect("a thumbprint")
+        permguard_host_core::token::thumbprint(&self.jwk()).expect("a thumbprint")
     }
 
     /// A proof of a request to `htu` carrying `nonce`, with a `jti` of its own.

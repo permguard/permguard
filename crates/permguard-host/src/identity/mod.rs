@@ -30,10 +30,9 @@ use permguard_objects::cose::Sign1;
 pub use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
-use crate::keys::{Custody, KeyError, KeyProvider};
 use crate::operations::mutation::{Applying, Domain, Observed};
 use permguard_host_core::ids::OperationId;
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{Custody, KeyError, KeyProvider, PublicKey};
 
 use permguard_host_core::published::{PublishedError, check_kid};
 use permguard_host_core::records::{self, Boot, Document, Init, RecordError, Succession};
@@ -323,7 +322,7 @@ pub fn stored_public_in(
         };
         store
             .public(epoch)
-            .map_err(|error| crate::keys::KeyError::Malformed(error.to_string()))
+            .map_err(|error| permguard_host_core::keys::KeyError::Malformed(error.to_string()))
     })
 }
 
@@ -400,7 +399,7 @@ impl Identity {
         // An interrupted provisioning may have left its key in the slot of epoch 1, which a
         // custody fills once: it is no identity's, and goes before the new key takes the slot.
         match provider.destroy(&slot(1)) {
-            Ok(()) | Err(crate::keys::KeyError::Absent(_)) => {}
+            Ok(()) | Err(permguard_host_core::keys::KeyError::Absent(_)) => {}
             Err(error) => return Err(error.into()),
         }
         let public = provider.generate(&slot(1), suite)?;

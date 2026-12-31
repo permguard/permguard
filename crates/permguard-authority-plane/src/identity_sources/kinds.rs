@@ -22,8 +22,8 @@ use std::sync::{Arc, LazyLock};
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
-use permguard_host::spiffe::SpiffeId;
-use permguard_host::x509;
+use permguard_host_core::spiffe::SpiffeId;
+use permguard_host_core::x509;
 
 use super::settings::{
     self, Anchor, Crl, MAX_ANCHORS, MAX_CRLS, Material, OidcSettings, Profile, SpiffeSettings,
@@ -395,7 +395,7 @@ impl IdentitySourceKind for SpiffeKind {
     /// Authority Plane with the rest of its `map`.
     fn check(&self, settings: &Settings) -> Result<(), String> {
         let settings: SpiffeSettings = settings::read(settings)?;
-        permguard_host::spiffe::check_trust_domain(&settings.trust_domain)?;
+        permguard_host_core::spiffe::check_trust_domain(&settings.trust_domain)?;
         match (&settings.bundle, &settings.anchor) {
             (Some(bundle), None) => {
                 check_fetched_url(&bundle.url, "bundle endpoint")?;
@@ -448,7 +448,7 @@ impl IdentitySourceKind for SpiffeKind {
         !credential.chain.is_empty()
             && credential
                 .client_id
-                .starts_with(permguard_host::spiffe::SCHEME)
+                .starts_with(permguard_host_core::spiffe::SCHEME)
     }
 
     fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
@@ -545,7 +545,7 @@ impl IdentitySourceKind for OidcKind {
                     material
                         .keys
                         .iter()
-                        .filter_map(permguard_host::authz::dpop::thumbprint)
+                        .filter_map(permguard_host_core::token::thumbprint)
                         .collect()
                 })
                 .unwrap_or_default(),

@@ -35,7 +35,7 @@ use crate::identity_sources::settings::{self, Material, X509Settings};
 use crate::identity_sources::{IdentitySource, IdentitySourceKind, SourceState, X509, check};
 use crate::state::Item;
 use crate::tokens::IssuedToken;
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "revocations";

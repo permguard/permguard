@@ -46,7 +46,7 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     ));
     let port = free_port();
     let path = configure(&dir, port);
-    let issuer = permguard_host::x509::testing::Ca::new("example issuer", None);
+    let issuer = permguard_host_core::x509::testing::Ca::new("example issuer", None);
     for name in ["lucia", "mario"] {
         issued(&issuer, &dir, name);
     }

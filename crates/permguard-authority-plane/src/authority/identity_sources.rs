@@ -61,7 +61,7 @@ use crate::identity_sources::{
 use crate::ports::IdentitySourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
 use crate::tokens::IssuedToken;
-use permguard_host::spiffe;
+use permguard_host_core::spiffe;
 
 /// The source of a change as the change's plan and its idempotency digest bind it: its `name`
 /// written even when the request gave none, which an answer leaves out. A plan held and a request
@@ -197,7 +197,7 @@ pub(super) fn jwks_view(source: &IdentitySource, now: u64) -> Option<Jwks> {
                 kid: text(key, "kid").unwrap_or_default(),
                 kty: text(key, "kty").unwrap_or_default(),
                 crv: text(key, "crv"),
-                thumbprint: permguard_host::authz::dpop::thumbprint(key).unwrap_or_default(),
+                thumbprint: permguard_host_core::token::thumbprint(key).unwrap_or_default(),
             })
             .collect(),
         fetched_at: material.jwks_at,

@@ -39,8 +39,8 @@ use std::time::Duration;
 
 use permguard_authority_contract::management::IdentitySourceAnswer;
 use permguard_core::network::Network;
-use permguard_host::spiffe::{self, SpiffeId};
-use permguard_host::x509;
+use permguard_host_core::spiffe::{self, SpiffeId};
+use permguard_host_core::x509;
 
 use crate::identity_sources::settings::{
     self, Material as Held, OidcSettings, Profile, SpiffeSettings, X509Settings,

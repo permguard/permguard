@@ -21,7 +21,7 @@ use permguard_client::workload_api::{X509Svid, X509SvidRequest, X509SvidResponse
 use permguard_core::identifier::PermguardId;
 use permguard_host::credential::{PeerApiSpaces, Source, SpaceCredential};
 use permguard_host::first_contact::SvidKeys as _;
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 const SPIFFE_ID: &str = "spiffe://acme.com/ns/billing/sa/control-plane";
@@ -234,7 +234,7 @@ fn one_workload_api_per_space_serves_its_three_readers() {
                 .map(|(_, certified)| certified.cert[0].as_ref().to_vec())
                 .ok_or_else(|| "no credential shown".to_owned()),
             proofs.read(&socket, SPIFFE_ID).map(|(chain, _)| {
-                permguard_host::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
+                permguard_host_core::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
                     .expect("PEM")
                     .remove(0)
             }),

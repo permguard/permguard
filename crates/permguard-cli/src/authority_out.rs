@@ -292,10 +292,10 @@ fn digests(anchor: Option<&Value>) -> Vec<String> {
     anchor
         .and_then(|anchor| anchor.get("pem"))
         .and_then(Value::as_str)
-        .and_then(|pem| permguard_host::x509::pem_certificates(pem).ok())
+        .and_then(|pem| permguard_host_core::x509::pem_certificates(pem).ok())
         .unwrap_or_default()
         .iter()
-        .map(|der| format!("sha256:{}", permguard_host::x509::sha256_hex(der)))
+        .map(|der| format!("sha256:{}", permguard_host_core::x509::sha256_hex(der)))
         .collect()
 }
 
@@ -1283,10 +1283,10 @@ mod tests {
     /// rules, and the identities that admit each source.
     #[test]
     fn the_sources_list_is_a_table_of_trust_rules_and_identities() {
-        let ca = permguard_host::x509::testing::Ca::root("acme-ca");
+        let ca = permguard_host_core::x509::testing::Ca::root("acme-ca");
         let pem = ca.pem();
-        let der = permguard_host::x509::pem_certificates(&pem).expect("a certificate");
-        let fingerprint = permguard_host::x509::sha256_hex(&der[0]);
+        let der = permguard_host_core::x509::pem_certificates(&pem).expect("a certificate");
+        let fingerprint = permguard_host_core::x509::sha256_hex(&der[0]);
         let printed = terminal_of(&SourceTable(vec![TenantSources {
             tenant: "platform".to_owned(),
             revision: 7,
@@ -1412,7 +1412,7 @@ mod tests {
     /// the PEM.
     #[test]
     fn an_oidc_source_prints_its_tls_anchor_by_digest() {
-        let ca = permguard_host::x509::testing::Ca::root("corp private CA");
+        let ca = permguard_host_core::x509::testing::Ca::root("corp private CA");
         let printed = terminal_of(&SourceView(IdentitySourceGot {
             identity_source: IdentitySource {
                 name: "corp-idp".to_owned(),
@@ -1453,7 +1453,7 @@ mod tests {
                  tls.anchor:    sha256:{}\n\
                  rules:         1\n\
                  identities:    0\n",
-                permguard_host::x509::sha256_hex(&ca.der())
+                permguard_host_core::x509::sha256_hex(&ca.der())
             )
         );
     }

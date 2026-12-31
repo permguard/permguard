@@ -45,7 +45,7 @@ enum Signer {
     Ed25519(Ed25519KeyPair),
     Rsa(RsaKeyPair),
     /// A key the Host's custody holds: the proof is signed there, never in this process.
-    Held(std::sync::Arc<permguard_host::credential::HeldKey>),
+    Held(std::sync::Arc<permguard_host_core::keys::HeldKey>),
 }
 
 impl std::fmt::Debug for ProofKey {
@@ -127,7 +127,7 @@ impl ProofKey {
                 );
             }
         };
-        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+        let jkt = permguard_host_core::token::thumbprint(&jwk)
             .ok_or_else(|| "the key has no thumbprint".to_owned())?;
         Ok(Self {
             alg,
@@ -192,7 +192,7 @@ impl ProofKey {
                 );
             }
         };
-        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+        let jkt = permguard_host_core::token::thumbprint(&jwk)
             .ok_or_else(|| "the key has no thumbprint".to_owned())?;
         Ok(Self {
             alg,
@@ -203,10 +203,10 @@ impl ProofKey {
     }
 
     /// The key the Host's custody holds for a credential, already matched to its certificate
-    /// ([`HeldKey::of_certificate`](permguard_host::credential::HeldKey::of_certificate)): `ES256`
+    /// ([`HeldKey::of_certificate`](permguard_host_core::keys::HeldKey::of_certificate)): `ES256`
     /// or `EdDSA`, each proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
     /// space's credential key, kept in the Host's custody).
-    pub fn held(key: std::sync::Arc<permguard_host::credential::HeldKey>) -> Result<Self, String> {
+    pub fn held(key: std::sync::Arc<permguard_host_core::keys::HeldKey>) -> Result<Self, String> {
         use permguard_host::identity::Suite;
         let (alg, jwk) = match key.suite() {
             Suite::P256Sha256V1 => ("ES256", point_jwk(key.public(), "P-256", 32)),
@@ -218,7 +218,7 @@ impl ProofKey {
                 }),
             ),
         };
-        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+        let jkt = permguard_host_core::token::thumbprint(&jwk)
             .ok_or_else(|| "the key has no thumbprint".to_owned())?;
         Ok(Self {
             alg,
@@ -255,7 +255,7 @@ impl ProofKey {
         )
         .map_err(|_| "the key is no EC P-256 key in PKCS#8".to_owned())?;
         let jwk = point_jwk(pair.public_key().as_ref(), "P-256", 32);
-        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+        let jkt = permguard_host_core::token::thumbprint(&jwk)
             .ok_or_else(|| "the key has no thumbprint".to_owned())?;
         Ok(Self {
             alg: "ES256",
@@ -292,7 +292,7 @@ impl ProofKey {
             "iat": now,
         });
         if let Some(token) = access_token {
-            claims["ath"] = permguard_host::authz::dpop::token_hash(token).into();
+            claims["ath"] = permguard_host_core::token::token_hash(token).into();
         }
         if let Some(nonce) = nonce {
             claims["nonce"] = nonce.into();

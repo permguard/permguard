@@ -311,7 +311,7 @@ impl KeyProvider for Gated {
     fn name(&self) -> &'static str {
         "gated"
     }
-    fn custody(&self) -> super::super::Custody {
+    fn custody(&self) -> permguard_host_core::keys::Custody {
         self.inner.custody()
     }
     fn generate(&self, slot: &str, suite: Suite) -> Result<PublicKey, ProviderError> {
@@ -414,7 +414,7 @@ impl KeyProvider for Undestroyable {
     fn name(&self) -> &'static str {
         "undestroyable"
     }
-    fn custody(&self) -> super::super::Custody {
+    fn custody(&self) -> permguard_host_core::keys::Custody {
         self.inner.custody()
     }
     fn generate(&self, slot: &str, suite: Suite) -> Result<PublicKey, ProviderError> {

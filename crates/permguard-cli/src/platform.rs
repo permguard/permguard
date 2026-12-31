@@ -59,10 +59,10 @@ pub fn anchor(globals: &Globals, store: &Store) -> Result<Option<Anchor>, Failur
         ))
     };
     let pem = std::fs::read_to_string(&path).map_err(|error| said(&error.to_string()))?;
-    let certificates = permguard_host::x509::pem_certificates(&pem)
+    let certificates = permguard_host_core::x509::pem_certificates(&pem)
         .and_then(|anchors| {
             for anchor in &anchors {
-                permguard_host::x509::check_anchor(anchor)?;
+                permguard_host_core::x509::check_anchor(anchor)?;
             }
             Ok(anchors)
         })

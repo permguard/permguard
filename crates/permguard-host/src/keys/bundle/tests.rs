@@ -43,7 +43,7 @@ impl Host {
             monotonic.clone(),
             Duration::from_secs(30),
         ));
-        let provider: Arc<dyn crate::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(crate::keys::FileKeyProvider::new(
                 identity::directories(&volume).expect("the identity").1,
             ));
@@ -681,8 +681,13 @@ fn a_manifest_signed_by_a_key_not_active_at_the_frontier_is_refused() {
         successor.as_bytes(),
         built.manifest.encode().expect("encoded"),
         |bytes| {
-            crate::keys::KeyProvider::sign(&private, &slot, Suite::Ed25519Sha256V1, bytes)
-                .map_err(|error| error.to_string())
+            permguard_host_core::keys::KeyProvider::sign(
+                &private,
+                &slot,
+                Suite::Ed25519Sha256V1,
+                bytes,
+            )
+            .map_err(|error| error.to_string())
         },
     )
     .and_then(|envelope| envelope.encode())

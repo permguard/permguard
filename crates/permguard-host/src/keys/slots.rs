@@ -17,7 +17,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
-use super::KeyError;
+use permguard_host_core::keys::KeyError;
 
 /// What a custody keeps in a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

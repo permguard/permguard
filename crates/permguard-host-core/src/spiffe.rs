@@ -10,7 +10,7 @@
 //! | [`Bundle`]   | the SPIFFE trust bundle format: a JWK set whose `x509-svid` keys carry each a CA certificate, its `spiffe_sequence` and `spiffe_refresh_hint` |
 //!
 //! Permguard keeps its own identifiers: a `spiffe` Identity Source's rules map the SPIFFE ID to a
-//! `permguard://` identifier, which every Plane uses ([`crate::rules`]), and the identities that
+//! `permguard://` identifier, which every Plane uses, and the identities that
 //! admit the source decide what it proves. A JWT-SVID is a bearer and is never read here.
 
 use crate::x509;

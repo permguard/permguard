@@ -38,8 +38,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(token) = std::str::from_utf8(data) else {
         return;
     };
-    let _ = access_tokens::is_access_token(token);
-    let _ = access_tokens::key_id_of(token);
+    let _ = permguard_host_core::token::is_access_token(token);
+    let _ = permguard_host_core::token::key_id_of(token);
     let lists = HeldLists::in_memory();
     let listener = access_tokens::Listener {
         profile: permguard_core::authz::ListenerProfile::Tls,

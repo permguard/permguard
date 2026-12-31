@@ -27,8 +27,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::dpop::ALGORITHMS;
 use permguard_core::{Metrics, codes};
 use permguard_host::authz::dpop::{
-    Expected, IAT_WINDOW, Proved, Refusal, Replica, Settings, thumbprint, token_hash, url_of,
+    Expected, IAT_WINDOW, Proved, Refusal, Replica, Settings, url_of,
 };
+use permguard_host_core::token::{thumbprint, token_hash};
 use serde_json::{Value, json};
 
 fn vectors() -> Value {

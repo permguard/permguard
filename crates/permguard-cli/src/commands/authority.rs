@@ -167,7 +167,7 @@ fn no_client() -> Failure {
 fn claims_of(token: &Secret) -> Result<serde_json::Value, Failure> {
     let unreadable = || Failure::usage("the token in use is not a JWT this command can read");
     let token = std::str::from_utf8(token.expose()).map_err(|_| unreadable())?;
-    permguard_host::authz::access_tokens::claims_of(token)
+    permguard_host_core::token::claims_of(token)
         .filter(|claims| claims["jti"].as_str().is_some())
         .ok_or_else(unreadable)
 }

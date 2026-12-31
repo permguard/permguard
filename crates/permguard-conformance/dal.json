@@ -332,6 +332,10 @@
       "reason": "reads the password file a Plane's own `<plane>Database:` section names, on any backend: the secret is handed over as a file the configuration points at, never held in it (Enterprise 03-database)"
     },
     {
+      "source": "crates/permguard-host-core/src/keys.rs",
+      "reason": "reads the certificate a credential names, to know the key a custody holds for it; and answers a storage failure as a provider's, whose keys a backend keeps"
+    },
+    {
       "source": "crates/permguard-host/src/credential.rs",
       "reason": "reads the certificate of the credential the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
     },

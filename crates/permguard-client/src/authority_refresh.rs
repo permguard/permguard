@@ -575,7 +575,7 @@ async fn fetch_lists(trust: &AuthorityTrust, reach: &Reach, now: u64) -> Result<
             Err(refusal) => {
                 // Signed by a key this Host does not hold: the Authority Plane may have rotated,
                 // so the key set is fetched again, as for a token (`2-security/8`).
-                if let Some(kid) = permguard_host::authz::access_tokens::key_id_of(token.trim())
+                if let Some(kid) = permguard_host_core::token::key_id_of(token.trim())
                     && !trust.keys().iter().any(|key| key.kid == kid)
                 {
                     permguard_host::authz::access_tokens::Trust::unknown_key(trust, &kid);
@@ -877,7 +877,7 @@ mod tests {
     use permguard_host::authz::testing::{
         AUTHORITY_PLANE, ISSUER, LIST_ID, TestAuthority, authority_plane,
     };
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     const PLATFORM_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/platform-plane";

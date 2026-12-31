@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use permguard_authority_contract::published::MapRule;
-use permguard_host::x509;
+use permguard_host_core::x509;
 use serde::{Deserialize, Serialize};
 
 use super::Settings;
@@ -445,7 +445,7 @@ mod tests {
     use super::*;
     use crate::identity_sources::IdentitySourceKind as _;
     use crate::identity_sources::kinds::X509Kind;
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     fn given(pem: &str, issuer: Option<String>) -> Crl {
         Crl {

@@ -88,7 +88,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Workload {
 /// Workload API, and how many times it was asked.
 #[allow(dead_code)]
 pub fn workload_api(
-    ca: &permguard_host::x509::testing::Ca,
+    ca: &permguard_host_core::x509::testing::Ca,
     id: &str,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let (der, key) = ca.issue(id);
@@ -100,7 +100,7 @@ pub fn workload_api(
 /// `tcp://` address of the Workload API, and how many times it was asked.
 #[allow(dead_code)]
 pub fn workload_api_of(
-    ca: &permguard_host::x509::testing::Ca,
+    ca: &permguard_host_core::x509::testing::Ca,
     svids: &[(&str, &[&str])],
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     serve(
@@ -117,7 +117,7 @@ pub fn workload_api_of(
 
 /// Serves `svids`, each a SPIFFE ID, its certificate and its key, under `ca`'s bundle.
 fn serve(
-    ca: &permguard_host::x509::testing::Ca,
+    ca: &permguard_host_core::x509::testing::Ca,
     svids: Vec<(String, Vec<u8>, rcgen::KeyPair)>,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let service = Workload {

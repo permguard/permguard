@@ -27,12 +27,13 @@ use permguard_objects::crypto::suite::Suite;
 
 use super::store::{Exported, Records, RingStore};
 use super::{Policy, Ring, RingError};
+use crate::keys::FileKeyProvider;
 use crate::keys::record::{Entry, MAX_ENTRY_BYTES};
 use crate::keys::registry::Stores;
 use crate::keys::slots::files::FileSlots;
-use crate::keys::{FileKeyProvider, KeyProvider};
 use crate::operations::mutation::Applying;
 use crate::time::TimeGuard;
+use permguard_host_core::keys::KeyProvider;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{
     Published, publish_immutable, read_view, replace_bytes, replace_view,

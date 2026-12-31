@@ -26,7 +26,7 @@ pub mod slots;
 use std::fmt;
 use std::sync::Arc;
 
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{Custody, KeyError, KeyProvider, PublicKey};
 use permguard_objects::crypto::suite::{SigningKey, Suite};
 use permguard_objects::crypto::thumbprint;
 
@@ -34,78 +34,10 @@ pub use permguard_objects::crypto::thumbprint::is_thumbprint;
 
 use slots::{Kind, SlotStore};
 
-/// How a provider keeps the private keys it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Custody {
-    /// The private bytes are on the volume in the clear: the `custody.plaintext` relaxation.
-    Plaintext,
-    /// Envelope-encrypted on the volume, one DEK per blob under a key-encryption key (WP-3.2).
-    Encrypted,
-    /// Non-exportable keys in a PKCS#11 token (WP-3.2).
-    Hsm,
-    /// Non-exportable keys in a remote KMS (WP-3.2).
-    Kms,
-}
-
-/// Why a provider refused.
-#[derive(Debug)]
-pub enum KeyError {
-    /// No key is held in the slot.
-    Absent(String),
-    /// The slot already holds a key: a key is generated once.
-    Exists(String),
-    /// The key held does not read as the suite asked.
-    Malformed(String),
-    /// What keeps the provider's keys could not be read or written.
-    Unavailable(Box<dyn std::error::Error + Send + Sync>),
-}
-
-impl fmt::Display for KeyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Absent(slot) => write!(f, "no key is held in `{slot}`"),
-            Self::Exists(slot) => {
-                write!(f, "`{slot}` already holds a key; a key is generated once")
-            }
-            Self::Malformed(detail) => f.write_str(detail),
-            Self::Unavailable(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for KeyError {}
-
 /// The RFC 7638 thumbprint of `public`: the slot a ring's key is named by.
 pub fn thumbprint_of(public: &PublicKey) -> Result<String, KeyError> {
     thumbprint::jwk_thumbprint(public.suite, &public.bytes)
         .map_err(|error| KeyError::Malformed(error.to_string()))
-}
-
-/// Where a Host's private keys live.
-pub trait KeyProvider: Send + Sync {
-    /// The provider's name, for the log and the status.
-    fn name(&self) -> &'static str;
-    /// How it keeps keys.
-    fn custody(&self) -> Custody;
-    /// Generates a key of `suite` in `slot`, which must be empty, and answers its public half.
-    fn generate(&self, slot: &str, suite: Suite) -> Result<PublicKey, KeyError>;
-    /// Generates a key of `suite` in the slot named by its RFC 7638 thumbprint, and answers the
-    /// slot and the public half: a ring's key (WP-3.1).
-    fn generate_addressed(&self, suite: Suite) -> Result<(String, PublicKey), KeyError>;
-    /// The slots the provider holds a key in.
-    fn slots(&self) -> Result<Vec<String>, KeyError>;
-    /// The public half of the key in `slot`, read as `suite`.
-    fn public(&self, slot: &str, suite: Suite) -> Result<PublicKey, KeyError>;
-    /// Signs `message` with the key in `slot`, read as `suite`.
-    fn sign(&self, slot: &str, suite: Suite, message: &[u8]) -> Result<Vec<u8>, KeyError>;
-    /// Destroys the key in `slot`.
-    fn destroy(&self, slot: &str) -> Result<(), KeyError>;
-
-    /// Forgets what this process holds of the key in `slot`, so the next use reads the slot
-    /// again: a key another instance put there, or one an undone attempt made, is never used
-    /// from memory (iteration 03, WP-28.5). A provider that holds nothing in memory forgets
-    /// nothing.
-    fn forget(&self, _slot: &str) {}
 }
 
 /// Keys as PKCS#8 in the clear, each the key of its slot.

@@ -74,7 +74,7 @@ fn the_old_names_are_caught_by_what_the_line_says() {
             "attested credential",
         ),
         (
-            "crates/permguard-host/src/x509.rs",
+            "crates/permguard-host-core/src/x509.rs",
             "pub fn attest_server(&self, uri: &str)",
             "attested credential",
         ),

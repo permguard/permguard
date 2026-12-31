@@ -329,7 +329,7 @@ mod tests {
             assert_eq!(key.jwk(), &entry["public_jwk"], "{}", entry["name"]);
             assert_eq!(key.alg(), entry["alg"], "{}", entry["name"]);
             assert_eq!(
-                permguard_host::authz::dpop::thumbprint(key.jwk()).as_deref(),
+                permguard_host_core::token::thumbprint(key.jwk()).as_deref(),
                 entry["thumbprint"].as_str()
             );
             let mut published = key.jwk().clone();

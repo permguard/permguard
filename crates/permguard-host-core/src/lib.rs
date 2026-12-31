@@ -3,21 +3,24 @@
 
 //! What the Host shares with a program that runs none.
 //!
-//! The Host, `permguard-host`, is the process that owns one volume and runs the Planes on it. The
-//! verified mirror of a policy ledger is kept by the command line too, which runs no Host: it
-//! writes its files by the same rules, and verifies what a Host signed as another Host does. What
-//! both need is here, beneath the Host:
+//! The Host, `permguard-host`, is the process that owns one volume and runs the Planes on it. A
+//! program that runs no Host does some of what it does: the command line keeps the verified mirror
+//! of a policy ledger, whose files are written by the same rules, and a client shows a credential,
+//! proves its key and checks a server's. What both need is here, beneath the Host:
 //!
-//! | Module        | What it holds                                                                    |
-//! | ------------- | -------------------------------------------------------------------------------- |
-//! | [`areas`]     | the names of the directories the storage library tells apart                     |
-//! | [`ids`]       | the ids a Host mints                                                             |
-//! | [`keys`]      | a public key                                                                     |
-//! | [`published`] | a Host identity as another Host published it, and its verification               |
-//! | [`records`]   | the records of a Host identity, and the reading of a labelled map                |
-//! | [`rings`]     | the names of the key rings                                                       |
-//! | [`statement`] | a key ring as its Host presents it, and its verification                         |
-//! | [`storage`]   | the one library every subsystem writes its files through, on a volume or off one |
+//! | Module        | What it holds                                                                      |
+//! | ------------- | ---------------------------------------------------------------------------------- |
+//! | [`areas`]     | the names of the directories the storage library tells apart                       |
+//! | [`ids`]       | the ids a Host mints                                                               |
+//! | [`keys`]      | a key as whoever signs with it holds it: its provider, and a credential's held key |
+//! | [`published`] | a Host identity as another Host published it, and its verification                 |
+//! | [`records`]   | the records of a Host identity, and the reading of a labelled map                  |
+//! | [`rings`]     | the names of the key rings                                                         |
+//! | [`spiffe`]    | a SPIFFE ID and a trust domain's bundle                                            |
+//! | [`statement`] | a key ring as its Host presents it, and its verification                           |
+//! | [`storage`]   | the one library every subsystem writes its files through, on a volume or off one   |
+//! | [`token`]     | what an access token says of itself, unverified, and the digests a proof names     |
+//! | [`x509`]      | a certificate chain checked against an anchor                                      |
 //!
 //! What must not enter: anything that needs a running Host, its composition, its Operations API,
 //! its audit, its open key rings; anything of one Plane; a network client or an asynchronous
@@ -31,5 +34,8 @@ pub mod keys;
 pub mod published;
 pub mod records;
 pub mod rings;
+pub mod spiffe;
 pub mod statement;
 pub mod storage;
+pub mod token;
+pub mod x509;

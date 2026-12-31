@@ -38,6 +38,8 @@ permguard-core.workspace = true
 base64.workspace = true
 permguard-authority-contract.workspace = true
 permguard-host.workspace = true
+# What a proof names, the key and the token, and the volumes the tests lay out and damage.
+permguard-host-core.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
@@ -68,8 +70,6 @@ permguard-server = { workspace = true, features = ["authority-refresh"] }
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-host = { workspace = true, features = ["test-support"] }
-# The storage library, for the volumes the tests lay out and damage.
-permguard-host-core.workspace = true
 permguard-notp.workspace = true
 permguard-objects.workspace = true
 # A certificate an external PKI names by its own names, which the profile is given no Permguard ID

@@ -844,7 +844,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     let anchor = dir.join("anchor.pem");
     std::fs::write(
         &anchor,
-        permguard_host::x509::testing::Ca::new("acme.com", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("acme.com", None).pem(),
     )
     .expect("the anchor");
     let anchor = anchor.display().to_string();
@@ -2665,7 +2665,7 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
     // The certificate: a credential, read before its key.
-    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).issue(
+    let (certificate, _) = permguard_host_core::x509::testing::Ca::new("acme", None).issue(
         "permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/operator",
     );
     std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
@@ -3260,7 +3260,7 @@ fn every_surface_reads_one_endpoint_grammar() {
         let anchor = dir.join("anchor.pem");
         std::fs::write(
             &anchor,
-            permguard_host::x509::testing::Ca::new("acme", None).pem(),
+            permguard_host_core::x509::testing::Ca::new("acme", None).pem(),
         )
         .expect("the anchor");
         // A remote is proved under the anchor, which takes TLS alone (D-1069): `remote add` reads

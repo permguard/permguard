@@ -598,8 +598,9 @@ fn credential_for(public: &[u8], identifier: &str, name: &str) -> (String, Strin
 async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proofs() {
     use permguard_core::credential::KeyCustodian;
     use permguard_host::credential::{
-        HELD, KeyAt, PeerApiSpaces, Source, SpaceCredential, held_in_custody,
+        KeyAt, PeerApiSpaces, Source, SpaceCredential, held_in_custody,
     };
+    use permguard_host_core::keys::HELD;
 
     let identifier = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
     let name = "cp.billing.acme.internal";
@@ -718,7 +719,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
     assert_eq!(header["alg"], "ES256");
     assert_eq!(
         Some(proof_key.jkt()),
-        permguard_host::authz::dpop::thumbprint(&header["jwk"]).as_deref(),
+        permguard_host_core::token::thumbprint(&header["jwk"]).as_deref(),
         "cnf.jkt names the certificate's key"
     );
     assert!(

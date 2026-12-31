@@ -38,8 +38,8 @@ use permguard_core::planes::settings::{
     EgressProxy, EgressProxyPassword, Resolve, SETTING_AUTHORITY_EGRESS_PROXY_CA,
     SETTING_AUTHORITY_EGRESS_PROXY_PASSWORD_REF, authority_egress_proxy,
 };
-use permguard_host::spiffe::SpiffeId;
-use permguard_host::x509;
+use permguard_host_core::spiffe::SpiffeId;
+use permguard_host_core::x509;
 use zeroize::Zeroizing;
 
 /// How long one address is given to accept the connection before the next is tried

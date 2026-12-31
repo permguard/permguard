@@ -166,10 +166,9 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
     assert_eq!(issued.status, 200, "{}", said(&issued));
     let answer = issued.json().expect("JSON");
     assert_eq!(answer["token_type"], "Bearer", "{answer}");
-    let claims = permguard_host::authz::access_tokens::claims_of(
-        answer["access_token"].as_str().expect("a token"),
-    )
-    .expect("the claims read");
+    let claims =
+        permguard_host_core::token::claims_of(answer["access_token"].as_str().expect("a token"))
+            .expect("the claims read");
     assert!(
         claims["cnf"]["x5t#S256"].is_string(),
         "bound to the certificate: {claims}"
@@ -185,10 +184,9 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
     assert_eq!(bound.status, 200, "{}", said(&bound));
     let answer = bound.json().expect("JSON");
     assert_eq!(answer["token_type"], "DPoP", "{answer}");
-    let claims = permguard_host::authz::access_tokens::claims_of(
-        answer["access_token"].as_str().expect("a token"),
-    )
-    .expect("the claims read");
+    let claims =
+        permguard_host_core::token::claims_of(answer["access_token"].as_str().expect("a token"))
+            .expect("the claims read");
     assert_eq!(claims["cnf"], serde_json::json!({ "jkt": jkt }));
     assert_eq!(
         discovery.json().expect("JSON")["plane"],
@@ -352,7 +350,7 @@ impl Prover {
     }
 
     fn jkt(&self) -> String {
-        permguard_host::authz::dpop::thumbprint(&self.jwk()).expect("a thumbprint")
+        permguard_host_core::token::thumbprint(&self.jwk()).expect("a thumbprint")
     }
 
     /// A proof of `POST` to `url`, with `nonce` when given.

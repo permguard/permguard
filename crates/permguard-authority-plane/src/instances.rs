@@ -69,7 +69,7 @@ fn seed_admin(authority: &Authority) {
 }
 
 /// Holds the platform's `acme-ca`, of `ca`, in `authority`'s Identity Sources.
-fn trust(authority: &Authority, ca: &permguard_host::x509::testing::Ca) {
+fn trust(authority: &Authority, ca: &permguard_host_core::x509::testing::Ca) {
     authority
         .identity_sources()
         .change(
@@ -90,7 +90,7 @@ fn trust(authority: &Authority, ca: &permguard_host::x509::testing::Ca) {
 
 /// A token request with a certificate `ca` signed for `uri`, toward `resource`.
 fn certified(
-    ca: &permguard_host::x509::testing::Ca,
+    ca: &permguard_host_core::x509::testing::Ca,
     uri: &str,
     resource: &str,
 ) -> crate::authority::TokenRequest {
@@ -558,7 +558,7 @@ fn two_replicas_serve_one_identity_sources_document_on_postgresql() {
         )
         .expect("a table of the tenants' data"),
     ));
-    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
     crate::ports::IdentitySourceRegistry::change(
         &sources,
         None,
@@ -629,7 +629,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
                 written: vec![crate::bench::x509_source(
                     Tenant::Platform,
                     "acme-ca",
-                    &permguard_host::x509::testing::Ca::new("acme CA", None),
+                    &permguard_host_core::x509::testing::Ca::new("acme CA", None),
                 )],
                 removed: Vec::new(),
             },
@@ -733,7 +733,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
     let now = permguard_core::time::unix_now();
     const HOST: &str =
         "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
     one.identity_sources()
         .change(
             None,
@@ -840,7 +840,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
         &std::env::temp_dir().join(format!("pg-authority-instances-key-{}", std::process::id())),
     );
     let (one, other) = (writer(&database, &rings), instance(&database, &rings));
-    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
     trust(&one, &ca);
     seed_admin(&one);
     const BILLING: &str =
@@ -1204,7 +1204,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
     let now = permguard_core::time::unix_now();
     const DP: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
     const CP: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
-    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
     authority
         .identity_sources()
         .change(
@@ -1354,7 +1354,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     )));
     let replicas = [writer(&first, &rings), instance(&second, &rings)];
 
-    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
     trust(&replicas[0], &ca);
     seed_admin(&replicas[0]);
     seed(

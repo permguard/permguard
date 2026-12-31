@@ -40,7 +40,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_authority_contract::dpop::PROOF_TYPE;
 use permguard_core::codes;
 use permguard_core::{Metric, Metrics};
-use permguard_objects::crypto::thumbprint::JwkMembers;
+use permguard_host_core::token::{thumbprint, token_hash};
 use sha2::{Digest as _, Sha256};
 
 /// The most bytes a proof takes, checked before it is split.
@@ -165,17 +165,6 @@ impl Refusal {
 /// rewrites the host or the path does not break a proof.
 pub fn url_of(public_url: &str, path: &str) -> String {
     format!("{}{path}", public_url.trim_end_matches('/'))
-}
-
-/// The thumbprint (RFC 7638) of a public `jwk`: the SHA-256 of its required members, in that
-/// order and with no spaces, in unpadded base64url. `None` for a key of no type this module reads.
-pub fn thumbprint(jwk: &serde_json::Value) -> Option<String> {
-    JwkMembers::of(jwk).map(|members| members.thumbprint())
-}
-
-/// The SHA-256 of an access token, as a proof's `ath` carries it.
-pub fn token_hash(access_token: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(access_token.as_bytes()))
 }
 
 /// What a proof that verified says, before the replica judges its nonce and `jti`.

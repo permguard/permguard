@@ -358,7 +358,7 @@ impl TlsOptions {
 
         if let Some(path) = self.ca_file.as_deref() {
             for certificate in load_certificates(path)? {
-                permguard_host::x509::check_no_uri_subtree(certificate.as_ref()).map_err(
+                permguard_host_core::x509::check_no_uri_subtree(certificate.as_ref()).map_err(
                     |detail| Error::Material {
                         path: path.to_path_buf(),
                         detail,
@@ -561,7 +561,7 @@ impl ServerCertVerifier for ExpectingIdentifier {
             ocsp_response,
             now,
         )?;
-        let why = match permguard_host::x509::uri_of(end_entity.as_ref()) {
+        let why = match permguard_host_core::x509::uri_of(end_entity.as_ref()) {
             Ok(named) if named == self.expected => return Ok(verified),
             Ok(named) => format!(
                 "the server is not {}: its certificate names {named}",
@@ -858,7 +858,7 @@ mod tests {
 
     /// A listener serving `ca`'s credential for `uri` and `dns`, and its key.
     fn served(
-        ca: &permguard_host::x509::testing::Ca,
+        ca: &permguard_host_core::x509::testing::Ca,
         uri: &str,
         dns: &str,
     ) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
@@ -911,7 +911,7 @@ mod tests {
     fn webpki_refuses_any_uri_subtree_and_holds_a_dns_one() {
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verify = |ca: &permguard_host::x509::testing::Ca, dns: &str| {
+        let verify = |ca: &permguard_host_core::x509::testing::Ca, dns: &str| {
             let mut roots = RootCertStore::empty();
             roots.add(CertificateDer::from(ca.der())).expect("a root");
             let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -932,7 +932,7 @@ mod tests {
                 .map(drop)
         };
         let refused = verify(
-            &permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com"),
+            &permguard_host_core::x509::testing::Ca::uri_constrained("acme CA", "acme.com"),
             "cp.billing.acme.com",
         )
         .expect_err("a URI subtree refuses the URI SAN inside it");
@@ -940,7 +940,7 @@ mod tests {
             refused.to_string().contains("NameConstraintViolation"),
             "{refused}"
         );
-        let domain = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        let domain = permguard_host_core::x509::testing::Ca::new("acme CA", Some("acme.com"));
         verify(&domain, "cp.billing.acme.com").expect("a DNS subtree leaves the URI SAN alone");
         let outside = verify(&domain, "cp.billing.pluto.com").expect_err("a DNS name outside");
         assert!(
@@ -956,7 +956,7 @@ mod tests {
     #[test]
     fn a_plane_attested_under_a_dns_constrained_ca_is_proved_through_the_cli_s_tls() {
         let dir = scratch();
-        let ca = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        let ca = permguard_host_core::x509::testing::Ca::new("acme CA", Some("acme.com"));
         let ca_file = dir.join("acme-ca.pem");
         std::fs::write(&ca_file, ca.pem()).expect("written");
         let client = |expected: &str| {
@@ -1001,7 +1001,7 @@ mod tests {
     #[test]
     fn a_server_name_is_checked_whatever_name_the_connection_asks_for() {
         let dir = scratch();
-        let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+        let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
         let ca_file = dir.join("acme-ca.pem");
         std::fs::write(&ca_file, ca.pem()).expect("written");
         let checking = |name: Option<&str>| TlsOptions {
@@ -1056,7 +1056,7 @@ mod tests {
                 self.0.then_some(()).ok_or_else(|| "not trusted".to_owned())
             }
         }
-        let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+        let ca = permguard_host_core::x509::testing::Ca::new("acme CA", None);
         let reaching = |options: TlsOptions| {
             handshake(
                 TlsOptions {
@@ -1108,7 +1108,7 @@ mod tests {
         let ca_file = dir.join("acme-ca.pem");
         std::fs::write(
             &ca_file,
-            permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com").pem(),
+            permguard_host_core::x509::testing::Ca::uri_constrained("acme CA", "acme.com").pem(),
         )
         .expect("written");
         let refused = TlsOptions {

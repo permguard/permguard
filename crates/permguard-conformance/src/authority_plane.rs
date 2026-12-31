@@ -607,7 +607,7 @@ impl Profile {
         let client_id = self.client_id.clone();
         let answer = self.ask(Some(&client_id), &[], Some(proof), Vec::new(), true)?;
         let claims = self.token_of(&answer, DPOP)?;
-        let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
+        let jkt = permguard_host_core::token::thumbprint(self.key.jwk())
             .ok_or("the credential's key has no thumbprint")?;
         ensure(claims["cnf"] == json!({ "jkt": jkt }), || {
             format!("its `cnf` is {}, not the proof key's `jkt`", claims["cnf"])
@@ -643,7 +643,7 @@ impl Profile {
         let proof = self.proof(&self.token_endpoint()?, nonce.as_deref())?;
         let answer = self.ask(None, &[], Some(proof), Vec::new(), true)?;
         let claims = self.token_of(&answer, DPOP)?;
-        let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
+        let jkt = permguard_host_core::token::thumbprint(self.key.jwk())
             .ok_or("the credential's key has no thumbprint")?;
         ensure(claims["cnf"] == json!({ "jkt": jkt }), || {
             format!("its `cnf` is {}, not the proof key's `jkt`", claims["cnf"])
@@ -911,7 +911,7 @@ impl Profile {
             let answer = self.ask(Some(&client_id), &[], Some(proof.clone()), Vec::new(), true)?;
             if outcome["accepted"] == true {
                 let claims = self.token_of(&answer, DPOP)?;
-                let jkt = permguard_host::authz::dpop::thumbprint(self.key.jwk())
+                let jkt = permguard_host_core::token::thumbprint(self.key.jwk())
                     .ok_or("the credential's key has no thumbprint")?;
                 ensure(claims["cnf"]["jkt"] == jkt.as_str(), || {
                     format!("bound to {}, not the proof's key", claims["cnf"])

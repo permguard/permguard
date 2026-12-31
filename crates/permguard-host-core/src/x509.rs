@@ -1628,13 +1628,6 @@ mod tests {
         );
         check_anchor(&Ca::new("acme CA", Some("acme.com")).der()).expect("a DNS subtree");
         check_anchor(&Ca::new("acme CA", None).der()).expect("no constraint");
-        assert!(
-            crate::authz::server::PlatformAnchor::from_pem(
-                &Ca::uri_constrained("acme CA", "acme.com").pem()
-            )
-            .is_err_and(|why| why.contains("constrains URI names")),
-            "platform.anchor is refused the same"
-        );
     }
 
     #[test]

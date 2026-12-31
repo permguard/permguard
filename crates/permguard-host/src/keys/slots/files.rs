@@ -11,15 +11,10 @@
 use std::sync::Arc;
 
 use super::{Kind, SlotStore, check};
-use crate::keys::{FileKeyProvider, KeyError};
+use crate::keys::FileKeyProvider;
+use permguard_host_core::keys::KeyError;
 use permguard_host_core::storage::write::{Published, publish_immutable, replace_bytes};
 use permguard_host_core::storage::{Dir, StorageError, crash, tombstone};
-
-impl From<StorageError> for KeyError {
-    fn from(error: StorageError) -> Self {
-        Self::Unavailable(Box::new(error))
-    }
-}
 
 fn extension(kind: Kind) -> &'static str {
     match kind {

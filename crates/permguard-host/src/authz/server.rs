@@ -29,7 +29,7 @@ use permguard_core::platform::InfrastructureSource;
 use permguard_core::tls::ServerTrust;
 
 use super::published::PublishedDocument;
-use crate::x509;
+use permguard_host_core::x509;
 
 /// The certificates of `platform.anchor`: the CA under which the Platform Plane and the Authority
 /// Plane prove themselves, every Host's one root of who answers. A CA rotates by adding its new
@@ -484,7 +484,7 @@ mod tests {
     use permguard_authority_contract::published::{MapRule, PublishedBundle, PublishedCrl};
 
     use crate::authz::published;
-    use crate::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
     const CONTROL_PLANE: &str =
@@ -598,6 +598,11 @@ mod tests {
         assert!(
             PlatformAnchor::from_pem(&pem).is_err(),
             "a credential is no anchor"
+        );
+        // Refused where it is configured, as an Identity Source's CA is (`x509::check_anchor`).
+        assert!(
+            PlatformAnchor::from_pem(&Ca::uri_constrained("acme CA", "acme.com").pem())
+                .is_err_and(|why| why.contains("constrains URI names")),
         );
     }
 

@@ -28,9 +28,9 @@ use permguard_objects::cbor::{self, Value};
 
 use super::store::IdentityStore;
 use super::{Identity, IdentityError, Suite, corrupt, slot};
-use crate::keys::KeyProvider;
 use crate::operations::mutation::{Applying, Observed};
 use permguard_host_core::ids::OperationId;
+use permguard_host_core::keys::KeyProvider;
 use permguard_host_core::records::{self, Init};
 
 pub use super::files::{RESET, RESETTING, RETIRED, marked, resume, resume_run};

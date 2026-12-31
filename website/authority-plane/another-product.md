@@ -46,6 +46,7 @@ Your product's crate depends on the Authority Plane and the server kit, and on n
 | `permguard-authority-contract`     | the runtime contract's types, and Permguard's permission catalogue                              |
 | `permguard-server`                 | `PlaneServer`, which serves a module with its listeners, trail, health, readiness and metrics   |
 | `permguard-core`                   | identifiers, tenants and the credential presented at `/token`                                   |
+| `permguard-host-core`              | a certificate chain checked against an anchor                                                   |
 
 ## 2. Backends for the three ports
 
@@ -149,7 +150,7 @@ impl IdentitySourceKind for Example {
     }
 
     fn roots(&self, _source: &IdentitySource) -> Option<BTreeSet<String>> {
-        Some(BTreeSet::from([permguard_host::x509::sha256_hex(&self.anchor)])) // the root its tokens record
+        Some(BTreeSet::from([permguard_host_core::x509::sha256_hex(&self.anchor)])) // the root its tokens record
     }
 
     fn terms(&self, _source: &IdentitySource) -> Vec<String> {
@@ -181,7 +182,7 @@ impl IdentitySourceKind for Example {
         }
         let name = credential.client_id.strip_prefix("example:").ok_or(Unproved::InvalidClient)?;
         let subject = format!("example://idp/{name}");
-        let named = permguard_host::x509::verify_named(credential.chain, std::slice::from_ref(&self.anchor), None, now)
+        let named = permguard_host_core::x509::verify_named(credential.chain, std::slice::from_ref(&self.anchor), None, now)
             .map_err(|_| Unproved::InvalidClient)?;
         if !named.uris.contains(&subject) {
             return Err(Unproved::InvalidClient);

@@ -217,8 +217,7 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
             Some(CONTROL_PLANE),
         )
         .unwrap_or_else(|refused| panic!("{scheme}: the developer's token: {refused}"));
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(&bound).expect("the claims read");
+        let claims = permguard_host_core::token::claims_of(&bound).expect("the claims read");
         assert_eq!(claims["sub"].as_str(), Some(developer.as_str()), "{scheme}");
         assert_eq!(
             claims["permguard_tenant"],
@@ -274,8 +273,7 @@ fn the_development_people_are_proved_by_the_local_identity_source() {
             None,
         )
         .unwrap_or_else(|refused| panic!("{scheme}: the administrator's token: {refused}"));
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(&administers).expect("the claims");
+        let claims = permguard_host_core::token::claims_of(&administers).expect("the claims");
         assert_eq!(claims["aud"].as_str(), Some(AUTHORITY_PLANE));
         assert_eq!(
             claims["permguard_tenant"],

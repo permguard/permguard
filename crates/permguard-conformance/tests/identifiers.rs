@@ -56,7 +56,7 @@ fn the_check_refuses_the_three_forms_and_nothing_else() {
             let file = path.split('/');
             let resource = selector.split_once('/');
             let spiffe = format!("spiffe://{trust_domain}/{name}");
-            let other = uri.starts_with(permguard_host::spiffe::SCHEME);
+            let other = uri.starts_with(permguard_host_core::spiffe::SCHEME);
             let message = format!("`{text}` is not `permguard://<org>/<partition>/<region>/`");
             let whole = format!("permguard://cluster.local/global/local-region/platform/platform-plane");
             let url = url.starts_with("https://");

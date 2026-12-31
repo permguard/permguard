@@ -71,7 +71,7 @@ pub struct Certificate {
 /// Where a credential's private key is: its PEM, read from its file, or the Host's custody.
 enum Key {
     Pem(Zeroizing<Vec<u8>>),
-    Held(Arc<permguard_host::credential::HeldKey>),
+    Held(Arc<permguard_host_core::keys::HeldKey>),
 }
 
 impl std::fmt::Debug for Certificate {
@@ -107,7 +107,7 @@ impl Certificate {
     /// custody (`req1-iam-community.md` The key is the identity).
     pub fn held(
         chain_pem: Vec<u8>,
-        key: Arc<permguard_host::credential::HeldKey>,
+        key: Arc<permguard_host_core::keys::HeldKey>,
     ) -> Result<Self, String> {
         let digest = digest_of(&chain_pem, format!("{key:?}").as_bytes());
         Self::read_chain(chain_pem, digest, |_| {
@@ -229,7 +229,7 @@ fn client_id_of(uris: &[&str]) -> Result<Option<String>, String> {
         .collect();
     match (named.as_slice(), uris) {
         ([one], _) => Ok(Some((*one).to_owned())),
-        ([], [svid]) if svid.starts_with(permguard_host::spiffe::SCHEME) => {
+        ([], [svid]) if svid.starts_with(permguard_host_core::spiffe::SCHEME) => {
             Ok(Some((*svid).to_owned()))
         }
         ([], _) => Ok(None),
@@ -243,7 +243,7 @@ fn client_id_of(uris: &[&str]) -> Result<Option<String>, String> {
 /// The rustls signing key of a key the Host's custody holds: a handshake signs there, the client's
 /// or a listener's.
 pub fn held_signing_key(
-    key: &Arc<permguard_host::credential::HeldKey>,
+    key: &Arc<permguard_host_core::keys::HeldKey>,
 ) -> Result<Arc<dyn rustls::sign::SigningKey>, String> {
     use permguard_host::identity::Suite;
     let algorithm = match key.suite() {
@@ -282,7 +282,7 @@ enum Source {
     Held {
         certificate: PathBuf,
         chain: Option<PathBuf>,
-        key: Arc<permguard_host::credential::HeldKey>,
+        key: Arc<permguard_host_core::keys::HeldKey>,
     },
     /// The X.509-SVID the Workload API gives (`req1-iam-community.md` CLI, SDKs), read from the
     /// one reader this process keeps for its socket and SPIFFE ID.
@@ -351,7 +351,7 @@ impl CertificateCredential {
 
     /// The certificate at `certificate`, whose key the Host's custody holds: `key`, matched to
     /// the certificate it opened with. A certificate replaced on disk must be of the same key.
-    pub fn held(certificate: PathBuf, key: Arc<permguard_host::credential::HeldKey>) -> Self {
+    pub fn held(certificate: PathBuf, key: Arc<permguard_host_core::keys::HeldKey>) -> Self {
         Self::of(Source::Held {
             certificate,
             chain: None,
@@ -566,9 +566,9 @@ struct Material {
 /// certificate keeps its key, or the space opens its new key.
 fn held_matches(
     certificate: &Path,
-    key: &permguard_host::credential::HeldKey,
+    key: &permguard_host_core::keys::HeldKey,
 ) -> Result<(), String> {
-    let (suite, public) = permguard_host::credential::public_key_of(certificate)?;
+    let (suite, public) = permguard_host_core::keys::public_key_of(certificate)?;
     if suite != key.suite() || public != key.public() {
         return Err(format!(
             "{}: the certificate is not of the key the custody holds ({key:?})",

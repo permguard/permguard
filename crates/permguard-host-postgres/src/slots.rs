@@ -10,8 +10,8 @@
 //! on this backend. Every instance reads the same rows, so every instance signs with the same
 //! keys, unsealed under the same key-encryption key or asked of the same KMS.
 
-use permguard_host::keys::KeyError;
 use permguard_host::keys::slots::{Kind, SlotStore, check};
+use permguard_host_core::keys::KeyError;
 
 use permguard_postgres::database::{Database, DbError, Failure};
 

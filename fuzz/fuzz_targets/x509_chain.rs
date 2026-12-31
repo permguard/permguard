@@ -5,7 +5,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 // A chain as a TLS handshake hands it over, a client's to `/token` and a server's to a Host that
 // checks who answers: the bytes as one certificate, and split in two as an end entity and an

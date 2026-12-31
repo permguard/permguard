@@ -15,7 +15,7 @@ use crate::fetcher::Read;
 use crate::identity_sources::SourceRef;
 use crate::identity_sources::settings::Material;
 use crate::identity_sources::settings::pem_of;
-use permguard_host::spiffe::Bundle;
+use permguard_host_core::spiffe::Bundle;
 
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/payments-dp-01";
 const PAYMENTS_CP: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/payments";
@@ -175,7 +175,7 @@ fn an_svid_gets_the_token_of_the_identifier_its_mapping_gives() {
     );
     assert_eq!(
         recorded.anchor.as_deref(),
-        Some(permguard_host::x509::sha256_hex(&spire_ca.der()).as_str()),
+        Some(permguard_host_core::x509::sha256_hex(&spire_ca.der()).as_str()),
         "the root of the bundle it chained to"
     );
     // The rule that mirrors the identifier maps the same Data Plane, and the exact identity is
@@ -574,7 +574,7 @@ fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists() {
     );
     let crl = |ca: &Ca, revoked: &[&[u8]], issued: i32| {
         Read::Crl(
-            permguard_host::x509::pem_crl(&ca.crl_pem_between(revoked, issued, 9999))
+            permguard_host_core::x509::pem_crl(&ca.crl_pem_between(revoked, issued, 9999))
                 .expect("a CRL"),
         )
     };
@@ -811,7 +811,7 @@ fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewh
             &operator(),
             "platform",
             "acme-spire",
-            endpoint(Some(permguard_host::spiffe::testing::bundle_json(
+            endpoint(Some(permguard_host_core::spiffe::testing::bundle_json(
                 &[spire_ca.der()],
                 3,
                 300,
@@ -923,7 +923,7 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_source() {
         let mut answers = Answers::default();
         answers.0.insert(
             "https://spire.acme.com/bundle".to_owned(),
-            Ok(permguard_host::spiffe::testing::bundle_json(
+            Ok(permguard_host_core::spiffe::testing::bundle_json(
                 &[acme_old.der(), acme_new.der()],
                 43,
                 300,

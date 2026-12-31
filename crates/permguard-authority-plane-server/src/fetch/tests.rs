@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
@@ -218,7 +218,7 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
 
     let ca = Ca::new("public CA", None);
     let (certificate, key) = web_certificate(&ca);
-    let bundle = permguard_host::spiffe::testing::bundle_json(&[ca.der()], 1, 300);
+    let bundle = permguard_host_core::spiffe::testing::bundle_json(&[ca.der()], 1, 300);
     let (address, connections) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
     let url = format!("https://{address}/bundle");
     let refused = HttpFetch::new(Egress::default(), web_roots(&ca))
@@ -260,7 +260,7 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
         .fetch(&url, "application/json", &Endpoint::Web)
         .await
         .expect("allowed");
-    assert!(permguard_host::spiffe::Bundle::parse(&read.body).is_ok());
+    assert!(permguard_host_core::spiffe::Bundle::parse(&read.body).is_ok());
     assert_eq!(read.max_age, None);
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
@@ -328,7 +328,7 @@ fn refused_text(refused: &Refused) -> String {
 async fn an_https_spiffe_endpoint_is_trusted_by_its_svid_only() {
     let spire = Ca::new("acme SPIRE", None);
     let (certificate, key) = spire.issue_server("spiffe://acme.com/spire/server", &["localhost"]);
-    let bundle = permguard_host::spiffe::testing::bundle_json(&[spire.der()], 9, 300);
+    let bundle = permguard_host_core::spiffe::testing::bundle_json(&[spire.der()], 9, 300);
     let (address, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
     let fetcher = HttpFetch::new(loopback(), rustls::RootCertStore::empty());
     let url = format!("https://{address}/");
@@ -380,7 +380,7 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
 
     let ca = Ca::new("public CA", None);
     let (certificate, key) = web_certificate(&ca);
-    let bundle = permguard_host::spiffe::testing::bundle_json(&[ca.der()], 3, 300);
+    let bundle = permguard_host_core::spiffe::testing::bundle_json(&[ca.der()], 3, 300);
     let (failing, _) = serve(certificate.clone(), &key, Answer::Status(500)).await;
     let (serving, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
     let fetcher = HttpFetch::new(loopback(), web_roots(&ca));

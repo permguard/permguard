@@ -177,7 +177,7 @@ pub fn max_lifetime(profile: AssuranceProfile) -> u64 {
 /// The token requests per source within a minute.
 pub const SOURCE_REQUESTS_PER_MINUTE: u32 = 300;
 /// The most bytes a token takes.
-pub const MAX_TOKEN_BYTES: usize = permguard_host::authz::access_tokens::MAX_TOKEN_BYTES;
+pub const MAX_TOKEN_BYTES: usize = permguard_host_core::token::MAX_TOKEN_BYTES;
 /// The most bytes a list token takes.
 pub const MAX_LIST_TOKEN_BYTES: usize = permguard_host::authz::status_lists::MAX_LIST_TOKEN_BYTES;
 /// The edition this build serves.

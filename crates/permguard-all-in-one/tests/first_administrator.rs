@@ -171,7 +171,7 @@ fn a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administer
         "{}",
         issued.1
     );
-    let claims = permguard_host::authz::access_tokens::claims_of(&token).expect("its claims");
+    let claims = permguard_host_core::token::claims_of(&token).expect("its claims");
     assert_eq!(claims["sub"], administrator);
     assert!(claims["cnf"]["x5t#S256"].is_string(), "{claims}");
     for (status, body) in [basic, post] {

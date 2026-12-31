@@ -5,7 +5,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use permguard_host::spiffe::{Bundle, SpiffeId};
+use permguard_host_core::spiffe::{Bundle, SpiffeId};
 
 // What a SPIFFE trust domain hands the Authority Plane: its bundle, as its endpoint serves it or
 // as the first one handed over, and a SPIFFE ID, as an X.509-SVID's URI SAN or `client_id` names

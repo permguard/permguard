@@ -54,7 +54,7 @@ pub struct Host {
 /// The Host of `root`: its identity provisioned on the first open, opened again on a restart.
 pub fn host(root: &Path) -> Host {
     let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
-    let provider: Arc<dyn permguard_host::keys::KeyProvider> = Arc::new(FileKeyProvider::new(
+    let provider: Arc<dyn permguard_host_core::keys::KeyProvider> = Arc::new(FileKeyProvider::new(
         directories(&volume).expect("the identity directory").1,
     ));
     let identity = if permguard_host::identity::is_provisioned(&volume).expect("read") {
@@ -78,7 +78,8 @@ pub fn host(root: &Path) -> Host {
     let identity = identity.with_provisioner(Arc::new(move |_| {
         Ok(Arc::new(FileKeyProvider::new(
             permguard_host_core::storage::Dir::open(&keys)?,
-        )) as Arc<dyn permguard_host::keys::KeyProvider>)
+        ))
+            as Arc<dyn permguard_host_core::keys::KeyProvider>)
     }));
     Host {
         volume,

@@ -17,10 +17,16 @@ publish = false
 # only; a release build never carries the check.
 crash-points = ["permguard-host-core/crash-points"]
 # A test Authority Plane minting signed tokens and lists (`authz::testing`), for the tests of
-# every crate that authorizes a token, a certificate authority signing credentials
-# (`x509::testing`), and the proof a surface's store pool holds behind a slow store
-# (`blocking::testing`), which waits on the runtime's clock. Tests only.
-test-support = ["dep:rcgen", "tokio/time", "permguard-core/test-support"]
+# every crate that authorizes a token, a credential written where a start reads it
+# (`credential::testing`), the certificate authority that signs one (`permguard-host-core`'s), and
+# the proof a surface's store pool holds behind a slow store (`blocking::testing`), which waits on
+# the runtime's clock. Tests only.
+test-support = [
+    "dep:rcgen",
+    "tokio/time",
+    "permguard-core/test-support",
+    "permguard-host-core/test-support",
+]
 
 [dependencies]
 permguard-authority-contract.workspace = true
@@ -48,11 +54,9 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # lists' signatures (`authz`); the retry jitter (`jitter`).
 ring.workspace = true
 sha2.workspace = true
-# The one URI SAN of the Host's and each Plane's credential, its identifier (`credential`); the
-# credentials checked against an authority's anchors, chains, name constraints and CRLs, with the
-# `ring` rustls already links (`x509`, `verify`).
-x509-parser = { workspace = true, features = ["verify"] }
-# The certificate authority and credentials `x509::testing` makes, under `test-support` only.
+# The one URI SAN of the Host's and each Plane's credential, its identifier (`credential`).
+x509-parser.workspace = true
+# The credentials `credential::testing` makes, under `test-support` only.
 rcgen = { workspace = true, optional = true }
 # The secret handle's HMAC, computed inside the Host, and the key wiped when it is dropped
 # (`composition`).
@@ -68,8 +72,9 @@ name = "crash_points"
 required-features = ["crash-points"]
 
 [dev-dependencies]
-# Credentials of the tests (`credential`).
+# Credentials of the tests (`credential`), and the certificate authority that signs them.
 rcgen.workspace = true
+permguard-host-core = { workspace = true, features = ["test-support"] }
 # The audit handle and the Operations API mutations are async (`composition` and `api` tests).
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # The Platform Plane's configuration the platform record's tests publish from (`platform`).

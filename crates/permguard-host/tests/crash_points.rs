@@ -1419,10 +1419,11 @@ mod identifying {
     use permguard_host::authz::store::files::FileBootstrap;
     use permguard_host::identity::reset::{self, Provisioner};
     use permguard_host::identity::{self, Identities, Identity, IdentityError, Suite};
-    use permguard_host::keys::{FileKeyProvider, KeyProvider};
+    use permguard_host::keys::FileKeyProvider;
     use permguard_host::operations::grants::{self, Grants};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
+    use permguard_host_core::keys::KeyProvider;
     use permguard_host_core::storage::volume::Volume;
 
     const NOW: u64 = 1_800_000_000;

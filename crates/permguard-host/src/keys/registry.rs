@@ -324,13 +324,13 @@ mod custody_tests {
     use permguard_core::keys::{PublicSet as _, Sign as _};
 
     use super::*;
-    use crate::keys::KeyProvider as _;
     use crate::keys::custody::{Custodian, Keks, SecretKek};
     use crate::keys::home;
     use crate::keys::record::Kind;
     use crate::keys::ring::journal_entries;
     use crate::keys::ring::testing::DATA_ATTEST;
     use crate::secrets::{KeyVersion, Root};
+    use permguard_host_core::keys::KeyProvider as _;
     use permguard_host_core::storage::volume::Volume;
 
     fn kek(name: &str, version: u64, byte: u8) -> Arc<dyn crate::keys::custody::Wrap> {

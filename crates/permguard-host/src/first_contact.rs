@@ -38,8 +38,9 @@ pub use zeroize::Zeroizing;
 
 use permguard_core::identifier::PermguardId;
 
-use crate::credential::{HeldKey, KeyAt, Source, SpaceCredential};
+use crate::credential::{KeyAt, Source, SpaceCredential};
 use crate::identity::Suite;
+use permguard_host_core::keys::HeldKey;
 
 /// The `typ` of a first-contact proof.
 pub const PROOF_TYPE: &str = "permguard-first-contact+jwt";
@@ -111,7 +112,7 @@ fn signed(
     signer: impl FnOnce(&[u8]) -> Result<Signer, String>,
 ) -> Result<String, String> {
     check_challenge(&claims.challenge)?;
-    let chain = crate::x509::pem_certificates(
+    let chain = permguard_host_core::x509::pem_certificates(
         std::str::from_utf8(chain_pem).map_err(|_| "the credential is not PEM text".to_owned())?,
     )?;
     let leaf = chain
@@ -382,7 +383,7 @@ impl SigningCredential {
     /// The end entity of the credential as it is now, in DER, and the key that signs for it.
     fn leaf_and_signer(&self) -> Result<(Vec<u8>, Signer), String> {
         let (chain, key) = self.read()?;
-        let leaf = crate::x509::pem_certificates(
+        let leaf = permguard_host_core::x509::pem_certificates(
             std::str::from_utf8(&chain).map_err(|_| "the credential is not PEM text".to_owned())?,
         )?
         .into_iter()
@@ -399,7 +400,7 @@ impl SigningCredential {
     /// `credential` names (`req1-iam-community.md` Key registration).
     pub fn thumbprint(&self) -> Result<String, String> {
         let (leaf, _) = self.leaf_and_signer()?;
-        crate::x509::key_of(&leaf)
+        permguard_host_core::x509::key_of(&leaf)
             .ok_or_else(|| "the credential's key has no RFC 7638 thumbprint".to_owned())
     }
 
@@ -412,7 +413,7 @@ impl SigningCredential {
         thumbprint: &str,
     ) -> Result<(), String> {
         let (leaf, signer) = self.leaf_and_signer()?;
-        if crate::x509::key_of(&leaf).as_deref() != Some(thumbprint) {
+        if permguard_host_core::x509::key_of(&leaf).as_deref() != Some(thumbprint) {
             return Err("the credential's key changed since the registration named it".to_owned());
         }
         let alg =
@@ -644,7 +645,11 @@ mod tests {
                 .as_deref(),
             Some(CONTROL_PLANE)
         );
-        let leaf = |pem: &str| crate::x509::pem_certificates(pem).expect("PEM").remove(0);
+        let leaf = |pem: &str| {
+            permguard_host_core::x509::pem_certificates(pem)
+                .expect("PEM")
+                .remove(0)
+        };
         for held in [first, second] {
             let (verified, chain) =
                 verify(&credential.sign(&claims()).expect("signed")).expect("the proof verifies");

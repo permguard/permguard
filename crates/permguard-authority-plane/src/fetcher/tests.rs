@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 
 use super::*;
 
@@ -232,7 +232,7 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
     );
     answers.0.insert(
         "https://working.example/bundle".to_owned(),
-        Ok(permguard_host::spiffe::testing::bundle_json(&[ca.der()], 3, 300).into_bytes()),
+        Ok(permguard_host_core::spiffe::testing::bundle_json(&[ca.der()], 3, 300).into_bytes()),
     );
     let schedule = Schedule::default();
     let now = 1_000;
@@ -284,9 +284,10 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
     assert_eq!(fetches.len(), 2, "one fetch a CRL");
     assert_eq!(next_read(&fetches[0], None), 0, "none read yet");
     let crl = ca.crl_pem_between(&[], 2020, 2040);
-    let (issued, next_update) =
-        permguard_host::x509::crl_times(&permguard_host::x509::pem_crl(&crl).expect("a CRL"))
-            .expect("its dates");
+    let (issued, next_update) = permguard_host_core::x509::crl_times(
+        &permguard_host_core::x509::pem_crl(&crl).expect("a CRL"),
+    )
+    .expect("its dates");
     let mut material = Held::default();
     material.crls.insert(url.to_owned(), crl);
     let fetches = Due::of(&x509(material)).expect("its fetches");

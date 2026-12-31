@@ -121,7 +121,7 @@ fn collector_roots(path: &Path) -> Result<rustls::RootCertStore> {
     }
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates {
-        permguard_host::x509::check_ca(certificate.as_ref()).map_err(|why| anyhow!(why))?;
+        permguard_host_core::x509::check_ca(certificate.as_ref()).map_err(|why| anyhow!(why))?;
         roots
             .add(certificate)
             .map_err(|error| anyhow!("a CA certificate is not a trust anchor: {error}"))?;

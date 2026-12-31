@@ -74,7 +74,7 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf) {
     .expect("the configuration file");
     std::fs::write(
         dir.join("anchor.pem"),
-        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None).pem(),
     )
     .expect("the anchor");
     // The platform record the Host holds names this Audit Plane and this Inventory Plane.

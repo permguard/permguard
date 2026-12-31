@@ -63,7 +63,7 @@ fn control_space_of(host_id: &HostId) -> crate::spaces::Space {
 /// Writes the credentials of the Host `host_id` at `root`, its Control Plane `control`'s among
 /// them, under a new test CA: answers the CA's DER.
 fn attest(root: &std::path::Path, host_id: &HostId, control: &crate::spaces::Space) -> Vec<u8> {
-    let ca = crate::x509::testing::Ca::new("acme-ca", None);
+    let ca = permguard_host_core::x509::testing::Ca::new("acme-ca", None);
     let (data, data_key) = ca.issue(&data_space_of(host_id).identifier().to_string());
     let (control, control_key) = ca.issue_server(&control.identifier().to_string(), &["localhost"]);
     for (name, der, key) in [("data", data, data_key), ("control", control, control_key)] {
@@ -109,7 +109,7 @@ impl Host {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let provider: Arc<dyn crate::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(crate::keys::FileKeyProvider::new(
                 identity::directories(&volume).expect("the identity").1,
             ));
@@ -175,7 +175,9 @@ impl Host {
     ) {
         let certificate = self.root.join(format!("{name}.pem"));
         let pem = std::fs::read_to_string(&certificate).expect("the credential reads");
-        let der = crate::x509::pem_certificates(&pem).expect("PEM").remove(0);
+        let der = permguard_host_core::x509::pem_certificates(&pem)
+            .expect("PEM")
+            .remove(0);
         (
             crate::first_contact::SigningCredential::at(
                 certificate,
@@ -194,7 +196,9 @@ impl Host {
     /// The certificate of this Host's space `name`, `data` or `control`, DER.
     pub(crate) fn certificate(&self, name: &str) -> Vec<u8> {
         let pem = std::fs::read_to_string(self.root.join(format!("{name}.pem"))).expect("reads");
-        crate::x509::pem_certificates(&pem).expect("PEM").remove(0)
+        permguard_host_core::x509::pem_certificates(&pem)
+            .expect("PEM")
+            .remove(0)
     }
 
     /// The Control Plane space this Host coordinates from.
@@ -256,7 +260,7 @@ impl Host {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("the copy is claimed");
-        let provider: Arc<dyn crate::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(crate::keys::FileKeyProvider::new(
                 identity::directories(&volume).expect("the identity").1,
             ));

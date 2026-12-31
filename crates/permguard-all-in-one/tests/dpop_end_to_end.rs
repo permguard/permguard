@@ -491,10 +491,8 @@ impl Authorizer for Fixed {
 
 /// A token's claims.
 fn claims_of(token: &Secret) -> serde_json::Value {
-    permguard_host::authz::access_tokens::claims_of(
-        std::str::from_utf8(token.expose()).expect("text"),
-    )
-    .expect("its claims")
+    permguard_host_core::token::claims_of(std::str::from_utf8(token.expose()).expect("text"))
+        .expect("its claims")
 }
 
 /// The Control Plane's catalog at `url` with `tls`.

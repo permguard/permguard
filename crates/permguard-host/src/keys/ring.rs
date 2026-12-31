@@ -40,11 +40,10 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
 use super::record::{Entry, KeyView, Kind, MAX_REASON_BYTES, State, View};
-use super::{KeyError as ProviderError, KeyProvider};
 use crate::operations::mutation::{Applying, Domain, Observed};
 use crate::time::TimeGuard;
 use permguard_host_core::ids::OperationId;
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{KeyError as ProviderError, KeyProvider, PublicKey};
 use permguard_host_core::records::RecordError;
 use permguard_host_core::rings::{HOST_IDENTITY, has_keys};
 use permguard_host_core::statement::{Binding, verify_binding};

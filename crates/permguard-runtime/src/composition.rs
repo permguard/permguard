@@ -6357,7 +6357,7 @@ mod tests {
         };
         use permguard_host::authz::authority::Contact;
         use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
-        use permguard_host::x509::testing::Ca;
+        use permguard_host_core::x509::testing::Ca;
 
         let root = std::env::temp_dir().join(format!(
             "permguard-runtime-svid-held-{}",
@@ -6576,7 +6576,7 @@ mod tests {
             };
             use permguard_host::authz::authority::Contact;
             use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
-            use permguard_host::x509::testing::Ca;
+            use permguard_host_core::x509::testing::Ca;
 
             let root = std::env::temp_dir().join(format!("pg-f5-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);

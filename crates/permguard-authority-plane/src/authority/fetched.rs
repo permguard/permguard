@@ -42,7 +42,7 @@ use crate::identity_sources::settings::{
 };
 use crate::identity_sources::{DOMAIN, IdentitySource, OIDC, SourceState, actions};
 use crate::ports::IdentitySourcesChange;
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// What storing a fetch did.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

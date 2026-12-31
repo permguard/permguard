@@ -29,8 +29,7 @@ use zeroize::Zeroizing;
 use permguard_host::identity::Suite;
 use permguard_host::keys::custody::{Dek, Remote, Wrap, WrapError};
 use permguard_host::keys::slots::{Kind, SlotStore};
-use permguard_host::keys::{Custody, KeyError, KeyProvider};
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{Custody, KeyError, KeyProvider, PublicKey};
 
 /// The wrapping algorithm a PKCS#11 KEK writes.
 pub const WRAP_PKCS11: &str = permguard_core::domains::format::PKCS11_KEK_WRAP_V1;

@@ -334,7 +334,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_delivery_to_a_plane_that_never_answers_holds_no_async_worker() {
         let silent = Silent::start();
-        let ca = permguard_host::x509::testing::Ca::new("acme credential CA", None);
+        let ca = permguard_host_core::x509::testing::Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
         let url = format!("https://{}", silent.address);
         let source = Arc::new(

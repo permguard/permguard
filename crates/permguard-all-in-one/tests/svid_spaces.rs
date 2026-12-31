@@ -173,7 +173,7 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         operations: hosts::free_port(),
     };
     // The SPIFFE trust domain: a fixed root, and a Workload API giving each Host the SVID it names.
-    let spire = permguard_host::x509::testing::Ca::new("localhost SPIRE", None);
+    let spire = permguard_host_core::x509::testing::Ca::new("localhost SPIRE", None);
 
     // 1. The first Host's own space by an SVID: refused before its Workload API is asked.
     let (socket, asked) = workload_api::workload_api(&spire, "spiffe://localhost/host/first");

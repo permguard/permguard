@@ -821,11 +821,11 @@ fn permissions_and_tokens_answer_the_same_over_both() {
         ..permguard_client::authority::TokenAsk::default()
     })
     .unwrap_or_else(|failure| panic!("the developer's token: {}", failure.detail));
-    let jti = permguard_host::authz::access_tokens::claims_of(&developer.access_token)
-        .expect("the claims")["jti"]
-        .as_str()
-        .expect("a jti")
-        .to_owned();
+    let jti =
+        permguard_host_core::token::claims_of(&developer.access_token).expect("the claims")["jti"]
+            .as_str()
+            .expect("a jti")
+            .to_owned();
     let revoked = api.ok(
         200,
         "POST",

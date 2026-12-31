@@ -665,7 +665,7 @@ fn remote_add_proves_the_identifier_before_remembering() {
     let anchor = dir.join("anchor.pem");
     std::fs::write(
         &anchor,
-        permguard_host::x509::testing::Ca::new("acme", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("acme", None).pem(),
     )
     .unwrap();
     let add = run(
@@ -2955,7 +2955,7 @@ fn under_the_anchor_a_plane_in_the_clear_is_refused_before_anything_is_sent() {
     let anchor = dir.join("anchor.pem");
     std::fs::write(
         &anchor,
-        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None).pem(),
     )
     .expect("written");
     let anchor = anchor.to_str().expect("a UTF-8 path");

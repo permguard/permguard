@@ -51,6 +51,8 @@ permguard-authority-plane.workspace = true
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
+# The certificates and the bundles an Identity Source publishes, read as they are fetched.
+permguard-host-core.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true
@@ -90,7 +92,7 @@ permguard-client = { workspace = true, features = ["authority", "http"] }
 permguard-conformance.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # The ids and the names of the rings the tests compose a Host with.
-permguard-host-core.workspace = true
+permguard-host-core = { workspace = true, features = ["test-support"] }
 # The certificates of the endpoints the trust fetcher's tests reach.
 rcgen.workspace = true
 # The DPoP proofs a client signs at the token endpoint.

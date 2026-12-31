@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use permguard_client::credentials::CertificateCredential;
 use permguard_client::workload_api::{WorkloadApi, X509Svid, X509SvidRequest, X509SvidResponse};
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 
 const CHECKOUT: &str = "spiffe://acme.com/ns/checkout/sa/checkout";
 const OTHER: &str = "spiffe://acme.com/ns/checkout/sa/other";
@@ -464,8 +464,8 @@ fn a_rotation_pushed_on_the_open_stream_is_taken() {
         api.fetch().expect("an SVID").0 != first
     });
     let (chain, _) = api.fetch().expect("the rotated SVID");
-    let shown =
-        permguard_host::x509::pem_certificates(std::str::from_utf8(&chain).unwrap()).expect("PEM");
+    let shown = permguard_host_core::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
+        .expect("PEM");
     assert_eq!(
         shown[0],
         rotated.x509_svid[..shown[0].len()],
@@ -611,7 +611,7 @@ fn a_silent_stream_is_opened_again_past_the_renewal_point() {
         let (chain, _) = api.fetch().expect("an SVID before the one held ends");
         if chain != held {
             let shown =
-                permguard_host::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
+                permguard_host_core::x509::pem_certificates(std::str::from_utf8(&chain).unwrap())
                     .expect("PEM");
             assert_eq!(
                 shown[0],

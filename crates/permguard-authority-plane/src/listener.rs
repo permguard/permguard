@@ -21,7 +21,7 @@ use permguard_core::tls::ClientTrust;
 use crate::identity_sources::settings::{self, Material, SpiffeSettings, X509Settings};
 use crate::identity_sources::{IdentitySource, SPIFFE, SourceState, X509};
 use crate::ports::{BackendError, IdentitySourceRegistry};
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// One source's material, as a handshake verifies a chain against it.
 enum Anchored {
@@ -167,7 +167,7 @@ mod tests {
     use crate::identity_sources::local::LocalSources;
     use crate::ports::IdentitySourcesChange;
     use permguard_core::identifier::Tenant;
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     fn sources(tag: &str) -> (std::path::PathBuf, LocalSources) {
         let root = std::env::temp_dir().join(format!(

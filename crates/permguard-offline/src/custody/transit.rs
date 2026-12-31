@@ -45,8 +45,7 @@ use zeroize::Zeroizing;
 use permguard_host::identity::Suite;
 use permguard_host::keys::custody::{Remote, Wrap};
 use permguard_host::keys::slots::{Kind, SlotStore};
-use permguard_host::keys::{Custody, KeyError, KeyProvider};
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{Custody, KeyError, KeyProvider, PublicKey};
 
 /// How long one Transit request may take before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);

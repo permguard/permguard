@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 use support::hosts::{self, ADMINISTRATOR, Cli, Credential, PREFIX, Running, Scratch};
 
 /// The test each binary runs an offline command line in ([`hosts::offline_entry`]).

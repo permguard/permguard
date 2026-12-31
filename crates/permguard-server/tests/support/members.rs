@@ -83,7 +83,7 @@ impl WorkloadCredential {
     /// The certificate, DER.
     pub fn der(&self) -> Vec<u8> {
         let pem = std::fs::read_to_string(&self.certificate).expect("the certificate reads");
-        permguard_host::x509::pem_certificates(&pem)
+        permguard_host_core::x509::pem_certificates(&pem)
             .expect("PEM")
             .remove(0)
     }
@@ -112,7 +112,7 @@ impl WorkloadCredential {
 /// Control Planes its workloads ask tokens toward.
 pub struct Trusted {
     pub authority: TestAuthority,
-    pub ca: permguard_host::x509::testing::Ca,
+    pub ca: permguard_host_core::x509::testing::Ca,
     coordinators: Mutex<Vec<PermguardId>>,
 }
 
@@ -121,7 +121,7 @@ impl Trusted {
     pub fn new() -> Arc<Self> {
         let trusted = Self {
             authority: TestAuthority::new(),
-            ca: permguard_host::x509::testing::Ca::new("acme-ca", None),
+            ca: permguard_host_core::x509::testing::Ca::new("acme-ca", None),
             coordinators: Mutex::new(Vec::new()),
         };
         let mut published = identity_source("acme-ca", &format!("{PARTITION}/"));

@@ -318,8 +318,7 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
         let none = tls(&pki, None);
 
         let bound = token(&authority, &one, &format!("{ATTESTED}client-one"));
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(&bound).expect("the claims read");
+        let claims = permguard_host_core::token::claims_of(&bound).expect("the claims read");
         assert_eq!(
             claims["cnf"]["x5t#S256"].as_str(),
             Some(thumbprint(&pki.one.2).as_str()),

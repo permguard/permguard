@@ -26,7 +26,7 @@ use permguard_core::config::{
     SETTING_OTEL_HEADERS_REF, SETTING_OTEL_TLS_CA, SETTING_OTEL_TLS_CERT, SETTING_OTEL_TLS_KEY,
 };
 use permguard_core::{BuildSettings, Config, Layers, SecretStore};
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 use permguard_server::logging;
 use permguard_std::secrets::DirectorySecretStore;
 use rustls::pki_types::pem::PemObject as _;

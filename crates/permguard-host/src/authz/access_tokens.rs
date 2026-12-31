@@ -34,11 +34,11 @@ use permguard_core::authz::{
 };
 use permguard_core::identifier::PermguardId;
 
+use permguard_host_core::token::{MAX_TOKEN_BYTES, key_id_of};
+
 use super::dpop;
 use super::status_lists::{HeldList, HeldLists, PinnedKey};
 
-/// The most bytes an access token takes, checked before it is split.
-pub const MAX_TOKEN_BYTES: usize = 8 * 1024;
 /// The clock skew a token's times are judged within.
 pub const CLOCK_SKEW: u64 = 60;
 /// A list's status for a token that may be used.
@@ -184,43 +184,6 @@ pub struct Verified {
     /// `client_id`, the identifier of the workload it was obtained by.
     pub client_id: String,
     pub grant: TokenGrant,
-}
-
-/// Whether `token` reads as a compact JWS whose header says `at+jwt`.
-pub fn is_access_token(token: &str) -> bool {
-    token.len() <= MAX_TOKEN_BYTES
-        && token
-            .split('.')
-            .next()
-            .and_then(|header| URL_SAFE_NO_PAD.decode(header).ok())
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|header| header.get("typ")?.as_str().map(str::to_owned))
-            .is_some_and(|typ| typ == permguard_core::domains::jwt::ACCESS_TOKEN)
-}
-
-/// The claims a token carries, read without verifying anything: what a client shows of the token
-/// it holds, never what a Plane decides by. `None` for anything that is not a compact JWS of at
-/// most [`MAX_TOKEN_BYTES`] whose payload is an object.
-pub fn claims_of(token: &str) -> Option<serde_json::Value> {
-    if token.len() > MAX_TOKEN_BYTES {
-        return None;
-    }
-    let payload = token.trim().split('.').nth(1)?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
-    claims.is_object().then_some(claims)
-}
-
-/// The `kid` a token's header names, read without verifying anything: what tells a Host that the
-/// Authority Plane rotated to a key it does not hold yet.
-pub fn key_id_of(token: &str) -> Option<String> {
-    if token.len() > MAX_TOKEN_BYTES {
-        return None;
-    }
-    let header = token.split('.').next()?;
-    let header: serde_json::Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
-    header.get("kid")?.as_str().map(str::to_owned)
 }
 
 /// The status list `uri` a token names, read without verifying: what a token refused for a list
@@ -792,6 +755,7 @@ mod tests {
         Actor, Authenticator as _, Presented, Resource, TokenRefusal, operations,
     };
     use permguard_core::identifier::Tenant;
+    use permguard_host_core::token::{claims_of, is_access_token};
     use permguard_objects::status_list::StatusList;
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
     use serde_json::json;
@@ -2020,7 +1984,7 @@ mod tests {
     ) -> String {
         let mut claims = json!({
             "jti": jti, "htm": "POST", "htu": DPOP_URL, "iat": NOW,
-            "ath": crate::authz::dpop::token_hash(token),
+            "ath": permguard_host_core::token::token_hash(token),
         });
         if let Some(nonce) = nonce {
             claims["nonce"] = json!(nonce);
@@ -2080,7 +2044,7 @@ mod tests {
         let audiences = audiences();
         let authenticator = dpop_authenticator(&pair);
         let key = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).expect("a key");
-        let jkt = crate::authz::dpop::thumbprint(&dpop_jwk(&key)).expect("a thumbprint");
+        let jkt = permguard_host_core::token::thumbprint(&dpop_jwk(&key)).expect("a thumbprint");
         let workload = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
         let token = sign(
             &pair,

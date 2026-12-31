@@ -188,7 +188,7 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
         let anchor = dir.join(format!("{name}-platform-anchor.pem"));
         fs::write(
             &anchor,
-            permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+            permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None).pem(),
         )
         .expect("writing the platform anchor");
         format!(

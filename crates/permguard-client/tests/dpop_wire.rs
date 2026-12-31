@@ -535,7 +535,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                 let issued = source
                     .token(Some(PLANE), Listener::Tls, None)
                     .expect("the token held");
-                permguard_host::authz::access_tokens::claims_of(
+                permguard_host_core::token::claims_of(
                     std::str::from_utf8(issued.token.expose()).expect("text"),
                 )
                 .expect("its claims")["cnf"]["jkt"]
@@ -756,7 +756,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
                     .token(Some(PLANE), Listener::Tls, None)
                     .expect("the token held");
                 assert_eq!(issued.profile, Profile::Dpop, "{transport}");
-                let claims = permguard_host::authz::access_tokens::claims_of(
+                let claims = permguard_host_core::token::claims_of(
                     std::str::from_utf8(issued.token.expose()).expect("text"),
                 )
                 .expect("its claims");

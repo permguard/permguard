@@ -288,7 +288,7 @@ impl AuthorityRings {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("the volume is claimed");
-        let provider: Arc<dyn crate::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(crate::keys::FileKeyProvider::new(
                 crate::identity::directories(&volume)
                     .expect("the identity's directories")

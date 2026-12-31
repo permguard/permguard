@@ -54,7 +54,7 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
         let (chain, _) = self.api(socket, id)?.fetch()?;
         let chain = std::str::from_utf8(&chain)
             .map_err(|_| format!("the SVID {id}: its chain is not PEM"))?;
-        permguard_host::x509::pem_certificates(chain)
+        permguard_host_core::x509::pem_certificates(chain)
     }
 
     fn published(

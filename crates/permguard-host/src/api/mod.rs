@@ -1273,7 +1273,7 @@ pub(crate) mod testing {
         let mutations = Arc::new(
             Mutations::open(&volume, trail, Arc::clone(&time)).expect("the mutation journal opens"),
         );
-        let provider: Arc<dyn crate::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(crate::keys::FileKeyProvider::new(
                 crate::identity::directories(&volume)
                     .expect("the identity")
@@ -1288,7 +1288,8 @@ pub(crate) mod testing {
         let provisioner: crate::identity::reset::Provisioner = Arc::new(move |_| {
             Ok(Arc::new(crate::keys::FileKeyProvider::new(
                 permguard_host_core::storage::Dir::open(&keys)?,
-            )) as Arc<dyn crate::keys::KeyProvider>)
+            ))
+                as Arc<dyn permguard_host_core::keys::KeyProvider>)
         });
         let identity = Arc::new(
             if crate::identity::is_provisioned(&volume).expect("read") {

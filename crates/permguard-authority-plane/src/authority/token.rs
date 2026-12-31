@@ -353,11 +353,11 @@ impl Authority {
         // a JWT proves its holder only once the transaction has verified it, so its proof spends
         // the share of the proof's own key.
         let certificate_key = match request.chain.first() {
-            Some(leaf) => Some(permguard_host::x509::key_of(leaf).ok_or(TokenRefusal::Dpop(
-                dpop::Refusal::Invalid(
+            Some(leaf) => Some(permguard_host_core::x509::key_of(leaf).ok_or(
+                TokenRefusal::Dpop(dpop::Refusal::Invalid(
                     "the certificate's key is of no type a DPoP proof's key may be",
-                ),
-            ))?),
+                )),
+            )?),
             None => None,
         };
         let principal = match &certificate_key {
@@ -834,7 +834,7 @@ fn proof_thumbprint(proof: &str) -> Option<String> {
             .ok()?,
     )
     .ok()?;
-    dpop::thumbprint(header.get("jwk")?)
+    permguard_host_core::token::thumbprint(header.get("jwk")?)
 }
 
 #[cfg(test)]

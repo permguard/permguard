@@ -96,7 +96,7 @@ pub struct CredentialKey {
 impl CredentialKey {
     /// The key of the certificate `der`, as the TLS handshake verified it.
     pub fn of_certificate(der: &[u8]) -> Result<Self, String> {
-        let jwk = crate::x509::key_jwk(der)
+        let jwk = permguard_host_core::x509::key_jwk(der)
             .ok_or_else(|| "the certificate's key is of no type a registration reads".to_owned())?;
         Self::of_jwk(&jwk)
     }
@@ -145,7 +145,7 @@ impl CredentialKey {
             }
             _ => return Err("the key is of no type a registration reads".to_owned()),
         };
-        let thumbprint = crate::authz::dpop::thumbprint(jwk)
+        let thumbprint = permguard_host_core::token::thumbprint(jwk)
             .ok_or_else(|| "the key has no RFC 7638 thumbprint".to_owned())?;
         let jwk = required_members(jwk, kty.unwrap_or_default());
         Ok(Self {
@@ -254,7 +254,7 @@ mod tests {
             let read = CredentialKey::of_certificate(certificate.der()).expect("read");
             assert_eq!(
                 Some(read.thumbprint().to_owned()),
-                crate::x509::key_of(certificate.der())
+                permguard_host_core::x509::key_of(certificate.der())
             );
             assert_eq!(CredentialKey::of_jwk(read.jwk()).expect("again"), read);
         }

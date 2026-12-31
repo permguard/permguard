@@ -572,8 +572,8 @@ impl TokenSource {
         } else {
             "bearer"
         };
-        let claims = permguard_host::authz::access_tokens::is_access_token(&answer.access_token)
-            .then(|| permguard_host::authz::access_tokens::claims_of(&answer.access_token))
+        let claims = permguard_host_core::token::is_access_token(&answer.access_token)
+            .then(|| permguard_host_core::token::claims_of(&answer.access_token))
             .flatten()
             .ok_or_else(|| {
                 refused("the token endpoint issued something other than an access token")

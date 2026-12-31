@@ -300,7 +300,7 @@ fn bound_to(source: &TokenSource) -> String {
     let issued = source
         .token(Some(CONTROL_PLANE), Listener::Mtls, None)
         .expect("the token held");
-    let claims = permguard_host::authz::access_tokens::claims_of(
+    let claims = permguard_host_core::token::claims_of(
         std::str::from_utf8(issued.token.expose()).expect("text"),
     )
     .expect("its claims");

@@ -215,7 +215,8 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     let provisioner: permguard_host::identity::reset::Provisioner = Arc::new(move |_| {
         Ok(Arc::new(permguard_host::keys::FileKeyProvider::new(
             permguard_host_core::storage::Dir::open(&keys_path)?,
-        )) as Arc<dyn permguard_host::keys::KeyProvider>)
+        ))
+            as Arc<dyn permguard_host_core::keys::KeyProvider>)
     });
     let identity = Arc::new(
         permguard_host::identity::Identity::provision(

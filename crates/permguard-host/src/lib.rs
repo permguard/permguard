@@ -4,7 +4,7 @@
 //! The Host's own modules.
 //!
 //! The Host is the process that owns one volume and runs the planes on it. What it shares with a
-//! program that runs none, the storage library first, is beneath it, in `permguard-host-core`.
+//! program that runs none is beneath it, in `permguard-host-core`.
 //!
 //! [`composition`] is the Host's composition core: every generic capability implemented once, and
 //! the typed, least-privilege handles a Plane receives for what it declared.
@@ -38,6 +38,4 @@ pub mod rules;
 pub mod secrets;
 pub mod session;
 pub mod spaces;
-pub mod spiffe;
 pub mod time;
-pub mod x509;

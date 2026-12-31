@@ -1343,7 +1343,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
             host.root.join("data-plane.key"),
         ),
         key: CredentialKey::of_certificate(
-            &crate::x509::pem_certificates(
+            &permguard_host_core::x509::pem_certificates(
                 &std::fs::read_to_string(host.root.join("data-plane.pem")).expect("read"),
             )
             .expect("pem")[0],

@@ -6628,7 +6628,7 @@ gate:
       - crates/permguard-authority-plane/src/bench/spiffe.rs::arch_004_a_jwt_svid_is_never_exchanged_on_postgresql
       - crates/permguard-client/src/dpop.rs::arch_004_a_client_proof_verifies_at_the_planes_and_follows_the_nonce
       - crates/permguard-host/src/authz/dpop/tests.rs::arch_004_a_proof_follows_rfc_9449_and_the_grpc_profile
-      - crates/permguard-host/src/spiffe.rs::arch_004_a_bundle_is_read_in_the_spiffe_trust_bundle_format
+      - crates/permguard-host-core/src/spiffe.rs::arch_004_a_bundle_is_read_in_the_spiffe_trust_bundle_format
   "ARCH-005":
     tests:
       - crates/permguard-authority-plane/src/bench.rs::arch_005_and_sec_011_a_source_changes_at_runtime_and_stays_changed

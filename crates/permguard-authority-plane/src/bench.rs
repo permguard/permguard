@@ -74,7 +74,7 @@ use crate::state::{self, Table};
 use crate::subject::Subject;
 use crate::tokens::files::FileTokens;
 use crate::tokens::{TokenStore, status};
-use permguard_host::x509::testing::Ca;
+use permguard_host_core::x509::testing::Ca;
 
 type Ring = Arc<dyn permguard_core::KeyManager>;
 
@@ -1049,7 +1049,7 @@ impl Bench {
 }
 
 fn claims(token: &str) -> serde_json::Value {
-    permguard_host::authz::access_tokens::claims_of(token).expect("the claims read")
+    permguard_host_core::token::claims_of(token).expect("the claims read")
 }
 
 fn operator() -> Actor {
@@ -1401,7 +1401,7 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
     );
     assert_eq!(
         recorded.anchor.as_deref(),
-        Some(permguard_host::x509::sha256_hex(&bench.ca.der()).as_str())
+        Some(permguard_host_core::x509::sha256_hex(&bench.ca.der()).as_str())
     );
     assert!(recorded.key.is_some(), "the key's thumbprint is kept");
     // The URI SAN is not `client_id`: no token.
@@ -1755,7 +1755,7 @@ fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
 #[test]
 fn a_source_holding_a_crl_near_its_bound_is_written_and_recorded() {
     use crate::identity_sources::settings::MAX_CRL_BYTES;
-    use permguard_host::x509;
+    use permguard_host_core::x509;
 
     let bench = bench("crl-near-its-bound");
     let crl = bench.ca.crl_pem_listing(12_400);
@@ -3221,7 +3221,7 @@ impl crate::identity_sources::IdentitySourceKind for Federated {
         if source.state != SourceState::Active {
             return Err(permguard_core::extension::Unproved::InvalidClient);
         }
-        permguard_host::x509::verify_named(
+        permguard_host_core::x509::verify_named(
             credential.chain,
             std::slice::from_ref(&self.anchor),
             None,

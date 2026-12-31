@@ -1087,7 +1087,7 @@ It then resolves every server, library and binary as it is built, and refuses a 
 | `permguard-core`                        | contracts   | Stable traits, identifiers, errors, canonical codecs and crypto primitives.                                       |
 | `permguard-authority-contract`          | contracts   | The Authority Plane's contract: claims, discovery, metadata, published sources, permissions, management documents.|
 | `permguard-host`                        | Host        | Identity, spaces, authorization, keys and secrets, audit, membership, lifecycle, Operations API.                  |
-| `permguard-host-core`                   | Host        | What the Host shares with a program that runs none: the storage library, a published identity and its key rings. |
+| `permguard-host-core`                   | Host        | What the Host shares with a program that runs none: storage, published identities, keys, certificates and tokens. |
 | `permguard-canonical`                   | codecs      | Canonical forms with no I/O: strict JCS, the Merkle root, RFC 3339 instants.                                      |
 | `permguard-stream`                      | codecs      | The Host stream engine: signed batches, acknowledgements, cursors, retention and recovery.                        |
 | `permguard-objects`                     | codecs      | Canonical policy objects, digests, manifests and signed head statements.                                          |

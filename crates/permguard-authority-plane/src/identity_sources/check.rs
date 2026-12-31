@@ -24,7 +24,7 @@ use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 
 use super::settings::{self, SpiffeSettings};
 use super::{ANCHOR, IdentitySource, IdentitySourceKind, MAP, SPIFFE, SourceState, Subject, X509};
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// Why a source cannot be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,7 +483,7 @@ pub fn subject_mapped(
     })?;
     if source.kind == SPIFFE {
         let trust_domain = settings::read::<SpiffeSettings>(&source.settings)?.trust_domain;
-        let id = permguard_host::spiffe::SpiffeId::parse(subject)
+        let id = permguard_host_core::spiffe::SpiffeId::parse(subject)
             .map_err(|error| format!("not a SPIFFE ID: {error}"))?;
         if id.trust_domain() != trust_domain {
             return Err(format!("not of the trust domain `{trust_domain}`"));
@@ -498,7 +498,7 @@ pub fn subject_mapped(
 fn form_of(forms: &[RuleForm], subject: &str) -> Option<RuleForm> {
     let form = if forms == [RuleForm::Subject] {
         RuleForm::Subject
-    } else if subject.starts_with(permguard_host::spiffe::SCHEME) {
+    } else if subject.starts_with(permguard_host_core::spiffe::SCHEME) {
         RuleForm::Spiffe
     } else if subject.contains(':') {
         RuleForm::Uri
@@ -552,7 +552,7 @@ mod tests {
     use super::*;
     use crate::identity_sources::Settings;
     use crate::identity_sources::kinds::{SpiffeKind, X509Kind};
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
 

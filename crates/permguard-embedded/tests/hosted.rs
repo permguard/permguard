@@ -99,7 +99,7 @@ fn fixture() -> (PathBuf, PathBuf) {
     // volume, which the Host works on while the Platform Plane does not answer.
     std::fs::write(
         dir.join("anchor.pem"),
-        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        permguard_host_core::x509::testing::Ca::new("the test's platform anchor", None).pem(),
     )
     .expect("the anchor");
     permguard_host::platform::testing::record("https://localhost:8443")

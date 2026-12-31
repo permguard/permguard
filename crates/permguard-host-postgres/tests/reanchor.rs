@@ -61,7 +61,7 @@ impl Host {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let provider: Arc<dyn permguard_host::keys::KeyProvider> =
+        let provider: Arc<dyn permguard_host_core::keys::KeyProvider> =
             Arc::new(permguard_host::keys::FileKeyProvider::new(
                 identity::directories(&volume).expect("the identity").1,
             ));

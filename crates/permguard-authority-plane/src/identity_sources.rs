@@ -254,7 +254,7 @@ pub fn recorded(source: &IdentitySource) -> Result<String, String> {
     let mut value = serde_json::to_value(source).map_err(|error| error.to_string())?;
     if source.kind == X509 {
         for pem in crls_of(&mut value) {
-            let der = permguard_host::x509::pem_crl(pem.as_str().unwrap_or_default())?;
+            let der = permguard_host_core::x509::pem_crl(pem.as_str().unwrap_or_default())?;
             *pem = serde_json::Value::String(crl_digest(&der));
         }
     }
@@ -270,8 +270,8 @@ const CRL_DIGEST: &str = "crl-sha256:";
 
 /// A CRL's DER as [`recorded`] names it.
 fn crl_digest(der: &[u8]) -> String {
-    let mut named = format!("{CRL_DIGEST}{}", permguard_host::x509::sha256_hex(der));
-    if let Some((this_update, next_update)) = permguard_host::x509::crl_times(der) {
+    let mut named = format!("{CRL_DIGEST}{}", permguard_host_core::x509::sha256_hex(der));
+    if let Some((this_update, next_update)) = permguard_host_core::x509::crl_times(der) {
         named.push_str(&format!(";this_update={this_update}"));
         if let Some(next_update) = next_update {
             named.push_str(&format!(";next_update={next_update}"));
@@ -294,8 +294,8 @@ fn this_update(text: &str) -> Option<u64> {
             .find_map(|part| part.strip_prefix("this_update="))
             .and_then(|at| at.parse().ok());
     }
-    let der = permguard_host::x509::pem_crl(text).ok()?;
-    permguard_host::x509::crl_times(&der).map(|(at, _)| at)
+    let der = permguard_host_core::x509::pem_crl(text).ok()?;
+    permguard_host_core::x509::crl_times(&der).map(|(at, _)| at)
 }
 
 /// The material of `sources`, one source at two times, with nothing it proves: only the versions it
@@ -364,8 +364,8 @@ pub fn rebuilt(
         let mut value = serde_json::to_value(held).map_err(|error| error.to_string())?;
         for pem in crls_of(&mut value) {
             let Some(text) = pem.as_str() else { continue };
-            if let Ok(der) = permguard_host::x509::pem_crl(text) {
-                known.insert(permguard_host::x509::sha256_hex(&der), text.to_owned());
+            if let Ok(der) = permguard_host_core::x509::pem_crl(text) {
+                known.insert(permguard_host_core::x509::sha256_hex(&der), text.to_owned());
             }
         }
     }

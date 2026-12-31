@@ -36,10 +36,10 @@ pub use permguard_objects::crypto::seal::{Dek, KeyWrap as Wrap, SealedKey as Sea
 
 use permguard_core::config::KeyCustody;
 
+use super::FileKeyProvider;
 use super::slots::{Kind, SlotStore};
-use super::{Custody, FileKeyProvider, KeyError, KeyProvider};
 use crate::secrets::Root;
-use permguard_host_core::keys::PublicKey;
+use permguard_host_core::keys::{Custody, KeyError, KeyProvider, PublicKey};
 
 /// The wrapping algorithm of a KEK held in the secret store (owner decision of 2026-10-08):
 /// AES-256-GCM under a fresh nonce, the wrap context as associated data, `nonce ‖ ciphertext ‖

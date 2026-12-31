@@ -43,7 +43,7 @@ use crate::ports::{
 };
 use crate::state::StateError;
 use crate::subject::Subject;
-use permguard_host::x509;
+use permguard_host_core::x509;
 
 /// The local CA's source, of `platform`, of type `administration`: the one
 /// `infrastructure.sources` names under `autogenerate`.
@@ -424,7 +424,7 @@ mod tests {
     use super::*;
     use crate::identities::local::LocalDirectory;
     use crate::state::files::FileTable;
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     const AP: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
     /// The pool `default` of `platform`, where its people, workloads and applications live.

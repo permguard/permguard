@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use permguard_authority_contract::published::{MapRule, RuleForm};
 use permguard_core::identifier::{ObjectKind, PermguardId, PermguardIdPrefix, community_serves};
 
-use crate::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
+use permguard_host_core::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
 
 /// The most rules a source maps by.
 pub const MAX_RULES: usize = 64;

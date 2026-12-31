@@ -87,7 +87,7 @@ impl IssuerKey {
 
     /// The RFC 7638 thumbprint of its public key.
     pub(crate) fn thumbprint(&self) -> String {
-        permguard_host::authz::dpop::thumbprint(&self.jwk()).expect("a thumbprint")
+        permguard_host_core::token::thumbprint(&self.jwk()).expect("a thumbprint")
     }
 
     /// `claims` signed under `header`.
@@ -351,7 +351,7 @@ fn the_discovery_document_names_the_jwks_of_its_own_issuer_only() {
 /// not name, a `skip_verify` above all, are refused, each naming why.
 #[test]
 fn sec_069_a_tls_anchor_is_ca_certificates_within_their_validity() {
-    use permguard_host::x509::testing::Ca;
+    use permguard_host_core::x509::testing::Ca;
 
     let with_tls = |tls: serde_json::Value| {
         let mut settings = settings_of(serde_json::json!({

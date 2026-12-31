@@ -58,7 +58,8 @@ fn recorded(bench: &Bench) -> usize {
 /// A CRL of `ca` listing `revoked`, issued in `issued`.
 fn crl(ca: &Ca, revoked: &[&[u8]], issued: i32) -> Read {
     Read::Crl(
-        permguard_host::x509::pem_crl(&ca.crl_pem_between(revoked, issued, 9999)).expect("a CRL"),
+        permguard_host_core::x509::pem_crl(&ca.crl_pem_between(revoked, issued, 9999))
+            .expect("a CRL"),
     )
 }
 
@@ -390,7 +391,7 @@ fn sec_072_the_fetcher_keeps_and_counts_each_failed_fetch() {
     let mut answers = Answers::default();
     answers.0.insert(
         ACME_BUNDLE.to_owned(),
-        Ok(permguard_host::spiffe::testing::bundle_json(&[acme.der()], 8, 300).into_bytes()),
+        Ok(permguard_host_core::spiffe::testing::bundle_json(&[acme.der()], 8, 300).into_bytes()),
     );
     answers.0.insert(
         PARTNER_BUNDLE.to_owned(),
@@ -865,7 +866,7 @@ fn f8_a_refused_fetch_keeps_the_held_schedule_and_a_failed_one_is_asked_again_so
     let mut answers = Answers::default();
     answers.0.insert(
         url("refused"),
-        Ok(permguard_host::spiffe::testing::bundle_json(&[root.der()], 1, 300).into_bytes()),
+        Ok(permguard_host_core::spiffe::testing::bundle_json(&[root.der()], 1, 300).into_bytes()),
     );
     answers.0.insert(
         url("egress"),
@@ -985,7 +986,7 @@ fn f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure
     );
     answers.0.insert(
         BACK_BUNDLE.to_owned(),
-        Ok(permguard_host::spiffe::testing::bundle_json(&[spire.der()], 5, 300).into_bytes()),
+        Ok(permguard_host_core::spiffe::testing::bundle_json(&[spire.der()], 5, 300).into_bytes()),
     );
     answers.0.insert(
         ROOT_CRL.to_owned(),
@@ -1040,7 +1041,7 @@ fn f8_an_answer_its_checks_refuse_keeps_the_held_schedule_and_a_platform_failure
     schedule.failed(&root_due, failed.fault, now);
     assert!(!schedule.due(&root_due, now) && schedule.due(&root_due, now + 1));
     let read = Read::Crl(
-        permguard_host::x509::pem_crl(&bench.ca.crl_pem(&[&asked.chain[0]])).expect("a CRL"),
+        permguard_host_core::x509::pem_crl(&bench.ca.crl_pem(&[&asked.chain[0]])).expect("a CRL"),
     );
     let not_kept = bench
         .authority

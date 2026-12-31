@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use super::{Kind, SlotStore};
-use crate::keys::KeyError;
+use permguard_host_core::keys::KeyError;
 
 const SLOT: &str = "4mZ-x_7Q";
 

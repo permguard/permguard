@@ -48,6 +48,8 @@ use permguard_core::planes::settings::{
     AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL, SETTING_AUDIT_PLANE_NAME,
     SETTING_CONTROL_NAME, SETTING_DATA_NAME, SETTING_INVENTORY_PLANE_NAME,
 };
+use permguard_host_core::keys::certificate_der;
+use permguard_host_core::keys::{HELD, HeldKey};
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
 /// A space's credential warned of before it expires, a third of its validity left: recorded in
@@ -580,7 +582,7 @@ pub fn unnamed_chain(config: &Config, space: &Space) -> Result<Option<Vec<Vec<u8
         let pem = std::fs::read_to_string(&intermediates)
             .map_err(|error| format!("reading {}: {error}", intermediates.display()))?;
         chain.extend(
-            crate::x509::pem_certificates(&pem)
+            permguard_host_core::x509::pem_certificates(&pem)
                 .map_err(|error| format!("{}: {error}", intermediates.display()))?,
         );
     }
@@ -624,99 +626,6 @@ pub fn held_key_of(
     })
 }
 
-/// The custody "ring" a credential's held key is named under: the token's label
-/// `credential:<thumbprint>`, the KMS key's name `pg-credential-<random>`, the reference a ring's
-/// key is kept under in the same custody.
-pub const HELD: &str = "credential";
-
-/// A credential's private key held by the Host's key custody, `pkcs11` or `kms`, so it is never
-/// a file (`req1-iam-community.md` The key is the identity): every TLS handshake and DPoP proof of
-/// the space signs through it, and its bytes never reach this process.
-pub struct HeldKey {
-    custody: permguard_core::credential::KeyCustodian,
-    provider: std::sync::Arc<dyn crate::keys::KeyProvider>,
-    slot: String,
-    suite: crate::identity::Suite,
-    public: Vec<u8>,
-    reference: String,
-}
-
-impl std::fmt::Debug for HeldKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HeldKey")
-            .field("custody", &self.custody.as_str())
-            .field("reference", &self.reference)
-            .finish_non_exhaustive()
-    }
-}
-
-impl HeldKey {
-    /// The key of the certificate at `certificate`, held by `custody` under `reference`: `provider`
-    /// opens the custody over the slot it is given, the key's thumbprint. Refused when the custody
-    /// holds no such key, or holds another one under it, so a held key is always its certificate's.
-    pub fn of_certificate(
-        custody: permguard_core::credential::KeyCustodian,
-        reference: &str,
-        certificate: &Path,
-        provider: impl FnOnce(
-            &str,
-        ) -> Result<
-            std::sync::Arc<dyn crate::keys::KeyProvider>,
-            crate::keys::KeyError,
-        >,
-    ) -> Result<Self, String> {
-        let (suite, public) = public_key_of(certificate)?;
-        // A slot is the key's thumbprint, so a reference names the certificate's key or nothing.
-        let slot = permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public)
-            .map_err(|error| format!("{}: {error}", certificate.display()))?;
-        let refused = |error: crate::keys::KeyError| {
-            format!(
-                "the credential key `{}:{reference}`: {error}",
-                custody.as_str()
-            )
-        };
-        let provider = provider(&slot).map_err(refused)?;
-        let found = provider.public(&slot, suite).map_err(refused)?;
-        if found.bytes != public {
-            return Err(format!(
-                "the credential key `{}:{reference}` is not the key of {}",
-                custody.as_str(),
-                certificate.display()
-            ));
-        }
-        Ok(Self {
-            custody,
-            provider,
-            slot,
-            suite,
-            public,
-            reference: reference.to_owned(),
-        })
-    }
-
-    /// The custody that holds it: `pkcs11` or `kms`.
-    pub fn custody(&self) -> &'static str {
-        self.custody.as_str()
-    }
-
-    /// Its suite: Ed25519, or ECDSA P-256.
-    pub fn suite(&self) -> crate::identity::Suite {
-        self.suite
-    }
-
-    /// Its public half: Ed25519's 32 bytes, P-256's uncompressed point.
-    pub fn public(&self) -> &[u8] {
-        &self.public
-    }
-
-    /// Signs `message` in the custody: `R ‖ S` for Ed25519, `r ‖ s` for P-256.
-    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        self.provider
-            .sign(&self.slot, self.suite, message)
-            .map_err(|error| error.to_string())
-    }
-}
-
 /// The key the Host's `custodian` holds in `custody` under `reference`, the key of the certificate
 /// at `certificate`: refused when the custody holds no such key, or holds another key under it.
 pub fn held_in_custody(
@@ -753,7 +662,7 @@ impl crate::keys::slots::SlotStore for OneReference {
         &self,
         kind: crate::keys::slots::Kind,
         slot: &str,
-    ) -> Result<Option<Vec<u8>>, crate::keys::KeyError> {
+    ) -> Result<Option<Vec<u8>>, permguard_host_core::keys::KeyError> {
         Ok(
             (kind == crate::keys::slots::Kind::Reference && slot == self.slot)
                 .then(|| self.reference.as_bytes().to_vec()),
@@ -765,7 +674,7 @@ impl crate::keys::slots::SlotStore for OneReference {
         _: crate::keys::slots::Kind,
         slot: &str,
         _: &[u8],
-    ) -> Result<(), crate::keys::KeyError> {
+    ) -> Result<(), permguard_host_core::keys::KeyError> {
         Err(not_written(slot))
     }
 
@@ -774,11 +683,14 @@ impl crate::keys::slots::SlotStore for OneReference {
         _: crate::keys::slots::Kind,
         slot: &str,
         _: &[u8],
-    ) -> Result<(), crate::keys::KeyError> {
+    ) -> Result<(), permguard_host_core::keys::KeyError> {
         Err(not_written(slot))
     }
 
-    fn slots(&self, kind: crate::keys::slots::Kind) -> Result<Vec<String>, crate::keys::KeyError> {
+    fn slots(
+        &self,
+        kind: crate::keys::slots::Kind,
+    ) -> Result<Vec<String>, permguard_host_core::keys::KeyError> {
         Ok(if kind == crate::keys::slots::Kind::Reference {
             vec![self.slot.clone()]
         } else {
@@ -786,7 +698,11 @@ impl crate::keys::slots::SlotStore for OneReference {
         })
     }
 
-    fn empty(&self, _: crate::keys::slots::Kind, slot: &str) -> Result<(), crate::keys::KeyError> {
+    fn empty(
+        &self,
+        _: crate::keys::slots::Kind,
+        slot: &str,
+    ) -> Result<(), permguard_host_core::keys::KeyError> {
         Err(not_written(slot))
     }
 
@@ -795,40 +711,9 @@ impl crate::keys::slots::SlotStore for OneReference {
     }
 }
 
-fn not_written(slot: &str) -> crate::keys::KeyError {
-    crate::keys::KeyError::Malformed(format!(
+fn not_written(slot: &str) -> permguard_host_core::keys::KeyError {
+    permguard_host_core::keys::KeyError::Malformed(format!(
         "the credential key `{slot}` is its workload's: the Host neither makes nor removes it"
-    ))
-}
-
-/// The suite and public half of the key the certificate at `path` names: Ed25519's 32 bytes, or
-/// P-256's uncompressed point. Any other key is refused: a held key signs in one of the suites the
-/// Host's custodies hold.
-pub fn public_key_of(path: &Path) -> Result<(crate::identity::Suite, Vec<u8>), String> {
-    use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_SIG_ED25519};
-
-    let der = certificate_der(path)?;
-    let (_, certificate) = X509Certificate::from_der(&der)
-        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
-    let spki = certificate.public_key();
-    let public = spki.subject_public_key.data.to_vec();
-    let algorithm = &spki.algorithm;
-    if algorithm.algorithm == OID_SIG_ED25519 && public.len() == 32 {
-        return Ok((crate::identity::Suite::Ed25519Sha256V1, public));
-    }
-    let curve = algorithm
-        .parameters
-        .as_ref()
-        .and_then(|parameters| parameters.as_oid().ok());
-    if algorithm.algorithm == OID_KEY_TYPE_EC_PUBLIC_KEY
-        && curve.as_ref() == Some(&OID_EC_P256)
-        && public.len() == 65
-    {
-        return Ok((crate::identity::Suite::P256Sha256V1, public));
-    }
-    Err(format!(
-        "{}: a key held by the custody is Ed25519 or ECDSA P-256",
-        path.display()
     ))
 }
 
@@ -1058,24 +943,6 @@ pub fn validity_of_der(der: &[u8]) -> Result<(u64, u64), String> {
     ))
 }
 
-/// The first certificate of the PEM file at `path`, in DER.
-fn certificate_der(path: &Path) -> Result<Vec<u8>, String> {
-    let pem = std::fs::read_to_string(path)
-        .map_err(|error| format!("reading {}: {error}", path.display()))?;
-    let block = x509_parser::pem::Pem::iter_from_buffer(pem.as_bytes())
-        .next()
-        .ok_or_else(|| format!("{}: the PEM holds no certificate", path.display()))?
-        .map_err(|error| format!("{}: the PEM does not read: {error}", path.display()))?;
-    if block.label != "CERTIFICATE" {
-        return Err(format!(
-            "{}: a `{}` block where a certificate is expected",
-            path.display(),
-            block.label
-        ));
-    }
-    Ok(block.contents)
-}
-
 /// Where a development credential is, below `working_dir`: the certificate and the key a
 /// space's or a person's `development` names.
 pub fn development_files(
@@ -1177,6 +1044,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_host_core::keys::public_key_of;
 
     /// A scratch directory of its own for `tag`.
     fn scratch(tag: &str) -> PathBuf {
@@ -1478,11 +1346,11 @@ mod tests {
     }
 
     impl TokenKeys {
-        fn label_of(&self, slot: &str) -> Result<(), crate::keys::KeyError> {
+        fn label_of(&self, slot: &str) -> Result<(), permguard_host_core::keys::KeyError> {
             let held = self
                 .slots
                 .read(crate::keys::slots::Kind::Reference, slot)?
-                .ok_or_else(|| crate::keys::KeyError::Absent(slot.to_owned()))?;
+                .ok_or_else(|| permguard_host_core::keys::KeyError::Absent(slot.to_owned()))?;
             let key = crate::identity::Suite::P256Sha256V1;
             let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(key, &self.pkcs8)
                 .expect("the token's key");
@@ -1494,7 +1362,7 @@ mod tests {
             );
             // The token holds one object, under its label: another label finds nothing.
             if held != label.as_bytes() || !label.ends_with(slot) {
-                return Err(crate::keys::KeyError::Absent(
+                return Err(permguard_host_core::keys::KeyError::Absent(
                     String::from_utf8_lossy(&held).into_owned(),
                 ));
             }
@@ -1502,37 +1370,44 @@ mod tests {
         }
     }
 
-    impl crate::keys::KeyProvider for TokenKeys {
+    impl permguard_host_core::keys::KeyProvider for TokenKeys {
         fn name(&self) -> &'static str {
             "pkcs11"
         }
-        fn custody(&self) -> crate::keys::Custody {
-            crate::keys::Custody::Hsm
+        fn custody(&self) -> permguard_host_core::keys::Custody {
+            permguard_host_core::keys::Custody::Hsm
         }
         fn generate(
             &self,
             _: &str,
             _: crate::identity::Suite,
-        ) -> Result<permguard_host_core::keys::PublicKey, crate::keys::KeyError> {
+        ) -> Result<permguard_host_core::keys::PublicKey, permguard_host_core::keys::KeyError>
+        {
             unreachable!("a credential's key is never generated by the Host")
         }
         fn generate_addressed(
             &self,
             _: crate::identity::Suite,
-        ) -> Result<(String, permguard_host_core::keys::PublicKey), crate::keys::KeyError> {
+        ) -> Result<
+            (String, permguard_host_core::keys::PublicKey),
+            permguard_host_core::keys::KeyError,
+        > {
             unreachable!("a credential's key is never generated by the Host")
         }
-        fn slots(&self) -> Result<Vec<String>, crate::keys::KeyError> {
+        fn slots(&self) -> Result<Vec<String>, permguard_host_core::keys::KeyError> {
             self.slots.slots(crate::keys::slots::Kind::Reference)
         }
         fn public(
             &self,
             slot: &str,
             suite: crate::identity::Suite,
-        ) -> Result<permguard_host_core::keys::PublicKey, crate::keys::KeyError> {
+        ) -> Result<permguard_host_core::keys::PublicKey, permguard_host_core::keys::KeyError>
+        {
             self.label_of(slot)?;
             let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(suite, &self.pkcs8)
-                .map_err(|_| crate::keys::KeyError::Malformed("not of the suite".to_owned()))?;
+                .map_err(|_| {
+                    permguard_host_core::keys::KeyError::Malformed("not of the suite".to_owned())
+                })?;
             Ok(permguard_host_core::keys::PublicKey {
                 suite,
                 bytes: pair.public_key().to_vec(),
@@ -1543,13 +1418,15 @@ mod tests {
             slot: &str,
             suite: crate::identity::Suite,
             message: &[u8],
-        ) -> Result<Vec<u8>, crate::keys::KeyError> {
+        ) -> Result<Vec<u8>, permguard_host_core::keys::KeyError> {
             self.label_of(slot)?;
             let pair = permguard_objects::crypto::suite::SigningKey::from_pkcs8(suite, &self.pkcs8)
-                .map_err(|_| crate::keys::KeyError::Malformed("not of the suite".to_owned()))?;
+                .map_err(|_| {
+                    permguard_host_core::keys::KeyError::Malformed("not of the suite".to_owned())
+                })?;
             Ok(pair.sign(message).expect("signs").to_vec())
         }
-        fn destroy(&self, _: &str) -> Result<(), crate::keys::KeyError> {
+        fn destroy(&self, _: &str) -> Result<(), permguard_host_core::keys::KeyError> {
             unreachable!("a credential's key is never removed by the Host")
         }
     }
@@ -1559,7 +1436,10 @@ mod tests {
             &self,
             ring: &'static str,
             slots: std::sync::Arc<dyn crate::keys::slots::SlotStore>,
-        ) -> Result<std::sync::Arc<dyn crate::keys::KeyProvider>, crate::keys::KeyError> {
+        ) -> Result<
+            std::sync::Arc<dyn permguard_host_core::keys::KeyProvider>,
+            permguard_host_core::keys::KeyError,
+        > {
             Ok(std::sync::Arc::new(TokenKeys {
                 pkcs8: self.pkcs8.clone(),
                 ring,
