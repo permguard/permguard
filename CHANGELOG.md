@@ -25,6 +25,10 @@ is cut.
   What was not released in time is logged as `server.start_release_incomplete`; the exit status is the failed start's, as before.
 - **A Plane that fails partway through its start closes the listeners it had already bound.**
   An optional Plane with separate HTTP and gRPC addresses kept the first listener open when the second could not bind, answering `plane_not_ready` for as long as the server ran.
+- **The audit records of a stop share `shutdown.timeout`, and one that is not written makes the drain incomplete.**
+  Before, an audit store that stopped answering held the process past the budget, until the orchestrator killed it.
+  The process now exits with status `75` at the end of the budget, and `server.drain_incomplete` names each record not written: `audit: service.stop of <service> unrecorded` or `audit: server.stop unrecorded`, with the reason.
+  A `service.stop` record the sink refused was only logged, and the stop was reported clean.
 - **A task still running when a stop is over makes it an incomplete drain.**
   The certificate reload listener and the recovery principal's timer end with the server on every way out, a failed start among them.
   A task of the Host that does not end within `shutdown.timeout` is logged as `server.tasks_left`, and the process exits with status `75`.

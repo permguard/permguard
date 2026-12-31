@@ -222,6 +222,8 @@ pub struct ServerContext<'a> {
     storage: &'a dyn Storage,
     audit: &'a dyn AuditSink,
     pseudonymizer: Option<&'a dyn Pseudonymizer>,
+    /// The same sink and policy, owned: what records off the thread that holds this context.
+    recorder: Option<AuditRecorder>,
     /// Shared rather than borrowed, unlike everything else here — see [`ServerContext::with_keys`].
     keys: Option<Arc<dyn KeyManager>>,
     /// Shared for the same reason the key ring is: the routes that serve zones and ledgers outlive
@@ -307,6 +309,7 @@ impl<'a> ServerContext<'a> {
             storage,
             audit,
             pseudonymizer: None,
+            recorder: None,
             keys: None,
             catalog: None,
             maintained_rings: Vec::new(),
@@ -561,6 +564,20 @@ impl<'a> ServerContext<'a> {
     /// nothing has to guard a measurement.
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    /// Offers `recorder`, over the sink and the policy this context carries, for what records on a
+    /// thread of its own: the stop, which a sink that holds its thread must not hold.
+    #[must_use]
+    pub fn with_recorder(mut self, recorder: AuditRecorder) -> Self {
+        self.recorder = Some(recorder);
+
+        self
+    }
+
+    /// The owned way to record, when the composition offered one.
+    pub fn recorder(&self) -> Option<&AuditRecorder> {
+        self.recorder.as_ref()
     }
 
     /// Records one audit event under the policy this context carries.

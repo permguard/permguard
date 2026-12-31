@@ -30,7 +30,9 @@
 //!    and never past one second, `MIN_SHUTDOWN_RELEASE`, before the end of `shutdown.timeout`:
 //!    after a close that used its whole time, the drain gives up to that second for the release;
 //!    what is cut at that deadline makes the drain incomplete;
-//! 5. services stop in the reverse of the order they started;
+//! 5. services stop in the reverse of the order they started, each recorded off the thread that
+//!    stops the process, so a sink that holds its thread never holds the stop past its budget; a
+//!    stop that could not be recorded makes the drain incomplete;
 //! 6. storage is released — it may have buffered writes or a pool to drain;
 //! 7. the audit sink is released **last**, after the final record, because a sink flushed before the
 //!    last write is a trail with a hole in it;
@@ -51,7 +53,9 @@ use anyhow::{Context, Result};
 use tokio::time::{Instant, timeout_at};
 use tracing::{debug, info, warn};
 
-use permguard_core::{BoxFuture, ServerContext, ServerHost, Service, Subject};
+use permguard_core::{
+    AuditError, AuditRecorder, BoxFuture, ServerContext, ServerHost, Service, Subject,
+};
 
 /// The storage key under which a run records the host that produced it.
 pub const LAST_START_KEY: &str = "server/last-start";
@@ -96,6 +100,54 @@ fn transition(context: &ServerContext<'_>, event_name: &str, component: &str, me
 /// Awaits `work` until `deadline`, returning nothing when the budget ran out first.
 async fn within<T>(deadline: Instant, work: impl Future<Output = T>) -> Option<T> {
     timeout_at(deadline, work).await.ok()
+}
+
+/// Records `action` of `name`, a step of the stop, and waits for it until `deadline`: the records
+/// of a stop share its one budget. Answers why it is not known to be written.
+async fn recorded(
+    context: &ServerContext<'_>,
+    action: &'static str,
+    name: &'static str,
+    deadline: Instant,
+) -> std::result::Result<(), String> {
+    let written = match context.recorder() {
+        Some(recorder) => within(deadline, record_apart(recorder.clone(), action, name)).await,
+        // A Host run over a sink it only borrows: bounded wherever that sink waits.
+        None => {
+            within(
+                deadline,
+                context.record_audit(action, Subject::System(name)),
+            )
+            .await
+        }
+    };
+    match written {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) => Err(format!("{error:#}")),
+        None => Err("the shutdown budget ran out before the sink answered".to_owned()),
+    }
+}
+
+/// Writes one record on a thread of its own. A sink writes where it is polled, and one whose disk
+/// or database hangs holds that thread: on the one that stops the process, no deadline would ever
+/// be looked at again. A thread rather than the runtime's blocking pool, which the end of the
+/// runtime waits for.
+async fn record_apart(
+    recorder: AuditRecorder,
+    action: &'static str,
+    name: &'static str,
+) -> std::result::Result<(), AuditError> {
+    let (written, answer) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name("audit-stop".to_owned())
+        .spawn(move || {
+            let _ = written.send(runtime.block_on(recorder.record(action, Subject::System(name))));
+        })
+        .map_err(|error| AuditError::unavailable(format!("no thread to write it on: {error}")))?;
+    answer
+        .await
+        .unwrap_or_else(|_| Err(AuditError::backend("its thread ended before it answered")))
 }
 
 /// The host that starts every registered service, waits, and puts everything away again.
@@ -383,14 +435,10 @@ impl DefaultServerHost {
             None => unfinished.push(context.storage().name().to_owned()),
         }
 
-        let stop_recorded = context
-            .record_audit("server.stop", Subject::System(self.name()))
-            .await
-            .context("recording the server stop event");
         // An unrecorded stop is something that did not finish, not a different failure: the
         // run still ends as an incomplete drain, so the exit status says so.
-        if let Err(error) = stop_recorded {
-            unfinished.push(format!("audit: server.stop unrecorded: {error:#}"));
+        if let Err(error) = recorded(context, "server.stop", self.name(), deadline).await {
+            unfinished.push(format!("audit: server.stop unrecorded: {error}"));
         }
 
         // Stopped: the services are down and the store released, whatever did not finish in
@@ -462,9 +510,8 @@ impl DefaultServerHost {
 
             match within(deadline, service.stop(context)).await {
                 Some(Ok(())) => {
-                    if let Err(error) = context
-                        .record_audit("service.stop", Subject::System(service.name()))
-                        .await
+                    if let Err(error) =
+                        recorded(context, "service.stop", service.name(), deadline).await
                     {
                         warn!(
                             event.name = "service.stop.unrecorded",
@@ -472,6 +519,10 @@ impl DefaultServerHost {
                             error = %error,
                             "the service stopped but the record did not"
                         );
+                        unfinished.push(format!(
+                            "audit: service.stop of {} unrecorded: {error}",
+                            service.name()
+                        ));
                     }
 
                     state(context, "service.stopped", service.name(), "stopped");

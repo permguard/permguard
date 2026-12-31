@@ -3180,6 +3180,7 @@ impl Composition {
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
+            .with_recorder(recorder.clone())
             // The operations the Planes declared of their own, which the Authority Plane in this
             // process lets a scope name (HX-6).
             .with_extension(Arc::new(self.plane_operations(config)));
