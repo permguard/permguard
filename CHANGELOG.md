@@ -84,6 +84,14 @@ is cut.
 - **A batch sealed by a key its Plane's key set never held stops nothing after it.**
   A Host of several Data Planes that crashed on 0.4.4 between a batch and the record of its signer would, once upgraded, have sealed nothing more of that stream: the start went on, and a decision log that must record refused every decision.
   The batch stays as it is, no signer is recorded for it, and `host.stream.signer_unknown` says so in the Host's log.
+- **Each entry of a `controlPlane` or a `dataPlane` list keeps and imports evidence by its own settings.**
+  Before, with the section written as a list, of one entry too, these were read from the Host's own configuration, which holds none of an entry's.
+  `controlPlane.decisions.accept`: an entry's ceiling was not applied, and its store kept what each producer recorded in clear; now a batch that carries more is refused `batch_not_accepted`, as with one Control Plane.
+  Records already kept stay as they are.
+  `dataPlane.events.pull.ledgers`: an entry's ledgers were not imported; now they are.
+  `dataPlane.events.pull.mode: shared-bounded` with its `max_staleness`: an entry's history was imported once a minute, so a bound below that refused decisions `history_stale`; now the Host imports for all of them every half of the tightest bound.
+  `operations.streams.acknowledged_retention`, how long an acknowledged batch is kept, is one for the Host: it applied to every entry and still does.
+  A Host whose section is a mapping is not affected.
 - **A restore takes a volume on which a Plane that runs in no space keeps data.**
   Before, `spaces/<nil>` was read as no space's directory, and the restore was refused.
   A restore for disaster recovery still refuses, before it changes anything, a volume that holds producer runs of such a Plane: `permguard restore` does not know that Plane and cannot roll them over.

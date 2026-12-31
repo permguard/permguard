@@ -4159,19 +4159,20 @@ impl Composition {
         }
         drop(local_shipper);
         // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
-        // the membership pass leaves the import to it (BUG-0130).
-        let shared_bounded =
-            config.events_pull_mode() == permguard_core::config::Consistency::SharedBounded;
+        // the membership pass leaves the import to it (BUG-0130). Each space states its own, in
+        // the configuration of its Plane.
+        let bound =
+            crate::imports::bound_of(placed.iter().map(|placed| placed.served.config.as_ref()));
         if let Some(api) = &serving {
-            if shared_bounded {
+            if let Some(bound) = bound {
                 tasks.spawn(
                     "the history's import",
-                    crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()),
+                    crate::imports::drive(Arc::clone(api), bound),
                 );
             }
             tasks.spawn(
                 "the memberships' pass",
-                crate::memberships::drive(Arc::clone(api), !shared_bounded),
+                crate::memberships::drive(Arc::clone(api), bound.is_none()),
             );
         }
         let mut host = permguard_host::composition::Host::builder()
