@@ -5,9 +5,9 @@
 #
 # Runs the packages whose features select what a build carries, in every profile, each resolved
 # on its own: the policy languages, the client library's surfaces and transports, the two
-# evidence models, the headless runtime with the offline package it links, and the reference
+# evidence models, the headless runtime with the offline package it links, the reference
 # applications, the embedded Data Plane's, the evaluator's and the native composition's, which are
-# built outside the workspace.
+# built outside the workspace, every server and tool, and every library alone.
 #
 # The workspace's tests run with every feature, which is one profile: all three languages,
 # evaluating. A language is a feature of the catalogue and evaluating is another, so a build may
@@ -20,11 +20,14 @@
 #                                    pass with neither of the other engines in the build
 #   each engine package              by itself, validating, then evaluating
 #   the embedded Data Plane          built with no language, and with each one alone
+#   each server and each tool        the binary by itself, and its module over the kit alone
+#   each library                     by itself, with none of its features
 #
 # A profile fails when it does not compile, when a test of it fails, or when it runs no test.
 
 # With no argument every profile runs, one after another. Named groups run only theirs, which is
-# how the pipeline runs them side by side: `languages`, `planes`, `runtime`, `fixtures`.
+# how the pipeline runs them side by side: `languages`, `planes`, `runtime`, `fixtures`,
+# `servers`, `libraries`.
 
 set -euo pipefail
 
@@ -48,7 +51,7 @@ run() {
     fi
 }
 
-groups="languages planes runtime fixtures"
+groups="languages planes runtime fixtures servers libraries"
 for group in "$@"; do
     case " ${groups} " in
         *" ${group} "*) ;;
@@ -101,9 +104,14 @@ for selection in "" "http,${surfaces}" "grpc,${surfaces}"; do
     printf '==> permguard-client built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-client --no-default-features --features "${selection}"
 done
-for surface in catalog notp decisions events pdp temporal host authority documents; do
+for surface in catalog notp decisions events pdp temporal host authority documents audit inventory; do
     printf '==> permguard-client, `%s` alone\n' "${surface}"
     cargo check --locked -p permguard-client --no-default-features --features "http,grpc,${surface}"
+done
+# What a server Host and an embedding application take of it: each names the transports it needs.
+for selection in authority-refresh shared-planes peer; do
+    printf '==> permguard-client built with `%s`\n' "${selection}"
+    cargo check --locked -p permguard-client --no-default-features --features "${selection}"
 done
 run "permguard-client, every surface over both transports" -p permguard-client
 
@@ -140,7 +148,8 @@ run "permguard-runtime, headless" -p permguard-runtime
 # adapters that reach outside the process, each alone; its tests start a Host from a configuration
 # file.
 for selection in "" cedar rego dogwood sync decision-evidence event-evidence \
-    "sync,decision-evidence,event-evidence" authority-refresh membership shared-planes; do
+    "sync,decision-evidence,event-evidence" authority-refresh membership shared-planes \
+    kms pkcs11 audit-plane inventory-plane; do
     printf '==> permguard-embedded built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-embedded --no-default-features --features "${selection}"
 done
@@ -162,15 +171,11 @@ if want fixtures; then
 # listener, a language, and the Data Plane's capabilities named or refused by name.
 ./scripts/check-native-fixture.sh
 
-# The server kit: by itself, then with each thing a program owns beside it, and each Plane's
-# adapter as a library over the kit alone.
-for selection in "" cli signals authority-refresh otel kms "cli,signals,authority-refresh,otel,kms"; do
+# The server kit: by itself, then with each thing a program owns beside it.
+for selection in "" cli signals authority-refresh otel kms pkcs11 database \
+    "cli,signals,authority-refresh,otel,kms"; do
     printf '==> permguard-server built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-server --no-default-features --features "${selection}"
-done
-for plane in authority control data; do
-    printf '==> permguard-%s-plane-server, its module over the kit alone\n' "${plane}"
-    cargo check --locked -p "permguard-${plane}-plane-server" --no-default-features --lib
 done
 
 # The command line as a library: with no language, each one, and what Permguard Admin embeds; the
@@ -183,6 +188,47 @@ done
 # A server assembled outside this workspace from the kit: a Plane the workspace does not know
 # beside an open-source one.
 ./scripts/check-external-plane-fixture.sh
+
+fi
+
+# The workspace's packages of one kind of target: a package added is built without being listed.
+packages_with() {
+    cargo metadata --no-deps --format-version 1 --locked |
+        jq -er --arg kind "$1" '.packages[] | select(any(.targets[]; .kind | index($kind))) | .name' |
+        sort
+}
+
+if want servers; then
+# Every program by itself, with the features its own package selects: a server that compiles only
+# because another one beside it turns a feature on fails here.
+programs="$(packages_with bin)"
+for package in ${programs}; do
+    printf '==> %s, its program alone\n' "${package}"
+    cargo check --locked -p "${package}" --bins
+done
+# Each Plane's server as a library: its module over the kit alone, with no program's features.
+modules="$(packages_with lib | grep -- '-plane-server$')"
+for package in ${modules}; do
+    printf '==> %s, its module over the kit alone\n' "${package}"
+    cargo check --locked -p "${package}" --no-default-features --lib
+done
+
+fi
+
+if want libraries; then
+# Every library by itself, with none of its features: what a program outside the workspace links
+# before it selects anything. The servers' are of the group above.
+libraries="$(packages_with lib | grep -v -- '-plane-server$')"
+for package in ${libraries}; do
+    printf '==> %s, alone\n' "${package}"
+    cargo check --locked -p "${package}" --no-default-features --lib
+done
+# The adapters a program selects one at a time.
+for adapter in audit catalog keys metrics provision pseudonym secrets storage; do
+    printf '==> permguard-std built with `%s`\n' "${adapter}"
+    cargo check --locked -p permguard-std --no-default-features --features "${adapter}" --lib
+done
+
 fi
 
 printf 'ok: every profile%s compiles and passes its tests on its own\n' "${selected:+ of ${selected}}"
