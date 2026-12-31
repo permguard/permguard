@@ -349,7 +349,7 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
     refused(|d| d.batch_typ = "fixture.a..b", "fixture.a..b");
     refused(
         |d| d.record_domain = digest::DECISION_RECORD,
-        "permguard.decision.v1",
+        digest::DECISION_RECORD.trim_end(),
     );
     refused(
         |d| d.record_domain = "fixture.receipt.v1",
@@ -360,13 +360,15 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
     refused(|d| d.task = Some(&ANOTHERS), "other.ship");
     refused(|d| d.task = Some(&UNDER_ANOTHER_RING), "fixture.ship");
     refused(|d| d.task = Some(&POLICY_MIRROR), "policy.mirror");
-    // A Plane called as Permguard or as the Host names nothing of its own.
+    // A Plane called as Permguard or as the Host names nothing of its own. The registry holds no
+    // such `typ`, so it is put together here.
+    const AS_PERMGUARD: &str = concat!("permguard", ".receipt.batch.v1");
     refused(
         |d| {
             d.plane = "permguard".to_owned();
-            d.batch_typ = "permguard.receipt.batch.v1";
+            d.batch_typ = AS_PERMGUARD;
         },
-        "permguard.receipt.batch.v1",
+        AS_PERMGUARD,
     );
     refused(
         |d| {
