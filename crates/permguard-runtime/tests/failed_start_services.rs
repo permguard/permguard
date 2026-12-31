@@ -11,6 +11,7 @@
 //! | a required Plane fails                   | its own duties and the Host's, the storage, the sink |
 //! | a service's start is not recorded        | that service too: it runs                           |
 //! | a service started never stops            | the storage and the sink, in the time kept for them |
+//! | the sink never answers a stop's record   | the services and the storage, each in its turn      |
 
 #![allow(clippy::expect_used)]
 
@@ -35,6 +36,8 @@ fn note(journal: &Journal, what: String) {
 #[derive(Clone, Copy, PartialEq)]
 enum Does {
     Runs,
+    /// Runs, and takes a moment to stop.
+    StopsInAMoment,
     RefusesToStart,
     NeverStops,
 }
@@ -65,18 +68,31 @@ impl Service for Journaled {
     }
 
     fn stop<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
-        if self.does == Does::NeverStops {
-            return Box::pin(std::future::pending());
-        }
-        note(&self.journal, format!("{} stop", self.name));
-        ready(Ok(()))
+        Box::pin(async {
+            match self.does {
+                Does::NeverStops => std::future::pending().await,
+                Does::StopsInAMoment => tokio::time::sleep(Duration::from_millis(10)).await,
+                Does::Runs | Does::RefusesToStart => {}
+            }
+            note(&self.journal, format!("{} stop", self.name));
+            Ok(())
+        })
     }
 }
 
-/// A sink that writes down its release, and refuses the record of the start of `unrecorded`.
+/// What a sink of these starts does, beside writing down its release.
+#[derive(Clone, Copy, PartialEq)]
+enum Sink {
+    Answers,
+    /// Refuses the record of the start of this service.
+    RefusesTheStartOf(&'static str),
+    /// Never answers the record of a stop.
+    HangsOnStops,
+}
+
 struct JournaledSink {
     journal: Journal,
-    unrecorded: Option<&'static str>,
+    does: Sink,
 }
 
 impl AuditSink for JournaledSink {
@@ -95,12 +111,13 @@ impl AuditSink for JournaledSink {
         _policy: Option<&'a dyn Pseudonymizer>,
     ) -> BoxFuture<'a, std::result::Result<(), AuditError>> {
         let of = event.subject().render(None);
-        if event.action() == "service.start"
-            && self.unrecorded.is_some_and(|name| of.contains(name))
-        {
-            return ready(Err(AuditError::unavailable("the trail is full")));
+        match (self.does, event.action()) {
+            (Sink::RefusesTheStartOf(name), "service.start") if of.contains(name) => {
+                ready(Err(AuditError::unavailable("the trail is full")))
+            }
+            (Sink::HangsOnStops, "service.stop") => Box::pin(std::future::pending()),
+            _ => ready(Ok(())),
         }
-        ready(Ok(()))
     }
 }
 
@@ -137,7 +154,7 @@ impl Storage for JournaledStorage {
 /// the start fails: why it failed, what was written down, and how long the run took.
 async fn failed_start(
     services: &[(&'static str, Option<&'static str>, Does)],
-    unrecorded: Option<&'static str>,
+    sink: Sink,
 ) -> (String, Vec<String>, Duration) {
     let journal = Journal::default();
     let running: Vec<Box<dyn Service>> = services
@@ -155,7 +172,7 @@ async fn failed_start(
     let storage = JournaledStorage(Arc::clone(&journal));
     let audit = JournaledSink {
         journal: Arc::clone(&journal),
-        unrecorded,
+        does: sink,
     };
     let context = ServerContext::new(
         ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
@@ -196,7 +213,7 @@ async fn iso_014_a_start_that_fails_stops_the_services_it_had_started() {
             ("refusing", None, Does::RefusesToStart),
             ("never", None, Does::Runs),
         ],
-        None,
+        Sink::Answers,
     )
     .await;
 
@@ -223,7 +240,7 @@ async fn iso_014_a_required_plane_that_fails_takes_down_the_whole_start() {
             ("duty", Some("edge"), Does::Runs),
             ("listener", Some("edge"), Does::RefusesToStart),
         ],
-        None,
+        Sink::Answers,
     )
     .await;
 
@@ -245,8 +262,11 @@ async fn iso_014_a_required_plane_that_fails_takes_down_the_whole_start() {
 
 #[tokio::test]
 async fn iso_014_a_service_whose_start_is_not_recorded_is_stopped() {
-    let (refused, written, _) =
-        failed_start(&[("unrecorded", None, Does::Runs)], Some("unrecorded")).await;
+    let (refused, written, _) = failed_start(
+        &[("unrecorded", None, Does::Runs)],
+        Sink::RefusesTheStartOf("unrecorded"),
+    )
+    .await;
 
     assert!(refused.contains("the trail is full"), "{refused}");
     assert_eq!(
@@ -267,7 +287,7 @@ async fn iso_014_a_service_that_never_stops_leaves_the_release_its_time() {
             ("stuck", None, Does::NeverStops),
             ("refusing", None, Does::RefusesToStart),
         ],
-        None,
+        Sink::Answers,
     )
     .await;
 
@@ -275,6 +295,39 @@ async fn iso_014_a_service_that_never_stops_leaves_the_release_its_time() {
     assert_eq!(
         written,
         ["stuck start", "storage released", "audit released"]
+    );
+    assert!(
+        took <= Config::default().shutdown_timeout(),
+        "past `shutdown.timeout`: {took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn iso_014_a_start_that_fails_over_a_sink_that_hangs_stops_every_service() {
+    let (refused, written, took) = failed_start(
+        &[
+            ("one", None, Does::StopsInAMoment),
+            ("two", None, Does::StopsInAMoment),
+            ("three", None, Does::StopsInAMoment),
+            ("refusing", None, Does::RefusesToStart),
+        ],
+        Sink::HangsOnStops,
+    )
+    .await;
+
+    assert!(refused.contains("refusing"), "{refused}");
+    assert_eq!(
+        written,
+        [
+            "one start",
+            "two start",
+            "three start",
+            "three stop",
+            "two stop",
+            "one stop",
+            "storage released",
+            "audit released"
+        ]
     );
     assert!(
         took <= Config::default().shutdown_timeout(),

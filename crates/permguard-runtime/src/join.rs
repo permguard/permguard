@@ -34,9 +34,10 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
 
 /// The join of every Data Plane space of this Host that follows a Control Plane, each a task of its
-/// own; none when none does. A Host that cannot reach a coordinator at all, with no client to dial with, is
-/// refused at start rather than retried for ever. `registered`, when this Host runs the registering
-/// pass, carries the count of spaces it last registered at the Control Planes this Host follows.
+/// own; none when none does. A Host that cannot reach a coordinator at all, with no client to dial
+/// with, is refused at start rather than retried for ever. `registered`, when this Host runs the
+/// registering pass, carries the count of spaces it last registered at the Control Planes this Host
+/// follows.
 pub fn drive(
     api: Arc<HostApi>,
     health: Health,

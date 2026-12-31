@@ -30,12 +30,13 @@
 //!    and never past one second, `MIN_SHUTDOWN_RELEASE`, before the end of `shutdown.timeout`:
 //!    after a close that used its whole time, the drain gives up to that second for the release;
 //!    what is cut at that deadline makes the drain incomplete;
-//! 5. services stop in the reverse of the order they started, each recorded off the thread that
-//!    stops the process, so a sink that holds its thread never holds the stop past its budget; a
-//!    stop that could not be recorded makes the drain incomplete;
+//! 5. services stop in the reverse of the order they started, each recorded beside the steps that
+//!    follow and off the thread that stops the process, so a sink that hangs keeps no service
+//!    running and never holds the stop past its budget;
 //! 6. storage is released — it may have buffered writes or a pool to drain;
-//! 7. the audit sink is released **last**, after the final record, because a sink flushed before the
-//!    last write is a trail with a hole in it;
+//! 7. the records are waited for, in the order of the steps, and one that could not be written makes
+//!    the drain incomplete; the audit sink is released **last**, after the final one, because a sink
+//!    flushed before the last write is a trail with a hole in it;
 //! 8. all of it shares one budget, `shutdown.timeout`, its clock started when the stop is asked, and
 //!    when anything did not finish the host returns an `IncompleteDrain` naming it, which the
 //!    process exits with status `75`: never clean.
@@ -50,6 +51,7 @@
 use std::future::Future;
 
 use anyhow::{Context, Result};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, timeout_at};
 use tracing::{debug, info, warn};
 
@@ -66,6 +68,9 @@ const HOOK_CUT_MARGIN: std::time::Duration = std::time::Duration::from_millis(50
 
 /// The `component` every record of the host itself carries.
 const COMPONENT: &str = "server";
+
+/// The audit action of a service that stopped.
+const SERVICE_STOP: &str = "service.stop";
 
 /// Records a state something reached, at `info`.
 ///
@@ -102,30 +107,54 @@ async fn within<T>(deadline: Instant, work: impl Future<Output = T>) -> Option<T
     timeout_at(deadline, work).await.ok()
 }
 
-/// Records `action` of `name`, a step of the stop, and waits for it until `deadline`: the records
-/// of a stop share its one budget. Answers why it is not known to be written.
-async fn recorded(
-    context: &ServerContext<'_>,
+/// One step of a stop, taken and to be recorded.
+struct Step {
     action: &'static str,
     name: &'static str,
+}
+
+/// Hands one step to [`write_records`], which takes them until the last one of the stop.
+fn record(records: &UnboundedSender<Step>, action: &'static str, name: &'static str) {
+    // The receiver is held by the stop itself, beside its steps: it is there while they run.
+    let _ = records.send(Step { action, name });
+}
+
+/// Writes the records of `steps`, one after another in the order they were taken, until the last
+/// sender is gone: beside the steps, so none of them waits for the sink. All share `deadline`;
+/// answers which are not known to be written, and why.
+async fn write_records(
+    context: &ServerContext<'_>,
+    mut steps: UnboundedReceiver<Step>,
     deadline: Instant,
-) -> std::result::Result<(), String> {
-    let written = match context.recorder() {
-        Some(recorder) => within(deadline, record_apart(recorder.clone(), action, name)).await,
-        // A Host run over a sink it only borrows: bounded wherever that sink waits.
-        None => {
-            within(
-                deadline,
-                context.record_audit(action, Subject::System(name)),
-            )
-            .await
+) -> Vec<String> {
+    let mut unwritten = Vec::new();
+    while let Some(Step { action, name }) = steps.recv().await {
+        let written = match context.recorder() {
+            Some(recorder) => within(deadline, record_apart(recorder.clone(), action, name)).await,
+            // A Host run over a sink it only borrows: bounded wherever that sink waits.
+            None => {
+                let record = context.record_audit(action, Subject::System(name));
+                within(deadline, record).await
+            }
+        };
+        let error = match written {
+            Some(Ok(())) => continue,
+            Some(Err(error)) => format!("{error:#}"),
+            None => "the shutdown budget ran out before the sink answered".to_owned(),
+        };
+        if action == SERVICE_STOP {
+            warn!(
+                event.name = "service.stop.unrecorded",
+                component = name,
+                error = %error,
+                "the service stopped but the record did not"
+            );
+            unwritten.push(format!("audit: {action} of {name} unrecorded: {error}"));
+        } else {
+            unwritten.push(format!("audit: {action} unrecorded: {error}"));
         }
-    };
-    match written {
-        Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(format!("{error:#}")),
-        None => Err("the shutdown budget ran out before the sink answered".to_owned()),
     }
+    unwritten
 }
 
 /// Writes one record on a thread of its own. A sink writes where it is polled, and one whose disk
@@ -221,10 +250,7 @@ impl DefaultServerHost {
             // A Plane the configuration does not select is not listed: its services are still
             // taken through their lifecycle, and each says it has nothing to do. A failed Plane's
             // remaining services are not started: what they would serve is gone.
-            if keys
-                .iter()
-                .any(|key| lifecycle.phase(key) == Some(Phase::Failed))
-            {
+            if plane_failed(context, plane) {
                 continue;
             }
             for key in &keys {
@@ -241,19 +267,17 @@ impl DefaultServerHost {
                         .component(key)
                         .is_some_and(|component| component.required)
                 });
-                let of_plane = |done: &&dyn Service| done.plane() == Some(plane);
                 // A Plane that fails takes its running duties down with it: a `failed` Plane never
                 // keeps mirroring or shipping (BUG-0063, DEC-0009).
                 if required {
                     // The process fails with it: the Host says so before it exits non-zero, and
                     // the release of this start stops the duties with everything else.
-                    for duty in started.iter().copied().filter(of_plane) {
-                        duty_failed(context, duty, plane);
-                    }
                     lifecycle.fail(HOST, format!("the required {plane} plane failed to start"));
                     return Err(error);
                 }
-                let duties: Vec<_> = started.extract_if(.., |done| of_plane(done)).collect();
+                let duties: Vec<_> = started
+                    .extract_if(.., |done| done.plane() == Some(plane))
+                    .collect();
                 for duty in duties.into_iter().rev() {
                     self.stop_duty(context, duty, plane).await;
                     duty_failed(context, duty, plane);
@@ -410,8 +434,8 @@ impl DefaultServerHost {
     }
 
     /// Releases what a start brought up, within `deadline`: `services` in the reverse of their
-    /// order, none past `stopped_by`, then the storage, the last record and the audit sink.
-    /// Returns what did not finish.
+    /// order, none past `stopped_by`, then the storage, then their records, waited for, and the
+    /// audit sink. Returns what did not finish.
     async fn release(
         &self,
         context: &ServerContext<'_>,
@@ -419,27 +443,33 @@ impl DefaultServerHost {
         stopped_by: Instant,
         deadline: Instant,
     ) -> Vec<String> {
-        let mut unfinished = self.stop_services(context, services, stopped_by).await;
+        let (records, steps) = tokio::sync::mpsc::unbounded_channel();
+        let release = async move {
+            let mut unfinished = self
+                .stop_services(context, services, stopped_by, &records)
+                .await;
 
-        match within(deadline, context.storage().shutdown()).await {
-            Some(Ok(())) => {}
-            Some(Err(error)) => {
-                warn!(
-                    event.name = "storage.shutdown.failed",
-                    component = context.storage().name(),
-                    error = %error,
-                    "the store did not release cleanly"
-                );
-                unfinished.push(context.storage().name().to_owned());
+            match within(deadline, context.storage().shutdown()).await {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    warn!(
+                        event.name = "storage.shutdown.failed",
+                        component = context.storage().name(),
+                        error = %error,
+                        "the store did not release cleanly"
+                    );
+                    unfinished.push(context.storage().name().to_owned());
+                }
+                None => unfinished.push(context.storage().name().to_owned()),
             }
-            None => unfinished.push(context.storage().name().to_owned()),
-        }
-
+            record(&records, "server.stop", self.name());
+            unfinished
+        };
         // An unrecorded stop is something that did not finish, not a different failure: the
         // run still ends as an incomplete drain, so the exit status says so.
-        if let Err(error) = recorded(context, "server.stop", self.name(), deadline).await {
-            unfinished.push(format!("audit: server.stop unrecorded: {error}"));
-        }
+        let (mut unfinished, unwritten) =
+            tokio::join!(release, write_records(context, steps, deadline));
+        unfinished.extend(unwritten);
 
         // Stopped: the services are down and the store released, whatever did not finish in
         // the budget is named by the caller. The Host goes last, after its Planes.
@@ -481,6 +511,12 @@ impl DefaultServerHost {
             .checked_sub(permguard_core::config::MIN_SHUTDOWN_RELEASE)
             .unwrap_or(deadline);
         let unfinished = self.release(context, started, stopped_by, deadline).await;
+        // The duties of the Plane that failed are listed as failed with it once they are stopped.
+        for duty in started {
+            if let Some(plane) = duty.plane().filter(|plane| plane_failed(context, plane)) {
+                duty_failed(context, *duty, plane);
+            }
+        }
         if !unfinished.is_empty() {
             warn!(
                 event.name = "server.start_release_incomplete",
@@ -492,7 +528,8 @@ impl DefaultServerHost {
         }
     }
 
-    /// Stops `services`, in the order they started, in the reverse of it.
+    /// Stops `services`, in the order they started, in the reverse of it, and hands each stop to
+    /// `records`.
     ///
     /// Returns the names of whatever did not finish: a service that failed, and every service the
     /// budget never reached. A failure does not stop the ones before it from being stopped — the
@@ -502,6 +539,7 @@ impl DefaultServerHost {
         context: &ServerContext<'_>,
         services: &[&dyn Service],
         deadline: Instant,
+        records: &UnboundedSender<Step>,
     ) -> Vec<String> {
         let mut unfinished = Vec::new();
 
@@ -510,21 +548,7 @@ impl DefaultServerHost {
 
             match within(deadline, service.stop(context)).await {
                 Some(Ok(())) => {
-                    if let Err(error) =
-                        recorded(context, "service.stop", service.name(), deadline).await
-                    {
-                        warn!(
-                            event.name = "service.stop.unrecorded",
-                            component = service.name(),
-                            error = %error,
-                            "the service stopped but the record did not"
-                        );
-                        unfinished.push(format!(
-                            "audit: service.stop of {} unrecorded: {error}",
-                            service.name()
-                        ));
-                    }
-
+                    record(records, SERVICE_STOP, service.name());
                     state(context, "service.stopped", service.name(), "stopped");
                 }
                 Some(Err(error)) => {
@@ -544,6 +568,17 @@ impl DefaultServerHost {
         }
 
         unfinished
+    }
+}
+
+/// Whether the Plane `plane` failed to start: any one of it, when the Host runs several.
+fn plane_failed(context: &ServerContext<'_>, plane: &str) -> bool {
+    use permguard_core::lifecycle::Phase;
+
+    let failed = |key: &str| context.health().lifecycle().phase(key) == Some(Phase::Failed);
+    match context.plane_instances(plane) {
+        [] => failed(plane),
+        instances => instances.iter().any(|instance| failed(instance.key)),
     }
 }
 

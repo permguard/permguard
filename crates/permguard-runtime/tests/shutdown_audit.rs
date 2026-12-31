@@ -9,6 +9,7 @@
 //! | never answers `service.stop`        | ends within `shutdown.timeout`, as an `IncompleteDrain` |
 //! | never answers `server.stop`         | ends within `shutdown.timeout`, as an `IncompleteDrain` |
 //! | never answers either                | the same, one budget for both                           |
+//! | never answers, over three services  | stops the three and the store, then names every record  |
 //! | refuses `service.stop`              | ends at once, as an `IncompleteDrain`                   |
 //! | holds the thread it is written from | ends within `shutdown.timeout`, as an `IncompleteDrain` |
 //! | is the Host's, its trails held      | the same                                                |
@@ -26,7 +27,7 @@ use permguard_core::identifier::HostId;
 use permguard_core::{
     AuditError, AuditEvent, AuditRecorder, AuditSink, BoxFuture, BuildSettings, Config,
     IncompleteDrain, Layers, ProductIdentity, Pseudonymizer, ServerContext, ServerHost, Service,
-    ready,
+    Storage, StorageError, ready,
 };
 use permguard_host::audit::store::{FileTrails, Listed, Trails};
 use permguard_host::audit::trail::{Trail, TrailStore};
@@ -162,6 +163,98 @@ async fn iso_014_the_records_of_a_stop_share_one_budget() {
         incomplete_within_the_budget(&["service.stop", "server.stop"]).await,
         [SERVICE_CUT, SERVER_CUT]
     );
+}
+
+/// A service whose stop takes a moment, and is written down once it is done.
+struct Unhurried(&'static str, Arc<Mutex<Vec<&'static str>>>);
+
+impl Service for Unhurried {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn start<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        ready(Ok(()))
+    }
+
+    fn stop<'a>(&'a self, _context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.1.lock().expect("the journal").push(self.0);
+            Ok(())
+        })
+    }
+}
+
+/// A store whose release takes a moment, and is written down once it is done.
+struct UnhurriedStorage(MemoryStorage, Arc<Mutex<Vec<&'static str>>>);
+
+impl Storage for UnhurriedStorage {
+    fn name(&self) -> &'static str {
+        "unhurried"
+    }
+
+    fn put<'a>(
+        &'a self,
+        key: &'a str,
+        value: &'a [u8],
+    ) -> BoxFuture<'a, std::result::Result<(), StorageError>> {
+        self.0.put(key, value)
+    }
+
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<Option<Vec<u8>>, StorageError>> {
+        self.0.get(key)
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, std::result::Result<(), StorageError>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.1.lock().expect("the journal").push("the store");
+            Ok(())
+        })
+    }
+}
+
+/// The first record is the one that hangs: what is behind it is stopped all the same, and every
+/// record is named, in the order of the stops.
+#[tokio::test(start_paused = true)]
+async fn iso_014_a_sink_that_hangs_keeps_no_service_running() {
+    let config = config("2s", &format!("{}s", TOTAL.as_secs()));
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let storage = UnhurriedStorage(MemoryStorage::new(), Arc::clone(&journal));
+    let services: Vec<Box<dyn Service>> = ["one", "two", "three"]
+        .into_iter()
+        .map(|name| Box::new(Unhurried(name, Arc::clone(&journal))) as Box<dyn Service>)
+        .collect();
+    let sink = StallingSink {
+        stalled: &["service.stop", "server.stop"],
+        ..StallingSink::default()
+    };
+    let context = ServerContext::new(identity(), &config, &storage, &sink).with_services(&services);
+
+    let asked = tokio::time::Instant::now();
+    let outcome = DefaultServerHost::new()
+        .run(&context, Box::pin(std::future::ready(())))
+        .await;
+    let took = asked.elapsed();
+
+    assert_eq!(
+        *journal.lock().expect("the journal"),
+        ["three", "two", "one", "the store"]
+    );
+    assert_eq!(
+        unfinished(outcome),
+        [
+            &SERVICE_CUT.replace("idle", "three"),
+            &SERVICE_CUT.replace("idle", "two"),
+            &SERVICE_CUT.replace("idle", "one"),
+            SERVER_CUT,
+        ]
+    );
+    assert!(took <= TOTAL, "past `shutdown.timeout`: {took:?}");
 }
 
 #[tokio::test(start_paused = true)]

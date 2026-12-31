@@ -26,8 +26,8 @@ pub fn interval_for(max_staleness: Duration) -> Duration {
 }
 
 /// Imports what this Host's import tasks have due now and every [`interval_for`] `max_staleness`,
-/// for as long as what this answers is polled. A bound the pass cannot meet, below twice the [`FLOOR`], is said
-/// once at start.
+/// for as long as what this answers is polled. A bound the pass cannot meet, below twice the
+/// [`FLOOR`], is said once at start.
 pub fn drive(
     api: Arc<HostApi>,
     max_staleness: Duration,
