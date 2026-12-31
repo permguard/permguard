@@ -49,9 +49,11 @@ mod http {
     pub use permguard_data_plane_server::authz::http::Surface;
 
     pub fn routes(surface: Surface) -> axum::Router {
-        permguard_data_plane_server::authz::http::routes(surface).layer(
-            permguard_transport::ActorLayer::new(std::sync::Arc::new(permguard_core::NoRules)),
-        )
+        permguard_data_plane_server::authz::http::routes(surface)
+            .into_router()
+            .layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
+                permguard_core::NoRules,
+            )))
     }
 }
 
@@ -5970,7 +5972,8 @@ mod signed_response {
                     disclosure: Disclosure::Full,
                     base_url: "http://127.0.0.1:7443".to_owned(),
                     describer: permguard_core::stages::Describer::detached("data-plane"),
-                });
+                })
+                .into_router();
                 let mut request = Request::builder()
                     .method("GET")
                     .uri("/.well-known/permguard-pdp-v1-configuration");
@@ -6033,7 +6036,8 @@ mod signed_response {
                     disclosure: Disclosure::Full,
                     base_url: "http://127.0.0.1:7443".to_owned(),
                     describer: permguard_core::stages::Describer::detached("data-plane"),
-                });
+                })
+                .into_router();
                 let request = Request::builder()
                     .method("POST")
                     .uri("/access/v1/evaluation")
@@ -6091,7 +6095,8 @@ mod signed_response {
             disclosure: Disclosure::Full,
             base_url: "http://127.0.0.1:7443".to_owned(),
             describer: permguard_core::stages::Describer::detached("data-plane"),
-        });
+        })
+        .into_router();
         let request = Request::builder()
             .method("POST")
             .uri("/access/v1/evaluation")
@@ -6872,7 +6877,8 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
             disclosure: Disclosure::Full,
             base_url: "http://127.0.0.1:7443".to_owned(),
             describer: permguard_core::stages::Describer::detached("data-plane"),
-        });
+        })
+        .into_router();
         async move {
             let request = Request::builder()
                 .method("POST")
@@ -6980,7 +6986,8 @@ async fn a_ledger_not_served_yet_is_not_found_to_a_token_covering_the_tenant() {
             disclosure: Disclosure::Full,
             base_url: "http://127.0.0.1:7443".to_owned(),
             describer: permguard_core::stages::Describer::detached("data-plane"),
-        });
+        })
+        .into_router();
         let request = Request::builder()
             .method("POST")
             .uri("/access/v1/evaluation")

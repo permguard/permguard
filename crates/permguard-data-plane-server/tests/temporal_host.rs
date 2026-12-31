@@ -467,7 +467,8 @@ async fn the_plane_serves_neither_signers_nor_records() {
         describer: permguard_core::stages::Describer::detached("data-plane"),
         pdp: "test-plane".to_owned(),
         authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
-    });
+    })
+    .into_router();
 
     for uri in [
         format!("/temporal/v1alpha1/zones/{ZONE_ID}/ledgers/{LEDGER_ID}/signers"),

@@ -9,12 +9,15 @@
 //! the conformance tests check the code against: a route cannot be served without the standing
 //! its contract states, and a contract cannot drift from what is served.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
+use anyhow::{Context as _, Result, bail};
 use axum::Router;
 use http::Method;
 use permguard_core::authz::{Admission, Resource};
 use permguard_transport::{AdmissionLayer, AdmittedRoute, Requirement};
+
+use super::routes::{Routes, Served};
 
 /// The contracts carried, each a document of `contracts/openapi` with paths; the test below
 /// holds the list to the directory.
@@ -77,81 +80,172 @@ pub const CONTRACTS: &[(&str, &str)] = &[
 /// are open routes, the token endpoint's own proof, and peer sessions, each decided elsewhere.
 const ACCESS_TOKEN: &str = "access token";
 
-/// One contract row: the Plane serving it, and the route it admits.
-struct Row {
-    plane: String,
-    route: AdmittedRoute,
+/// The `plane` of an operation every surface answers: health, version, discovery.
+const EVERY_SURFACE: &str = "every surface";
+
+/// What the contracts state of one surface.
+#[derive(Debug, Clone, Default)]
+pub struct Stated {
+    /// The routes asked by a token's standing.
+    admitted: Vec<AdmittedRoute>,
+    /// Every HTTP route, whatever credential it takes.
+    routes: Vec<(Method, String)>,
+    /// Every gRPC method, `package.Service/Method`, those no HTTP route answers too.
+    rpcs: Vec<String>,
+    /// The paths open to a caller without a token.
+    open: Vec<String>,
 }
 
-fn rows() -> &'static [Row] {
-    static ROWS: OnceLock<Vec<Row>> = OnceLock::new();
-    ROWS.get_or_init(|| {
-        CONTRACTS
-            .iter()
-            .flat_map(|(name, text)| {
-                let document: serde_json::Value = serde_json::from_str(text)
-                    .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"));
-                rows_of(&document)
-            })
-            .collect()
-    })
-}
+impl Stated {
+    /// Reads what `documents`, each an OpenAPI document, state of the surface of
+    /// `plane` and of every surface.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a document that is not JSON, and names the route that takes a token and states no
+    /// operation or target: nothing could be admitted by either.
+    pub fn read<'d>(plane: &str, documents: impl IntoIterator<Item = &'d str>) -> Result<Self> {
+        let mut stated = Self::default();
+        for text in documents {
+            let document: serde_json::Value = serde_json::from_str(text)
+                .with_context(|| format!("a contract of the {plane} surface is not JSON"))?;
+            stated.add(plane, &document).with_context(|| {
+                let title = document["info"]["title"].as_str().unwrap_or("untitled");
+                format!("reading the contract `{title}`")
+            })?;
+        }
+        stated.open.sort();
+        stated.open.dedup();
 
-/// The rows of one contract document: for each operation taking an access token, its HTTP route
-/// and, when it has one, its gRPC twin.
-fn rows_of(document: &serde_json::Value) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let Some(paths) = document["paths"].as_object() else {
-        return rows;
-    };
-    for (path, operations) in paths {
-        let Some(operations) = operations.as_object() else {
-            continue;
-        };
-        for (method, operation) in operations {
-            let Ok(method) = Method::from_bytes(method.to_uppercase().as_bytes()) else {
-                continue;
-            };
-            let endpoint = &operation["x-permguard-endpoint"];
-            if endpoint["credential"].as_str() != Some(ACCESS_TOKEN) {
-                continue;
-            }
-            let text = |field: &str| endpoint[field].as_str().unwrap_or_default().to_owned();
-            let scopes = scopes_of(&text("target"));
-            assert!(
-                !text("operation").is_empty() && !scopes.is_empty(),
-                "{method} {path} takes a token but names no operation or target"
-            );
-            let plane = text("plane");
-            let requires = Requirement::of(&text("operation"));
-            // The route may name the bearer's own token or identity, which any bearer may ask
-            // about.
-            let own_token = endpoint["own_token"].as_bool().unwrap_or(false);
-            rows.push(Row {
-                plane: plane.clone(),
-                route: AdmittedRoute {
-                    method: Some(method),
-                    path: path.clone(),
-                    requires: requires.clone(),
-                    scopes: scopes.clone(),
-                    own_token,
-                },
-            });
-            if let Some(rpc) = operation["x-grpc-rpc"].as_str() {
-                rows.push(Row {
-                    plane,
-                    route: AdmittedRoute {
-                        method: None,
-                        path: format!("/{rpc}"),
-                        requires,
-                        scopes,
-                        own_token,
-                    },
-                });
+        Ok(stated)
+    }
+
+    /// What the contracts state of the Host's own two APIs.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Stated::read`].
+    pub fn of_the_host() -> Result<Self> {
+        Self::read("host", CONTRACTS.iter().map(|(_, text)| *text))
+    }
+
+    fn add(&mut self, plane: &str, document: &serde_json::Value) -> Result<()> {
+        // The gRPC methods the document answers for without an operation of its own.
+        let unmapped = document["x-grpc-unmapped-rpcs"].as_array();
+        self.rpcs.extend(
+            unmapped
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["rpc"].as_str().map(str::to_owned)),
+        );
+        for (path, operations) in document["paths"].as_object().into_iter().flatten() {
+            for (method, operation) in operations.as_object().into_iter().flatten() {
+                let Ok(method) = Method::from_bytes(method.to_uppercase().as_bytes()) else {
+                    continue;
+                };
+                let endpoint = &operation["x-permguard-endpoint"];
+                let served = endpoint["plane"].as_str();
+                if served != Some(plane) && served != Some(EVERY_SURFACE) {
+                    continue;
+                }
+                let rpc = operation["x-grpc-rpc"].as_str();
+                self.routes.push((method.clone(), path.clone()));
+                self.rpcs.extend(rpc.map(str::to_owned));
+                if served == Some(EVERY_SURFACE) {
+                    continue;
+                }
+                if endpoint["credential"].as_str() == Some(ACCESS_TOKEN) {
+                    self.admit(&method, path, endpoint, rpc)?;
+                } else {
+                    // A templated path is open as the prefix before its first parameter: a closed
+                    // route under that prefix still asks its standing.
+                    self.open.push(
+                        path.find('{')
+                            .map_or_else(|| path.clone(), |at| path[..at].to_owned()),
+                    );
+                    self.open.extend(rpc.map(|rpc| format!("/{rpc}")));
+                }
             }
         }
+
+        Ok(())
     }
-    rows
+
+    /// Keeps the HTTP route of an operation taking an access token and, when it has one, its gRPC
+    /// twin.
+    fn admit(
+        &mut self,
+        method: &Method,
+        path: &str,
+        endpoint: &serde_json::Value,
+        rpc: Option<&str>,
+    ) -> Result<()> {
+        let operation = endpoint["operation"].as_str().unwrap_or_default();
+        let scopes = scopes_of(endpoint["target"].as_str().unwrap_or_default());
+        if operation.is_empty() || scopes.is_empty() {
+            bail!("{method} {path} takes a token but names no operation or target");
+        }
+        let http = AdmittedRoute {
+            method: Some(method.clone()),
+            path: path.to_owned(),
+            requires: Requirement::of(operation),
+            scopes,
+            // The route may name the bearer's own token or identity, which any bearer may ask
+            // about.
+            own_token: endpoint["own_token"].as_bool().unwrap_or(false),
+        };
+        let grpc = rpc.map(|rpc| AdmittedRoute {
+            method: None,
+            path: format!("/{rpc}"),
+            ..http.clone()
+        });
+        self.admitted.push(http);
+        self.admitted.extend(grpc);
+
+        Ok(())
+    }
+
+    /// Whether a contract states `served`: an HTTP route by its method and template, whatever its
+    /// parameters are called, a gRPC service by any of its methods.
+    fn names(&self, served: &Served) -> bool {
+        match served {
+            Served::Route(method, template) => self
+                .routes
+                .iter()
+                .any(|(stated, path)| stated == method && covers(template, path)),
+            Served::Service(name) => self.rpcs.iter().any(|rpc| {
+                rpc.split_once('/')
+                    .is_some_and(|(service, _)| service == *name)
+            }),
+        }
+    }
+
+    /// The paths of the surface the contracts open to a caller without a token, served to one
+    /// where a listener that asks a client certificate otherwise refuses it (BUG-0263): its open
+    /// routes, its peer sessions, and their gRPC twins.
+    pub fn open_paths(&self) -> &[String] {
+        &self.open
+    }
+}
+
+/// Whether the route `template` answers the path a contract states as `stated`. The names of the
+/// parameters are each side's own, and a custom method (AIP-136), `{name}:verb`, is answered by
+/// the route of its parameter, whose handler reads the verb.
+fn covers(template: &str, stated: &str) -> bool {
+    let mut held = template.split('/');
+    let mut wanted = stated.split('/');
+    loop {
+        match (held.next(), wanted.next()) {
+            (None, None) => return true,
+            (Some(segment), Some(stated)) if segment.starts_with('{') && segment.ends_with('}') => {
+                if !stated.starts_with('{') {
+                    return false;
+                }
+            }
+            (Some(segment), Some(stated)) if segment == stated => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The scopes a contract's `target` names: `host`, and each `plane/<name>`, an alternation
@@ -190,61 +284,40 @@ fn scopes_of(target: &str) -> Vec<Resource> {
     scopes
 }
 
-/// The routes a surface serving `plane` admits by a token's standing.
-pub fn routes_of(plane: &str) -> Vec<AdmittedRoute> {
-    rows()
+/// The router of `routes`, every closed route of `surface` asked only by a caller with standing
+/// under it.
+///
+/// # Errors
+///
+/// Names what `surface` serves that no contract states: nothing says who may ask it, so nothing
+/// would refuse anybody before its handler runs, and the surface does not start.
+pub fn admitted(
+    routes: Routes,
+    surface: &str,
+    stated: &Stated,
+    admission: Arc<dyn Admission>,
+) -> Result<Router> {
+    let unstated: Vec<String> = routes
+        .served()
         .iter()
-        .filter(|row| row.plane == plane)
-        .map(|row| row.route.clone())
-        .collect()
-}
-
-/// The paths of `plane`'s routes the contracts open to a caller without a token, served to one
-/// where a listener that asks a client certificate otherwise refuses it (BUG-0263): its open
-/// routes, its peer sessions, and their gRPC twins. A templated path is opened as the prefix
-/// before its first parameter; a closed route under that prefix still asks its standing.
-pub fn open_paths_of(plane: &str) -> Vec<String> {
-    let mut open = Vec::new();
-    for (name, text) in CONTRACTS {
-        let document: serde_json::Value = serde_json::from_str(text)
-            .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"));
-        let Some(paths) = document["paths"].as_object() else {
-            continue;
-        };
-        for (path, operations) in paths {
-            let Some(operations) = operations.as_object() else {
-                continue;
-            };
-            for operation in operations.values() {
-                let endpoint = &operation["x-permguard-endpoint"];
-                if endpoint["plane"].as_str() != Some(plane)
-                    || endpoint["credential"].as_str() == Some(ACCESS_TOKEN)
-                {
-                    continue;
-                }
-                open.push(
-                    path.find('{')
-                        .map_or_else(|| path.clone(), |at| path[..at].to_owned()),
-                );
-                if let Some(rpc) = operation["x-grpc-rpc"].as_str() {
-                    open.push(format!("/{rpc}"));
-                }
-            }
-        }
+        .filter(|served| !stated.names(served) && !super::open_service(served))
+        .map(ToString::to_string)
+        .collect();
+    if !unstated.is_empty() {
+        bail!(
+            "the {surface} serves what no contract states, so nothing says who may ask it: {}. \
+             State each in an OpenAPI document, its `x-permguard-endpoint` with it",
+            unstated.join(", ")
+        );
     }
-    open.sort();
-    open.dedup();
-    open
-}
-
-/// `router`, every closed route of `plane` asked only by a caller with standing under it.
-pub fn admitted(router: Router, plane: &str, admission: Arc<dyn Admission>) -> Router {
+    let router = routes.into_router();
     // A Plane that serves nothing over a transport hands in a router with no route: there is
     // nothing to admit to, and a layer over no route is refused by the router itself.
     if !router.has_routes() {
-        return router;
+        return Ok(router);
     }
-    router.route_layer(AdmissionLayer::new(admission, routes_of(plane)))
+
+    Ok(router.route_layer(AdmissionLayer::new(admission, stated.admitted.clone())))
 }
 
 #[cfg(test)]
@@ -252,6 +325,162 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::plane::routes::{GrpcServices, get, post};
+
+    fn stated(plane: &str) -> Stated {
+        Stated::read(plane, CONTRACTS.iter().map(|(_, text)| *text)).expect("the contracts read")
+    }
+
+    fn routes_of(plane: &str) -> Vec<AdmittedRoute> {
+        stated(plane).admitted
+    }
+
+    /// A contract of a Plane that is none of Permguard's.
+    const EXTERNAL: &str = r#"{
+        "info": {"title": "External"},
+        "x-grpc-unmapped-rpcs": [{"rpc": "external.v1.Ledger/Watch"}],
+        "paths": {
+            "/external/v1/entries": {
+                "get": {"x-permguard-endpoint": {"plane": "external", "credential": "no"}},
+                "post": {"x-permguard-endpoint": {
+                    "plane": "external", "credential": "access token",
+                    "operation": "external.write", "target": "plane/external"
+                }}
+            },
+            "/external/v1/entries/{id}:void": {
+                "post": {"x-permguard-endpoint": {
+                    "plane": "external", "credential": "access token",
+                    "operation": "external.write", "target": "plane/external"
+                }}
+            }
+        }
+    }"#;
+
+    fn refused(routes: Routes) -> Option<String> {
+        let stated = Stated::read("external", [EXTERNAL]).expect("it reads");
+        admitted(
+            routes,
+            "external plane",
+            &stated,
+            Arc::new(permguard_host::composition::Authorization::closed()),
+        )
+        .err()
+        .map(|refused| refused.to_string())
+    }
+
+    #[test]
+    fn iso_007_a_route_no_contract_states_is_refused_by_its_name() {
+        let answer = || async { "served" };
+        let served = Routes::new()
+            .route("/external/v1/entries", get(answer).post(answer))
+            .route("/external/v1/entries/{entry}", post(answer));
+        assert_eq!(refused(served.clone()), None, "each is stated");
+
+        for (added, named) in [
+            (
+                served.clone().route("/external/v1/export", get(answer)),
+                "GET /external/v1/export",
+            ),
+            (
+                served
+                    .clone()
+                    .merge(Routes::new().route("/external/v1/purge/{id}", post(answer))),
+                "POST /external/v1/purge/{id}",
+            ),
+            (
+                Routes::new().route("/external/v1/entries", get(answer).delete(answer)),
+                "DELETE /external/v1/entries",
+            ),
+            (
+                Routes::new().route("/external/v1/{any}", get(answer)),
+                "GET /external/v1/{any}",
+            ),
+        ] {
+            assert_eq!(
+                refused(added),
+                Some(format!(
+                    "the external plane serves what no contract states, so nothing says who may \
+                     ask it: {named}. State each in an OpenAPI document, its \
+                     `x-permguard-endpoint` with it"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn iso_007_a_grpc_service_no_contract_states_is_refused_by_its_name() {
+        use permguard_contracts::health::v1::health_server::{Health, HealthServer};
+
+        #[derive(Clone)]
+        struct Named<const STATED: bool>;
+
+        impl<const STATED: bool> tonic::server::NamedService for Named<STATED> {
+            const NAME: &'static str = if STATED {
+                "external.v1.Ledger"
+            } else {
+                "external.v1.Vault"
+            };
+        }
+
+        impl<const STATED: bool> tower::Service<http::Request<tonic::body::Body>> for Named<STATED> {
+            type Response = http::Response<tonic::body::Body>;
+            type Error = std::convert::Infallible;
+            type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+            fn poll_ready(
+                &mut self,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<tonic::body::Body>) -> Self::Future {
+                std::future::ready(Ok(http::Response::default()))
+            }
+        }
+
+        struct Fine;
+
+        #[tonic::async_trait]
+        impl Health for Fine {
+            async fn check(
+                &self,
+                _: tonic::Request<permguard_contracts::health::v1::HealthCheckRequest>,
+            ) -> Result<
+                tonic::Response<permguard_contracts::health::v1::HealthCheckResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("nothing asks it"))
+            }
+        }
+
+        let mut services = GrpcServices::default();
+        services
+            .add_service(Named::<true>)
+            .add_service(HealthServer::new(Fine));
+        assert_eq!(refused(services.clone().routes()), None);
+        services.add_service(Named::<false>);
+        assert!(
+            refused(services.routes())
+                .is_some_and(|refused| refused.contains("ask it: gRPC external.v1.Vault. "))
+        );
+    }
+
+    #[test]
+    fn a_contract_that_admits_nothing_is_refused() {
+        for (document, why) in [
+            ("not json", "is not JSON"),
+            (
+                r#"{"info": {"title": "Silent"}, "paths": {"/silent/v1/entries": {"get": {
+                    "x-permguard-endpoint": {"plane": "external", "credential": "access token"}
+                }}}}"#,
+                "`Silent`: GET /silent/v1/entries takes a token but names no operation or target",
+            ),
+        ] {
+            let refused = Stated::read("external", [document]).expect_err("refused");
+            assert!(format!("{refused:#}").contains(why), "{refused:#}");
+        }
+    }
 
     /// The contracts carried are the contracts checked in: one with paths left out would leave
     /// its routes without the transport's admission.
@@ -443,7 +672,7 @@ mod tests {
     /// never a route a token's standing admits.
     #[test]
     fn the_open_paths_are_the_contracts_routes_without_a_token() {
-        let open = open_paths_of("host");
+        let open = Stated::of_the_host().expect("the contracts read").open;
         for path in [
             "/host/v1/keys/",
             "/host/v1/members/enroll",

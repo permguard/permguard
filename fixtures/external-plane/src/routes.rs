@@ -16,15 +16,15 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use permguard_core::authz::Resource;
 use permguard_core::{PlaneContext, Subject};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::{AuditHandle, Jws, Registration, Signer};
+use permguard_server::plane::routes::{Routes, get, post};
 use permguard_server::plane::{
     ActorOf, PlaneKeys, PlaneName, plane_configuration, plane_discovery_routes,
 };
@@ -37,7 +37,7 @@ pub const PLANE_ID: PlaneName = PlaneName::new(crate::PLANE, crate::COMPONENT);
 
 /// What the routes answer from: read once, when the Host composes the Plane.
 #[derive(Clone)]
-struct Routes {
+struct Served {
     greeting: String,
     version: String,
     signer: Option<Arc<Signer<ReceiptV1>>>,
@@ -48,7 +48,7 @@ struct Routes {
 /// Every route, with the handles the Host answered for the Plane's declaration. A handle the
 /// Plane declared is always answered by a Host that registered it; with no Host, the Plane serves
 /// its business, signs and records nothing, and authorizes nobody.
-pub fn router(context: &PlaneContext<'_>) -> Router {
+pub fn routes(context: &PlaneContext<'_>) -> Routes {
     let config = context.config();
     let settings = config
         .section::<FixtureSettings>()
@@ -70,7 +70,7 @@ pub fn router(context: &PlaneContext<'_>) -> Router {
         |registration| registration.authorization(),
     );
 
-    let routes = Routes {
+    let served = Served {
         greeting: settings.greeting,
         version: config.version().to_owned(),
         signer: signer.map(Arc::new),
@@ -78,10 +78,10 @@ pub fn router(context: &PlaneContext<'_>) -> Router {
         authorization,
     };
 
-    Router::new()
+    Routes::new()
         .route("/fixture/v1/ping", get(ping))
         .route("/fixture/v1/receipts", post(receipt))
-        .with_state(routes)
+        .with_state(served)
         .merge(plane_discovery_routes(
             PLANE_ID,
             plane_configuration(config, PLANE_ID),
@@ -92,16 +92,16 @@ pub fn router(context: &PlaneContext<'_>) -> Router {
         ))
 }
 
-async fn ping(State(routes): State<Routes>) -> String {
-    format!("{} {}", routes.greeting, routes.version)
+async fn ping(State(served): State<Served>) -> String {
+    format!("{} {}", served.greeting, served.version)
 }
 
 /// Signs a receipt for a caller holding [`crate::ISSUE_RECEIPT`] on the Plane, and records who
 /// asked. Authorized before anything else runs: a token's scope or a public grant, as the Host
 /// decides. A receipt the trail does not hold is not handed back: the audit is written first,
 /// and a refused one fails the request.
-async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Response {
-    let principal = match routes.authorization.authorize_by(
+async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    let principal = match served.authorization.authorize_by(
         &actor,
         crate::ISSUE_RECEIPT.name,
         &Resource::plane(crate::PLANE),
@@ -113,7 +113,7 @@ async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Respo
             return (status, Json(denial.on_the_wire())).into_response();
         }
     };
-    let (Some(signer), Some(audit)) = (routes.signer.as_ref(), routes.audit.as_ref()) else {
+    let (Some(signer), Some(audit)) = (served.signer.as_ref(), served.audit.as_ref()) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "no Host composed the receipt's ring and audit\n",
@@ -122,7 +122,7 @@ async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Respo
     };
 
     let payload = serde_json::json!({
-        "greeting": routes.greeting,
+        "greeting": served.greeting,
         "issued_at": signer.signing_time(),
     })
     .to_string();

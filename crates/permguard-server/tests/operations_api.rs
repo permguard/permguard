@@ -2366,6 +2366,7 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
     let mut grpc = tonic::service::RoutesBuilder::default();
@@ -2491,6 +2492,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
     let document = Document::load("host.json");
@@ -2511,6 +2513,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let router = &router;
     let raw = |method: &'static str,
@@ -2587,6 +2590,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
     let steps = script(&rest).await;
@@ -2832,6 +2836,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let send =
         |method: &'static str, path: String, body: Option<Value>, who: Option<&'static str>| {
@@ -3489,6 +3494,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     // What the Peer API alone serves is walked on its own router.
     let peer = host_api::peer_routes(
@@ -3496,6 +3502,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let root = permguard_conformance::contracts::root();
     let document: Value = serde_json::from_slice(
@@ -3770,6 +3777,7 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(TokenBearers)));
     const TOKEN_BYTES: &str = "eyJTHEACCESSTOKENITSELF";
     let token_bearer = format!("token:{OPERATOR}|{TOKEN_BYTES}");
@@ -3881,6 +3889,7 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     )
+    .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let ask = |path: String, who: Option<&'static str>| {
         let router = router.clone();
@@ -3985,6 +3994,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
@@ -3993,6 +4003,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     assert_eq!(
@@ -4056,6 +4067,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
@@ -4064,6 +4076,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     for method in ["Challenge", "Enroll", "Register"] {
@@ -4124,6 +4137,7 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
@@ -4132,6 +4146,7 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         )
+        .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     for method in ["Ship", "ShipHeartbeat", "Report", "ReportHeartbeat"] {
@@ -4288,6 +4303,7 @@ async fn a_full_host_api_pool_sheds_a_blocking_call_at_once() {
         permguard_core::Metrics::none(),
     );
     let router = host_api::routes(facade("host-api-pool"), Disclosure::Minimal, pool.clone())
+        .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let ask = || {
         let router = router.clone();
@@ -4362,6 +4378,7 @@ async fn a_slow_store_holds_the_operations_api_pool_and_never_the_workers() {
         permguard_core::Metrics::none(),
     );
     let router = host_api::routes(api, Disclosure::Minimal, pool.clone())
+        .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let _slow = permguard_core::fault::inject(
         &root,

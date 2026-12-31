@@ -11,6 +11,8 @@
 use permguard_core::Config;
 use permguard_core::identifier::{HostId, host_id};
 
+use super::routes::{Routes, get};
+
 pub use permguard_core::planes::discovery::*;
 
 /// Where the operations ring's public set lives once the Operations API serves it to everybody:
@@ -50,12 +52,10 @@ pub fn streams_document(streams: &[permguard_stream::StreamDescriptor]) -> Strin
 /// needs the second one — a disabled stream is listed with `enabled: false` rather than omitted.
 /// The directories stay out: discovery says what a plane serves, never how its volume is laid
 /// out.
-pub fn streams_route(streams: Vec<permguard_stream::StreamDescriptor>) -> axum::Router {
-    use axum::routing::get;
-
+pub fn streams_route(streams: Vec<permguard_stream::StreamDescriptor>) -> Routes {
     let document = streams_document(&streams);
 
-    axum::Router::new().route(
+    Routes::new().route(
         "/streams/v1",
         get(move || {
             let document = document.clone();
@@ -376,7 +376,7 @@ pub fn plane_keys_route(
     plane: PlaneName,
     keys: Option<PlaneKeys>,
     pool: Option<permguard_host::blocking::Blocking>,
-) -> axum::Router {
+) -> Routes {
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse as _;
     use permguard_core::keys::{JwkSet, KEY_SET_MAX_AGE};
@@ -427,10 +427,7 @@ pub fn plane_keys_route(
             }
         }
     };
-    axum::Router::new().route(
-        &format!("/{}/v1/keys", plane.public_name()),
-        axum::routing::get(answer),
-    )
+    Routes::new().route(&format!("/{}/v1/keys", plane.public_name()), get(answer))
 }
 
 /// The two routes every Plane answers about itself (HX-6, Q5): `GET
@@ -445,17 +442,14 @@ pub fn plane_discovery_routes(
     health: permguard_core::PlaneHealth,
     keys: Option<PlaneKeys>,
     pool: Option<permguard_host::blocking::Blocking>,
-) -> axum::Router {
+) -> Routes {
     let configuration = move || {
         let mut document = document.clone();
         document.state = health.phase().as_str().to_owned();
         std::future::ready(axum::Json(document))
     };
-    axum::Router::new()
-        .route(
-            "/.well-known/server-configuration",
-            axum::routing::get(configuration),
-        )
+    Routes::new()
+        .route("/.well-known/server-configuration", get(configuration))
         .merge(plane_keys_route(plane, keys, pool))
 }
 
@@ -497,7 +491,8 @@ mod keys_route_tests {
             PlaneName::CONTROL,
             Some(std::sync::Arc::new(SlowRing(SLOW))),
             Some(pool.clone()),
-        );
+        )
+        .into_router();
         permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
             &pool,
             SLOW,

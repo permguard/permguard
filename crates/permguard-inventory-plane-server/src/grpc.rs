@@ -488,7 +488,8 @@ mod tests {
                     inventory,
                     disclosure: Disclosure::default(),
                     pool,
-                }),
+                })
+                .into_router(),
                 _volume: volume,
             }
         }

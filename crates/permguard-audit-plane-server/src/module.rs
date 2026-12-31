@@ -9,11 +9,8 @@
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
-use tonic::service::RoutesBuilder;
 
 use permguard_audit_plane::{AuditPlane, COMPONENT, Composition, PLANE, Upkeep};
 use permguard_core::planes::discovery::{PlaneName, grpc_planes, plane_http_base};
@@ -21,6 +18,7 @@ use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_server::PlaneModule;
 use permguard_server::plane::PlaneSection;
+use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
 /// What every answer about this Plane is built from.
 pub(crate) struct Info {
@@ -239,11 +237,11 @@ impl PlaneModule for AuditPlaneModule {
         ]
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let Some(plane) = self.composition.plane(context) else {
-            return Router::new();
+            return Routes::new();
         };
-        Router::new()
+        Routes::new()
             .route("/", get(about))
             .route("/version", get(about))
             .route("/health", get(health))
@@ -256,11 +254,11 @@ impl PlaneModule for AuditPlaneModule {
             }))
     }
 
-    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let Some(plane) = self.composition.plane(context) else {
-            return Router::new();
+            return Routes::new();
         };
-        let mut grpc = RoutesBuilder::default();
+        let mut grpc = GrpcServices::default();
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(
             permguard_contracts::audit::v1::audit_plane_server::AuditPlaneServer::new(
@@ -276,6 +274,6 @@ impl PlaneModule for AuditPlaneModule {
                 },
             ),
         );
-        grpc.routes().into_axum_router()
+        grpc.routes()
     }
 }

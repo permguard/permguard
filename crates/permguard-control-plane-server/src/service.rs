@@ -1,15 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{Json, extract::State};
 use serde::Serialize;
-use tonic::service::RoutesBuilder;
 
 use permguard_core::{PlaneContext, PlaneHealth};
 use permguard_server::plane::PlaneModule;
 
 use crate::{COMPONENT, PLANE};
 use permguard_control_plane::plane::events_served;
+use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
 use crate::api::PlaneApi;
 use crate::v1::control_plane_server::ControlPlaneServer;
@@ -144,7 +144,7 @@ impl PlaneModule for ControlPlaneModule {
         permguard_control_plane::plane::startup_check(config)
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         self.composition.serve_import(context);
         self.composition.serve_tenants(context);
         self.composition.serve_registrations(context);
@@ -152,7 +152,7 @@ impl PlaneModule for ControlPlaneModule {
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());
 
-        let routes = Router::new()
+        let routes = Routes::new()
             .route("/", get(info))
             .route("/health", get(health))
             .route("/version", get(info))
@@ -170,10 +170,9 @@ impl PlaneModule for ControlPlaneModule {
                     facade.refresh_holdings();
                     let body_bytes = context.config().limits().body_bytes();
                     routes
-                        .merge(permguard_transport::bound_body(
-                            crate::catalog::fences::routes(facade.clone()),
-                            body_bytes,
-                        ))
+                        .merge(
+                            crate::catalog::fences::routes(facade.clone()).bound_body(body_bytes),
+                        )
                         .merge(crate::catalog::http::routes(facade, body_bytes))
                 }
                 None => routes,
@@ -210,14 +209,14 @@ impl PlaneModule for ControlPlaneModule {
         ))
     }
 
-    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {
         self.composition.serve_import(context);
         self.composition.serve_tenants(context);
         self.composition.serve_registrations(context);
         let state = plane_state(context)
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());
-        let mut grpc = RoutesBuilder::default();
+        let mut grpc = GrpcServices::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(ControlPlaneServer::new(PlaneApi {
@@ -280,7 +279,7 @@ impl PlaneModule for ControlPlaneModule {
             );
         }
 
-        grpc.routes().into_axum_router()
+        grpc.routes()
     }
 
     /// The generic limits, with the body ceiling raised to what this plane's
@@ -313,7 +312,7 @@ fn discovery_routes(
     context: &PlaneContext<'_>,
     events_composed: bool,
     decisions_composed: bool,
-) -> Router {
+) -> Routes {
     #[derive(Clone)]
     struct Discovery {
         /// Everything after `plane` and `state`: the document as composed at start.
@@ -336,7 +335,7 @@ fn discovery_routes(
         health: context.health(),
     };
 
-    Router::new()
+    Routes::new()
         .route("/.well-known/server-configuration", get(configuration))
         .with_state(state)
         .merge(permguard_server::plane::plane_keys_route(

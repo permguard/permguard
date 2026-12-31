@@ -5,11 +5,9 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use axum::Router;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
 
 use permguard_core::PlaneContext;
 use permguard_core::planes::discovery::{PlaneName, plane_http_base};
@@ -19,6 +17,7 @@ use permguard_host::platform::document::{API_PATH, WELL_KNOWN_PATH};
 use permguard_platform_plane::{COMPONENT, PLANE, Platform};
 use permguard_server::PlaneModule;
 use permguard_server::plane::PlaneSection;
+use permguard_server::plane::routes::{Routes, get};
 
 /// The path of a Plane's discovery document.
 const SERVER_CONFIGURATION: &str = "/.well-known/server-configuration";
@@ -228,12 +227,12 @@ impl PlaneModule for PlatformPlaneModule {
         ]
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let Some(served) = self.served(context) else {
-            return Router::new();
+            return Routes::new();
         };
         hand_to_own_host(context, &served.platform);
-        Router::new()
+        Routes::new()
             .route(WELL_KNOWN_PATH, get(document))
             .route(API_PATH, get(document))
             .route(SERVER_CONFIGURATION, get(configuration))
@@ -244,7 +243,7 @@ impl PlaneModule for PlatformPlaneModule {
     }
 
     /// No gRPC service: in Community the Platform Plane answers `GET` only.
-    fn grpc_routes(&self, _: &PlaneContext<'_>) -> Router {
-        Router::new()
+    fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes {
+        Routes::new()
     }
 }

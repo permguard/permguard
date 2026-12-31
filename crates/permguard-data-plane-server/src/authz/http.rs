@@ -22,13 +22,13 @@
 //! A deny is **never** a 4xx: it is an answer. The statuses are the taxonomy's
 //! own, decided once in `permguard-core`; this surface only renders them.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 
 use permguard_core::{ApiError, Disclosure};
+use permguard_server::plane::routes::{Routes, get, post};
 
 use super::configuration;
 use super::decide::Decider;
@@ -54,10 +54,10 @@ pub struct Surface {
 }
 
 /// The routes the decision endpoint answers.
-pub fn routes(surface: Surface) -> Router {
+pub fn routes(surface: Surface) -> Routes {
     // Mounted from the interface's own constants, which is also what the configuration document
     // advertises — so the document cannot name a path this plane does not answer.
-    Router::new()
+    Routes::new()
         .route(
             permguard_languages::request::EVALUATION_PATH,
             post(evaluation),

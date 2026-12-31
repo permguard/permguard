@@ -27,14 +27,14 @@
 //! depending on which plane it reached. Which key signed which stretch of what this plane shipped
 //! is its Host's, `GET /host/v1/streams/{plane}/{stream_type}/signers`.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 
 use permguard_core::{ApiError, Disclosure};
 use permguard_languages::temporal::{SUBMISSION_PATH, SubmitRequest};
+use permguard_server::plane::routes::{Routes, get, post};
 
 use super::configuration;
 use super::submit::Submitter;
@@ -60,10 +60,10 @@ pub struct Surface {
 }
 
 /// The routes the temporal interface answers.
-pub fn routes(surface: Surface) -> Router {
+pub fn routes(surface: Surface) -> Routes {
     // Mounted from the interface's own constants, which is also what the configuration document
     // advertises — so the document cannot name a path this plane does not answer.
-    Router::new()
+    Routes::new()
         .route(SUBMISSION_PATH, post(submit))
         .route(configuration::CONFIGURATION_PATH, get(document))
         .with_state(surface)

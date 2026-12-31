@@ -72,7 +72,9 @@ fn grpc_routes(tag: &str, profile: &str) -> axum::Router {
         )
         .with_plane_handles("data", Arc::new(registration)),
     ));
-    module.grpc_routes(&PlaneContext::new(server, "data"))
+    module
+        .grpc_routes(&PlaneContext::new(server, "data"))
+        .into_router()
 }
 
 /// The `grpc-status` one unary call to `path` ends with, an empty message as its request.

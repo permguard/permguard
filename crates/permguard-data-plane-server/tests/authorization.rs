@@ -69,6 +69,7 @@ fn router(tag: &str, public: &[PublicGrant]) -> axum::Router {
     ));
     module
         .http_routes(&PlaneContext::new(server, "data"))
+        .into_router()
         .layer(permguard_transport::ActorLayer::new(Arc::new(
             permguard_core::NoRules,
         )))
@@ -131,7 +132,9 @@ async fn a_router_without_the_authentication_boundary_is_closed_even_to_public_g
         ServerContext::new(identity(), config, storage, audit)
             .with_plane_handles("data", Arc::new(registration)),
     ));
-    let bare = module.http_routes(&PlaneContext::new(server, "data"));
+    let bare = module
+        .http_routes(&PlaneContext::new(server, "data"))
+        .into_router();
     let (status, body) = evaluate(&bare, REQUEST).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }

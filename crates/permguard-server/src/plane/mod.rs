@@ -48,6 +48,7 @@ pub mod health;
 pub mod in_process;
 pub mod listeners;
 pub mod revocations;
+pub mod routes;
 pub mod settings;
 
 pub use discovery::{
@@ -63,6 +64,7 @@ pub use permguard_runtime::planes::{control_plane_section, data_plane_section};
 /// The caller a request acts as, which the surface decided before any route of a Plane runs: what
 /// a Plane's handler authorizes with its registration's `Authorization` (HX-6).
 pub use permguard_transport::ActorOf;
+pub use routes::{GrpcServices, Routes};
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};
@@ -110,11 +112,19 @@ pub trait PlaneModule: Send + Sync + 'static {
         Ok(config)
     }
 
-    /// Builds this plane's HTTP router, from the plane's own view of the Host.
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router;
+    /// Builds this plane's HTTP routes, from the plane's own view of the Host.
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes;
 
-    /// Builds this plane's gRPC router, from the plane's own view of the Host.
-    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router;
+    /// Builds this plane's gRPC routes, from the plane's own view of the Host.
+    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes;
+
+    /// The OpenAPI documents that state this plane's routes, beside the ones the server carries:
+    /// under each operation, `x-permguard-endpoint` says which plane serves it, the credential it
+    /// takes, and the operation and the resource a token must hold to ask it ([`admission`]). A
+    /// route no document states stops the plane's start. None by default.
+    fn contracts(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 
     /// Background work this plane runs beside its listeners.
     ///
@@ -572,10 +582,17 @@ impl PlaneService {
                 || Arc::new(permguard_host::composition::Authorization::closed()),
                 |registration| registration.authorization(),
             );
-        let surfaces: Vec<_> = endpoints
+        let stated = admission::Stated::read(
+            module.id(),
+            admission::CONTRACTS
+                .iter()
+                .map(|(_, text)| *text)
+                .chain(module.contracts()),
+        )?;
+        let surfaces = endpoints
             .into_iter()
             .map(|endpoint| {
-                let router = match endpoint.protocol {
+                let routes = match endpoint.protocol {
                     listeners::SHARED => shared_port(
                         module.http_routes(&plane_context),
                         module.grpc_routes(&plane_context),
@@ -583,16 +600,21 @@ impl PlaneService {
                     listeners::HTTP => module.http_routes(&plane_context),
                     _ => module.grpc_routes(&plane_context),
                 };
-                let router = admission::admitted(router, module.id(), Arc::clone(&admission));
-                (
+                let router = admission::admitted(
+                    routes,
+                    module.description(),
+                    &stated,
+                    Arc::clone(&admission),
+                )?;
+                Ok((
                     endpoint.addr,
                     endpoint.protocol,
                     router,
                     endpoint.tls,
                     endpoint.terminated_upstream,
-                )
+                ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
 
         // Initialize: the listeners bind, and until the plane is Ready every domain route
         // they serve refuses with the phase. A plane still waiting for a requirement stays in
@@ -1100,7 +1122,7 @@ impl SelectedService {
 ///
 /// So the fallback asks which protocol is speaking — a gRPC request says so in its content type —
 /// and answers in that protocol's own vocabulary.
-pub(crate) fn shared_port(http: Router, grpc: Router) -> Router {
+pub(crate) fn shared_port(http: Routes, grpc: Routes) -> Routes {
     http.merge(grpc).fallback(unmatched)
 }
 
@@ -1161,6 +1183,12 @@ fn is_grpc(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/grpc"))
+}
+
+/// Whether `served` is a gRPC service answered whole in every phase: it answers nobody in
+/// particular, and states nothing in a contract.
+fn open_service(served: &routes::Served) -> bool {
+    matches!(served, routes::Served::Service(name) if always_open(&format!("/{name}/"), true))
 }
 
 /// The routes answered in every phase: health, version, discovery and the public keys. On gRPC,
@@ -1406,6 +1434,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::Request;
     use axum::routing::{get, post};

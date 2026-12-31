@@ -7,25 +7,24 @@
 //! the whole stack — decoded by the shared message module, so this file
 //! cannot disagree with gRPC or with any client about a single byte.
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 
 use permguard_core::{ApiError, ErrorClass, Refusal};
 use permguard_notp::{
     self, CommitPushRequest, FetchObjectsRequest, NegotiatePullRequest, NegotiatePushRequest,
     UploadObjectsRequest,
 };
+use permguard_server::plane::routes::{Routes, get, post};
 
 use super::NotpFacade;
 use crate::WIRE;
 
 /// The routes the control plane answers about ledger contents.
-pub(crate) fn routes(facade: NotpFacade) -> Router {
-    Router::new()
+pub(crate) fn routes(facade: NotpFacade) -> Routes {
+    Routes::new()
         .route(
             "/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{*name}",
             get(get_ref),
@@ -295,14 +294,17 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use axum::Router;
     use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// The routes behind the boundary every served surface has (WP-2.4): every request here is
     /// anonymous, and the permissive authorization admits it.
     fn routes(facade: NotpFacade) -> Router {
-        super::routes(facade).layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
-            permguard_core::NoRules,
-        )))
+        super::routes(facade)
+            .into_router()
+            .layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
+                permguard_core::NoRules,
+            )))
     }
     use crate::engine::{
         ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND, EngineLimits, MEDIA_TYPE_MANIFEST,

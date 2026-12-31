@@ -88,28 +88,32 @@ async fn the_http_surface_answers_info_health_and_discovery() {
     let context = PlaneContext::new(&server, "data");
     let module = permguard_data_plane_server::module();
 
-    let (status, info) = get(module.http_routes(&context), "/").await;
+    let (status, info) = get(module.http_routes(&context).into_router(), "/").await;
     assert_eq!(status, 200);
     assert!(info.contains("\"plane\":\"data\""), "{info}");
 
-    let (status, version) = get(module.http_routes(&context), "/version").await;
+    let (status, version) = get(module.http_routes(&context).into_router(), "/version").await;
     assert_eq!(status, 200);
     assert!(version.contains("version"), "{version}");
 
-    let (status, health) = get(module.http_routes(&context), "/health").await;
+    let (status, health) = get(module.http_routes(&context).into_router(), "/health").await;
     assert_eq!(status, 200);
     assert!(health.contains("live"), "{health}");
 
     // The stream declarations, disabled ones included: "not here" and "here, turned off" are
     // different answers, and this deployment has the temporal interface off.
-    let (status, streams) = get(module.http_routes(&context), "/streams/v1").await;
+    let (status, streams) = get(module.http_routes(&context).into_router(), "/streams/v1").await;
     assert_eq!(status, 200);
     // WP-13.1: the paths before the API layout of iteration 02 are gone, never aliased (D18).
     for gone in ["/v1/streams", "/data-plane/keys"] {
-        let (status, _) = get(module.http_routes(&context), gone).await;
+        let (status, _) = get(module.http_routes(&context).into_router(), gone).await;
         assert_eq!(status, 404, "{gone} is gone");
     }
-    let (status, _) = get(module.http_routes(&context), "/data-plane/v1/keys").await;
+    let (status, _) = get(
+        module.http_routes(&context).into_router(),
+        "/data-plane/v1/keys",
+    )
+    .await;
     assert_eq!(status, 200, "the plane's keys at their layout path");
     assert!(
         streams.contains("\"stream_type\":\"decisions\"")
@@ -123,7 +127,7 @@ async fn the_http_surface_answers_info_health_and_discovery() {
     // then goes where the field points. So this walks the same two hops a client walks, and would
     // catch a link that is present but wrong — which is exactly what a `contains` check cannot.
     let (status, discovery) = get(
-        module.http_routes(&context),
+        module.http_routes(&context).into_router(),
         "/.well-known/server-configuration",
     )
     .await;
@@ -154,7 +158,7 @@ async fn the_http_surface_answers_info_health_and_discovery() {
         .rfind("/.well-known/")
         .map(|at| link[at..].to_owned())
         .unwrap_or(link);
-    let (status, configuration) = get(module.http_routes(&context), &path).await;
+    let (status, configuration) = get(module.http_routes(&context).into_router(), &path).await;
     assert_eq!(status, 200, "the link the plane published answers");
     let configuration: serde_json::Value =
         serde_json::from_str(&configuration).expect("the interface's document is JSON");
@@ -169,14 +173,18 @@ async fn the_http_surface_answers_info_health_and_discovery() {
             .find("/access/")
             .map(|at| &advertised[at..])
             .unwrap_or(advertised);
-        let (status, _) = get(module.http_routes(&context), route).await;
+        let (status, _) = get(module.http_routes(&context).into_router(), route).await;
         assert_ne!(
             status, 404,
             "`{endpoint}` is advertised at {advertised} and not mounted"
         );
     }
 
-    let (status, keys) = get(module.http_routes(&context), "/data-plane/v1/keys").await;
+    let (status, keys) = get(
+        module.http_routes(&context).into_router(),
+        "/data-plane/v1/keys",
+    )
+    .await;
     assert_eq!(status, 200);
     assert!(keys.contains("keys"), "{keys}");
 }
@@ -190,7 +198,9 @@ async fn the_grpc_surface_mounts() {
     let context = PlaneContext::new(&server, "data");
 
     // Mounting is the assertion: a service that cannot compose panics here.
-    let _routes = permguard_data_plane_server::module().grpc_routes(&context);
+    let _routes = permguard_data_plane_server::module()
+        .grpc_routes(&context)
+        .into_router();
 }
 
 /// The same deployment, plus whatever settings a test wants to say.
@@ -309,7 +319,9 @@ async fn a_plane_document_carries_its_phase() {
     let audit = RecordingAuditSink::new();
     let server = ServerContext::new(identity(), &config, &storage, &audit);
     let context = PlaneContext::new(&server, "data");
-    let routes = permguard_data_plane_server::module().http_routes(&context);
+    let routes = permguard_data_plane_server::module()
+        .http_routes(&context)
+        .into_router();
     let state = |document: &str| -> serde_json::Value {
         serde_json::from_str::<serde_json::Value>(document).expect("JSON")["state"].clone()
     };
@@ -359,7 +371,9 @@ async fn discovery_publishes_each_runtimes_gate_and_whether_it_is_served() {
     let server = ServerContext::new(identity(), &development, &storage, &audit);
     let context = PlaneContext::new(&server, "data");
     let (status, document) = get(
-        permguard_data_plane_server::module().http_routes(&context),
+        permguard_data_plane_server::module()
+            .http_routes(&context)
+            .into_router(),
         "/.well-known/server-configuration",
     )
     .await;
@@ -430,7 +444,9 @@ async fn discovery_lists_the_temporal_interface_only_where_it_is_served() {
     let server = ServerContext::new(identity(), &off, &storage, &audit);
     let context = PlaneContext::new(&server, "data");
     let (status, document) = get(
-        permguard_data_plane_server::module().http_routes(&context),
+        permguard_data_plane_server::module()
+            .http_routes(&context)
+            .into_router(),
         "/.well-known/server-configuration",
     )
     .await;
@@ -447,7 +463,9 @@ async fn discovery_lists_the_temporal_interface_only_where_it_is_served() {
     let server = ServerContext::new(identity(), &half, &storage, &audit);
     let context = PlaneContext::new(&server, "data");
     let (status, document) = get(
-        permguard_data_plane_server::module().http_routes(&context),
+        permguard_data_plane_server::module()
+            .http_routes(&context)
+            .into_router(),
         "/.well-known/server-configuration",
     )
     .await;

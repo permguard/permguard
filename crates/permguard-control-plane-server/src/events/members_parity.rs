@@ -41,8 +41,9 @@ async fn the_members_a_page_names_are_the_same_over_rest_and_grpc() {
     };
     let actor = Arc::new(permguard_core::authz::Actor::Anonymous);
 
-    let router =
-        crate::events::http::routes(facade.clone()).layer(axum::Extension(Arc::clone(&actor)));
+    let router = crate::events::http::routes(facade.clone())
+        .into_router()
+        .layer(axum::Extension(Arc::clone(&actor)));
     let response = router
         .oneshot(
             axum::http::Request::builder()

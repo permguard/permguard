@@ -19,17 +19,19 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | an artifact signed under a ring of its own     | the ring opened, rotated and published; the JWS header         |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
+| an OpenAPI document of its routes              | a caller without standing refused before a route reads it      |
 | nothing                                        | discovery and key routes, health, metrics, the Authority Plane |
 
 ## The files
 
-| File               | What it holds                                                               |
-| ------------------ | --------------------------------------------------------------------------- |
-| `src/lib.rs`       | the Plane's module, its operation, its background task, and the edition     |
-| `src/settings.rs`  | the Plane's listener keys and section, and its typed business settings      |
-| `src/evidence.rs`  | the receipt it signs under `fixture.attest`, and its audit schema           |
-| `src/routes.rs`    | its business routes, authorized, beside the discovery routes the kit writes |
-| `tests/edition.rs` | the whole server served, asked, and stopped, from a program that owns it    |
+| File                     | What it holds                                                               |
+| ------------------------ | --------------------------------------------------------------------------- |
+| `src/lib.rs`             | the Plane's module, its operation, its background task, and the edition     |
+| `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
+| `src/evidence.rs`        | the receipt it signs under `fixture.attest`, and its audit schema           |
+| `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
+| `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
+| `tests/edition.rs`       | the whole server served, asked, and stopped, from a program that owns it    |
 
 ## Starting a new host from it
 
@@ -38,6 +40,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    The Host refuses a ring, an action or an operation that is not named under the Plane.
 2. Depend on the kit by tag rather than by path: `permguard-server`, `permguard-core` and `permguard-host` from the Permguard repository.
 3. Write the business routes in `src/routes.rs`, and a `PlaneTask` for each piece of background work.
+   State each route in the OpenAPI document `PlaneModule::contracts` hands in: its `x-permguard-endpoint` names the Plane, the credential it takes, the operation and the resource.
+   A route or a gRPC service no document states stops the Plane's start, and the refusal names it.
 4. Declare in `PlaneModule::declaration` what the Plane signs, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
 5. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
@@ -81,8 +85,8 @@ A route the Plane does not leave open names an operation of its own, and asks th
 ```rust
 pub const ISSUE_RECEIPT: PlaneOperation = PlaneOperation::new("fixture.receipt.issue", Class::Write);
 
-async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Response {
-    let principal = match routes.authorization.authorize_by(
+async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    let principal = match served.authorization.authorize_by(
         &actor,
         ISSUE_RECEIPT.name,
         &Resource::plane("fixture"),

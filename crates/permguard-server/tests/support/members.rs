@@ -404,7 +404,7 @@ pub async fn peer_api_in(
     Surface::listener(
         "peer-api",
         address,
-        permguard_server::host_api::peer_routes(api, Disclosure::Full, pool),
+        permguard_server::host_api::peer_routes(api, Disclosure::Full, pool).into_router(),
     )
     .credentials(credentials)
     .authenticator(Some(trusted.authenticator()))

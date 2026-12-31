@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -33,6 +32,7 @@ use crate::authority::{
     RevokeToken, TokenRefusal, TokenRequest, UpdateIdentity, WriteIdentitySource,
 };
 use permguard_authority_plane::identities::IdentityState;
+use permguard_server::plane::routes::{self, Routes, get, post};
 
 /// Every token issued, `TokenService`'s list; each token under it by its `jti`.
 pub const TOKENS_PATH: &str = "/authority/v1/tokens";
@@ -80,9 +80,9 @@ impl Served {
 /// The routes of the Authority Plane's API (`req1-iam-community.md` Manage identities and
 /// permissions, Register the CA as an Identity Source): every resource under its tenant, every
 /// action a `:verb` method on the last segment, which its handler reads.
-pub(crate) fn routes(served: Served) -> Router {
+pub(crate) fn routes(served: Served) -> Routes {
     let tenant = format!("{TENANTS_PATH}/{{tenant}}");
-    Router::new()
+    Routes::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route(TOKEN, post(token))
         .route(KEYS, get(keys))
@@ -138,7 +138,7 @@ pub(crate) fn routes(served: Served) -> Router {
         )
         .route(
             &format!("{tenant}/identities/{{name}}/permissions/{{id}}"),
-            axum::routing::delete(detach_assignment),
+            routes::delete(detach_assignment),
         )
         .route(
             &format!("{tenant}/identities/{{name}}/tokens"),

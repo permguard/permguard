@@ -157,7 +157,7 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
 
     // Layer two: the plane says which interfaces it serves.
     let (status, plane) = get(
-        module.http_routes(&context),
+        module.http_routes(&context).into_router(),
         "/.well-known/server-configuration",
     )
     .await;
@@ -170,7 +170,7 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
         .to_owned();
 
     // Layer three: followed, not guessed.
-    let (status, document) = get(module.http_routes(&context), &path_of(&link)).await;
+    let (status, document) = get(module.http_routes(&context).into_router(), &path_of(&link)).await;
     assert_eq!(status, 200, "the link the plane published is answered");
     let document: serde_json::Value =
         serde_json::from_str(&document).expect("the interface's document");
@@ -200,7 +200,7 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
             .as_str()
             .expect("a records endpoint"),
     );
-    let (status, _) = get(module.http_routes(&context), &records).await;
+    let (status, _) = get(module.http_routes(&context).into_router(), &records).await;
     assert_ne!(status, 404, "and so is `{records}`");
 }
 
@@ -219,7 +219,7 @@ async fn an_unserved_interface_is_neither_advertised_nor_answered() {
     let module = permguard_control_plane_server::module();
 
     let (status, plane) = get(
-        module.http_routes(&context),
+        module.http_routes(&context).into_router(),
         "/.well-known/server-configuration",
     )
     .await;
@@ -231,7 +231,7 @@ async fn an_unserved_interface_is_neither_advertised_nor_answered() {
     );
 
     let (status, _) = get(
-        module.http_routes(&context),
+        module.http_routes(&context).into_router(),
         permguard_control_plane::events::configuration::CONFIGURATION_PATH,
     )
     .await;
@@ -256,7 +256,7 @@ async fn the_event_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() 
         .with_plane_handles("control", std::sync::Arc::new(registration));
     let context = PlaneContext::new(&server, "control");
     let status = |method: &'static str, path: &'static str| {
-        let router = module.http_routes(&context);
+        let router = module.http_routes(&context).into_router();
         async move {
             router
                 .oneshot(

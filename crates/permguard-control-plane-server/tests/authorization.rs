@@ -170,6 +170,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     ));
     let router = module
         .http_routes(&PlaneContext::new(server, "control"))
+        .into_router()
         .layer(
             ActorLayer::new(Arc::new(
                 authority.authenticator(Arc::new(PrincipalMapper::empty())),

@@ -38,13 +38,13 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
 
 use permguard_core::{ApiError, ErrorClass};
+use permguard_server::plane::routes::{Routes, get};
 use permguard_stream::Window;
 
 #[cfg(test)]
@@ -56,10 +56,10 @@ pub use super::facade::*;
 use crate::WIRE;
 
 /// The routes the event store answers.
-pub fn routes(facade: EventFacade) -> Router {
+pub fn routes(facade: EventFacade) -> Routes {
     // Mounted from the interface's own constants, which is also what the configuration document
     // advertises — so the document cannot name a path this plane does not answer.
-    Router::new()
+    Routes::new()
         .route(RECORDS_PATH, get(records))
         .route(RECORD_PATH, get(record))
         .route(SIGNERS_PATH, get(signers))
@@ -1039,7 +1039,7 @@ mod gate {
             permguard_core::metrics::Metrics::none(),
         );
         let pool = slow.pool.clone();
-        let router = routes(slow).layer(axum::Extension(auditor()));
+        let router = routes(slow).into_router().layer(axum::Extension(auditor()));
         permguard_host::blocking::testing::a_slow_store_holds_the_pool_and_never_the_workers(
             &pool,
             SLOW,
@@ -1086,6 +1086,7 @@ mod gate {
         }];
         let get = |facade: EventFacade| async move {
             let answer = routes(facade)
+                .into_router()
                 .layer(axum::Extension(auditor()))
                 .oneshot(
                     axum::http::Request::builder()
@@ -1167,6 +1168,7 @@ mod gate {
 
     async fn status(facade: &EventFacade, uri: &str) -> StatusCode {
         let answer = routes(facade.clone())
+            .into_router()
             .layer(axum::Extension(auditor()))
             .oneshot(
                 axum::http::Request::builder()

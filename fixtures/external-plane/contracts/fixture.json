@@ -1,0 +1,41 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "External fixture Plane API",
+    "version": "1",
+    "description": "The routes of a Plane written outside the Permguard repository. Under each, `x-permguard-endpoint` says who may ask it: the server reads it before a listener binds, and refuses to start over a route no document states."
+  },
+  "paths": {
+    "/fixture/v1/ping": {
+      "get": {
+        "summary": "The configured greeting and the build's version",
+        "responses": { "200": { "description": "The greeting." } },
+        "x-permguard-endpoint": { "plane": "fixture", "credential": "no" }
+      }
+    },
+    "/fixture/v1/receipts": {
+      "post": {
+        "summary": "A receipt signed under the Plane's own ring, and audited",
+        "responses": {
+          "200": { "description": "A compact JWS." },
+          "401": { "description": "No usable credential." },
+          "403": { "description": "The caller holds `fixture.receipt.issue` nowhere on the Plane." },
+          "503": { "description": "No Host composed the ring, or the trail refused the record." }
+        },
+        "x-permguard-endpoint": {
+          "plane": "fixture",
+          "credential": "access token",
+          "operation": "fixture.receipt.issue",
+          "target": "plane/fixture"
+        }
+      }
+    },
+    "/fixture-plane/v1/keys": {
+      "get": {
+        "summary": "The public keys the receipts verify under",
+        "responses": { "200": { "description": "A JWK set." } },
+        "x-permguard-endpoint": { "plane": "fixture", "credential": "no" }
+      }
+    }
+  }
+}

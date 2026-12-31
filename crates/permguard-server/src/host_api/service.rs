@@ -83,6 +83,7 @@ impl Service for OperationsApiService {
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
             let admission = api.authorization();
+            let stated = crate::plane::admission::Stated::of_the_host()?;
             let surface =
                 Surface::listener(
                     COMPONENT,
@@ -97,9 +98,10 @@ impl Service for OperationsApiService {
                                 context.metrics(),
                             ),
                         ),
-                        "host",
+                        "Operations API",
+                        &stated,
                         admission,
-                    ),
+                    )?,
                 )
                 .tls(Some(&tls))
                 // On plain TLS a client certificate is asked without being required, as the Authority
@@ -113,8 +115,10 @@ impl Service for OperationsApiService {
                 // A listener asking a certificate serves nobody as anonymous but where the contract
                 // opens a route: the public rings and the peer sessions, which prove their own caller.
                 .readable_by_anyone(
-                    crate::plane::admission::open_paths_of("host")
-                        .into_iter()
+                    stated
+                        .open_paths()
+                        .iter()
+                        .cloned()
                         .chain([super::peer::channel_path()]),
                 )
                 .limits(context.config().limits())

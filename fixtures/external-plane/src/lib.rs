@@ -9,7 +9,8 @@
 //!
 //! | The Plane writes                         | The kit gives it                                   |
 //! | ---------------------------------------- | -------------------------------------------------- |
-//! | its id, its routes, its background tasks | listeners, TLS, admission, ordered start and stop  |
+//! | its id, its routes, its background tasks | listeners, TLS, ordered start and stop             |
+//! | the OpenAPI document of its routes       | admission: a route no document states never starts |
 //! | its section's keys ([`settings::KEYS`])  | layered configuration: file, environment, flags    |
 //! | a typed business section                 | parsing and validation before anything starts      |
 //! | an artifact under its own ring           | the ring opened, rotated and published, the header |
@@ -31,13 +32,12 @@ pub mod settings;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::Router;
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
 use permguard_host::composition::Declaration;
 use permguard_server::App;
-use permguard_server::plane::{PlaneModule, PlaneServer, build_settings};
+use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
 
 use crate::evidence::{FixtureAudit, RING, ReceiptV1};
 use crate::settings::FixtureSettings;
@@ -77,12 +77,17 @@ impl PlaneModule for FixturePlane {
         Some(settings::SECTION)
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
-        routes::router(context)
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
+        routes::routes(context)
     }
 
-    fn grpc_routes(&self, _: &PlaneContext<'_>) -> Router {
-        Router::new()
+    fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes {
+        Routes::new()
+    }
+
+    /// Who may ask each route, which the server holds the routes to before a listener binds.
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![include_str!("../contracts/fixture.json")]
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {

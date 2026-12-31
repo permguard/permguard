@@ -17,6 +17,14 @@ is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- **A Plane that serves a route no contract states does not start.**
+  Before, such a route was served, and only its own handler decided who may ask it.
+  Every route of the shipped Planes, of the Operations API and of the Peer API is stated, so nothing changes for them.
+  A Plane written outside this repository hands in its OpenAPI documents with `PlaneModule::contracts`, and builds its routes with `permguard_server::plane::Routes`.
+  Otherwise its start fails with `the <plane> serves what no contract states, so nothing says who may ask it: GET /<path>`.
+
 ### Fixed
 
 - **A server that fails to start stops what it had started.**

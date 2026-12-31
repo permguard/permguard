@@ -5,12 +5,11 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 
 use permguard_core::authz::operations;
@@ -36,6 +35,7 @@ use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::WIRE;
+use crate::plane::routes::{Routes, get, post};
 
 /// What every handler reaches: the facade and how much a refusal says.
 #[derive(Clone)]
@@ -53,7 +53,7 @@ impl Served {
 }
 
 /// The routes of the Operations API.
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
+pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
     host_routes().with_state(Served {
         api,
         disclosure,
@@ -65,8 +65,8 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Rout
 /// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
 /// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
-    Router::new()
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    Routes::new()
         .route("/host/v1/identity", get(identity))
         .route(
             "/host/v1/registrations/challenge",
@@ -178,8 +178,8 @@ async fn send_inventory_heartbeat(
 }
 
 /// What every Host serves about itself.
-fn host_routes() -> Router<Served> {
-    Router::new()
+fn host_routes() -> Routes<Served> {
+    Routes::new()
         .route("/host/v1/identity", get(identity))
         .route("/host/v1/identity/verify", post(verify_identity))
         .route("/host/v1/identity/rotate", post(rotate_identity))

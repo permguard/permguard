@@ -210,7 +210,8 @@ fn serve_as(
     let context = PlaneContext::new(server, "control");
     let router = module
         .http_routes(&context)
-        .merge(module.grpc_routes(&context));
+        .into_router()
+        .merge(module.grpc_routes(&context).into_router());
     let authenticator = Arc::new(authority.authenticator(Arc::new(PrincipalMapper::empty())));
     let settings = permguard_core::TlsSettings::new(certificate, key);
     let (bound, started) = std::sync::mpsc::channel();

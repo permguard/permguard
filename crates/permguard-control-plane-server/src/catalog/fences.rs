@@ -4,11 +4,10 @@
 //! `TenantFenceService` and `/catalog/v1/tenants/{tenant}/fence` (`req1-iam-community.md`,
 //! Tenants): routes and extraction, the domain being [`permguard_control_plane::fences`].
 
+use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
@@ -16,6 +15,7 @@ use permguard_control_plane::fences::{Approval, Changed, FenceRecord, HeldPlan, 
 use permguard_core::fence::{Barrier, FenceState};
 use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, ErrorClass, Refusal, codes};
+use permguard_server::plane::routes::{Routes, get, post};
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::CatalogFacade;
@@ -23,8 +23,8 @@ use crate::WIRE;
 use crate::v1;
 
 /// The fence routes, beside the catalog's.
-pub(crate) fn routes(facade: CatalogFacade) -> Router {
-    Router::new()
+pub(crate) fn routes(facade: CatalogFacade) -> Routes {
+    Routes::new()
         .route(
             "/catalog/v1/tenants/{tenant}/fence",
             get(get_fence).put(set_fence),
@@ -739,7 +739,8 @@ mod tests {
 
     fn routes(facade: CatalogFacade) -> axum::Router {
         super::routes(facade.clone())
-            .merge(crate::catalog::http::routes(facade, 1 << 20))
+            .into_router()
+            .merge(crate::catalog::http::routes(facade, 1 << 20).into_router())
             .layer(permguard_transport::ActorLayer::new(Arc::new(
                 permguard_core::NoRules,
             )))

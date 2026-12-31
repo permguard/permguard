@@ -595,9 +595,17 @@ fn serve_with(
         module
             .http_routes(&context)
             .merge(module.grpc_routes(&context)),
-        "authority",
+        module.description(),
+        &permguard_server::plane::admission::Stated::read(
+            "authority",
+            permguard_server::plane::admission::CONTRACTS
+                .iter()
+                .map(|(_, text)| *text),
+        )
+        .expect("the contracts read"),
         Arc::new(Authorization::closed()),
     )
+    .expect("every route is stated")
     .route(
         permguard_host::platform::document::WELL_KNOWN_PATH,
         axum::routing::get(move || {

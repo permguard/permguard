@@ -110,6 +110,7 @@ pub async fn start(volume: &Path) -> Plane {
     // The boundary every served surface has: nobody is anonymous without it (WP-2.4).
     let router = module
         .http_routes(&PlaneContext::new(server, "control"))
+        .into_router()
         .layer(permguard_transport::ActorLayer::new(Arc::new(
             permguard_core::NoRules,
         )));

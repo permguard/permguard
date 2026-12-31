@@ -2075,7 +2075,8 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
                     permguard_host::blocking::for_tests(
                         permguard_host::blocking::Store::OperationsApi,
                     ),
-                ),
+                )
+                .into_router(),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(Bearers)))

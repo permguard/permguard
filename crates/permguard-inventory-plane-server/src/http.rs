@@ -6,16 +6,16 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
 use serde::Serialize;
 
 use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::blocking::Blocking;
 use permguard_inventory_plane::Inventory;
+use permguard_server::plane::routes::{Routes, get};
 use permguard_transport::ActorOf;
 
 use crate::WIRE;
@@ -36,8 +36,8 @@ pub(crate) struct Served {
 }
 
 /// The routes of the Inventory Plane's API.
-pub(crate) fn routes(served: Served) -> Router {
-    Router::new()
+pub(crate) fn routes(served: Served) -> Routes {
+    Routes::new()
         .route(PARTITION_PATH, get(partition))
         .route(&format!("{TENANTS_PATH}/{{tenant}}"), get(tenant))
         .route(&format!("{HOSTS_PATH}/{{host_id}}"), get(host))
@@ -184,6 +184,7 @@ mod tests {
             disclosure: permguard_core::Disclosure::default(),
             pool: pool.clone(),
         })
+        .into_router()
         // A caller with no credential, the public grants alone: every one, here.
         .layer(axum::Extension(std::sync::Arc::new(
             permguard_core::authz::Actor::Anonymous,

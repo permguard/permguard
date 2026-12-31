@@ -6,11 +6,9 @@
 
 use std::sync::{Arc, OnceLock};
 
+use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
-use axum::{Json, Router};
-use tonic::service::RoutesBuilder;
 
 use permguard_authority_contract::discovery::{Discovery, IdentitySourceKind};
 use permguard_authority_contract::paths;
@@ -21,6 +19,7 @@ use permguard_authority_plane::ports::Backends;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_host::composition::Declaration;
 use permguard_server::PlaneModule;
+use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
 /// What every answer about this plane is built from.
 pub(crate) struct PlaneInfo {
@@ -223,11 +222,11 @@ impl PlaneModule for AuthorityPlaneModule {
         })
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let Some((authority, plane)) = self.authority(context) else {
-            return Router::new();
+            return Routes::new();
         };
-        Router::new()
+        Routes::new()
             .route("/", get(info))
             .route("/version", get(info))
             .route("/health", get(health))
@@ -241,9 +240,9 @@ impl PlaneModule for AuthorityPlaneModule {
             }))
     }
 
-    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let Some((authority, plane)) = self.authority(context) else {
-            return Router::new();
+            return Routes::new();
         };
         let served = crate::grpc::Served {
             authority,
@@ -252,7 +251,7 @@ impl PlaneModule for AuthorityPlaneModule {
             pool: store_pool(context),
             composition: Arc::clone(&self.composition),
         };
-        let mut grpc = RoutesBuilder::default();
+        let mut grpc = GrpcServices::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(
@@ -278,6 +277,6 @@ impl PlaneModule for AuthorityPlaneModule {
         grpc.add_service(
             crate::v1::revocation_service_server::RevocationServiceServer::new(served),
         );
-        grpc.routes().into_axum_router()
+        grpc.routes()
     }
 }

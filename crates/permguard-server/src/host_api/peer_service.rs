@@ -130,9 +130,10 @@ impl Service for PeerApiService {
                             context.metrics(),
                         ),
                     ),
-                    "host",
+                    "Peer API",
+                    &crate::plane::admission::Stated::of_the_host()?,
                     admission,
-                ),
+                )?,
             )
             .credentials(credentials)
             .limits(context.config().limits())

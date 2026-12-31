@@ -7,18 +7,18 @@
 //! everything that could be wrong lives below ([`super::zones`], [`super::ledgers`]) or beside
 //! ([`crate::wire`]) this file. A handler with logic in it is a handler gRPC does not have.
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::Deserialize;
 
 use permguard_core::{ApiError, ErrorClass, Refusal, codes};
 use permguard_transport::{ActorOf, Idempotent};
 
 use permguard_core::identifier::Tenant;
+use permguard_server::plane::routes::{Routes, get, post};
 
 use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
 use crate::WIRE;
@@ -29,8 +29,8 @@ use crate::WIRE;
 /// larger ceiling its protocol batches need, and a zone or a ledger name needs none of it
 /// (BUG-0496). An import is the exception: it carries a ledger archive, as a NOTP push carries
 /// objects, and keeps the plane's protocol ceiling.
-pub(crate) fn routes(facade: CatalogFacade, body_bytes: usize) -> Router {
-    let bounded = Router::new()
+pub(crate) fn routes(facade: CatalogFacade, body_bytes: usize) -> Routes {
+    let bounded = Routes::new()
         .route("/catalog/v1/zones", get(list_zones).post(create_zone))
         .route(
             "/catalog/v1/zones/{zone}",
@@ -58,10 +58,10 @@ pub(crate) fn routes(facade: CatalogFacade, body_bytes: usize) -> Router {
         )
         .route("/catalog/v1/zones/{zone}/export", post(export_zone))
         .with_state(facade.clone());
-    let import = Router::new()
+    let import = Routes::new()
         .route("/catalog/v1/zones/{zone}/import", post(import))
         .with_state(facade);
-    permguard_transport::bound_body(bounded, body_bytes).merge(import)
+    bounded.bound_body(body_bytes).merge(import)
 }
 
 /// What a create or rename carries (WP-7.3a, owner decision of 2026-10-20): the name, the request
@@ -740,6 +740,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use axum::Router;
     use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// The routes behind the boundary every served surface has (WP-2.4): nobody presents a
@@ -749,9 +750,11 @@ mod tests {
     }
 
     fn bounded_routes(facade: CatalogFacade, body_bytes: usize) -> Router {
-        super::routes(facade, body_bytes).layer(permguard_transport::ActorLayer::new(
-            std::sync::Arc::new(permguard_core::NoRules),
-        ))
+        super::routes(facade, body_bytes)
+            .into_router()
+            .layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
+                permguard_core::NoRules,
+            )))
     }
     use axum::body::Body;
     use http::Request as HttpRequest;

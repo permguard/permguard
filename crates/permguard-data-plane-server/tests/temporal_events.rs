@@ -3304,9 +3304,11 @@ mod http {
     pub use permguard_data_plane_server::temporal::http::Surface;
 
     pub fn routes(surface: Surface) -> axum::Router {
-        permguard_data_plane_server::temporal::http::routes(surface).layer(
-            permguard_transport::ActorLayer::new(std::sync::Arc::new(permguard_core::NoRules)),
-        )
+        permguard_data_plane_server::temporal::http::routes(surface)
+            .into_router()
+            .layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
+                permguard_core::NoRules,
+            )))
     }
 }
 

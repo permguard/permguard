@@ -513,7 +513,8 @@ fn launch_host(
                     permguard_host::blocking::for_tests(
                         permguard_host::blocking::Store::OperationsApi,
                     ),
-                ),
+                )
+                .into_router(),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(MutualTlsAdmin)))

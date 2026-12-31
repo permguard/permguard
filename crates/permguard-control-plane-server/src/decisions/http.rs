@@ -20,13 +20,13 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
 use permguard_core::metrics::labels;
 use permguard_core::{ApiError, ErrorClass};
+use permguard_server::plane::routes::{Routes, get};
 use permguard_stream::Window;
 
 use super::read::Scope;
@@ -36,8 +36,8 @@ pub use super::facade::*;
 use crate::WIRE;
 
 /// The routes the control plane answers about decisions.
-pub(crate) fn routes(facade: DecisionFacade) -> Router {
-    Router::new()
+pub(crate) fn routes(facade: DecisionFacade) -> Routes {
+    Routes::new()
         .route(RECORDS_PATH, get(records))
         .route(TENANT_RECORDS_PATH, get(tenant_records))
         .route(SIGNERS_PATH, get(signers))
@@ -931,6 +931,7 @@ mod strict {
     use tower::ServiceExt as _;
 
     use super::*;
+    use axum::Router;
     use permguard_core::identifier::HostId;
 
     const ROOT: &[u8] = b"a-test-cursor-key-of-32-bytes!!!!";
@@ -1042,7 +1043,7 @@ mod strict {
     /// paths before it answer `404`: moved, never aliased (D18).
     #[tokio::test]
     async fn the_decision_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() {
-        let router = routes(signing());
+        let router = routes(signing()).into_router();
         let status = |method: &'static str, path: &'static str| {
             let router = router.clone();
             async move {
@@ -1087,7 +1088,7 @@ mod strict {
     /// consumer, the run's own and no other's, cut to the range asked.
     #[tokio::test]
     async fn the_signers_of_a_host_run_come_from_the_consumer() {
-        let router = routes(signing());
+        let router = routes(signing()).into_router();
         let (pdp, instance) = (
             permguard_core::encoding::hex(&[0xa1; 16]),
             permguard_core::encoding::hex(&[0x01; 16]),
@@ -1124,7 +1125,7 @@ mod strict {
         use crate::v1::ReadRequest;
         use crate::v1::decision_log_server::DecisionLog;
         let facade = signing();
-        let router = anonymous(routes(facade.clone()));
+        let router = anonymous(routes(facade.clone()).into_router());
         let (pdp, instance) = (
             permguard_core::encoding::hex(&[0xa1; 16]),
             permguard_core::encoding::hex(&[0x01; 16]),
@@ -1194,7 +1195,8 @@ mod strict {
             ),
             base_url: "http://plane:6443".to_owned(),
             ..facade()
-        });
+        })
+        .into_router();
         let (status, body) = get(&router, super::super::configuration::CONFIGURATION_PATH).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
@@ -1235,7 +1237,7 @@ mod strict {
     /// empty manifest.
     #[tokio::test]
     async fn the_signers_of_a_run_nobody_holds_are_not_found() {
-        let router = routes(signing());
+        let router = routes(signing()).into_router();
         let (status, body) = get(
             &router,
             &format!(
@@ -1255,7 +1257,7 @@ mod strict {
         use crate::v1::decision_log_server::DecisionLog as _;
 
         let facade = facade();
-        let router = routes(facade.clone());
+        let router = routes(facade.clone()).into_router();
         let (status, body) = get(&router, super::super::configuration::CONFIGURATION_PATH).await;
         assert_eq!(status, StatusCode::OK);
         let answered = crate::served::Served(facade.clone())
@@ -1351,7 +1353,7 @@ mod strict {
 
     /// The routes of `facade` as `actor` reads them.
     fn as_actor(facade: DecisionFacade, actor: Arc<permguard_core::authz::Actor>) -> Router {
-        routes(facade).layer(axum::Extension(actor))
+        routes(facade).into_router().layer(axum::Extension(actor))
     }
 
     /// WP-6.3c, owner decision of 2026-10-20: a tenant read takes `evidence.read` on its ledger in
@@ -1377,7 +1379,7 @@ mod strict {
             "the closed denial body: {body}"
         );
         let (status, _) = get(
-            &routes(held),
+            &routes(held).into_router(),
             "/decisions/v1/zones/acme/ledgers/main/records",
         )
         .await;
@@ -1555,7 +1557,7 @@ mod strict {
             ..facade()
         };
         let path = "/decisions/v1/zones/acme/ledgers/main/records";
-        let (status, _) = get(&routes(held.clone()), path).await;
+        let (status, _) = get(&routes(held.clone()).into_router(), path).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "nobody");
         let (status, _) = get(&as_actor(held, auditor()), path).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "nothing granted here");
@@ -1587,7 +1589,8 @@ mod strict {
             ),
             authorization: Arc::new(permguard_host::composition::Authorization::closed()),
             ..signing()
-        });
+        })
+        .into_router();
         let (status, body) = get(
             &router,
             &format!(
@@ -1703,7 +1706,7 @@ mod strict {
                 .map(|responses| responses.keys().cloned().collect())
                 .unwrap_or_default()
         };
-        let router = anonymous(routes(facade()));
+        let router = anonymous(routes(facade()).into_router());
         let tenant = "/decisions/v1/zones/{zone}/ledgers/{ledger}/records";
         let stream = "/decisions/v1/streams/{pdp}/{instance}/records";
         for (route, path) in [
@@ -1766,7 +1769,7 @@ mod strict {
     async fn a_read_takes_only_its_parameters_and_only_its_own_cursors() {
         let facade = facade();
         let keys = facade.cursor_key.clone();
-        let router = anonymous(routes(facade));
+        let router = anonymous(routes(facade).into_router());
         let path = "/decisions/v1/zones/acme/ledgers/main/records";
         for query in [
             "color=red",

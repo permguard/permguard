@@ -31,13 +31,11 @@ pub mod v1 {
 
 use std::sync::Arc;
 
-use axum::Router;
-use tonic::service::RoutesBuilder;
-
 use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
 use permguard_host::blocking::Blocking;
 
+use crate::plane::{GrpcServices, Routes};
 use crate::wire::Wire;
 
 pub use peer_service::PeerApiService;
@@ -60,9 +58,9 @@ pub const PEER_COMPONENT: &str = "peer-api";
 ///
 /// Their blocking calls run in `pool`, the Operations API's store pool in a server
 /// ([`permguard_host::blocking::Store::OperationsApi`]).
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
+pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
     let rest = http::routes(Arc::clone(&api), disclosure, pool.clone());
-    crate::plane::shared_port(rest, grpc_routes(api, disclosure, pool).into_axum_router())
+    crate::plane::shared_port(rest, grpc_routes(api, disclosure, pool))
 }
 
 /// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
@@ -75,8 +73,8 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Rout
 ///
 /// Its blocking calls and its sessions' frames run in `pool`, the Peer API's store pool in a server
 /// ([`permguard_host::blocking::Store::PeerApi`]).
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Router {
-    let mut routes = RoutesBuilder::default();
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    let mut routes = GrpcServices::default();
     let peer_served =
         grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
     routes.add_service(
@@ -112,35 +110,28 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) ->
         format!("{shared}/Report"),
         format!("{shared}/ReportHeartbeat"),
     ];
-    let grpc = routes
-        .routes()
-        .into_axum_router()
-        .layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let answered = served.iter().any(|path| request.uri().path() == path);
-                async move {
-                    if answered {
-                        return next.run(request).await;
-                    }
-                    tonic::Status::unimplemented(
-                        "the Peer API serves the PeerChannel, the Host identity, Key registration, \
+    let grpc = routes.routes().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let answered = served.iter().any(|path| request.uri().path() == path);
+            async move {
+                if answered {
+                    return next.run(request).await;
+                }
+                tonic::Status::unimplemented(
+                    "the Peer API serves the PeerChannel, the Host identity, Key registration, \
                          `audit.ship` and `inventory.report` alone: operators use the Operations \
                          API, `admin.addr`",
-                    )
-                    .into_http()
-                }
-            },
-        ));
+                )
+                .into_http()
+            }
+        },
+    ));
     crate::plane::shared_port(http::peer_routes(api, disclosure, pool), grpc)
 }
 
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
-pub fn grpc_routes(
-    api: Arc<HostApi>,
-    disclosure: Disclosure,
-    pool: Blocking,
-) -> tonic::service::Routes {
-    let mut routes = RoutesBuilder::default();
+pub fn grpc_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    let mut routes = GrpcServices::default();
     let served = grpc::Served::new(api, disclosure, pool);
     routes.add_service(
         v1::identity_service_server::IdentityServiceServer::new(served.clone())

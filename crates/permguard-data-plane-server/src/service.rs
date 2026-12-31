@@ -1,12 +1,12 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{Json, extract::State};
 use serde::Serialize;
-use tonic::service::RoutesBuilder;
 
 use permguard_core::{PlaneContext, PlaneHealth};
 use permguard_server::plane::PlaneModule;
+use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
 use crate::api::PlaneApi;
 use crate::authz;
@@ -51,7 +51,7 @@ struct HealthBody {
 /// will sign the decision responses it returns. Until that ring is enabled
 /// the key set is published empty: the endpoint exists from day one so the
 /// pattern is uniform, and keys appear here the day this plane signs.
-fn discovery_routes(context: &PlaneContext<'_>) -> Router {
+fn discovery_routes(context: &PlaneContext<'_>) -> Routes {
     permguard_server::plane::plane_discovery_routes(
         permguard_server::plane::PlaneName::DATA,
         data_plane_configuration(context),
@@ -121,9 +121,9 @@ fn data_plane_configuration(
 }
 
 /// The temporal interface's routes, when this deployment serves it.
-fn temporal_routes(context: &PlaneContext<'_>) -> Router {
+fn temporal_routes(context: &PlaneContext<'_>) -> Routes {
     let Some(submitter) = temporal::submitter(context) else {
-        return Router::new();
+        return Routes::new();
     };
     let base_url = authz::base_url(context);
 
@@ -188,10 +188,10 @@ impl PlaneModule for DataPlaneModule {
         permguard_server::plane::data_plane_section(config, section)
     }
 
-    fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let state = plane_state(context);
 
-        Router::new()
+        Routes::new()
             .route("/", get(info))
             .route("/health", get(health))
             .route("/version", get(info))
@@ -236,9 +236,9 @@ impl PlaneModule for DataPlaneModule {
         services
     }
 
-    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
+    fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let state = plane_state(context);
-        let mut grpc = RoutesBuilder::default();
+        let mut grpc = GrpcServices::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(DataPlaneServer::new(PlaneApi {
@@ -262,7 +262,7 @@ impl PlaneModule for DataPlaneModule {
                 "the evaluation interfaces are not served over gRPC: the assurance in force \
                  requires a strict protobuf decoder, and this build has none"
             );
-            return grpc.routes().into_axum_router();
+            return grpc.routes();
         }
         // The same contract as the HTTP surface, field for field: a deployment
         // picks a transport, not a set of semantics.
@@ -287,7 +287,7 @@ impl PlaneModule for DataPlaneModule {
             ));
         }
 
-        grpc.routes().into_axum_router()
+        grpc.routes()
     }
 }
 
