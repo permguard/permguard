@@ -239,6 +239,8 @@ pub struct Declaration {
     /// The streams it writes or keeps, as it declared them.
     streams: Vec<crate::streams::StreamDescriptor>,
     read_streams: Vec<String>,
+    /// The sides of a stream it keeps without writing or reading them.
+    stream_sides: Vec<(String, crate::streams::Role)>,
     tasks: Vec<(
         &'static crate::membership::contracts::Contract,
         crate::membership::record::ContractRole,
@@ -371,11 +373,49 @@ impl Declaration {
         self
     }
 
-    /// Declares that this Plane reads what its Host consumes of `stream`, beside the streams it
-    /// keeps as its own ([`Self::stream`]).
+    /// Declares that this Plane reads the consumer of `stream` it keeps itself, beside the streams
+    /// it declares as consumed ([`Self::stream`]): the history a Plane brings of a stream it
+    /// writes. It never reads what another Plane keeps.
     pub fn reads_stream(mut self, stream: impl Into<String>) -> Self {
         self.read_streams.push(stream.into());
         self
+    }
+
+    /// Declares that this Plane keeps the `role` side of `stream` without writing or reading it
+    /// there: the Operations API lists a stream of a Host by its two sides. The Plane reaches it
+    /// through no handle.
+    pub fn keeps_stream_side(
+        mut self,
+        stream: impl Into<String>,
+        role: crate::streams::Role,
+    ) -> Self {
+        self.stream_sides.push((stream.into(), role));
+        self
+    }
+
+    /// The sides of `stream` this Plane declares it keeps.
+    pub fn sides_of_stream(&self, stream: &str) -> impl Iterator<Item = crate::streams::Role> {
+        let declared = self
+            .streams
+            .iter()
+            .filter(move |held| held.stream == stream)
+            .map(|held| held.role);
+        let read = self
+            .read_streams
+            .iter()
+            .filter(move |held| *held == stream)
+            .map(|_| crate::streams::Role::Consumer);
+        let kept = self
+            .stream_sides
+            .iter()
+            .filter(move |(held, _)| held == stream)
+            .map(|(_, role)| *role);
+        declared.chain(read).chain(kept)
+    }
+
+    /// Whether this Plane declares it keeps the `role` side of `stream`.
+    pub fn keeps_stream(&self, stream: &str, role: crate::streams::Role) -> bool {
+        self.sides_of_stream(stream).any(|held| held == role)
     }
 
     /// The streams this Plane declares, enabled or not.
@@ -940,7 +980,7 @@ pub struct Host {
     presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
-    streams: Option<Arc<dyn StreamEngine>>,
+    plane_streams: BTreeMap<String, Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<permguard_host_core::ids::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<(Option<permguard_host_core::ids::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -1023,7 +1063,7 @@ pub struct HostBuilder {
     presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
-    streams: Option<Arc<dyn StreamEngine>>,
+    plane_streams: BTreeMap<String, Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<permguard_host_core::ids::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<(Option<permguard_host_core::ids::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -1130,10 +1170,14 @@ impl HostBuilder {
         self
     }
 
-    /// The Host's stream engine (WP-5.1): a Plane reaches the producer of each stream it
-    /// declared through it.
-    pub fn streams(mut self, streams: Arc<dyn StreamEngine>) -> Self {
-        self.streams = Some(streams);
+    /// The streams of the Plane `plane`, which runs in no space (WP-5.1): it reaches the producer
+    /// and the consumer of each stream it declared through them, and no other Plane does.
+    pub fn plane_streams(
+        mut self,
+        plane: impl Into<String>,
+        streams: Arc<dyn StreamEngine>,
+    ) -> Self {
+        self.plane_streams.insert(plane.into(), streams);
         self
     }
 
@@ -1228,7 +1272,7 @@ impl HostBuilder {
             presenter: self.presenter,
             holds: self.holds,
             gc_jobs: self.gc_jobs,
-            streams: self.streams,
+            plane_streams: self.plane_streams,
             space_streams: self.space_streams,
             rings: self.rings,
             recorder: self.recorder,
@@ -1566,10 +1610,10 @@ impl Host {
         let members = own.unwrap_or(&fallback);
         // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
         let hinted = own.is_some() || alone;
-        let streams = space
-            .as_ref()
-            .and_then(|space| self.space_streams.get(&space.plane_id()))
-            .or(self.streams.as_ref());
+        let streams = match &space {
+            Some(space) => self.space_streams.get(&space.plane_id()),
+            None => self.plane_streams.get(&plane),
+        };
 
         let owned = |stream: &&String| {
             stream
@@ -6607,7 +6651,9 @@ mod tests {
                 (stream == "data/decisions").then(|| Arc::new(Appender) as Arc<dyn StreamAppender>)
             }
         }
-        let host = Host::builder().streams(Arc::new(Engine)).build();
+        let host = Host::builder()
+            .plane_streams("data", Arc::new(Engine))
+            .build();
         let registration = host
             .register(Declaration::new("data").stream(produced("data/decisions")))
             .expect("registered");
@@ -6630,7 +6676,7 @@ mod tests {
         ));
         // Another Plane naming the Data Plane's stream reaches nothing.
         let other = Host::builder()
-            .streams(Arc::new(Engine))
+            .plane_streams("control", Arc::new(Engine))
             .build()
             .register(Declaration::new("control").stream(produced("data/decisions")))
             .expect("registered");
@@ -6650,8 +6696,9 @@ mod tests {
         );
     }
 
-    /// WP-6.1: a Plane reads the Host's consumer of a stream it declared it reads, whichever
-    /// Plane produces it, and of no other; without an engine consuming it, it gets none.
+    /// WP-6.1: a Plane reads the consumer it keeps of a stream it declared it reads, whichever
+    /// Plane produces it, and of no other stream nor another Plane's consumer; without an engine
+    /// consuming it, it gets none.
     #[test]
     fn a_plane_reads_only_the_stream_it_declared() {
         struct Engine;
@@ -6703,7 +6750,7 @@ mod tests {
             }
         }
         let registration = Host::builder()
-            .streams(Arc::new(Engine))
+            .plane_streams("control", Arc::new(Engine))
             .build()
             .register(Declaration::new("control").reads_stream("data/decisions"))
             .expect("registered");
@@ -6729,13 +6776,25 @@ mod tests {
         ));
         assert!(matches!(
             Host::builder()
-                .streams(Arc::new(Engine))
+                .plane_streams("control", Arc::new(Engine))
                 .build()
                 .register(Declaration::new("control"))
                 .expect("registered")
                 .stream_consumer("data/decisions"),
             Err(CompositionError::Undeclared { .. })
         ));
+        // What another Plane that runs in no space keeps is never this one's to read.
+        let other = Host::builder()
+            .plane_streams("fixture", Arc::new(Engine))
+            .build()
+            .register(Declaration::new("control").reads_stream("data/decisions"))
+            .expect("registered");
+        assert!(
+            other
+                .stream_consumer("data/decisions")
+                .expect("declared")
+                .is_none()
+        );
         let bare = self::host()
             .register(Declaration::new("control").reads_stream("data/decisions"))
             .expect("registered");

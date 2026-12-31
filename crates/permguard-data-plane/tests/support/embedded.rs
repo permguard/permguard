@@ -202,10 +202,13 @@ pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
         .host_id(HostId::from_bytes([1; 16]))
         .volume(volume)
         .space(permguard_data_plane::PLANE, space())
-        .streams(Arc::new(Engine {
-            recording: streams,
-            events: Arc::default(),
-        }))
+        .space_streams(
+            space().plane_id(),
+            Arc::new(Engine {
+                recording: streams,
+                events: Arc::default(),
+            }),
+        )
         .space_ring(space().plane_id(), DATA_ATTEST, Arc::new(Ring))
         .zone_key(ZoneHandle::coordinated(
             ZonePurpose::DecisionCommitment,

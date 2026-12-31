@@ -58,7 +58,13 @@ is cut.
   A Plane declares each with `Declaration::stream`, which takes its descriptor, and opens it in `PlaneModule::open` with `permguard_stream::engine::open::PlaneStreams`; the Host ships, collects and shows what it is handed.
   `PlaneModule::streams` and `Declaration::produces_stream` are gone.
   The batch `typ`, the record domain, the ring and the task of a stream of another repository's Plane are named under that Plane, `<plane>.<name>`; those of Permguard's Planes stay the registered ones, and any other is refused.
-  The start is refused when a Plane opens a stream it does not declare, or one under a key set it does not declare.
+  `StreamDescriptor` has a field more, `stream`: the name `<plane>/<type>` the stream is opened, shipped and read under; `identity` stays what discovery publishes.
+  What a Plane hands over is a `permguard_host::streams::Served`: its producers and its consumers, each read by the Operations API through `Inspect`, and `Reads` puts several together.
+  `Descriptor::task` of `permguard-stream` is the contract of the task that ships the stream, a `&'static Contract`, before the name of a task.
+  The start is refused when a Plane opens a stream it does not declare, one on the side it does not declare, one twice, or one under a key set it does not declare.
+  A Plane that opens a producer of a stream it declares as consumed, or the other way round, declares the other side too with `Declaration::keeps_stream_side`.
+  A Plane that runs in no space reads what it keeps itself, never what another Plane does: `HostBuilder::plane_streams` takes the place of `HostBuilder::streams`, and names the Plane.
+  The streams of a Plane that runs in a space are handed with `HostBuilder::space_streams` alone.
   `Contract` has a field more, `ring`: the key set that seals the batches the task ships.
   `permguard-runtime` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
   A build that leaves out the decision log or the events opens none of their streams, and `GET /host/v1/streams` no longer lists them there; the shipped binaries carry both, and list what they listed.

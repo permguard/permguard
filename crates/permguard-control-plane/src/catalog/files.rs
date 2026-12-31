@@ -68,8 +68,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Catalog;
-use crate::catalog::{CatalogError, Exported, ReplayedZone, Write, validate_name};
+use crate::catalog::{Catalog, CatalogError, Exported, ReplayedZone, Write, validate_name};
 use permguard_core::catalog::{
     CatalogId, FIRST_REVISION, Ledger, LedgerState, Selector, Tombstone, Zone,
 };

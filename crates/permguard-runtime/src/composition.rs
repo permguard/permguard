@@ -2507,8 +2507,8 @@ impl Composition {
             &'static str,
             permguard_host::composition::Opened,
         > = std::collections::BTreeMap::new();
-        // Its streams among them, each space's own (Host Space Capabilities, Streams): the Host runs
-        // them all, and hands them to the Plane of that space alone.
+        // The streams each Plane opens, kept apart by the space it runs in or, in none, by its name
+        // (Host Space Capabilities, Streams): the Host runs them all, and hands each Plane its own.
         let mut host_streams = crate::streams::HostStreams::default();
         for declare in &self.plane_declarations {
             let Some((plane, _, _)) = declare(config) else {
@@ -4206,9 +4206,12 @@ impl Composition {
                 Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
             );
         }
-        // A Plane that runs in no space reaches its own by its name.
-        if let Some(served) = host_streams.of_no_space() {
-            host = host.streams(Arc::new(served));
+        // A Plane that runs in no space reaches those it opened itself.
+        for (plane, served) in host_streams.of_no_space() {
+            host = host.plane_streams(
+                plane,
+                Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
+            );
         }
         // The zone keys each side received as a member as its receipts stand now, and those the
         // Control Plane's space of this Host derives for every purpose none delivered: a Data

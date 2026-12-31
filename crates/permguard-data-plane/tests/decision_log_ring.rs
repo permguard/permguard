@@ -157,7 +157,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
         let builder = Host::builder()
             .volume(&volume)
             .space("data", space.clone())
-            .streams(Arc::new(Engine))
+            .space_streams(space.plane_id(), Arc::new(Engine))
             .host_id(HostId::from_bytes([1; 16]))
             .zone_key(ZoneHandle::coordinated(
                 ZonePurpose::DecisionCommitment,

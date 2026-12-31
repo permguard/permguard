@@ -84,11 +84,19 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
     let declaration = event_reads(declaration, config);
     let declaration = decision_keys(declaration, config);
     let declaration = decision_spool(declaration, config);
-    // The streams of the evidence this build carries, enabled or not.
+    // The streams of the evidence this build carries, enabled or not, each with the side that keeps
+    // it: a Plane that writes one keeps in its space what is brought to it of the same stream, and
+    // the Operations API lists every stream of a Host by its two sides.
     #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
-    let declaration = crate::plane::streams(config)
-        .into_iter()
-        .fold(declaration, Declaration::stream);
+    let declaration =
+        crate::plane::streams(config)
+            .into_iter()
+            .fold(declaration, |declaration, stream| {
+                let name = stream.stream.clone();
+                declaration
+                    .stream(stream)
+                    .keeps_stream_side(name, permguard_host::streams::Role::Consumer)
+            });
     declaration
 }
 

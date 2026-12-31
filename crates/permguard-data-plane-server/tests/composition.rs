@@ -546,7 +546,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
     )
     .expect("the volume");
     let registration = Host::builder()
-        .streams(Arc::new(MemoryEngine(Arc::default())))
+        .space_streams(space.plane_id(), Arc::new(MemoryEngine(Arc::default())))
         .host_id(HostId::from_bytes([1; 16]))
         .volume(&volume)
         .space("data", space)

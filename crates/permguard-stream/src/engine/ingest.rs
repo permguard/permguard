@@ -179,9 +179,9 @@ pub struct Forked {
     pub at_seq: u64,
 }
 
-/// The coordinator's handler of the task that ships a stream: the
-/// consumer of the task's descriptor, where the member's registered keys are read, and the
-/// receipt check of the Plane that keeps what it receives.
+/// The coordinator's handler of the task that ships a stream: the consumer of the task's
+/// descriptor, where the member's registered keys are read, and the receipt check of the Plane that
+/// keeps what it receives.
 pub struct Ingest<C> {
     pub consumer: Arc<Consumer<C>>,
     /// The keys the members' spaces registered here: the coordinating space's registrations,

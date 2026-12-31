@@ -100,6 +100,16 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
     let declaration = crate::plane::streams(config)
         .into_iter()
         .fold(declaration, Declaration::stream);
+    // Beside each, on a Host with no Data Plane to write it, the producing side, which nothing
+    // appends to: the Operations API lists every stream of a Host by its two sides.
+    let declaration = [
+        permguard_decisions::stream::STREAM,
+        permguard_events::stream::STREAM,
+    ]
+    .into_iter()
+    .fold(declaration, |declaration, stream| {
+        declaration.keeps_stream_side(stream, permguard_host::streams::Role::Producer)
+    });
     declaration
         .signs::<HeadStatementV1>()
         // The observation checkpoints of `events.import` (WP-6.2c1).

@@ -5,21 +5,30 @@
 //! the space it runs in, so only the Plane of that space reaches them, and together, as the Host
 //! ships, collects and reads them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use permguard_host::composition::Declaration;
-use permguard_host::streams::Served;
+use permguard_host::streams::{Role, Served};
 use permguard_host_core::ids::PlaneId;
 
 /// What the Planes of a Host opened, in the order they did.
 #[derive(Default)]
-pub(crate) struct HostStreams(Vec<(Option<PlaneId>, Arc<Served>)>);
+pub(crate) struct HostStreams(Vec<Held>);
+
+/// What one Plane opened.
+struct Held {
+    /// The space it runs in; `None` for a Plane that runs in none, known by its name.
+    space: Option<PlaneId>,
+    plane: String,
+    served: Arc<Served>,
+}
 
 impl HostStreams {
     /// Holds what the Plane of `declaration` opened in `space`. Refused when it opened a stream it
-    /// did not declare, or one under a name its descriptor does not have: nobody could say whose
-    /// records those are.
+    /// did not declare, on the side it did not declare, one under a name its descriptor does not
+    /// have, or one twice: nobody could say whose records those are.
     pub(crate) fn hold(
         &mut self,
         space: Option<PlaneId>,
@@ -27,13 +36,25 @@ impl HostStreams {
         served: Served,
     ) -> Result<()> {
         let plane = declaration.plane();
-        let named = |name: &str, serves: &dyn Fn(&str, &str) -> bool| {
-            if !declaration
-                .streams()
-                .iter()
-                .any(|stream| stream.stream == name)
-            {
-                bail!("the {plane} plane opened the stream `{name}`, which it does not declare");
+        if self
+            .0
+            .iter()
+            .any(|held| held.space == space && held.plane == plane)
+        {
+            bail!("the {plane} plane opened its streams twice");
+        }
+        let mut opened = BTreeSet::new();
+        let mut checked = |name: &str, role: Role, serves: &dyn Fn(&str, &str) -> bool| {
+            if !declaration.keeps_stream(name, role) {
+                match declaration.sides_of_stream(name).next() {
+                    Some(declared) => bail!(
+                        "the {plane} plane opened a {role} of the stream `{name}`, which it \
+                         declares as a {declared}"
+                    ),
+                    None => bail!(
+                        "the {plane} plane opened the stream `{name}`, which it does not declare"
+                    ),
+                }
             }
             if !name
                 .split_once('/')
@@ -41,20 +62,27 @@ impl HostStreams {
             {
                 bail!("the {plane} plane opened under `{name}` a stream that is not that one");
             }
+            if !opened.insert((name.to_owned(), role)) {
+                bail!("the {plane} plane opened two {role}s of the stream `{name}`");
+            }
             Ok(())
         };
         for (name, producer) in served.producers() {
-            named(name, &|plane, stream_type| {
+            checked(name, Role::Producer, &|plane, stream_type| {
                 producer.serves(plane, stream_type)
             })?;
         }
         for (name, consumer) in served.consumers() {
-            named(name, &|plane, stream_type| {
+            checked(name, Role::Consumer, &|plane, stream_type| {
                 consumer.serves(plane, stream_type)
             })?;
         }
         if !served.is_empty() {
-            self.0.push((space, Arc::new(served)));
+            self.0.push(Held {
+                space,
+                plane: plane.to_owned(),
+                served: Arc::new(served),
+            });
         }
         Ok(())
     }
@@ -63,48 +91,49 @@ impl HostStreams {
     pub(crate) fn of_space(&self, space: &PlaneId) -> Option<&Arc<Served>> {
         self.0
             .iter()
-            .find(|(held, _)| held.as_ref() == Some(space))
-            .map(|(_, served)| served)
+            .find(|held| held.space.as_ref() == Some(space))
+            .map(|held| &held.served)
     }
 
     /// Each space whose Plane opened streams, with them.
     pub(crate) fn by_space(&self) -> impl Iterator<Item = (PlaneId, &Arc<Served>)> {
         self.0
             .iter()
-            .filter_map(|(space, served)| Some(((*space)?, served)))
+            .filter_map(|held| Some((held.space?, &held.served)))
     }
 
-    /// The streams of the Planes that run in no space, each named under its Plane; `None` when they
-    /// opened none.
-    pub(crate) fn of_no_space(&self) -> Option<Served> {
-        let kept: Vec<_> = self.0.iter().filter(|(space, _)| space.is_none()).collect();
-        (!kept.is_empty()).then(|| joined(kept.iter().copied(), kept.iter().copied()))
+    /// Each Plane that runs in no space and opened streams, by its name, with them.
+    pub(crate) fn of_no_space(&self) -> impl Iterator<Item = (&str, &Arc<Served>)> {
+        self.0
+            .iter()
+            .filter(|held| held.space.is_none())
+            .map(|held| (held.plane.as_str(), &held.served))
     }
 
     /// Every stream of the Host: the producers in the order they were opened, then the consumers by
     /// the space that keeps them. `None` when the Host keeps none.
     pub(crate) fn all(&self) -> Option<Served> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let producers = self
+            .0
+            .iter()
+            .flat_map(|held| held.served.producers())
+            .fold(Served::default(), |all, (name, producer)| {
+                all.with(name, Arc::clone(producer))
+            });
         let mut by_space: Vec<_> = self.0.iter().collect();
-        by_space.sort_by_key(|(space, _)| *space);
-        (!self.0.is_empty()).then(|| joined(self.0.iter(), by_space.into_iter()))
+        by_space.sort_by_key(|held| held.space);
+        Some(
+            by_space
+                .into_iter()
+                .flat_map(|held| held.served.consumers())
+                .fold(producers, |all, (name, consumer)| {
+                    all.with_consumer(name, Arc::clone(consumer))
+                }),
+        )
     }
-}
-
-/// The producers of `producing` and the consumers of `consuming`, each in its order.
-fn joined<'a>(
-    producing: impl Iterator<Item = &'a (Option<PlaneId>, Arc<Served>)>,
-    consuming: impl Iterator<Item = &'a (Option<PlaneId>, Arc<Served>)>,
-) -> Served {
-    let producers = producing
-        .flat_map(|(_, served)| served.producers())
-        .fold(Served::default(), |all, (name, producer)| {
-            all.with(name, Arc::clone(producer))
-        });
-    consuming
-        .flat_map(|(_, served)| served.consumers())
-        .fold(producers, |all, (name, consumer)| {
-            all.with_consumer(name, Arc::clone(consumer))
-        })
 }
 
 #[cfg(test)]
@@ -122,7 +151,9 @@ mod tests {
     use permguard_host::membership::record::TaskType;
     use permguard_host::membership::task::TaskHandler;
     use permguard_host::streams::descriptor::testing::produced;
-    use permguard_host::streams::{Inspect, Pass, PassAudit, Passed, StreamIngest};
+    use permguard_host::streams::{
+        Inspect, Pass, PassAudit, Passed, StreamDescriptor, StreamIngest,
+    };
 
     /// A consumer of the stream `<0>/<1>` that keeps nothing.
     struct Empty(&'static str, &'static str);
@@ -222,8 +253,16 @@ mod tests {
         Served::default().with_consumer(name, Arc::new(Empty(plane, stream_type)))
     }
 
+    /// The Plane `plane`, which keeps the consumer of `stream`.
+    fn consuming(plane: &str, stream: &str) -> Declaration {
+        Declaration::new(plane).stream(StreamDescriptor {
+            role: Role::Consumer,
+            ..produced(stream)
+        })
+    }
+
     fn fixture() -> Declaration {
-        Declaration::new("fixture").stream(produced("fixture/receipts"))
+        consuming("fixture", "fixture/receipts")
     }
 
     #[test]
@@ -255,6 +294,32 @@ mod tests {
                 .contains("a stream that is not that one"),
             "{misnamed}"
         );
+        let side = held
+            .hold(
+                None,
+                &Declaration::new("fixture").stream(produced("fixture/receipts")),
+                keeping("fixture/receipts", "fixture", "receipts"),
+            )
+            .expect_err("the side it did not declare");
+        assert_eq!(
+            side.to_string(),
+            "the fixture plane opened a consumer of the stream `fixture/receipts`, which it \
+             declares as a producer"
+        );
+        let twice = held
+            .hold(
+                None,
+                &fixture(),
+                keeping("fixture/receipts", "fixture", "receipts")
+                    .with_consumer("fixture/receipts", Arc::new(Empty("fixture", "receipts"))),
+            )
+            .expect_err("one stream twice");
+        assert!(
+            twice
+                .to_string()
+                .contains("two consumers of the stream `fixture/receipts`"),
+            "{twice}"
+        );
         assert!(held.all().is_none(), "nothing refused is held");
         held.hold(
             None,
@@ -263,15 +328,31 @@ mod tests {
         )
         .expect("what it declares");
         assert_eq!(held.all().expect("held").consumers().count(), 1);
+        held.hold(
+            None,
+            &fixture(),
+            keeping("fixture/receipts", "fixture", "receipts"),
+        )
+        .expect_err("the same Plane again");
+        // A side it keeps without writing or reading the stream there is declared as such.
+        HostStreams::default()
+            .hold(
+                None,
+                &Declaration::new("fixture")
+                    .stream(produced("fixture/receipts"))
+                    .keeps_stream_side("fixture/receipts", Role::Consumer),
+                keeping("fixture/receipts", "fixture", "receipts"),
+            )
+            .expect("both sides declared");
     }
 
-    /// The Plane of a space reaches the streams of that space alone; those of the Planes that run
-    /// in no space are served together, and never as a space's.
+    /// The Plane of a space reaches the streams of that space alone, and a Plane that runs in none
+    /// those it opened itself.
     #[test]
     fn the_streams_of_a_space_are_reached_through_it_alone() {
         let mut held = HostStreams::default();
         let space = |byte| PlaneId::from_bytes([byte; 16]);
-        let second = Declaration::new("second").stream(produced("second/notes"));
+        let second = consuming("second", "second/notes");
         held.hold(
             Some(space(2)),
             &second,
@@ -301,20 +382,35 @@ mod tests {
             ["second/notes"]
         );
         assert!(held.of_space(&space(3)).is_none(), "it opened none");
-        assert!(held.of_no_space().is_none());
+        assert_eq!(held.of_no_space().count(), 0);
         held.hold(
             None,
             &fixture(),
             keeping("fixture/receipts", "fixture", "receipts"),
         )
         .unwrap();
+        held.hold(None, &second, keeping("second/notes", "second", "notes"))
+            .unwrap();
+        let of_no_space: Vec<_> = held
+            .of_no_space()
+            .map(|(plane, served)| (plane, names(served)))
+            .collect();
         assert_eq!(
-            names(&held.of_no_space().expect("the Host's")),
-            ["fixture/receipts"]
+            of_no_space,
+            [
+                ("fixture", vec!["fixture/receipts".to_owned()]),
+                ("second", vec!["second/notes".to_owned()]),
+            ],
+            "each Plane its own"
         );
         assert_eq!(
             names(&held.all().expect("every one")),
-            ["fixture/receipts", "fixture/receipts", "second/notes"],
+            [
+                "fixture/receipts",
+                "second/notes",
+                "fixture/receipts",
+                "second/notes"
+            ],
             "by the space that keeps them"
         );
     }
