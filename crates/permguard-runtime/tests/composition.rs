@@ -553,8 +553,11 @@ async fn iso_014_no_way_out_of_a_start_leaves_the_bootstrap_timer() {
     );
 }
 
+/// What each Plane reads back of what it opened, by its name.
+type ReadBack = Vec<(&'static str, Option<String>)>;
+
 /// What a server host that binds nothing reads of what the Planes opened.
-struct Reading(Arc<std::sync::Mutex<Vec<(&'static str, Option<String>)>>>);
+struct Reading(Arc<std::sync::Mutex<ReadBack>>);
 
 impl ServerHost for Reading {
     fn name(&self) -> &'static str {
@@ -629,19 +632,14 @@ async fn iso_007_each_plane_opens_its_own_state_and_reads_it_back() {
 
     start(&composed, &file, &space).await.expect("the start");
 
-    let registry = std::fs::read(volume.join("host").join("spaces.cbor"));
-    let spaces = permguard_host::spaces::Spaces::decode(&registry.expect("the registry"))
-        .expect("the spaces");
-    let of_data = spaces
-        .iter()
-        .find(|space| space.kind() == permguard_core::identifier::Kind::DataPlane)
-        .expect("the Data Plane's space");
-    let at = |directory: String| volume.join(directory).join("data");
-    let edge = at(format!(
-        "spaces/{}",
-        permguard_host_core::ids::PlaneId::HOST
-    ))
-    .join("edge");
+    let of_data =
+        permguard_host::spaces::state_at(&volume, permguard_core::identifier::Kind::DataPlane)
+            .expect("the registry")
+            .expect("the Data Plane's space");
+    let edge = volume
+        .join("spaces")
+        .join(permguard_host_core::ids::PlaneId::HOST.to_string())
+        .join("data/edge");
     assert_eq!(
         *read.lock().expect("not poisoned"),
         [
@@ -650,7 +648,7 @@ async fn iso_007_each_plane_opens_its_own_state_and_reads_it_back() {
                 Some(format!(
                     "data {:?} {}",
                     Some("DataPlane"),
-                    at(of_data.directory()).display()
+                    of_data.display()
                 ))
             ),
             ("edge", Some(format!("edge None {}", edge.display()))),
