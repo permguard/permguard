@@ -2570,7 +2570,6 @@ dependencies = [
  "http-body-util",
  "permguard-audit-plane",
  "permguard-audit-plane-postgres-s3",
- "permguard-client",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",

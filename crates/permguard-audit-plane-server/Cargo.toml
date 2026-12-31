@@ -42,9 +42,6 @@ bin = [
 anyhow.workspace = true
 axum.workspace = true
 permguard-audit-plane.workspace = true
-# The Authority Plane's revocations read, and a revoked Host's keys reported, with the Audit Plane's
-# own token.
-permguard-client = { workspace = true, features = ["authority", "http"] }
 # The contracts this package speaks, generated once for the workspace.
 permguard-contracts = { workspace = true, features = ["audit-server"] }
 permguard-core.workspace = true

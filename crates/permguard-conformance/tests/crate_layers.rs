@@ -261,13 +261,7 @@ const KNOWN_EXCEPTIONS: &[Exception] = &[
         to: "permguard-host",
         until: "WP-03",
     },
-    // What the server kit and the Audit Plane's server speak to a peer with is the client's
-    // library today.
-    Exception {
-        from: "permguard-audit-plane-server",
-        to: "permguard-client",
-        until: "WP-03",
-    },
+    // What the server kit speaks to a peer with is the client's library today.
     Exception {
         from: "permguard-server",
         to: "permguard-client",
