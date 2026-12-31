@@ -195,6 +195,14 @@ fn files(dir: &Path) -> Vec<String> {
     found
 }
 
+/// One Control Plane that keeps the decisions its Data Planes ship, at `port`.
+fn keeping_decisions(stem: &str, port: u16) -> String {
+    format!(
+        "{}\x20   decisions: {{ enabled: \"true\" }}\n",
+        hosts::control_plane(stem, port)
+    )
+}
+
 #[cfg(unix)]
 #[test]
 fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end() {
@@ -253,7 +261,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             if control {
                 format!(
                     "controlPlane:\n{}",
-                    hosts::control_plane("billing", clusters[0].port)
+                    keeping_decisions("billing", clusters[0].port)
                 )
             } else {
                 String::new()
@@ -279,7 +287,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
                 "[control]",
                 &hosts::platform_reader(platform)
             ),
-            hosts::control_plane("payments", clusters[1].port),
+            keeping_decisions("payments", clusters[1].port),
         ),
     )
     .expect("written");
@@ -360,7 +368,13 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
                 "membership.read@plane/control/tenant/platform/*",
                 "membership-manager@plane/data/tenant/platform/*",
                 "membership.read@plane/data/tenant/platform/*",
+                "evidence-reader@plane/control/tenant/platform/profile/native/*",
             ],
+        );
+        cli.attach(
+            ADMINISTRATOR,
+            cluster.data_plane,
+            &["streams.read@plane/data/tenant/platform/*"],
         );
         // A zone and a ledger, the example's policies pushed into it through a workspace remote
         // named by the Control Plane's identifier and proved at first contact.
@@ -452,6 +466,12 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
                         ledger.as_str(),
                         permguard_core::domains::kdf::DECISION_COMMITMENT,
                     ),
+                    (
+                        "decisions",
+                        "decisions.ship",
+                        &*format!("{keys}/*"),
+                        "decision",
+                    ),
                 ],
             ),
         ] {
@@ -486,6 +506,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     }
 
     // The Data Planes' Host, under the same authority: each space follows its own Control Plane.
+    let member_operations = hosts::free_port();
     hosts::share_authority(&first, &member);
     hosts::issue_credential(&first, &member, "billing-dp-01", BILLING_DP);
     hosts::issue_credential(&first, &member, "payments-dp-01", PAYMENTS_DP);
@@ -494,7 +515,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         format!(
             "{}dataPlane:\n{}{}",
             hosts::host_config(
-                hosts::free_port(),
+                member_operations,
                 None,
                 "[data]",
                 &hosts::platform_reader(platform)
@@ -516,6 +537,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     .expect("written");
     let running = hosts::start(&member);
 
+    let mut recorded = Vec::new();
     // Each Data Plane decides the example's request from its own mirror, once its zone keys are
     // held, and only from its own: the other cluster's ledger is not one it holds.
     for (at, cluster) in clusters.iter().enumerate() {
@@ -543,6 +565,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         });
         let answer = answered.expect("decided");
         assert_eq!(answer["decision"], true, "{}: {answer}", cluster.data_plane);
+        recorded.push(answer["context"]["id"].as_str().expect("its id").to_owned());
         let refused = decided(
             &first,
             cluster.data_port,
@@ -556,6 +579,57 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             "{}: {refused}",
             cluster.data_plane
         );
+    }
+
+    // Each decision reaches the Control Plane of its own cluster, which verifies its batch under the
+    // keys that space registered there and acknowledges it (SEC-018): both spaces seal under a ring
+    // `data.attest`, each its own.
+    for (cluster, id) in clusters.iter().zip(&recorded) {
+        let resource = format!(
+            "plane/data/tenant/platform/profile/native/zone/{}/ledger/{}",
+            cluster.zone, cluster.ledger
+        );
+        hosts::wait_until(
+            &logs,
+            "the decision acknowledged by its Control Plane",
+            || {
+                let answered = cli.host(
+                    member_operations,
+                    &[
+                        "host",
+                        "--space",
+                        cluster.data_plane,
+                        "streams",
+                        "subscriptions",
+                        "data",
+                        "decisions",
+                        "--resource",
+                        &resource,
+                    ],
+                );
+                assert_eq!(answered.status, 0, "{}", answered.said);
+                answered.report["subscriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|subscription| subscription["acked"].as_array().into_iter().flatten())
+                    .any(|run| run["acked"].as_u64().is_some_and(|acked| acked > 0))
+            },
+        );
+        let read = cli.toward(
+            cluster.control,
+            cluster.port,
+            &[
+                "decisions",
+                "get",
+                id,
+                "--zone",
+                "main",
+                "--ledger",
+                "policies",
+            ],
+        );
+        assert_eq!(read.status, 0, "{}: {}", cluster.control, read.said);
     }
 
     // Every Host is ready, and the Audit and the Inventory Plane the Platform Plane names know
