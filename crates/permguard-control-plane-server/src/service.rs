@@ -113,7 +113,7 @@ impl PlaneModule for ControlPlaneModule {
         config: permguard_core::Config,
         section: &permguard_core::Value,
     ) -> anyhow::Result<permguard_core::Config> {
-        permguard_server::plane::control_plane_section(config, section)
+        permguard_control_plane::plane::section(config, section)
     }
 
     /// Background work this plane runs beside its listeners: measuring what

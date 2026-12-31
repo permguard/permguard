@@ -10,6 +10,28 @@ pub fn declaration(config: &permguard_core::Config) -> permguard_host::compositi
     crate::handles::declaration(config)
 }
 
+/// This plane's structured configuration. Its `mirrors` lists and `decisions.log.server` are
+/// lists and structures, so they cannot ride the setting layers: they are attached as structured
+/// configuration, and their shape is checked while somebody is watching.
+pub fn section(
+    config: permguard_core::Config,
+    value: &permguard_core::Value,
+) -> anyhow::Result<permguard_core::Config> {
+    use permguard_core::planes::settings;
+
+    let config = config.with_mirror_local(settings::mirror_local(value)?);
+    let config = config.with_mirror_task_selections(settings::mirror_task_selections(value)?)?;
+    let config = config.with_mirror_aliases(settings::mirror_aliases(value)?)?;
+    // The subscriptions this plane imports history from: a list of three-part entries, so it
+    // travels here rather than through the setting layers.
+    let config = config.with_pull_ledgers(settings::pull_ledgers(value)?);
+    let config = config.with_pull_producer_keys(settings::pull_producer_keys(value)?);
+    let config = config.with_events_destination(settings::events_destination(value)?)?;
+    let (destination, include) = settings::log_destination(value)?;
+
+    config.with_log_destination(destination, include)
+}
+
 /// The evidence streams this plane serves under `config`, enabled or not: those of the evidence
 /// this build carries.
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]

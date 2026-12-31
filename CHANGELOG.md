@@ -71,6 +71,8 @@ is cut.
   A stream has one producer and one consumer open at a time on a Host, whatever engine opens them; a second is refused, before only within one engine, and two of them lost records that had been answered.
   A build that leaves out the decision log or the events opens none of their streams, and `GET /host/v1/streams` no longer lists them there; the shipped binaries carry both, and list what they listed.
   No signed batch, run or file changes.
+- **For Rust callers, what the Control and the Data Plane read from their sections beyond flat settings is theirs.**
+  `permguard_server::plane::control_plane_section` and `data_plane_section` are `permguard_control_plane::plane::section` and `permguard_data_plane::plane::section`.
 - **For Rust callers, a Plane declares its part in what a Host does as a whole.**
   `Declaration::storage` says what its space holds past a backup's barrier and whether a restore for disaster recovery leaves it awaiting `restore reconcile`.
   `Declaration::holds_tenants` says which tenants the Host reports for it, `Declaration::spools` which gauge and bounds `spool_headroom` is judged by, and `Declaration::keeps_files_alone` that it runs on no shared backend.

@@ -951,6 +951,20 @@ pub fn declaration(config: &permguard_core::Config) -> permguard_host::compositi
     crate::handles::declaration(config)
 }
 
+/// This plane's structured configuration: the producer keys it verifies decisions and
+/// events under, and what its decision store accepts in clear.
+pub fn section(
+    config: permguard_core::Config,
+    value: &permguard_core::Value,
+) -> anyhow::Result<permguard_core::Config> {
+    use permguard_core::planes::settings;
+
+    let config = config.with_decision_producer_keys(settings::producer_keys(value)?);
+    let config = config.with_decision_accept(settings::decision_accept(value)?)?;
+
+    Ok(config.with_event_producer_keys(settings::event_producer_keys(value)?))
+}
+
 /// The content-addressed trees this plane keeps on the volume, for deep verification: below
 /// `spaces/`, every space's ledgers' objects, `<plane_id>/data/tenants/<tenant>/zones/<zone>/
 /// ledgers/<ledger>/objects/`, whichever plane id the Host gave it.

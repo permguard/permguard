@@ -193,7 +193,7 @@ impl PlaneModule for DataPlaneModule {
         config: permguard_core::Config,
         section: &permguard_core::Value,
     ) -> anyhow::Result<permguard_core::Config> {
-        permguard_server::plane::data_plane_section(config, section)
+        permguard_data_plane::plane::section(config, section)
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {

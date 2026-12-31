@@ -1120,15 +1120,6 @@
       }
     },
     {
-      "source": "crates/permguard-runtime/src/planes.rs",
-      "until": "WP-04",
-      "names": {
-        "control plane": 1,
-        "data plane": 1,
-        "mirror": 6
-      }
-    },
-    {
       "source": "crates/permguard-runtime/src/reporting.rs",
       "until": "WP-04",
       "names": {
@@ -1148,14 +1139,6 @@
       "until": "WP-04",
       "names": {
         "\"authority\"": 1
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/plane/mod.rs",
-      "until": "WP-04",
-      "names": {
-        "control plane": 1,
-        "data plane": 1
       }
     },
     {

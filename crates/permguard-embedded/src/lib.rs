@@ -62,7 +62,7 @@ use permguard_data_plane::embedded::Hosted;
 use permguard_offline::factories::{audit_sink_for, key_manager_for, secret_store_for};
 use permguard_runtime::Composition;
 use permguard_runtime::host::DefaultServerHost;
-use permguard_runtime::planes::{DeclaredStreams, data_plane_section, register_streams};
+use permguard_runtime::planes::{DeclaredStreams, register_streams};
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
@@ -155,7 +155,7 @@ impl Builder {
         .with_section_settings(SECTION, |value| {
             plane_settings(value, PlaneSettingKeys::DATA)
         })
-        .with_structured_section(SECTION, data_plane_section)
+        .with_structured_section(SECTION, permguard_data_plane::plane::section)
         // The Data Plane's own credential, as every layer states it, refused before it starts.
         .with_startup_check(|config| check_plane_settings(config, PlaneSettingKeys::DATA))
         // The Plane declares itself to the Host before any service starts, and is required.

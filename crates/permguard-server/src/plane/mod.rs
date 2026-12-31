@@ -59,9 +59,6 @@ pub use discovery::{
 pub use factories::build_settings;
 pub use open::{OpenRoute, OpenRoutes};
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
-/// What the Control and the Data Plane read from their sections beyond flat settings: their
-/// modules apply them through [`PlaneModule::structured`].
-pub use permguard_runtime::planes::{control_plane_section, data_plane_section};
 /// The caller a request acts as, which the surface decided before any route of a Plane runs: what
 /// a Plane's handler authorizes with its registration's `Authorization` (HX-6).
 pub use permguard_transport::ActorOf;
