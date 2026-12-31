@@ -973,10 +973,12 @@ A space is `recovery_uncertain`, the trail and the number named, when the Audit 
 A snapshot that goes further than the Audit Plane is no such case: a Host writes and seals a last time as it stops, so a copy of its stopped volume holds records nothing shipped.
 The space is `reconciled`, and the restored Host ships them once it starts.
 
-Each settlement, `reconciled` or `risk_accepted`, records the last sealed record it judged of each trail it read and verified.
+Each settlement, `reconciled` or `risk_accepted`, records the last record it judged of each trail it read and verified.
+It is the last one a seal covers or, of a trail with no seal yet and no security mutation, the last one held.
 A backup taken after it carries that: at the next `dr` restore what a trail holds up to there is judged already, while the Audit Plane still holds the same record at that place.
 What a settlement proved, or gave up, up to there is not judged again.
-A trail that was not read or did not verify then, and a record sealed only after it, are judged as if for the first time.
+Records past it that no seal covers and that carry no security mutation leave the space in no doubt: a Host stopped or lost before its next seal leaves them.
+A trail that was not read or did not verify then, and a record past the one judged that is sealed or carries a security mutation, are judged as if for the first time.
 
 What the Audit Plane still lacks is found again at each later restore, and the risk is asked again:
 

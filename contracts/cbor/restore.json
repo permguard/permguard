@@ -66,14 +66,14 @@
         { "label": 7, "name": "reason", "type": "text", "occurs": "optional", "note": "risk_accepted only, and required there: why the risk is taken, as the operator said" },
         { "label": 8, "name": "finding", "type": "text", "occurs": "optional", "note": "risk_accepted only: the code of what reconcile found, as in risk_plan. Absent, with label 9, in a settlement written before it" },
         { "label": 9, "name": "found", "type": "text", "occurs": "optional", "note": "the finding in words, at most 2048 bytes; present with label 8" },
-        { "label": 10, "name": "judged", "type": "array<map:judged_trail>", "occurs": "optional", "note": "the last sealed record judged of each trail of the space that was read and verified, by this settlement or an earlier one, in name order; absent when none was, and in a settlement written before this label" }
+        { "label": 10, "name": "judged", "type": "array<map:judged_trail>", "occurs": "optional", "note": "the last record judged of each trail of the space that was read and verified, by this settlement or an earlier one, in name order; absent when none was, and in a settlement written before this label" }
       ]
     },
     "judged_trail": {
       "keys": "int",
       "fields": [
         { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "<class>:<resource>" },
-        { "label": 2, "name": "seq", "type": "uint", "occurs": "required", "note": "the sequence of the last record a seal of the Host's covered, at the Audit Plane" },
+        { "label": 2, "name": "seq", "type": "uint", "occurs": "required", "note": "the sequence of the last record judged, at the Audit Plane: the last one a seal of the Host's covered, or, of a trail with no such seal and no record carrying a security_seq, the last one held" },
         { "label": 3, "name": "record", "type": "bytes", "occurs": "required", "note": "32 bytes: the digest of that record" },
         { "label": 4, "name": "audit_plane", "type": "text", "occurs": "required", "note": "the permguard:// identifier of the Audit Plane that showed that record, the newest one when several did" }
       ]

@@ -39,6 +39,7 @@
 
 #![allow(clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -143,12 +144,17 @@ struct Ports {
 /// short, the next start is held as a clone until they expire (`registration_clone`), another
 /// test's subject.
 fn common(ports: Ports) -> String {
+    sealing_every(ports, "2s")
+}
+
+/// [`common`], its trails sealed every `checkpoint_interval`.
+fn sealing_every(ports: Ports, checkpoint_interval: &str) -> String {
     format!(
         "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
          log:\n  level: info\n  format: json\n\
          platform:\n  url: https://localhost:{platform}\n  identifier: {PLATFORM_PLANE}\n  \
          anchor: tls/ca.pem\n  refresh: 2s\n\
-         audit:\n  ship_interval: 2s\n  checkpoint_interval: 2s\n\
+         audit:\n  ship_interval: 2s\n  checkpoint_interval: {checkpoint_interval}\n\
          inventory:\n  report_interval: 2s\n\
          revocation:\n  refresh: 2s\n\
          shutdown:\n  timeout: 120s\n  drain_timeout: 25s\n\
@@ -284,8 +290,8 @@ fn configure_shared(dir: &Path, ports: Ports) {
 }
 
 /// A Host running a Control Plane, its public listener and its Operations API asking for a
-/// credential.
-fn configure_control(dir: &Path, ports: Ports) {
+/// credential, its trails sealed every `checkpoint_interval`.
+fn configure_control(dir: &Path, ports: Ports, checkpoint_interval: &str) {
     write(
         dir,
         &format!(
@@ -297,7 +303,7 @@ fn configure_control(dir: &Path, ports: Ports) {
              controlPlane:\n  name: default\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
              tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
-            common = common(ports),
+            common = sealing_every(ports, checkpoint_interval),
             host = free_port(),
             admin = ports.control_admin,
             peer = ports.control_peer,
@@ -791,6 +797,28 @@ impl Restored {
         backup
     }
 
+    /// Where each `security` trail of the stopped Control Plane's Host ends at the Audit Plane, by
+    /// name: the last record a seal covers there, and the last one held.
+    fn security_trails(&self) -> BTreeMap<String, (Option<u64>, u64)> {
+        let host =
+            permguard_host::credential::identifier_of(&self.control_dir.join("tls/host.pem"))
+                .expect("the Host's credential");
+        let host_id = HostId::parse_hyphenated(host.name().expect("a Host's name").as_str())
+            .expect("a host_id");
+        let store = wait_for(&self.dirs(), "the Audit Plane's trails read", || {
+            audit_store(&self.shared_dir)
+        });
+        let trails = store.host_trails(&host_id).expect("its trails").into_iter();
+        trails
+            .filter(|trail| trail.key.name.starts_with("security:"))
+            .map(|trail| {
+                let seals = store.seals(&trail.digest()).expect("its seals");
+                let sealed = seals.last().map(|seal| seal.last_seq);
+                (trail.key.name, (sealed, trail.last_seq))
+            })
+            .collect()
+    }
+
     fn marker(&self) -> permguard_host::restore::Marker {
         let held = permguard_host_core::storage::volume::hold(&self.control_dir)
             .expect("the volume is held");
@@ -849,7 +877,14 @@ enum Taken {
     Running,
     /// The same, taken once a seal the Audit Plane keeps covers each trail of the Control Plane.
     Sealed,
-    /// The same, the partition changing its Audit Plane between the two.
+    /// The same as `Running`, at the default interval between two seals, the Host started again before
+    /// the backup: that start seals each trail once, and nothing covers what is written past it but a
+    /// `security_seq`.
+    SealedOnce,
+    /// The same, not started again: no seal at all covers a trail whose records carry no
+    /// `security_seq`.
+    NeverSealed,
+    /// The same as `Running`, the partition changing its Audit Plane between the two.
     BeforeAHandover,
     /// A copy of the volume of the stopped Host, which never starts again.
     Stopped,
@@ -967,7 +1002,11 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
     // The Control Plane's Host first starts with no shared Plane to reach: its identity provisioned,
     // nothing registered nor shipped by this boot (D-WP26-12). Stopped, the administrator is made
     // its recovery principal offline, for its Operations API.
-    configure_control(&control_dir, ports);
+    let checkpoint_interval = match taken {
+        Taken::SealedOnce | Taken::NeverSealed => "1h",
+        _ => "2s",
+    };
+    configure_control(&control_dir, ports, checkpoint_interval);
     start(&control_dir, true).stop();
     configure_shared(&shared_dir, ports);
     let shared = start(&shared_dir, true);
@@ -1085,6 +1124,10 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         .to_owned();
     let shared_dir = world.shared_dir.clone();
     let snapshot_number = shipped(&world, &shared_dir, 1, Duration::from_secs(120));
+    if taken == Taken::SealedOnce {
+        control.take().expect("the Host").stop();
+        control = Some(start(&world.control_dir, true));
+    }
     if taken == Taken::Sealed {
         wait_for(&world.dirs(), "every trail of the space sealed", || {
             let trails = sealed_trails(&shared_dir, &host_id, plane_id.as_bytes())?;
@@ -1249,6 +1292,25 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
             snapshot_number + 3,
             Duration::from_secs(if handover { 1_200 } else { 120 }),
         );
+        // The outcome of the last change, an ordinary record written after its number: a Host states
+        // its trails as it stops and ships nothing more, so one stopped before this one left would be
+        // `trail_behind` at every restore (Restore and clone), another test's subject.
+        wait_for(&world.dirs(), "the outcome of the fence shipped", || {
+            let store = audit_store(&audit_dir)?;
+            let mut trails = store.host_trails(&host_id).ok()?.into_iter();
+            let trail = trails.find(|trail| trail.key.name == "security:plane/control")?;
+            let records = store.records(&trail.digest(), trail.first_seq, 10_000);
+            let of_the_fence = |record: &permguard_audit_plane::trail::KeptRecord| {
+                permguard_host::audit::record::AuditRecord::decode(&record.bytes)
+                    .is_ok_and(|record| record.action == "tenants.fence.set")
+            };
+            let kept = records
+                .ok()?
+                .iter()
+                .filter(|kept| of_the_fence(kept))
+                .count();
+            (kept == 2).then_some(())
+        });
         control.stop();
 
         // Everything the space took is at the Audit Plane, sealed: the last number it holds.
@@ -1900,6 +1962,86 @@ fn sec_027_a_backup_taken_after_a_proved_reconcile_is_reconciled_again_end_to_en
     let text = listed.to_string();
     assert!(text.contains(&world.made), "the zone made: {text}");
     assert!(!text.contains(&world.deleted), "the zone deleted: {text}");
+}
+
+/// Two lives of one Host restored from the same snapshot, each settled, backed up and restored again,
+/// against an Audit Plane that never changes: one where the risk was accepted with that Audit Plane
+/// lost, then with it back, and one proved. What each settlement judged leaves the next restore
+/// nothing to ask, though the Host started before it wrote and sealed in the place of what the Audit
+/// Plane holds.
+#[cfg(unix)]
+fn settled_once(world: &mut Restored) {
+    let started_before_it_is_settled = |world: &Restored| {
+        let control = start(&world.control_dir, true);
+        let refused = world.zones(&["zones", "list"]);
+        assert_eq!(refused.code, "restore_not_reconciled", "{}", refused.said);
+        control.stop();
+    };
+    let settled = |world: &Restored, life: &str, more: &[&str], state: &str| {
+        let settled = world.reconcile(more);
+        let said = String::from_utf8_lossy(&settled.stderr).into_owned();
+        let shown = String::from_utf8_lossy(&settled.stdout).into_owned();
+        assert!(settled.status.success(), "{life}: {said}\n{shown}");
+        let report = world.reported(&settled);
+        assert_eq!(report["state"], state, "{life}: {report}");
+        report["replayed"].as_u64()
+    };
+    let restored_again = |world: &Restored, name: &str| {
+        let backup = world.back_up_stopped(name);
+        restore_dr(&world.control_dir, &backup);
+    };
+    let accepted = ["--accept-risk", "the disk is lost", "--operator", "mario"];
+    let held = world.security_trails();
+
+    world.shared.take().expect("the shared Planes").stop();
+    settled(world, "accepted", &accepted, "risk_accepted");
+    restored_again(world, "accepted-lost");
+    world.shared = Some(start(&world.shared_dir, true));
+    started_before_it_is_settled(world);
+    let uncertain = world.reconcile(&[]);
+    assert!(!uncertain.status.success(), "another history");
+    settled(world, "accepted", &accepted, "risk_accepted");
+    let at = world.settled_at();
+    restored_again(world, "accepted-again");
+    let replayed = settled(world, "accepted", &[], "reconciled");
+    assert_eq!((replayed, world.settled_at()), (Some(0), at), "accepted");
+
+    restore_dr(&world.control_dir, &world.control_dir.join("snapshot"));
+    started_before_it_is_settled(world);
+    let replayed = settled(world, "proved", &[], "reconciled");
+    let last = Some(world.last);
+    assert_eq!((replayed, world.settled_at()), (Some(3), last), "proved");
+    restored_again(world, "proved-again");
+    let replayed = settled(world, "proved", &[], "reconciled");
+    assert_eq!((replayed, world.settled_at()), (Some(0), last), "proved");
+
+    assert_eq!(world.security_trails(), held, "the Audit Plane never moved");
+}
+
+/// SEC-027 (`req1-iam-community.md` Restore and clone): at the default interval between two
+/// seals a Host stopped leaves its Audit Plane ordinary records past the last seal of its trails, which
+/// no seal ever covers. Once a settlement judged those trails, they are no doubt at the next restore.
+#[cfg(unix)]
+#[test]
+fn sec_027_records_no_seal_covers_are_judged_once_end_to_end() {
+    let mut world = restored_through("reconcile-unsealed-tail", Taken::SealedOnce);
+    let trails = world.security_trails();
+    for name in ["security:host", "security:plane/control"] {
+        let (sealed, last) = trails[name];
+        assert!(sealed.is_some_and(|sealed| sealed < last), "{trails:?}");
+    }
+    settled_once(&mut world);
+}
+
+/// SEC-027 (`req1-iam-community.md` Restore and clone): the same of a trail the Audit Plane
+/// holds with no seal at all: the settlement that read it whole records its last record.
+#[cfg(unix)]
+#[test]
+fn sec_027_a_trail_never_sealed_is_judged_once_end_to_end() {
+    let mut world = restored_through("reconcile-never-sealed", Taken::NeverSealed);
+    let trails = world.security_trails();
+    assert_eq!(trails["security:plane/control"].0, None, "{trails:?}");
+    settled_once(&mut world);
 }
 
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking

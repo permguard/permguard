@@ -68,6 +68,13 @@ is cut.
 - **A task still running when a stop is over makes it an incomplete drain.**
   The certificate reload listener and the recovery principal's timer end with the server on every way out, a failed start among them.
   A task of the Host that does not end within `shutdown.timeout` is logged as `server.tasks_left`, and the process exits with status `75`.
+- **Ordinary records the Audit Plane holds under no seal no longer put a settled space in doubt at its next restore.**
+  A Host stopped or lost before its next seal leaves the Audit Plane ordinary records no seal ever covers: those of at most one `audit.checkpoint_interval`, an hour by default.
+  Before, once a restored Host had been started, each later restore of such a space was `recovery_uncertain` with `trail_not_shown`, and `--accept-risk` was asked again.
+  Such records past the one a settlement judged are now no doubt; one that carries a security mutation, or that a seal covers, is asked as before.
+  Of a trail the Audit Plane holds with no seal at all and no security mutation, a settlement now records the last record held, which it did not record before.
+  The restore marker and the backups keep their format: a settlement recorded by an earlier version is read as it is, and a trail with no seal then is asked once more, then recorded.
+  An earlier version reads what this one records, and stays as strict as it was.
 
 ## [0.4.4] - 2026-12-30
 

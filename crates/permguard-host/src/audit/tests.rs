@@ -6126,6 +6126,293 @@ mod shipping {
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
+        /// Restore and clone: a Host lost or stopped before its next seal leaves the
+        /// Audit Plane ordinary records no seal ever covers. They are no doubt at the restores after the
+        /// settlement that judged the trail through its last seal, though the restored Host wrote in the
+        /// place of what it judged. A `security_seq` past that seal is, and so are a record sealed since
+        /// and another record where the one judged stood.
+        #[test]
+        fn sec_027_a_tail_never_sealed_past_what_was_judged_is_in_doubt_only_with_a_number() {
+            let f = fixture("reconcile-judged-tail");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let zone_one = format!("security:{ZONE_ONE}");
+            let shipped = |f: &Fixture| {
+                let toward = record_naming("audit-plane/default", &[]);
+                let pass = block_on(f.shipping.pass(&toward, &audit)).expect("a pass");
+                assert_eq!(pass.behind, 0, "{pass:?}");
+                exported(&audit, AUDIT)
+            };
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let first = known(&f);
+            mutation(&f, ZONE_ONE, 0, 2);
+            sealed_and_shipped(&f, &audit);
+            let whole = exported(&audit, AUDIT);
+            plain(&f.engine, ZONE_ONE);
+            plain(&f.engine, ZONE_ONE);
+            let tailed = shipped(&f);
+
+            let judged_from = |known: &[Known], trails: &[Exported]| {
+                let snapshot = Snapshot {
+                    last: SecuritySeq::new(0, 1),
+                    known: Some(known),
+                    record: &|known, seq| {
+                        reconcile::snapshot_record(&f.engine, space(&f), known, seq)
+                    },
+                };
+                let answers = Answers {
+                    exported: trails,
+                    ..Answers::default()
+                };
+                reconcile::judged(host_id, &snapshot, &answers, &keys)
+            };
+            let judged = judged_from(&first, &tailed);
+            assert_eq!(judged[&zone_one].place.0, 1, "through its last seal");
+            let of_zone_one = |trails: &[Exported]| {
+                let mut trails = trails.iter();
+                let trail = trails.find(|trail| trail.name == zone_one).expect("held");
+                trail.segments[0].records.len()
+            };
+            assert_eq!((of_zone_one(&whole), of_zone_one(&tailed)), (2, 4));
+
+            // The snapshot after the settlement: the restored Host wrote and sealed in the place of
+            // what was replayed.
+            let mut second = after(&first, &judged);
+            for known in second.iter_mut().filter(|known| known.name == zone_one) {
+                known.checkpoint = Some(Digest::compute(b"a seal of its own"));
+                known.last = Some((1, Digest::compute(b"a record of its own")));
+            }
+            let from = |known: &[Known], trails: &[Exported]| {
+                let last = SecuritySeq::new(0, 2);
+                judge(&f, host_id, last, known, trails, &[], &keys)
+            };
+            assert_eq!(numbers(&from(&second, &tailed)), vec![]);
+            assert_eq!(
+                numbers(&from(&second, &whole)),
+                vec![],
+                "the tail not there"
+            );
+            assert_eq!(
+                judged_from(&second, &tailed),
+                judged,
+                "nor at the one after"
+            );
+
+            // Another record where the one judged stood.
+            let mut other = second.clone();
+            for known in other.iter_mut().filter(|known| known.name == zone_one) {
+                known.judged = Some(judged_at(AUDIT, (1, Digest::compute(b"another"))));
+            }
+            assert_eq!(uncertain(&from(&other, &tailed)).0, "trail_not_shown");
+
+            // A number in the tail, one the snapshot reached or past its last, sealed or not: the pass
+            // seals what carries one, so the seal is taken off.
+            for number in [2, 3] {
+                mutation(&f, ZONE_ONE, 0, number);
+                let mut numbered = shipped(&f);
+                for (sealed, standing) in [(true, Standing::Past), (false, Standing::Unsealed)] {
+                    if !sealed {
+                        for trail in numbered.iter_mut().filter(|trail| trail.name == zone_one) {
+                            trail.segments[0].seals.truncate(2);
+                        }
+                    }
+                    let (finding, proved, held) = uncertain(&from(&second, &numbered));
+                    assert_eq!(finding, "trail_not_shown", "0.{number}, {sealed}");
+                    assert_eq!(proved.as_deref(), Some("0.2"));
+                    let of_number = (format!("0.{number}"), standing);
+                    assert!(held.contains(&of_number), "{held:?}: {of_number:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// The same, the tail sealed since the settlement: judged as if for the first time.
+        #[test]
+        fn sec_027_a_tail_sealed_since_what_was_judged_is_in_doubt() {
+            let f = fixture("reconcile-judged-tail-sealed");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let zone_one = format!("security:{ZONE_ONE}");
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let before = exported(&audit, AUDIT);
+            let held = before.iter().find(|trail| trail.name == zone_one);
+            let record = &held.expect("held").segments[0].records[0];
+            let place = (0, record::digest_of(record));
+            plain(&f.engine, ZONE_ONE);
+            sealed_and_shipped(&f, &audit);
+            let known = [Known {
+                name: zone_one.clone(),
+                checkpoint: Some(Digest::compute(b"a seal of its own")),
+                acknowledged: None,
+                last: Some((0, Digest::compute(b"a record of its own"))),
+                judged: Some(judged_at(AUDIT, place)),
+            }];
+            let last = SecuritySeq::new(0, 1);
+            let from = |trails| judge(&f, host_id, last, &known, trails, &[], &keys);
+            assert_eq!(numbers(&from(&before)), vec![]);
+            let outcome = from(&exported(&audit, AUDIT));
+            assert_eq!(uncertain(&outcome).0, "trail_not_shown");
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone: a trail the Audit Plane holds with no seal at all when a settlement
+        /// judges it, read whole and with no `security_seq`, leaves nothing to judge up to its last
+        /// record, whose digest pins every one before it. So it is no doubt at the restores after it,
+        /// though the restored Host wrote in the place of it, and a seal through what was judged confirms
+        /// those very bytes. A record sealed past it, a number past it, another record there and a trail
+        /// that no longer reaches it are each in doubt, and a trail that holds a number no seal covers is
+        /// never recorded.
+        #[test]
+        fn sec_027_a_trail_judged_with_no_seal_and_no_number_is_judged_once() {
+            let f = fixture("reconcile-judged-never-sealed");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let (keys, host_id) = (keys_of(&f.volume), stamp().host_id);
+            let zone_one = format!("security:{ZONE_ONE}");
+            let planes = [AUDIT.to_owned()];
+            let shipped = |f: &Fixture| {
+                let toward = record_naming("audit-plane/default", &[]);
+                let pass = block_on(f.shipping.pass(&toward, &audit)).expect("a pass");
+                assert_eq!(pass.behind, 0, "{pass:?}");
+                exported(&audit, AUDIT)
+            };
+            let under = |keys: &checkpoint::Keys, known: &[Known], trails: &[Exported]| {
+                let snapshot = Snapshot {
+                    last: SecuritySeq::new(0, 1),
+                    known: Some(known),
+                    record: &|_, _| Ok(None),
+                };
+                let answers = Answers {
+                    audit_planes: &planes,
+                    exported: trails,
+                    shortfalls: &[],
+                };
+                (
+                    reconcile::reconcile(space(&f), host_id, &snapshot, &answers, keys),
+                    reconcile::judged(host_id, &snapshot, &answers, keys),
+                )
+            };
+            let from = |known: &[Known], trails: &[Exported]| under(&keys, known, trails);
+            // The snapshot after a settlement: the restored Host wrote and sealed in the place of what
+            // was judged.
+            let second = |judged: &BTreeMap<String, reconcile::Judged>| {
+                [Known {
+                    name: zone_one.clone(),
+                    checkpoint: Some(Digest::compute(b"a seal of its own")),
+                    acknowledged: None,
+                    last: Some((0, Digest::compute(b"a record of its own"))),
+                    judged: judged.get(&zone_one).cloned(),
+                }]
+            };
+            let changed = |trails: &[Exported], change: &dyn Fn(&mut Segment)| {
+                let mut trails = trails.to_vec();
+                for trail in trails.iter_mut().filter(|trail| trail.name == zone_one) {
+                    change(&mut trail.segments[0]);
+                }
+                trails
+            };
+            let unsealed = |trails: &[Exported]| changed(trails, &|held| held.seals.clear());
+
+            plain(&f.engine, ZONE_ONE);
+            plain(&f.engine, ZONE_ONE);
+            let never_sealed = shipped(&f);
+            let held = &never_sealed.iter().find(|trail| trail.name == zone_one);
+            let held = &held.expect("held").segments[0];
+            assert_eq!((held.records.len(), held.seals.len()), (2, 0));
+            let (_, judged) = from(&[], &never_sealed);
+            let second_backup = second(&judged);
+            let (outcome, again) = from(&second_backup, &never_sealed);
+            assert_eq!(numbers(&outcome), vec![], "judged at the settlement");
+            let last = (1, record::digest_of(&held.records[1]));
+            assert_eq!(judged[&zone_one], judged_at(AUDIT, last), "its last record");
+            assert_eq!(again, judged, "nor at the one after");
+
+            // A seal through it, then an ordinary record past that seal, then without any.
+            sealed_and_shipped(&f, &audit);
+            let confirmed = exported(&audit, AUDIT);
+            assert_eq!(numbers(&from(&second_backup, &confirmed).0), vec![]);
+            plain(&f.engine, ZONE_ONE);
+            let tailed = shipped(&f);
+            for trails in [&tailed, &unsealed(&tailed)] {
+                assert_eq!(numbers(&from(&second_backup, trails).0), vec![]);
+            }
+
+            // Sealed past it.
+            sealed_and_shipped(&f, &audit);
+            let further = exported(&audit, AUDIT);
+            let finding = |trails: &[Exported]| {
+                let (outcome, _) = from(&second_backup, trails);
+                uncertain(&outcome).0
+            };
+            assert_eq!(finding(&further), "trail_not_shown");
+
+            // A number past it, sealed or not, and no settlement records a trail that holds one no seal
+            // covers.
+            mutation(&f, ZONE_ONE, 0, 2);
+            let numbered = shipped(&f);
+            for (trails, standing) in [
+                (&numbered, Standing::Past),
+                (&unsealed(&numbered), Standing::Unsealed),
+            ] {
+                let (outcome, _) = from(&second_backup, trails);
+                let (finding, _, held) = uncertain(&outcome);
+                assert_eq!(finding, "trail_not_shown");
+                assert_eq!(held, [("0.2".to_owned(), standing)]);
+            }
+            assert!(!from(&[], &unsealed(&numbered)).1.contains_key(&zone_one));
+            // Right past it too.
+            let (_, up_to_it) = from(&[], &unsealed(&tailed));
+            assert_eq!(up_to_it[&zone_one].place.0, 2);
+            for trails in [&numbered, &unsealed(&numbered)] {
+                let (outcome, _) = from(&second(&up_to_it), trails);
+                assert_eq!(uncertain(&outcome).0, "trail_not_shown");
+            }
+            // Its number taken off by the Audit Plane that showed it, and shown whole later.
+            let stripped = changed(&unsealed(&numbered), &|held| {
+                let last = held.records.last_mut().expect("a record");
+                let mut record = record::AuditRecord::decode(last).expect("a record");
+                record.facts.remove("security_number");
+                *last = record.encode().expect("bytes");
+            });
+            let (_, of_stripped) = from(&[], &stripped);
+            assert_eq!(of_stripped[&zone_one].place.0, 3);
+            for trails in [&numbered, &unsealed(&numbered)] {
+                let (outcome, _) = from(&second(&of_stripped), trails);
+                assert_eq!(uncertain(&outcome).0, "trail_not_shown");
+            }
+
+            // A seal by a key revoked since covers nothing until another stands over it: the same.
+            let ring = crate::keys::ring::directory(
+                &f.volume,
+                permguard_host_core::rings::HOST_OPERATIONS,
+            )
+            .expect("the ring directory");
+            let document = crate::keys::ring::export(ring.path()).expect("exported");
+            let mut document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+            let kid = document["keys"][0]["kid"].clone();
+            document["revoked"] = serde_json::json!([{ "kid": kid }]);
+            let revoked = checkpoint::Keys::from_document(&document.to_string()).expect("keys");
+            let (_, of_revoked) = under(&revoked, &[], &further);
+            assert_eq!(of_revoked[&zone_one].place.0, 2);
+            let (outcome, _) = under(&revoked, &second(&of_revoked), &further);
+            assert_eq!(numbers(&outcome), vec![]);
+            assert_eq!(
+                uncertain(&from(&second(&of_revoked), &numbered).0).0,
+                "trail_not_shown"
+            );
+            let (_, of_numbered) = under(&revoked, &[], &numbered);
+            assert!(!of_numbered.contains_key(&zone_one));
+
+            // Cut short, or gone; and one answered without its start is not recorded.
+            let cut = changed(&never_sealed, &|held| drop(held.records.pop()));
+            assert_eq!(finding(&cut), "audit_rollback");
+            assert_eq!(finding(&[]), "audit_rollback");
+            let headless = changed(&never_sealed, &|held| drop(held.records.remove(0)));
+            assert!(from(&[], &headless).1.is_empty());
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
         /// What reconcile found keeps a stable code, and words no record refuses: bounded, and never
         /// of a secret's shape. The numbers not applied are named in ranges, each of them counted
         /// when they are too many to name.

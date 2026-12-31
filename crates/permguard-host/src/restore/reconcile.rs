@@ -37,8 +37,11 @@
 //! before it: two histories may hold that number, and only one is the snapshot's.
 //!
 //! A settlement judges what the Audit Plane holds and writes none of it in the space's own trails, so it
-//! records the last sealed record it judged of each ([`judged`]). A snapshot taken after it carries
-//! that, and what a trail holds up to there is judged once, while the same record still stands there.
+//! records the last record it judged of each ([`judged`]): the last a seal covers, or, of a trail with
+//! no seal and no `security_seq`, the last held. A snapshot taken after it carries that, and what a
+//! trail holds up to there is judged once, while the same record still stands there: its digest pins
+//! every one before it. Ordinary records past it that no seal covers are no doubt either: a Host
+//! stopped or lost before its next seal leaves them.
 //! The Audit Plane that showed it is kept with it: one that answers and no longer reaches it was
 //! restored from before it, and what it held past there is lost.
 //!
@@ -89,7 +92,7 @@ pub struct Known {
     pub acknowledged: Option<u64>,
     /// The sequence and the digest of its last record; `None` when it held none, or it did not read.
     pub last: Option<Place>,
-    /// The last sealed record a settlement the snapshot records judged of it at the Audit Plane
+    /// The last record a settlement the snapshot records judged of it at the Audit Plane
     /// ([`judged`]): what the trail holds up to there was applied, or named and given up, then.
     pub judged: Option<Judged>,
 }
@@ -97,7 +100,8 @@ pub struct Known {
 /// The place of a record in its trail: its sequence and its digest.
 pub type Place = (u64, Digest);
 
-/// The last sealed record a settlement judged of a trail.
+/// The last record a settlement judged of a trail: the last one a seal covers, or, of a trail with no
+/// seal and no `security_seq`, the last one held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Judged {
     pub place: Place,
@@ -588,6 +592,29 @@ struct Read {
     sealed_through: Option<u64>,
 }
 
+impl Read {
+    /// The last record a settlement judges of it: the last one a seal covers. Where no seal covers
+    /// any, the last one held, unless one of them carries a `security_seq`: nothing signs that one,
+    /// and it stays in doubt.
+    fn judged_through(&self) -> Option<u64> {
+        let last = || self.records.last_key_value().map(|(last, _)| *last);
+        self.sealed_through
+            .or_else(|| last().filter(|_| self.unnumbered_from(0)))
+    }
+
+    /// Whether nothing past the record `seq` is to judge: no seal covers more, and no record past it
+    /// carries a `security_seq`.
+    fn leaves_nothing_past(&self, seq: u64) -> bool {
+        self.sealed_through.is_none_or(|sealed| sealed <= seq) && self.unnumbered_from(seq + 1)
+    }
+
+    /// Whether no record from `seq` on carries a `security_seq`, of whatever space.
+    fn unnumbered_from(&self, seq: u64) -> bool {
+        let mut records = self.records.range(seq..);
+        records.all(|(_, (_, record))| security_seq_of(record).is_none())
+    }
+}
+
 /// Whether the Audit Plane that showed a settlement the last record it judged of the trail `known`
 /// was restored from before it: it answers, and `read`, all that is held of the trail, does not reach
 /// that record. An Audit Plane removes no trail (Audit Plane, A deleted tenant), so nothing else takes
@@ -622,7 +649,8 @@ fn rolled_back(known: &Known, read: Option<&Read>, answers: &Answers<'_>) -> Opt
 /// The snapshot's checkpoint shows it, and so does the last record both hold, whichever goes
 /// further: a Host stopped, or lost, before its last pass leaves its Audit Plane the start alone.
 /// One judged whole at a settlement leaves nothing to replay, whatever the restored Host wrote since
-/// in the place of it.
+/// in the place of it: nothing past what was judged is sealed or carries a `security_seq`, and a Host
+/// lost or stopped before its next seal leaves ordinary records there.
 fn continues(known: &Known, read: Option<&Read>, snapshot: &Snapshot<'_>) -> Result<(), Found> {
     let name = &known.name;
     let end = read.and_then(|read| read.records.last_key_value());
@@ -640,7 +668,10 @@ fn continues(known: &Known, read: Option<&Read>, snapshot: &Snapshot<'_>) -> Res
     let (Some(read), Some((end, _))) = (read, end) else {
         return Ok(());
     };
-    if known.judged_in(&read.records) == Some(*end) {
+    if known
+        .judged_in(&read.records)
+        .is_some_and(|judged| read.leaves_nothing_past(judged))
+    {
         return Ok(());
     }
     let unsealed = match &known.checkpoint {
@@ -973,7 +1004,7 @@ fn own_through(snapshot: &Snapshot<'_>, name: &str, read: &Read) -> Option<u64> 
 }
 
 /// What a settlement judged of the trails `answers` holds of a space of the Host `host_id`, restored
-/// from `snapshot`: the last record a seal covers of each that reads and verifies from its start, or
+/// from `snapshot`: the last record ([`Judged`]) of each that reads and verifies from its start, or
 /// from what the snapshot has of it, and what the snapshot says earlier settlements judged of the
 /// others. A trail not read or not verified says nothing of its own, and one the Audit Plane was
 /// restored from before is still lacking: what was judged of it stays. Reads only.
@@ -1000,7 +1031,7 @@ pub fn judged(
         if !whole && own_through(snapshot, &trail.name, &read).is_none() {
             continue;
         }
-        let last = read.sealed_through;
+        let last = read.judged_through();
         let last = last.and_then(|last| read.records.get_key_value(&last));
         let shown = last.and_then(|(_, (digest, _))| shown_by(trail, digest));
         if let (Some((seq, (digest, _))), Some(audit_plane)) = (last, shown) {

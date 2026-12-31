@@ -50,9 +50,8 @@
 //! space, `reconciled` up to the watermark the Audit Plane proved, or `risk_accepted` on the
 //! operator's confirmation, recorded with its name and what reconcile found, never shown as
 //! reconciled. A plan or a settlement of a build that did not record what it found names none.
-//! Each settlement names the last sealed record it judged of each trail and the Audit Plane that
-//! showed it, and a restore from a
-//! snapshot taken after it keeps that beside what the snapshot knew of the trail.
+//! Each settlement names the last record it judged of each trail and the Audit Plane that showed it,
+//! and a restore from a snapshot taken after it keeps that beside what the snapshot knew of the trail.
 
 use std::collections::BTreeMap;
 
@@ -245,7 +244,7 @@ pub struct Settled {
     pub at: u64,
     /// Who ran it: the operator, by name.
     pub by: String,
-    /// The last sealed record this settlement, or one before it, judged of each trail of the space
+    /// The last record this settlement, or one before it, judged of each trail of the space
     /// at the Audit Plane, by name ([`reconcile::judged`]).
     pub judged: BTreeMap<String, reconcile::Judged>,
 }

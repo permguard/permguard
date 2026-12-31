@@ -6144,6 +6144,8 @@ gate:
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_a_backup_taken_after_a_proved_reconcile_is_reconciled_again_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_a_backup_taken_after_an_accepted_risk_names_what_it_gave_up_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_a_cold_backup_of_a_stopped_host_is_reconciled_and_ships_its_tail_end_to_end
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_a_trail_never_sealed_is_judged_once_end_to_end
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_records_no_seal_covers_are_judged_once_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end
       - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end
       - crates/permguard-audit-plane/src/tests.rs::sec_027_a_number_the_snapshot_reached_and_does_not_hold_is_never_passed_over
@@ -6181,6 +6183,9 @@ gate:
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_restore_after_an_accepted_risk_crosses_what_was_given_up
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_security_record_leaves_only_after_every_lower_number_of_its_space
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_snapshot_ahead_of_the_audit_plane_is_reconciled_by_the_record_both_hold
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_tail_never_sealed_past_what_was_judged_is_in_doubt_only_with_a_number
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_tail_sealed_since_what_was_judged_is_in_doubt
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_trail_judged_with_no_seal_and_no_number_is_judged_once
       - crates/permguard-host/src/audit/tests.rs::sec_027_an_old_audit_plane_that_does_not_answer_leaves_the_space_recovery_uncertain
       - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_crosses_an_epoch_only_where_its_first_record_says
       - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_reads_before_a_handover_at_the_old_audit_plane
