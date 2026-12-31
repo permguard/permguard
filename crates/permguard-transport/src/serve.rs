@@ -674,6 +674,46 @@ mod tests {
         );
     }
 
+    /// A stop with no grace, what a Plane that failed to start gives its listeners, ends whatever
+    /// is open: a request nobody answers, and a connection that never says anything.
+    #[tokio::test]
+    async fn a_stop_with_no_grace_ends_over_a_request_never_answered() {
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let reached = Arc::clone(&asked);
+        let router = axum::Router::new().route(
+            "/",
+            get(move || {
+                let reached = Arc::clone(&reached);
+                async move {
+                    reached.notify_one();
+                    std::future::pending::<&'static str>().await
+                }
+            }),
+        );
+        let surface = crate::surface::Surface::listener("test", "127.0.0.1:0", router)
+            .start()
+            .await
+            .expect("listens");
+        let _silent = TcpStream::connect(surface.address())
+            .await
+            .expect("connected");
+        let mut asking = TcpStream::connect(surface.address())
+            .await
+            .expect("connected");
+        asking
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .expect("asked");
+        asked.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), surface.stop(Duration::ZERO))
+            .await
+            .expect("the stop ends")
+            .expect("the listener stopped");
+        let mut left = Vec::new();
+        let _ = asking.read_to_end(&mut left).await;
+        assert_eq!(left, b"", "the request was cut, not answered");
+    }
+
     /// A surface served over TLS, through the listener the Hosts start, its certificate one this
     /// test made for `localhost`, its idle bound [`BOUND`]; and a client config that trusts it and
     /// asks for HTTP/2.

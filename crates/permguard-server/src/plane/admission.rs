@@ -7,11 +7,17 @@
 //! (`x-permguard-endpoint`); the transport refuses, before the route runs, a caller holding that
 //! operation nowhere under that resource's Plane ([`permguard_transport::AdmissionLayer`]).
 //!
-//! Everything a contract leaves unsaid closes. A document that names no credential, one this
-//! module does not know, or a Plane other than its own stops the start; so does a route, or a gRPC
-//! service, no contract states. The generated code names a gRPC service and none of its methods, so
-//! a method no contract states cannot be told at the start: it is refused when it is asked, as not
-//! served, before its handler.
+//! What a contract leaves unsaid closes, but for one thing the server cannot see. A document that
+//! names no credential, one this module does not know, or a Plane other than its own stops the
+//! start; so does a route, or a gRPC service, no contract states. The generated code names a gRPC
+//! service and none of its methods, so a method no contract states cannot be told at the start: it
+//! is refused when it is asked, as not served, before its handler.
+//!
+//! The thing it cannot see is a custom method, `{name}:verb`, that a handler reads from its
+//! parameter and no contract states. The route is its parameter's, and an identifier may hold a
+//! colon, so where a contract states the parameter alone with the same method, the request is asked
+//! under that statement: its handler alone refuses the verb, or asks for the operation it takes.
+//! Where the contract states the parameter with custom methods only, another is refused.
 //!
 //! The telemetry listener is not one of these surfaces. No Plane adds to it: it serves the paths
 //! `permguard_telemetry` writes itself, the probes, the metrics and the discovery of the process,

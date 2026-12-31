@@ -48,6 +48,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    A route or a gRPC service no document states stops the Plane's start, and the refusal names it; so does an operation that states no credential, one of another name, or another Plane.
    A gRPC method without an HTTP twin is stated in the document's `x-grpc-unmapped-rpcs`, with an `x-permguard-endpoint` of its own.
    The start knows a gRPC service by its name alone: a method of it no document states is not served, and answers `UNIMPLEMENTED`.
+   State each custom method your handler reads from a parameter, `{name}:verb`: the server cannot see one you leave out.
+   An identifier may hold a colon, so when `{name}` is stated alone with the same HTTP method, a verb no document states is asked under what you stated of `{name}`.
    Name the routes a client reads before the Plane is ready, its public keys say, in `PlaneModule::open_routes`: every other one answers `plane_not_ready` until then.
 4. Declare in `PlaneModule::declaration` which rings the Plane keeps, what it signs under them, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.

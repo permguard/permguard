@@ -27,6 +27,7 @@ is cut.
   Otherwise its start fails with `the <plane> serves what no contract states, so nothing says who may ask it: GET /<path>`.
   The start also fails, naming the operation, when a document the Plane brings states no credential for it, one the server does not know, or a Plane other than its own.
   A gRPC service is known at the start by its name alone: it starts when a document states one of its methods, and a method no document states is answered `UNIMPLEMENTED` whoever calls it.
+  A custom method, `{name}:verb`, that a handler reads and no document states cannot be seen: it is asked under what the document states of `{name}`.
 - **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
   Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**

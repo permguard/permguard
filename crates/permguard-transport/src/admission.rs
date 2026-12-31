@@ -22,6 +22,10 @@
 //! The route is the one the router matched, not a second reading of the path: a `{*name}` that
 //! takes several segments, a verb the client percent-encoded and a `HEAD` answered by the handler
 //! of a `GET` are all asked under what the contract states of that route.
+//!
+//! A custom method is told by the contract's own words, not by the colon: an identifier may hold
+//! one, `urn:book:1`. Where a contract states the parameter alone with the same method, a verb the
+//! handler reads and no contract states is asked as that parameter, by whoever may ask it.
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -139,9 +143,11 @@ fn asked(template: &str, stated: &str, path: &str) -> Option<bool> {
     } else {
         path.split('/').nth(at)?
     };
-    let segment = decoded(segment);
-    let name = segment.strip_suffix(verb)?.strip_suffix(':')?;
-    (!name.is_empty()).then_some(true)
+    // With no name before it, `:verb`, it is the verb all the same: its handler refuses the name.
+    decoded(segment)
+        .strip_suffix(verb)?
+        .ends_with(':')
+        .then_some(true)
 }
 
 /// `segment` as its handler reads it, percent-decoded: `t1%3Arevoke` asks what `t1:revoke` does.
@@ -810,6 +816,8 @@ mod tests {
                 (Method::POST, "/books/b1:lend"),
                 (Method::POST, "/books/b1%3Alend"),
                 (Method::POST, "/books/b1:l%65nd"),
+                (Method::POST, "/books/:lend"),
+                (Method::POST, "/books/%3Alend"),
             ] {
                 assert_eq!(
                     ask(&router, method.clone(), path, None, false).await,
@@ -817,7 +825,7 @@ mod tests {
                     "{method} {path} on {route}"
                 );
             }
-            for path in ["/books/b1", "/books/b1:return", "/books/:lend"] {
+            for path in ["/books/b1", "/books/urn:book:1", "/books/b1lend"] {
                 assert_eq!(
                     ask(&router, Method::POST, path, None, false).await,
                     200,
@@ -949,7 +957,8 @@ mod tests {
         for (path, named) in [
             ("acme-ca:disable", Some(true)),
             ("acme%2Dca%3adisable", Some(true)),
-            (":disable", None),
+            (":disable", Some(true)),
+            ("%3Adisable", Some(true)),
             ("acme-ca:enable", None),
             ("acme-ca", None),
             ("acme-ca%3", None),
