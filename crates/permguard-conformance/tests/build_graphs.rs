@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The crates of the workspace each build holds, and the features each is built with (ISO-001):
-//! one list for each server, for each Plane's server as a library, for each binary, for the client
-//! under each of its features, and for the embedded library and the command line's under theirs.
+//! one list for each server, for each Plane's server as a library, for each binary, for the client,
+//! what speaks to a peer and what a Host asks of others under each of their features, for what is
+//! beneath the Host, and for the embedded library and the command line's under theirs.
 //!
 //! | Rule                                                                                                |
 //! | --------------------------------------------------------------------------------------------------- |
@@ -13,7 +14,7 @@
 //! | A released binary is resolved with the flags of the command that releases it, read from there       |
 //! | Each released binary has a command of its own: one that names two ships in each what the other asks |
 //! | Every package with a program is in some build, and every Plane's server as a library too            |
-//! | Every feature of the client, of the server kit, of the embedded library and of the command line too |
+//! | Every feature of each library with a list, of the server kit and of the command line too            |
 //!
 //! `cargo tree` resolves each build, normal and build dependencies alone and for every platform, so
 //! that a dependency of one platform is not missed on another. What a crate may link by its
@@ -190,6 +191,19 @@ const CLIENT: &[Held] = &[
     ("peer-client", ""),
     ("tls", ""),
 ];
+/// What is beneath the Host: its files, keys, certificates, signed documents and tokens.
+const HOST_CORE: &[Held] = &[
+    ("authority-contract", ""),
+    ("core", ""),
+    ("host-core", ""),
+    ("id", ""),
+    ("objects", ""),
+    ("owner-only", ""),
+];
+/// What speaks to a peer, over neither transport.
+const PEER_CLIENT: &[Held] = &[("peer-client", ""), ("tls", "")];
+/// What a Host asks of others, before any of it is selected: the Host it asks for.
+const OUTBOUND: &[Held] = &[("canonical", ""), ("host", ""), ("outbound", "")];
 /// The client's transports, both of them.
 const TRANSPORTS: &[Held] = &[("peer-client", "grpc http resolve")];
 /// Every surface of the client, over both transports.
@@ -667,6 +681,136 @@ const BUILDS: &[Build] = &[
         holds: &[CLIENT, CLIENT_FULL],
         until: &[("WP-05", HOST_UNTIL_05)],
     },
+    // How a peer is spoken to, with each transport and the token exchange: the contract of the tokens
+    // alone, and only where it is asked for over gRPC.
+    Build {
+        package: "permguard-peer-client",
+        selected: Selected::Only("http"),
+        holds: &[HOST_CORE, PEER_CLIENT, &[("peer-client", "http")]],
+        until: &[],
+    },
+    Build {
+        package: "permguard-peer-client",
+        selected: Selected::Only("grpc"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            &[("contracts", ""), ("peer-client", "grpc resolve")],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-peer-client",
+        selected: Selected::Only("http authority"),
+        holds: &[HOST_CORE, PEER_CLIENT, &[("peer-client", "authority http")]],
+        until: &[],
+    },
+    Build {
+        package: "permguard-peer-client",
+        selected: Selected::Only("grpc authority"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            &[
+                ("contracts", "authority authority-client"),
+                ("peer-client", "authority grpc resolve"),
+            ],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-peer-client",
+        selected: Selected::Only("resolve"),
+        holds: &[HOST_CORE, PEER_CLIENT, &[("peer-client", "resolve")]],
+        until: &[],
+    },
+    // What a Host asks of others, under each of its features: never the client.
+    Build {
+        package: "permguard-outbound",
+        selected: Selected::Only("authority-refresh"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[
+                ("net", ""),
+                ("outbound", "authority-refresh"),
+                ("peer-client", "http resolve"),
+            ],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-outbound",
+        selected: Selected::Only("registration"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[
+                ("outbound", "registration"),
+                ("peer-client", "authority http"),
+            ],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-outbound",
+        selected: Selected::Only("svid"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[
+                ("contracts", ""),
+                ("outbound", "svid"),
+                ("peer-client", "grpc resolve"),
+            ],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-outbound",
+        selected: Selected::Only("shared-planes"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[
+                ("outbound", "registration shared-planes"),
+                ("peer-client", "authority http"),
+            ],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-outbound",
+        selected: Selected::Only("peer"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[
+                ("contracts", "authority authority-client host host-client"),
+                ("outbound", "peer registration shared-planes svid"),
+                ("peer-client", "authority grpc http resolve"),
+            ],
+        ],
+        until: &[],
+    },
+    // What is beneath the Host, and the verified mirror: neither links it, nor what speaks to a peer.
+    Build {
+        package: "permguard-host-core",
+        selected: Selected::Only(""),
+        holds: &[HOST_CORE],
+        until: &[],
+    },
+    Build {
+        package: "permguard-mirror",
+        selected: Selected::Only(""),
+        holds: &[HOST_CORE, &[("mirror", ""), ("notp", "")]],
+        until: &[],
+    },
     // The embedded library, with no feature (ISO-009) and with each.
     Build {
         package: "permguard-embedded",
@@ -945,6 +1089,10 @@ const WHOLE: &[(&str, &[&str])] = &[
     ("permguard-cli", &["crash-points"]),
     ("permguard-client", &[]),
     ("permguard-embedded", &[]),
+    ("permguard-host-core", &["crash-points", "test-support"]),
+    ("permguard-mirror", &[]),
+    ("permguard-outbound", &[]),
+    ("permguard-peer-client", &[]),
     ("permguard-server", &[]),
 ];
 

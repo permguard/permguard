@@ -150,6 +150,10 @@ fn the_hosts_time_paths_read_the_time_guard() {
     for path in ["authz", "api", "composition.rs"] {
         rust_files(&host.join(path), &mut files);
     }
+    // What a token says of itself and the digests a proof names, read by those paths.
+    let token = root().join("crates/permguard-host-core/src/token.rs");
+    assert!(token.is_file(), "{} moved", token.display());
+    rust_files(&token, &mut files);
     // The head statement's `signed_at` is stamped where the NOTP engine builds it.
     let control = root().join("crates/permguard-control-plane/src");
     for path in ["engine.rs", "notp"] {

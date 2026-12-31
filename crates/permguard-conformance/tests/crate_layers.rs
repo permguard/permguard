@@ -257,9 +257,7 @@ struct Exception {
 /// is struck from here in the same change: a stale entry is refused, so a boundary once drawn
 /// cannot be crossed again unnoticed.
 const KNOWN_EXCEPTIONS: &[Exception] = &[
-    // The credentials, certificates and clock the client takes from the Host move beneath it in
-    // WP-03; its `host` feature keeps the Host until the memberships' records are in a crate of
-    // their own.
+    // Its `host` feature keeps the Host until the memberships' records are in a crate of their own.
     Exception {
         from: "permguard-client",
         to: "permguard-host",
