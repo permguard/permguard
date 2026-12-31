@@ -226,15 +226,6 @@ impl std::fmt::Debug for TokenSource {
     }
 }
 
-pub(crate) fn usage(detail: impl Into<String>) -> Failure {
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail: detail.into(),
-        usage: true,
-    }
-}
-
 fn refused(detail: impl Into<String>) -> Failure {
     Failure {
         class: "unauthenticated".to_owned(),
@@ -256,15 +247,16 @@ impl TokenSource {
         renewal: Renewal,
         mut tls: TlsOptions,
     ) -> Result<Self, Failure> {
-        let endpoint = Endpoint::parse(&authority.url).map_err(|error| usage(error.to_string()))?;
+        let endpoint =
+            Endpoint::parse(&authority.url).map_err(|error| Failure::usage(error.to_string()))?;
         if !endpoint.is_tls() {
-            return Err(usage(
+            return Err(Failure::usage(
                 "a credential is presented only over TLS: the Authority Plane's endpoint is \
                  https:// or grpcs://",
             ));
         }
         if tls.skip_verify {
-            return Err(usage(
+            return Err(Failure::usage(
                 "a credential is presented only over verified TLS: --tls-skip-verify would hand \
                  it to whoever answered; trust the Authority Plane's authority instead",
             ));
@@ -297,7 +289,7 @@ impl TokenSource {
     /// rather than one generated for this source's life alone.
     pub fn bound_to(self, key: ProofKey) -> Result<Self, Failure> {
         if !matches!(self.credential, Credential::Jwt(_)) {
-            return Err(usage(
+            return Err(Failure::usage(
                 "a key kept between runs binds the tokens of a JWT; a certificate's are bound to \
                  its own key",
             ));
@@ -312,7 +304,7 @@ impl TokenSource {
         if let Some(key) = self.bound.get() {
             return Ok(Arc::clone(key));
         }
-        let generated = Arc::new(ProofKey::generate().map_err(usage)?);
+        let generated = Arc::new(ProofKey::generate().map_err(Failure::usage)?);
         // Two threads may generate at once: the first kept is the source's one key.
         let _ = self.bound.set(generated);
         Ok(Arc::clone(
@@ -342,7 +334,7 @@ impl TokenSource {
     pub fn certificate(&self) -> Result<Option<Arc<Certificate>>, Failure> {
         match &self.credential {
             Credential::Jwt(_) => Ok(None),
-            Credential::Certificate(files) => files.current().map(Some).map_err(usage),
+            Credential::Certificate(files) => files.current().map(Some).map_err(Failure::usage),
         }
     }
 
@@ -355,7 +347,7 @@ impl TokenSource {
             // `req1-iam-community.md` CLI: with a JWT it reaches TLS listeners only.
             (Credential::Jwt(_), Listener::Mtls) => Err(Failure {
                 reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
-                ..usage(JWT_CERTIFICATE_ASKED)
+                ..Failure::usage(JWT_CERTIFICATE_ASKED)
             }),
         }
     }
@@ -542,7 +534,7 @@ impl TokenSource {
                     certificate: None,
                     proof: Some(Proving::Bound(key)),
                 }));
-                client_assertion = jwt.current().map_err(usage)?;
+                client_assertion = jwt.current().map_err(Failure::usage)?;
                 String::new()
             }
             (Credential::Certificate(_), Some(certificate)) => {
@@ -553,12 +545,14 @@ impl TokenSource {
                 certificate.client_id.clone().unwrap_or_default()
             }
             (Credential::Certificate(_), None) => {
-                return Err(usage("no credential is read: nothing to ask a token with"));
+                return Err(Failure::usage(
+                    "no credential is read: nothing to ask a token with",
+                ));
             }
         };
         let authority =
             crate::authority::client(&self.authority.url, &tls, Box::new(crate::narrate::Silent))
-                .map_err(usage)?;
+                .map_err(Failure::usage)?;
         let answer = authority.issue_token(&TokenAsk {
             client_id,
             scope: self.scope.clone(),
@@ -667,13 +661,15 @@ impl Authorizer for Toward {
                         nonce,
                         permguard_core::time::unix_now(),
                     )
-                    .map_err(usage)?;
+                    .map_err(Failure::usage)?;
                 Ok(vec![
                     ("Authorization", format!("DPoP {token}")),
                     ("DPoP", proof),
                 ])
             }
-            (Profile::Dpop, None) => Err(usage("a DPoP token is sent only with its key's proof")),
+            (Profile::Dpop, None) => Err(Failure::usage(
+                "a DPoP token is sent only with its key's proof",
+            )),
             (Profile::Certificate, _) => Ok(vec![("Authorization", format!("Bearer {token}"))]),
         }
     }
@@ -719,7 +715,7 @@ impl Authorizer for Given {
             Listener::Tls => Ok(()),
             Listener::Mtls => Err(Failure {
                 reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
-                ..usage(GIVEN_CERTIFICATE_ASKED)
+                ..Failure::usage(GIVEN_CERTIFICATE_ASKED)
             }),
         }
     }
@@ -738,7 +734,7 @@ impl Authorizer for Given {
             .filter(|token| {
                 !token.is_empty() && token.bytes().all(|byte| (0x21..0x7f).contains(&byte))
             })
-            .ok_or_else(|| usage("the token is not one printable word"))?;
+            .ok_or_else(|| Failure::usage("the token is not one printable word"))?;
         let proof = self
             .key
             .proof(
@@ -748,7 +744,7 @@ impl Authorizer for Given {
                 nonce,
                 permguard_core::time::unix_now(),
             )
-            .map_err(usage)?;
+            .map_err(Failure::usage)?;
         Ok(vec![
             ("Authorization", format!("DPoP {token}")),
             ("DPoP", proof),
@@ -795,12 +791,14 @@ impl Authorizer for AtTokenEndpoint {
             (Some(Proving::Bound(key)), _) => &**key,
             (Some(Proving::Credential), Some(certificate)) => &certificate.proof_key,
             (Some(Proving::Credential), None) => {
-                return Err(usage("no credential is read: nothing to prove with"));
+                return Err(Failure::usage(
+                    "no credential is read: nothing to prove with",
+                ));
             }
         };
         let proof = key
             .proof(method, url, None, nonce, permguard_core::time::unix_now())
-            .map_err(usage)?;
+            .map_err(Failure::usage)?;
         Ok(vec![("DPoP", proof)])
     }
 }

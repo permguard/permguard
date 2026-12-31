@@ -16,6 +16,18 @@ pub struct Failure {
     pub usage: bool,
 }
 
+impl Failure {
+    /// What the caller got wrong, found before anything was sent.
+    pub fn usage(detail: impl Into<String>) -> Self {
+        Self {
+            class: "validation".to_owned(),
+            reason: permguard_core::codes::client::USAGE.to_owned(),
+            detail: detail.into(),
+            usage: true,
+        }
+    }
+}
+
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.detail)

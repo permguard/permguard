@@ -30,8 +30,6 @@ use crate::grpc::GrpcChannel;
 #[cfg(feature = "http")]
 use crate::http::Client;
 use crate::tls::TlsOptions;
-#[cfg(feature = "http")]
-use crate::token_source::usage;
 
 /// What a token is asked with: the credential the TLS options present, `client_id` the Permguard
 /// ID it proves, none when its Identity Source's rules map it, or an SVID's SPIFFE ID (RFC 8705);
@@ -264,7 +262,7 @@ impl Authority for RestAuthority {
             self.bare.clone(),
             self.endpoint.is_tls(),
         )
-        .map_err(|error| usage(error.to_string()))?;
+        .map_err(|error| Failure::usage(error.to_string()))?;
         let answered = client
             .request_raw(
                 &self.endpoint,

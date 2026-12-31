@@ -665,17 +665,11 @@ pub trait Authorizer: Send + Sync + std::fmt::Debug {
 /// A credential past its `notAfter`: no new token is asked with it and no connection shows it,
 /// and renewing it is its holder's to do, a usage error on every transport.
 pub(crate) fn expired(certificate: &Certificate) -> Failure {
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail: format!(
-            "the credential of {} expired at {}: no new token is asked with it; renew the \
-             certificate",
-            certificate.named(),
-            permguard_core::time::to_rfc3339(i64::try_from(certificate.not_after).unwrap_or(0))
-        ),
-        usage: true,
-    }
+    Failure::usage(format!(
+        "the credential of {} expired at {}: no new token is asked with it; renew the certificate",
+        certificate.named(),
+        permguard_core::time::to_rfc3339(i64::try_from(certificate.not_after).unwrap_or(0))
+    ))
 }
 
 /// What a request to a server not proved yet sends of `inner`, the client's credential: the
