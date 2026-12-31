@@ -78,6 +78,8 @@ pub fn drive(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     use permguard_core::BuildSettings;

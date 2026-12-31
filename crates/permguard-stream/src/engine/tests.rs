@@ -443,8 +443,7 @@ fn a_second_handle_of_a_stream_is_refused_whichever_engine_opens_it() {
         .expect("the consumer");
     let refused = second
         .register_producer(SPACE, descriptor(), Text)
-        .err()
-        .expect("a second producer");
+        .expect_err("a second producer");
     assert_eq!(
         refused.to_string(),
         format!(
@@ -521,8 +520,7 @@ fn two_planes_without_a_space_have_streams_of_one_type() {
     }
     let refused = streams
         .register_producer(PlaneId::HOST, of("alpha"), Text)
-        .err()
-        .expect("nobody's");
+        .expect_err("nobody's");
     assert!(
         refused
             .to_string()
