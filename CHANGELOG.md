@@ -45,7 +45,7 @@ is cut.
 
 - **A server that fails to start stops what it had started.**
   Its services stop in the reverse of the order they started, then the storage is released, then the audit sink, within `shutdown.timeout` of the failure, and `service.stop` and `server.stop` are recorded.
-  The Host's own tasks then have one second to end.
+  The Host's own tasks then have one second to end, and a Plane that failed has ten for each piece of its own background work, before the rest is released.
   Before, it exited on top of them: a shared store or an audit writer was left as a crash leaves it.
   What was not released in time is logged as `server.start_release_incomplete`; the exit status is the failed start's, as before.
 - **A Plane that fails partway through its start closes the listeners it had already bound.**

@@ -319,6 +319,10 @@ pub struct PlaneService {
     others: Mutex<Vec<Other>>,
 }
 
+/// How long each task of a Plane that failed to start has to stop: the rest of the start, or of its
+/// release, goes on whatever it answers.
+const FAILED_TASK_STOP: Duration = Duration::from_secs(10);
+
 /// A Plane of a kind the Host runs beside the first: its key and its background work.
 struct Other {
     key: &'static str,
@@ -377,7 +381,10 @@ impl Service for PlaneService {
             if started.is_err() {
                 // The Host stops what started, and this did not: what it had brought up ends here,
                 // its listeners at once, since nothing they took was ready to be served.
-                if let Err(error) = self.take_down(context, Duration::ZERO).await {
+                if let Err(error) = self
+                    .take_down(context, Duration::ZERO, FAILED_TASK_STOP)
+                    .await
+                {
                     warn!(
                         event.name = "plane.withdraw_failed",
                         component = self.module.component(),
@@ -448,7 +455,9 @@ impl Service for PlaneService {
     }
 
     fn stop<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.take_down(context, context.config().shutdown_timeout()))
+        // The Host bounds the whole of it by what is left of the same budget.
+        let grace = context.config().shutdown_timeout();
+        Box::pin(self.take_down(context, grace, grace))
     }
 }
 
@@ -507,14 +516,20 @@ impl PlaneService {
     }
 
     /// Ends the listeners, each within `grace`, then the background work of the Planes beside the
-    /// first. One that fails keeps none of the others from ending: the first failure is answered.
-    async fn take_down(&self, context: &ServerContext<'_>, grace: Duration) -> Result<()> {
+    /// first, each task within `each`. One that does not end keeps none of the others from ending:
+    /// the answer names every one.
+    async fn take_down(
+        &self,
+        context: &ServerContext<'_>,
+        grace: Duration,
+        each: Duration,
+    ) -> Result<()> {
         let poisoned =
             |what: &str| anyhow!("the {} {what} lock is poisoned", self.module.description());
         let surfaces = std::mem::take(&mut *self.running.lock().map_err(|_| poisoned("surface"))?);
         let others = std::mem::take(&mut *self.others.lock().map_err(|_| poisoned("instances"))?);
 
-        let mut outcome = Ok(());
+        let mut left = Vec::new();
         for surface in surfaces {
             match surface.stop(grace).await {
                 Ok(address) => info!(
@@ -524,22 +539,38 @@ impl PlaneService {
                     address = %address,
                     "stopped listening"
                 ),
-                Err(error) => {
-                    outcome = outcome.and(Err(error.context(format!(
-                        "waiting for the {} surface to finish",
-                        self.module.description()
-                    ))));
-                }
+                Err(error) => left.push(format!(
+                    "waiting for the {} surface to finish: {error:#}",
+                    self.module.description()
+                )),
             }
         }
         for other in others {
             let plane_context = PlaneContext::new(context, other.key);
             for task in &other.tasks {
-                outcome = outcome.and(task.stop(&plane_context).await);
+                match tokio::time::timeout(each, task.stop(&plane_context)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        left.push(format!(
+                            "stopping {} of {}: {error:#}",
+                            task.name(),
+                            other.key
+                        ));
+                    }
+                    Err(_) => left.push(format!(
+                        "stopping {} of {}: it did not finish within {}s",
+                        task.name(),
+                        other.key,
+                        each.as_secs()
+                    )),
+                }
             }
         }
+        if !left.is_empty() {
+            bail!("{}", left.join("; "));
+        }
 
-        outcome
+        Ok(())
     }
 
     /// Binds the listeners of the Plane `module` serves under `key`, from that Plane's own
