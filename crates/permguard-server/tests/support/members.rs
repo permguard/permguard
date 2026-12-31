@@ -19,9 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use permguard_client::credentials::{Certificate, CertificateCredential};
-use permguard_client::tls::{Secret, TlsOptions};
-use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Renewal, TokenSource};
 use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
@@ -41,6 +38,11 @@ use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
+use permguard_peer_client::credentials::{Certificate, CertificateCredential};
+use permguard_peer_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::token_source::{
+    self, AuthorityPlane, Issued, Profile, Renewal, TokenSource,
+};
 use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::{Served, ServedCredential, ServedKey, Surface};
 

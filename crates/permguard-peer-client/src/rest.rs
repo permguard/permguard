@@ -3,9 +3,6 @@
 
 //! One REST request, and either its payload or the refusal every Permguard API answers with.
 
-// A helper every surface shares is idle in a build that selects the few that do not call it.
-#![cfg_attr(not(feature = "full"), allow(dead_code, unused_imports))]
-
 use serde::Deserialize;
 
 use crate::endpoint::Endpoint;
@@ -21,7 +18,7 @@ struct Refusal {
 }
 
 /// Sends one request and reads back either the payload or the refusal.
-pub(crate) fn call<T: for<'de> Deserialize<'de>>(
+pub fn call<T: for<'de> Deserialize<'de>>(
     client: &Client,
     endpoint: &Endpoint,
     method: &str,
@@ -32,7 +29,7 @@ pub(crate) fn call<T: for<'de> Deserialize<'de>>(
 }
 
 /// The same, a change under `idempotency_key`, its `Idempotency-Key` header, none when empty.
-pub(crate) fn call_keyed<T: for<'de> Deserialize<'de>>(
+pub fn call_keyed<T: for<'de> Deserialize<'de>>(
     client: &Client,
     endpoint: &Endpoint,
     method: &str,

@@ -618,17 +618,18 @@ pub async fn serve(
 /// The discovery document of the listener on `port`, read under the authority `ca` as a client
 /// reads it; `None` when it does not answer one yet.
 fn discovered(ca: std::path::PathBuf, port: u16) -> Option<serde_json::Value> {
-    let client = permguard_client::http::Client::new(
+    let client = permguard_peer_client::http::Client::new(
         std::time::Duration::from_secs(5),
-        permguard_client::tls::TlsOptions {
+        permguard_peer_client::tls::TlsOptions {
             ca_file: Some(ca),
-            ..permguard_client::tls::TlsOptions::default()
+            ..permguard_peer_client::tls::TlsOptions::default()
         },
         true,
     )
     .ok()?;
     let endpoint =
-        permguard_client::endpoint::Endpoint::parse(&format!("https://localhost:{port}")).ok()?;
+        permguard_peer_client::endpoint::Endpoint::parse(&format!("https://localhost:{port}"))
+            .ok()?;
     let answer = client
         .get(&endpoint, "/.well-known/server-configuration")
         .ok()?;

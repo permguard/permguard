@@ -66,18 +66,18 @@ impl Inventory {
             Some(region) => format!("/inventory/v1/partition?region={}", segment(region)?),
             None => "/inventory/v1/partition".to_owned(),
         };
-        crate::rest::call(&self.client, &self.endpoint, "GET", &path, None)
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "GET", &path, None)
     }
 
     /// `GET /inventory/v1/tenants/{tenant}`.
     pub fn tenant(&self, tenant: &str) -> Result<serde_json::Value, Failure> {
         let path = format!("/inventory/v1/tenants/{}", segment(tenant)?);
-        crate::rest::call(&self.client, &self.endpoint, "GET", &path, None)
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "GET", &path, None)
     }
 
     /// `GET /inventory/v1/hosts/{host_id}`.
     pub fn host(&self, host_id: &str) -> Result<serde_json::Value, Failure> {
         let path = format!("/inventory/v1/hosts/{}", segment(host_id)?);
-        crate::rest::call(&self.client, &self.endpoint, "GET", &path, None)
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "GET", &path, None)
     }
 }

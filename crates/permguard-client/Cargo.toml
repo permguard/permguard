@@ -17,21 +17,13 @@ publish = false
 # transport; a transport that is not compiled in refuses the URLs that name it, by name.
 [features]
 # Transports. `grpc` brings tonic and the generated client stubs, `http` the REST client.
-http = []
+http = ["permguard-peer-client/http"]
 grpc = [
+    "permguard-peer-client/grpc",
     "dep:tonic",
-    "dep:prost",
     "dep:prost-types",
-    "dep:tonic-prost",
     "dep:permguard-contracts",
     "dep:tokio",
-    # The TCP connector the channel's connect bound wraps with the TLS handshake (BUG-0444).
-    "dep:hyper-util",
-    # A call's body kept for its one retry after a DPoP nonce refusal, and the service that sends it.
-    "dep:http-body-util",
-    "dep:tower",
-    # The TLS a connection showing a credential makes itself, its key signing wherever it is held.
-    "dep:tokio-rustls",
 ]
 # Surfaces.
 catalog = []
@@ -41,7 +33,7 @@ events = ["decisions"]
 pdp = []
 temporal = []
 host = ["permguard-contracts?/host-client"]
-authority = ["permguard-contracts?/authority-client"]
+authority = ["permguard-peer-client/authority", "permguard-contracts?/authority-client"]
 # The Audit Plane's reads, over REST.
 audit = ["http"]
 documents = [
@@ -56,8 +48,10 @@ inventory = ["http"]
 # request, over https, each server proved by its credential under `platform.anchor`.
 authority-refresh = [
     "http",
+    "permguard-peer-client/resolve",
     "permguard-contracts?/authority-client",
     "dep:anyhow",
+    "dep:http",
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
@@ -108,10 +102,10 @@ full = [
 ]
 
 [dependencies]
-# A secret key, wiped from memory once dropped.
-zeroize.workspace = true
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
+# How a peer is reached, trusted and shown a credential, and the transports.
+permguard-peer-client.workspace = true
 permguard-host.workspace = true
 permguard-host-core.workspace = true
 # The verified local mirror the pull verbs fill.
@@ -122,13 +116,7 @@ permguard-language-core.workspace = true
 permguard-notp.workspace = true
 permguard-objects.workspace = true
 base64.workspace = true
-http.workspace = true
-# Signs a client assertion (TC-7).
-ring.workspace = true
 rustls.workspace = true
-rustls-native-certs.workspace = true
-# A credential's certificate: its identifier, its end and its public key (`credentials.rs`).
-x509-parser.workspace = true
 # The algorithms and the material a peer session's connection is built on (`peer`), and the
 # signer of a key the Host's custody holds (`credentials`).
 permguard-tls.workspace = true
@@ -137,6 +125,7 @@ futures-core = { workspace = true, optional = true }
 # The asynchronous fetch of the Authority refresh.
 permguard-net = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
@@ -154,9 +143,7 @@ tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"], optiona
 # Plane's always, since the transport checks discovery against them; the Host's and the Authority
 # Plane's with their surfaces.
 permguard-contracts = { workspace = true, features = ["control-client", "data-client"], optional = true }
-prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
-tonic-prost = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The server stubs of the contracts, for the tests that stand a fake server on them.
@@ -170,9 +157,7 @@ permguard-net = { workspace = true, features = ["test-support"] }
 async-stream.workspace = true
 futures-core.workspace = true
 rcgen.workspace = true
-# The fake Authority Plane the refresh is tested against, over REST and gRPC.
-axum.workspace = true
-axum-server.workspace = true
+# A signature and a secret of a test's own.
+ring.workspace = true
+zeroize.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-# The Planes' listener the client's DPoP is tested against, with the Host's verifier.
-permguard-transport.workspace = true

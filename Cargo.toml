@@ -36,6 +36,7 @@ members = [
     "crates/permguard-net",
     "crates/permguard-notp",
     "crates/permguard-client",
+    "crates/permguard-peer-client",
     "crates/permguard-objects",
     "crates/permguard-offline",
     "crates/permguard-owner-only",
@@ -122,6 +123,7 @@ permguard-mirror = { path = "crates/permguard-mirror", version = "0.1.0" }
 permguard-net = { path = "crates/permguard-net", version = "0.1.0" }
 permguard-notp = { path = "crates/permguard-notp", version = "0.1.0" }
 permguard-client = { path = "crates/permguard-client", version = "0.1.0" }
+permguard-peer-client = { path = "crates/permguard-peer-client", version = "0.1.0" }
 permguard-objects = { path = "crates/permguard-objects", version = "0.1.0" }
 permguard-offline = { path = "crates/permguard-offline", version = "0.1.0" }
 permguard-owner-only = { path = "crates/permguard-owner-only", version = "0.1.0" }

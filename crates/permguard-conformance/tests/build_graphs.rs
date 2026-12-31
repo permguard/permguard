@@ -75,6 +75,7 @@ const KIT: &[Held] = &[
     ("objects", ""),
     ("offline", ""),
     ("owner-only", ""),
+    ("peer-client", "authority grpc http resolve"),
     ("runtime", ""),
     ("server", ""),
     ("std", "audit keys metrics provision secrets storage"),
@@ -206,8 +207,11 @@ const CLIENT: &[Held] = &[
     ("id", ""),
     ("objects", ""),
     ("owner-only", ""),
+    ("peer-client", ""),
     ("tls", ""),
 ];
+/// The client's transports, both of them.
+const TRANSPORTS: &[Held] = &[("peer-client", "grpc http resolve")];
 /// Every surface of the client, over both transports.
 const CLIENT_FULL: &[Held] = &[
     (
@@ -224,6 +228,7 @@ const CLIENT_FULL: &[Held] = &[
     ("mirror", ""),
     ("net", ""),
     ("notp", ""),
+    ("peer-client", "authority grpc http resolve"),
 ];
 /// What the client links whatever is asked of it, no transport chosen.
 const TRANSFER_UNTIL_03: &[Held] = &[("language-core", ""), ("mirror", ""), ("notp", "")];
@@ -556,13 +561,20 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-client",
         selected: Selected::Only("http"),
-        holds: &[CLIENT, &[("client", "http")]],
+        holds: &[CLIENT, &[("client", "http"), ("peer-client", "http")]],
         until: &[("WP-03", TRANSFER_UNTIL_03), ("WP-03", HOST_UNTIL_03)],
     },
     Build {
         package: "permguard-client",
         selected: Selected::Only("grpc"),
-        holds: &[CLIENT, &[("client", "grpc"), ("contracts", "")]],
+        holds: &[
+            CLIENT,
+            &[
+                ("client", "grpc"),
+                ("contracts", ""),
+                ("peer-client", "grpc resolve"),
+            ],
+        ],
         until: &[
             ("WP-03", TRANSFER_UNTIL_03),
             ("WP-03", HOST_UNTIL_03),
@@ -573,7 +585,12 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-client",
         selected: Selected::Only("http grpc catalog"),
-        holds: &[CLIENT, CONTROL_CONTRACT, &[("client", "catalog grpc http")]],
+        holds: &[
+            CLIENT,
+            TRANSPORTS,
+            CONTROL_CONTRACT,
+            &[("client", "catalog grpc http")],
+        ],
         until: &[
             ("WP-03", TRANSFER_UNTIL_03),
             ("WP-03", HOST_UNTIL_03),
@@ -585,6 +602,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc notp"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             CONTROL_CONTRACT,
             &[("client", "grpc http notp"), ("mirror", ""), ("notp", "")],
         ],
@@ -599,6 +617,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc decisions"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             CONTROL_CONTRACT,
             &[("client", "decisions grpc http")],
         ],
@@ -613,6 +632,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc events"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             CONTROL_CONTRACT,
             &[("client", "decisions events grpc http")],
         ],
@@ -628,6 +648,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc pdp"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             DATA_CONTRACT,
             &[("client", "grpc http pdp"), ("language-core", "")],
         ],
@@ -642,6 +663,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc temporal"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             DATA_CONTRACT,
             &[("client", "grpc http temporal"), ("language-core", "")],
         ],
@@ -656,9 +678,11 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc authority"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[
                 ("client", "authority grpc http"),
                 ("contracts", "authority authority-client"),
+                ("peer-client", "authority"),
             ],
         ],
         until: &[
@@ -671,7 +695,11 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-client",
         selected: Selected::Only("http grpc audit"),
-        holds: &[CLIENT, &[("client", "audit grpc http"), ("contracts", "")]],
+        holds: &[
+            CLIENT,
+            TRANSPORTS,
+            &[("client", "audit grpc http"), ("contracts", "")],
+        ],
         until: &[
             ("WP-03", TRANSFER_UNTIL_03),
             ("WP-03", HOST_UNTIL_03),
@@ -684,6 +712,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc inventory"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[("client", "grpc http inventory"), ("contracts", "")],
         ],
         until: &[
@@ -699,6 +728,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc host"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[
                 ("client", "grpc host http"),
                 ("contracts", "host host-client"),
@@ -717,6 +747,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc documents"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             CONTROL_CONTRACT,
             DATA_CONTRACT,
             &[
@@ -735,6 +766,7 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc authority-refresh"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[
                 ("client", "authority-refresh grpc http"),
                 ("contracts", "authority authority-client"),
@@ -753,9 +785,11 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("http grpc shared-planes"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[
                 ("client", "authority grpc http shared-planes"),
                 ("contracts", "authority authority-client"),
+                ("peer-client", "authority"),
             ],
         ],
         until: &[
@@ -770,9 +804,11 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("peer"),
         holds: &[
             CLIENT,
+            TRANSPORTS,
             &[
                 ("client", "authority grpc http peer shared-planes"),
                 ("contracts", "authority authority-client host host-client"),
+                ("peer-client", "authority"),
             ],
         ],
         until: &[
@@ -890,6 +926,7 @@ const BUILDS: &[Build] = &[
                 ("client", "authority-refresh http"),
                 ("embedded", "authority-refresh"),
                 ("net", ""),
+                ("peer-client", "http resolve"),
                 ("tls", ""),
             ],
         ],
@@ -904,6 +941,7 @@ const BUILDS: &[Build] = &[
                 ("client", "authority grpc http peer shared-planes"),
                 ("contracts", "authority authority-client host host-client"),
                 ("embedded", "membership"),
+                ("peer-client", "authority grpc http resolve"),
                 ("tls", ""),
             ],
         ],
@@ -921,6 +959,7 @@ const BUILDS: &[Build] = &[
             &[
                 ("client", "authority http shared-planes"),
                 ("embedded", "shared-planes"),
+                ("peer-client", "authority http"),
                 ("tls", ""),
             ],
         ],

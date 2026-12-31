@@ -16,12 +16,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::CertificateCredential;
-use permguard_client::workload_api::{X509Svid, X509SvidRequest, X509SvidResponse};
 use permguard_core::identifier::PermguardId;
 use permguard_host::credential::{PeerApiSpaces, Source, SpaceCredential};
 use permguard_host::first_contact::SvidKeys as _;
 use permguard_host_core::x509::testing::Ca;
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::workload_api::{X509Svid, X509SvidRequest, X509SvidResponse};
 
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 const SPIFFE_ID: &str = "spiffe://acme.com/ns/billing/sa/control-plane";

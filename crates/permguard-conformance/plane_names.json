@@ -601,6 +601,47 @@
       "reason": "a signed type"
     },
     {
+      "source": "crates/permguard-peer-client/Cargo.toml",
+      "names": {
+        "\"authority\"": 1
+      },
+      "part": "authorization",
+      "reason": "how a Host, or a client, asks the Authority Plane for a token: the feature that brings it"
+    },
+    {
+      "source": "crates/permguard-peer-client/src/authority.rs",
+      "names": {
+        "authority plane": 7
+      },
+      "part": "authorization",
+      "reason": "how a Host, or a client, asks the Authority Plane for a token"
+    },
+    {
+      "source": "crates/permguard-peer-client/src/authority.rs",
+      "names": {
+        "contracts::authority": 1
+      },
+      "part": "contracts",
+      "reason": "the token exchange's own contract, over gRPC"
+    },
+    {
+      "source": "crates/permguard-peer-client/src/lib.rs",
+      "names": {
+        "\"authority\"": 3
+      },
+      "part": "authorization",
+      "reason": "how a Host, or a client, asks the Authority Plane for a token: the feature that brings it"
+    },
+    {
+      "source": "crates/permguard-peer-client/src/token_source.rs",
+      "names": {
+        "\"authority\"": 1,
+        "authority plane": 7
+      },
+      "part": "authorization",
+      "reason": "how a Host, or a client, asks the Authority Plane for a token"
+    },
+    {
       "source": "crates/permguard-runtime/src/audit_ship.rs",
       "names": {
         "audit plane": 52,
@@ -1677,7 +1718,6 @@
       "names": {
         "::authority": 2,
         "authority plane": 1,
-        "control plane": 3,
         "permguard_decision_path": 1
       }
     },

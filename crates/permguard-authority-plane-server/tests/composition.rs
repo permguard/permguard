@@ -215,10 +215,10 @@ impl Issuer {
 /// the next token.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
-    use permguard_client::credentials::Listener;
-    use permguard_client::dpop::ProofKey;
-    use permguard_client::tls::TlsOptions;
-    use permguard_client::token_source::{
+    use permguard_peer_client::credentials::Listener;
+    use permguard_peer_client::dpop::ProofKey;
+    use permguard_peer_client::tls::TlsOptions;
+    use permguard_peer_client::token_source::{
         AuthorityPlane, Credential, Jwt, Profile, Renewal, TokenSource,
     };
 

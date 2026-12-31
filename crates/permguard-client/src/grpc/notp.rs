@@ -23,7 +23,7 @@ use crate::v1 as proto;
 
 /// Whether `document` is a Permguard control plane's discovery document.
 fn plane_document(document: &str) -> Result<(), String> {
-    crate::transport::control_plane_document(document.as_bytes())
+    crate::connect::control_plane_document(document.as_bytes())
 }
 
 /// The discovery document of whichever other Permguard plane answers here, when the control

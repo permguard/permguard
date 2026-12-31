@@ -691,7 +691,8 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
 
     // A DPoP proof of the credential signed in Transit: its key is the certificate's, and its
     // signature verifies under it.
-    let proof_key = permguard_client::dpop::ProofKey::held(Arc::clone(&held)).expect("a proof key");
+    let proof_key =
+        permguard_peer_client::dpop::ProofKey::held(Arc::clone(&held)).expect("a proof key");
     let proof = proof_key
         .proof(
             "POST",

@@ -54,12 +54,12 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
-use crate::credentials::Listener;
 use crate::host_v1 as v1;
 use crate::host_v1::identity_service_client::IdentityServiceClient;
 use crate::host_v1::peer_frame::Frame as Wire;
 use crate::registration::{Sources, SpaceSources};
-use crate::token_source::TokenSource;
+use permguard_peer_client::credentials::Listener;
+use permguard_peer_client::token_source::TokenSource;
 
 /// How long the opening may take: the connection, the `open` and the `proved` that answers it.
 pub const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -239,7 +239,7 @@ impl Connection {
             .peer_channel(request)
             .await
             .map_err(|status| {
-                let failure = crate::grpc::failure_of(status);
+                let failure = permguard_peer_client::grpc::failure_of(status);
                 PeerError::Refused(answered(&failure.reason, &failure.detail))
             })?
             .into_inner();
@@ -754,7 +754,7 @@ fn presenting(
             UnderPublished::new(trust, target.identifier.clone()),
         )))
         .with_no_client_auth();
-    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&certificate))
+    let (tls, _) = permguard_peer_client::credentials::showing(&Arc::new(base), Some(&certificate))
         .map_err(|error| unconfigured(format!("the credential the session shows: {error}")))?;
     Ok(Presenting {
         tls,
@@ -926,7 +926,7 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
     // Never from a decision (TS-4): refused before the name leaves the process.
     permguard_core::egress::check(permguard_core::egress::Target::Resolve)
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?;
-    let resolved: Vec<SocketAddr> = crate::resolve::addresses(&host, port)
+    let resolved: Vec<SocketAddr> = permguard_peer_client::resolve::addresses(&host, port)
         .await
         .map_err(|error| unreachable_peer(format!("resolving `{address}`: {error}")))?
         .into_iter()

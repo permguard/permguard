@@ -72,11 +72,11 @@ pub fn client(
     tls: &TlsOptions,
     narrator: Box<dyn crate::narrate::Narrator>,
 ) -> Result<Box<dyn Pdp>, String> {
-    if crate::transport::is_grpc(url) {
+    if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
         return Ok(Box::new(crate::grpc::GrpcPdp::connect(url, tls, narrator)?));
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
     #[cfg(feature = "http")]
     {
@@ -85,7 +85,7 @@ pub fn client(
         Ok(Box::new(HttpPdp::new(endpoint, tls.clone(), narrator)?))
     }
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }
 
 #[cfg(feature = "http")]

@@ -28,10 +28,10 @@ use crate::failure::Failure;
 use crate::grpc::GrpcChannel;
 #[cfg(feature = "http")]
 use crate::http::Client;
-#[cfg(feature = "http")]
-use crate::rest::call;
 use crate::tls::TlsOptions;
 use permguard_core::domains::interface;
+#[cfg(feature = "http")]
+use permguard_peer_client::rest::call;
 
 #[cfg(feature = "grpc")]
 mod audit;
@@ -181,7 +181,7 @@ pub fn client(
         #[cfg(feature = "grpc")]
         return Ok(over_grpc(plane, GrpcChannel::connect(url, tls, narrator)?));
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
     #[cfg(feature = "http")]
     {
@@ -199,7 +199,7 @@ pub fn client(
         }))
     }
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }
 
 /// Each Plane's own module, for its contract is its own.

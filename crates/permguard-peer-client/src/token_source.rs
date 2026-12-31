@@ -226,7 +226,7 @@ impl std::fmt::Debug for TokenSource {
     }
 }
 
-fn usage(detail: impl Into<String>) -> Failure {
+pub(crate) fn usage(detail: impl Into<String>) -> Failure {
     Failure {
         class: "validation".to_owned(),
         reason: permguard_core::codes::client::USAGE.to_owned(),

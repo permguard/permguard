@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The surfaces over gRPC: the generated wire types of each contract in, the client's own vocabulary
-//! out, over the channel of [`GrpcChannel`].
+//! out, over `permguard-peer-client`'s [`GrpcChannel`].
 //!
 //! | Module    | Holds                                                    |
 //! | --------- | -------------------------------------------------------- |
-//! | `channel` | the transport, which names no contract                   |
 //! | `control` | what the Control Plane says of itself                    |
 //! | `data`    | what the Data Plane says of itself                       |
 //! | `catalog` | the zone catalog                                         |
@@ -24,7 +23,6 @@ use crate::v1 as proto;
 
 #[cfg(feature = "catalog")]
 mod catalog;
-mod channel;
 mod control;
 mod data;
 #[cfg(feature = "notp")]
@@ -36,16 +34,16 @@ pub(crate) mod values;
 
 #[cfg(feature = "catalog")]
 pub use catalog::GrpcAdmin;
-pub use channel::{
-    AuthChannel, GRPC_ERROR_CLASS, GRPC_ERROR_CODE, GrpcChannel, Limits, failure_of, reason_of,
-    refusal_of,
-};
 pub use control::probe_control_plane;
 pub use data::probe_data_plane;
 #[cfg(feature = "notp")]
 pub use notp::GrpcRemote;
 #[cfg(feature = "pdp")]
 pub use pdp::GrpcPdp;
+pub use permguard_peer_client::grpc::{
+    AuthChannel, GRPC_ERROR_CLASS, GRPC_ERROR_CODE, GrpcChannel, Limits, failure_of, reason_of,
+    refusal_of,
+};
 
 /// What a plane says it is.
 #[derive(Clone, Debug, PartialEq, Eq)]

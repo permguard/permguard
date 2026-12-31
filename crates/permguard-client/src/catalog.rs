@@ -110,7 +110,7 @@ pub struct ServingProgress {
 pub use crate::failure::Failure;
 
 #[cfg(feature = "http")]
-pub(crate) use crate::rest::call;
+pub(crate) use permguard_peer_client::rest::call;
 
 /// A fresh idempotency key, what a retry of the same change repeats (`Idempotency-Key`,
 /// `idempotency_key`): 16 random bytes in hex, minted as the Host mints an operation's.
@@ -155,7 +155,7 @@ pub fn create_zone(
     tenant: Option<&str>,
     name: &str,
 ) -> Result<Zone, Failure> {
-    crate::rest::call_keyed::<ZoneAnswer>(
+    permguard_peer_client::rest::call_keyed::<ZoneAnswer>(
         client,
         endpoint,
         "POST",
@@ -244,7 +244,7 @@ pub fn rename_zone(
     name: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
@@ -272,7 +272,7 @@ pub fn delete_zone(
     zone: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
@@ -298,7 +298,7 @@ pub fn create_ledger(
     zone: &str,
     name: &str,
 ) -> Result<Ledger, Failure> {
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "POST",
@@ -370,7 +370,7 @@ pub fn rename_ledger(
     name: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
@@ -409,7 +409,7 @@ pub fn set_ledger_state(
         detail: error.to_string(),
         usage: false,
     })?;
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "POST",
@@ -435,7 +435,7 @@ pub fn delete_ledger(
     ledger: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
@@ -718,7 +718,7 @@ pub fn import(
     if let Some(name) = &request.name {
         body["name"] = serde_json::Value::String(name.clone());
     }
-    crate::rest::call_keyed(
+    permguard_peer_client::rest::call_keyed(
         client,
         endpoint,
         "POST",
@@ -1024,7 +1024,7 @@ impl Catalog for HttpCatalog {
             #[serde(skip_serializing_if = "Option::is_none")]
             expected_revision: Option<u64>,
         }
-        crate::rest::call_keyed(
+        permguard_peer_client::rest::call_keyed(
             &self.client,
             &self.endpoint,
             "PUT",
@@ -1038,7 +1038,7 @@ impl Catalog for HttpCatalog {
     }
 
     fn exclude(&self, tenant: &str, exclusion: &Exclusion) -> Result<FenceAnswer, Failure> {
-        crate::rest::call_keyed(
+        permguard_peer_client::rest::call_keyed(
             &self.client,
             &self.endpoint,
             "POST",
@@ -1049,7 +1049,7 @@ impl Catalog for HttpCatalog {
     }
 
     fn approve_fence_plan(&self, tenant: &str, plan: &str) -> Result<FenceAnswer, Failure> {
-        crate::rest::call_keyed(
+        permguard_peer_client::rest::call_keyed(
             &self.client,
             &self.endpoint,
             "POST",
@@ -1092,7 +1092,7 @@ pub fn client(
     narrator: Box<dyn crate::narrate::Narrator>,
     tenant: Option<&str>,
 ) -> Result<Box<dyn Catalog>, String> {
-    if crate::transport::is_grpc(url) {
+    if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
         {
             let channel = crate::grpc::GrpcChannel::connect(url, tls, narrator)?;
@@ -1102,7 +1102,7 @@ pub fn client(
             )));
         }
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
 
     #[cfg(feature = "http")]
@@ -1123,5 +1123,5 @@ pub fn client(
         }))
     }
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }

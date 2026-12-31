@@ -86,7 +86,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 # The client a workload uses: a JWT of an `oidc` source exchanged at `/token` end to end.
-permguard-client = { workspace = true, features = ["authority", "http"] }
+permguard-peer-client = { workspace = true, features = ["authority", "http"] }
 # The token endpoint asked with a certificate, every answer read as it came, the same way on every
 # platform (`tests/binary.rs`, `tests/composition.rs`).
 permguard-conformance.workspace = true

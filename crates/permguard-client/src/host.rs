@@ -280,7 +280,7 @@ pub fn client(
             url, tls, narrator,
         )?)));
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
     #[cfg(feature = "http")]
     {
@@ -294,7 +294,7 @@ pub fn client(
         Ok(Box::new(RestHost { client, endpoint }))
     }
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }
 
 #[cfg(feature = "http")]
@@ -306,7 +306,13 @@ struct RestHost {
 #[cfg(feature = "http")]
 impl Host for RestHost {
     fn status(&self) -> Result<StatusView, Failure> {
-        crate::rest::call(&self.client, &self.endpoint, "GET", "/host/v1/status", None)
+        permguard_peer_client::rest::call(
+            &self.client,
+            &self.endpoint,
+            "GET",
+            "/host/v1/status",
+            None,
+        )
     }
 
     fn streams(&self) -> Result<StreamList, Failure> {
@@ -334,7 +340,7 @@ impl Host for RestHost {
     }
 
     fn identity(&self) -> Result<IdentityView, Failure> {
-        crate::rest::call(
+        permguard_peer_client::rest::call(
             &self.client,
             &self.endpoint,
             "GET",
@@ -584,7 +590,7 @@ impl Host for RestHost {
 #[cfg(feature = "http")]
 impl RestHost {
     fn get<T: for<'de> serde::Deserialize<'de>>(&self, path: &str) -> Result<T, Failure> {
-        crate::rest::call(&self.client, &self.endpoint, "GET", path, None)
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "GET", path, None)
     }
 
     fn post<T: for<'de> serde::Deserialize<'de>>(
@@ -592,7 +598,7 @@ impl RestHost {
         path: &str,
         body: &str,
     ) -> Result<T, Failure> {
-        crate::rest::call(&self.client, &self.endpoint, "POST", path, Some(body))
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "POST", path, Some(body))
     }
 
     /// A change, under its idempotency key (`Idempotency-Key`).
@@ -602,7 +608,7 @@ impl RestHost {
         body: &str,
         idempotency_key: &str,
     ) -> Result<T, Failure> {
-        crate::rest::call_keyed(
+        permguard_peer_client::rest::call_keyed(
             &self.client,
             &self.endpoint,
             "POST",

@@ -33,10 +33,10 @@ use permguard_host::session::Refusal;
 use permguard_host_core::ids::PlaneId;
 use serde::Deserialize;
 
-use crate::endpoint::Endpoint;
-use crate::http::Client;
 use crate::registration::{PeerCoordinator, Sources, TIMEOUT, refused, unavailable};
-use crate::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
 
 /// What every delivery answers: the Plane's acknowledgement, base64url.
 #[derive(Deserialize)]
@@ -98,8 +98,14 @@ fn deliver_now(
     };
     let client =
         Client::background(TIMEOUT, tls, true).map_err(|error| unavailable(error.to_string()))?;
-    let acked: Acked = crate::rest::call(&client, &endpoint, "POST", path, Some(&body.to_string()))
-        .map_err(refused)?;
+    let acked: Acked = permguard_peer_client::rest::call(
+        &client,
+        &endpoint,
+        "POST",
+        path,
+        Some(&body.to_string()),
+    )
+    .map_err(refused)?;
     URL_SAFE_NO_PAD
         .decode(&acked.ack)
         .map_err(|_| unavailable("the acknowledgement is not base64url"))
@@ -297,7 +303,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use crate::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
+    use permguard_peer_client::token_source::{
+        AuthorityPlane, Credential, Jwt, Renewal, TokenSource,
+    };
 
     const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
 
@@ -348,7 +356,7 @@ mod tests {
                 })),
                 None,
                 Renewal::Workload,
-                crate::tls::TlsOptions::default(),
+                permguard_peer_client::tls::TlsOptions::default(),
             )
             .expect("a token source"),
         );

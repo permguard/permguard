@@ -54,7 +54,7 @@ SELECTABLE="permguard_language_cedar permguard_language_rego cedar_policy regoru
 # What every profile links: the composition the application asked for, and the client its Host
 # reads the Platform Plane with and reaches the shared Planes with, over TLS.
 ALWAYS="permguard_embedded permguard_data_plane permguard_host permguard_runtime permguard_std
-permguard_mirror permguard_evaluator permguard_client permguard_tls hyper rustls"
+permguard_mirror permguard_evaluator permguard_client permguard_peer_client permguard_tls hyper rustls"
 
 budget_of() {
     case "$1" in

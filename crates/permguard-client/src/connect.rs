@@ -22,6 +22,22 @@ use crate::remote::{RefAnswer, Remote};
 use crate::remote_http::HttpRemote;
 use crate::tls::TlsOptions;
 
+/// Whether a discovery document is the control plane's: a remote is the plane that clones and
+/// applies ledgers, and another Permguard plane is refused by name, on both transports (BUG-0022,
+/// DEC-0005).
+pub(crate) fn control_plane_document(body: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|error| format!("the discovery document does not parse: {error}"))?;
+    match value.get("plane").and_then(|plane| plane.as_str()) {
+        None => Err("this endpoint answers, but not with a Permguard plane".to_owned()),
+        Some("control-plane") => Ok(()),
+        Some(other) => Err(format!(
+            "this endpoint is the Permguard `{other}`, and a remote is the control plane, which \
+             clones and applies ledgers: name the control plane's endpoint"
+        )),
+    }
+}
+
 /// What a Control Plane answers a workspace's first contact (`req1-iam-community.md` Workspace
 /// remotes): its Host's presentation and ring statement, as `GetRingStatement` gives them, and the
 /// proof (`permguard_host::first_contact`) that binds them to its identifier for the caller's
@@ -49,16 +65,16 @@ impl AnyRemote {
         tls: &TlsOptions,
         narrator: Box<dyn crate::narrate::Narrator>,
     ) -> Result<Self, String> {
-        if crate::transport::is_grpc(url) {
+        if permguard_peer_client::transport::is_grpc(url) {
             #[cfg(feature = "grpc")]
             return GrpcRemote::connect(url, tls, narrator).map(Self::Grpc);
             #[cfg(not(feature = "grpc"))]
-            return Err(crate::transport::no_grpc(url));
+            return Err(permguard_peer_client::transport::no_grpc(url));
         }
         #[cfg(feature = "http")]
         return HttpRemote::connect(url, tls, narrator).map(Self::Http);
         #[cfg(not(feature = "http"))]
-        return Err(crate::transport::no_http(url));
+        return Err(permguard_peer_client::transport::no_http(url));
     }
 
     pub fn bind(&self, zone_id: ZoneId, ledger_id: LedgerId) {

@@ -24,11 +24,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_client::Endpoint;
-use permguard_client::credentials::Listener;
 use permguard_client::registration::SpaceSources;
-use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::TokenSource;
 use permguard_core::PlaneContext;
 use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
 use permguard_core::codes;
@@ -40,6 +36,10 @@ use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host_core::ids::PlaneId;
+use permguard_peer_client::Endpoint;
+use permguard_peer_client::credentials::Listener;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::token_source::TokenSource;
 
 /// What a registrant's call carries once its token is verified: who it acts as, and the
 /// credential key it proved.
@@ -55,7 +55,7 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Authority {
     /// Its identifier, as the platform record names it.
     pub identifier: PermguardId,
-    pub client: permguard_client::http::Client,
+    pub client: permguard_peer_client::http::Client,
     pub endpoint: Endpoint,
 }
 
@@ -191,7 +191,7 @@ impl Registrants {
         };
         let endpoint =
             Endpoint::parse(&record.authority().url).map_err(|error| error.to_string())?;
-        let client = permguard_client::http::Client::background(AUTHORITY_TIMEOUT, tls, true)
+        let client = permguard_peer_client::http::Client::background(AUTHORITY_TIMEOUT, tls, true)
             .map_err(|error| error.to_string())?;
         Ok(Authority {
             identifier: authority.clone(),

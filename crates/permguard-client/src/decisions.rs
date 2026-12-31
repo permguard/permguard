@@ -53,19 +53,19 @@ pub fn client(
     tls: &crate::tls::TlsOptions,
     narrator: Box<dyn crate::narrate::Narrator>,
 ) -> Result<Box<dyn DecisionLog>, String> {
-    if crate::transport::is_grpc(url) {
+    if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
         return Ok(Box::new(crate::decisions_grpc::GrpcSink::connect(
             url, tls, narrator,
         )?));
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
 
     #[cfg(feature = "http")]
     return Ok(Box::new(HttpSink::connect(url, tls, narrator)?));
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }
 
 /// Which records a reader is asking for.

@@ -15,7 +15,7 @@ use std::io;
 use std::net::SocketAddr;
 
 /// Every address of `host` at `port`, in the order a connection tries them.
-pub(crate) async fn addresses(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+pub async fn addresses(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let host = host.to_owned();
     tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
         .await
@@ -25,7 +25,7 @@ pub(crate) async fn addresses(host: &str, port: u16) -> io::Result<Vec<SocketAdd
 /// The name resolution of the gRPC channel's TCP connector, which sets the port it dials.
 #[cfg(feature = "grpc")]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Resolver;
+pub struct Resolver;
 
 #[cfg(feature = "grpc")]
 impl tower::Service<hyper_util::client::legacy::connect::dns::Name> for Resolver {

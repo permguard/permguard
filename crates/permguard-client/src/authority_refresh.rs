@@ -742,16 +742,18 @@ async fn get(url: &str, tls: &tokio_rustls::TlsConnector, max: usize) -> Result<
     let exchange = async {
         // The name within its own bound; then each address it resolves to within
         // `CONNECT_TIMEOUT`, the next tried when one does not connect (req5 P6).
-        let addresses =
-            tokio::time::timeout(CONNECT_TIMEOUT, crate::resolve::addresses(&host, port))
-                .await
-                .map_err(|_| {
-                    format!(
-                        "resolving {url}: no answer within {}s",
-                        CONNECT_TIMEOUT.as_secs()
-                    )
-                })?
-                .map_err(|error| format!("resolving {url}: {error}"))?;
+        let addresses = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            permguard_peer_client::resolve::addresses(&host, port),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "resolving {url}: no answer within {}s",
+                CONNECT_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|error| format!("resolving {url}: {error}"))?;
         let tcp = permguard_net::connect_within(&addresses, CONNECT_TIMEOUT)
             .await
             .map_err(|error| format!("connecting to {url}: {error}"))?;

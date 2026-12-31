@@ -506,11 +506,11 @@ pub fn client(
             url, tls, narrator,
         )?));
         #[cfg(not(feature = "grpc"))]
-        return Err(crate::transport::no_grpc(url));
+        return Err(permguard_peer_client::transport::no_grpc(url));
     }
 
     #[cfg(feature = "http")]
     return Ok(Box::new(HttpEventSink::connect(url, tls, narrator)?));
     #[cfg(not(feature = "http"))]
-    return Err(crate::transport::no_http(url));
+    return Err(permguard_peer_client::transport::no_http(url));
 }

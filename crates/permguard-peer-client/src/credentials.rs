@@ -719,14 +719,14 @@ impl Authorizer for ShowingOnly {
 /// A client with its own credential shows that credential alone, never another configured beside
 /// it: one credential at a time.
 #[derive(Debug)]
-pub(crate) struct Showing {
+pub struct Showing {
     certified: Option<Arc<CertifiedKey>>,
     asked: AtomicBool,
 }
 
 impl Showing {
     /// The listener the handshake reached.
-    pub(crate) fn listener(&self) -> Listener {
+    pub fn listener(&self) -> Listener {
         Listener::asked(self.asked.load(Ordering::SeqCst))
     }
 }
@@ -744,7 +744,7 @@ impl ResolvesClientCert for Showing {
 
 /// A connection's TLS configuration: `base`, showing `certificate`, or no certificate without one,
 /// and telling whether its server asked for one.
-pub(crate) fn showing(
+pub fn showing(
     base: &Arc<rustls::ClientConfig>,
     certificate: Option<&Arc<Certificate>>,
 ) -> Result<(Arc<rustls::ClientConfig>, Arc<Showing>), String> {

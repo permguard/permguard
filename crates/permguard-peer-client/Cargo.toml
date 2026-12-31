@@ -1,0 +1,90 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-peer-client"
+description = "How a program speaks to a Permguard peer: its endpoint, the TLS that proves both sides, the credential and the DPoP proofs shown to it, the REST and gRPC transports, and the token it asks the Authority Plane for. No Host, no Plane's surface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+# Nothing by default: a consumer selects the transports it speaks, and whether it asks for tokens.
+[features]
+# Transports. `grpc` brings tonic, `http` the REST client.
+http = []
+grpc = [
+    "resolve",
+    "dep:tonic",
+    "dep:prost",
+    "dep:tonic-prost",
+    # The TCP connector the channel's connect bound wraps with the TLS handshake (BUG-0444).
+    "dep:hyper-util",
+    # A call's body kept for its one retry after a DPoP nonce refusal, and the service that sends it.
+    "dep:http-body-util",
+    "dep:tower",
+    # The TLS a connection showing a credential makes itself, its key signing wherever it is held.
+    "dep:tokio-rustls",
+    # Without a feature of it, no Plane's contract: `authority` brings the one below.
+    "dep:permguard-contracts",
+]
+# The Authority Plane's runtime level, and the source of the tokens a credential is given there.
+authority = ["permguard-contracts?/authority-client"]
+# The addresses an asynchronous connection is opened to.
+resolve = ["dep:tokio"]
+
+[dependencies]
+permguard-core.workspace = true
+# A credential's held key, its certificates and what a token says of itself.
+permguard-host-core.workspace = true
+# What the Authority Plane is asked, and the claims of a DPoP proof.
+permguard-authority-contract.workspace = true
+permguard-objects.workspace = true
+# The signer of a key held in custody, and the algorithms every connection is made with.
+permguard-tls.workspace = true
+# A secret key, wiped from memory once dropped.
+zeroize.workspace = true
+base64.workspace = true
+http.workspace = true
+# Signs a client assertion (TC-7).
+ring.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+# A credential's certificate: its identifier, its end and its public key (`credentials`).
+x509-parser.workspace = true
+# What a credential keeps while its replacement does not read, and the Workload API's renewal,
+# said in the log (`credentials`, `workload_api`).
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+permguard-contracts = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
+tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"], optional = true }
+prost = { workspace = true, optional = true }
+tonic-prost = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests call over both transports.
+permguard-peer-client = { path = ".", features = ["http", "grpc", "authority"] }
+# The fake Authority Plane the token exchange is tested against, over REST and gRPC.
+permguard-contracts = { workspace = true, features = ["authority-server"] }
+axum.workspace = true
+axum-server.workspace = true
+# The fake Workload API's stream.
+async-stream.workspace = true
+futures-core.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The credentials the tests show.
+permguard-host-core = { workspace = true, features = ["test-support"] }
+rcgen.workspace = true
+# The Planes' listener the DPoP proofs are tested against, with the Host's verifier.
+permguard-host = { workspace = true, features = ["test-support"] }
+permguard-transport.workspace = true

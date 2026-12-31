@@ -70,7 +70,7 @@
     {
       "name": "attested credential",
       "pattern": "\\bAttest(ed|ing)\\b|(?i:unattested)|\\battested_|\\battest_(dns|server|named|for|own|key\\b)",
-      "now": "a credential, which proves, or which a CA issues: `permguard_client::credentials::CertificateCredential`, a client's; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
+      "now": "a credential, which proves, or which a CA issues: `permguard_peer_client::credentials::CertificateCredential`, a client's; `permguard_host::first_contact::SigningCredential`, the one a space signs its proofs with (D30)"
     },
     {
       "name": "Host API",

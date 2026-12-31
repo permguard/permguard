@@ -166,7 +166,7 @@ impl HttpRemote {
     /// plane — before the remote is remembered.
     pub fn verify_discovery(&self) -> Result<(), String> {
         let body = self.get_json(&format!("{}/.well-known/server-configuration", self.prefix))?;
-        crate::transport::control_plane_document(&body)
+        crate::connect::control_plane_document(&body)
     }
 
     fn ledger_base(&self) -> Result<String, String> {
@@ -459,7 +459,7 @@ impl Remote for HttpRemote {
 #[cfg(test)]
 mod tests {
     use super::split_prefix;
-    use crate::transport::control_plane_document;
+    use crate::connect::control_plane_document;
 
     /// BUG-0022: a remote is the control plane; another plane is refused by name.
     #[test]

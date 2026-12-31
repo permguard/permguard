@@ -58,7 +58,7 @@ impl AuditClient {
     }
 
     fn get(&self, path: &str) -> Result<Value, Failure> {
-        crate::rest::call(&self.client, &self.endpoint, "GET", path, None)
+        permguard_peer_client::rest::call(&self.client, &self.endpoint, "GET", path, None)
     }
 
     /// `GET /audit/v1/tenants/{tenant}/trails`.

@@ -20,9 +20,9 @@
 //!
 //! | Client                                   | Checks at                                       |
 //! | ---------------------------------------- | ----------------------------------------------- |
-//! | the control client over HTTP (`connect`) | before the name is resolved                     |
-//! | the control client over gRPC (`call`)    | before the channel dials, on its first call     |
-//! | the Host peer client                     | before the name is resolved and the socket dials |
+//! | the REST transport (`connect`)           | before the name is resolved                      |
+//! | the gRPC transport (`run`)               | before the channel dials, on its first call      |
+//! | the peer channel's session               | before the name is resolved and the socket dials |
 //! | the Vault Transit custody (`send`)       | on the caller's thread, before the job is queued |
 //! | the identity providers' key refresh      | before each fetch's connection                   |
 //! | the telemetry exporter                   | never: it runs on its own threads, off the path |
@@ -50,9 +50,7 @@ use crate::metrics::{Metric, Metrics};
 pub enum Target {
     /// A name resolution.
     Resolve,
-    /// A Control Plane or catalog endpoint.
-    ControlPlane,
-    /// A peer Host's listener.
+    /// A Host's listener, whatever it serves.
     HostPeer,
     /// A remote key-management service.
     Kms,
@@ -65,7 +63,6 @@ impl Target {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Resolve => "name resolution",
-            Self::ControlPlane => "Control Plane",
             Self::HostPeer => "peer Host",
             Self::Kms => "remote KMS",
             Self::Authority => "Authority Plane",
@@ -205,7 +202,7 @@ mod tests {
     #[tokio::test]
     async fn outside_the_decision_path_every_call_is_allowed() {
         assert!(!on_decision_path());
-        assert!(check(Target::ControlPlane).is_ok());
+        assert!(check(Target::HostPeer).is_ok());
     }
 
     #[tokio::test]

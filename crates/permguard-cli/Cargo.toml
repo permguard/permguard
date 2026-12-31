@@ -110,6 +110,8 @@ pkcs11 = ["permguard-offline/pkcs11"]
 crash-points = ["permguard-host/crash-points"]
 
 [dev-dependencies]
+# The credentials the members of a deployment show each other.
+permguard-peer-client = { workspace = true, features = ["http", "grpc", "authority"] }
 # The tests stand real listeners and a real Operations API to drive the command line against.
 permguard-server = { workspace = true, features = ["cli", "signals", "authority-refresh", "otel", "kms"] }
 permguard-transport.workspace = true

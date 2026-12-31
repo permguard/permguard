@@ -26,15 +26,15 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use permguard_client::authority_v1 as proto;
-use permguard_client::credentials::{CertificateCredential, Listener};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
+use permguard_contracts::authority::v1 as proto;
 use permguard_core::authz::{Actor, Authenticator, Presented};
 use permguard_core::{ClientAuth, TlsSettings};
 use permguard_host::authz::dpop::{Expected, Refusal, Replica};
 use permguard_host::authz::testing::{ISSUER, TestAuthority};
+use permguard_peer_client::credentials::{CertificateCredential, Listener};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::TlsOptions;
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
 use permguard_transport::Surface;
 
 /// The Plane the tokens are for.
@@ -494,7 +494,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                     Arc::clone(&renewals) as Arc<dyn permguard_core::Recorder>
                 )),
             );
-            let client = permguard_client::authority::client(
+            let client = permguard_peer_client::authority::client(
                 &format!("{scheme}://{front_address}"),
                 &TlsOptions {
                     authorizer: Some(source.toward(Some(PLANE))),
@@ -624,8 +624,8 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
 /// gRPC.
 #[tokio::test(flavor = "multi_thread")]
 async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
-    use permguard_client::dpop::ProofKey;
-    use permguard_client::token_source::Profile;
+    use permguard_peer_client::dpop::ProofKey;
+    use permguard_peer_client::token_source::Profile;
 
     let scratch =
         Scratch(std::env::temp_dir().join(format!("permguard-dpop-jwt-{}", std::process::id())));
@@ -725,7 +725,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
                 } else {
                     source
                 });
-                let client = permguard_client::authority::client(
+                let client = permguard_peer_client::authority::client(
                     &format!("{scheme}://{front_address}"),
                     &TlsOptions {
                         authorizer: Some(source.toward(Some(PLANE))),
@@ -804,9 +804,9 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
 /// certificate it is never sent, the refusal naming what to give.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_another() {
-    use permguard_client::dpop::ProofKey;
-    use permguard_client::tls::Secret;
-    use permguard_client::token_source::Given;
+    use permguard_peer_client::dpop::ProofKey;
+    use permguard_peer_client::tls::Secret;
+    use permguard_peer_client::token_source::Given;
 
     let scratch =
         Scratch(std::env::temp_dir().join(format!("permguard-dpop-given-{}", std::process::id())));
@@ -892,7 +892,7 @@ async fn a_token_given_with_its_key_is_sent_with_its_proofs_and_never_with_anoth
         };
         for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
             let client = |key: &rcgen::KeyPair, address: std::net::SocketAddr| {
-                permguard_client::authority::client(
+                permguard_peer_client::authority::client(
                     &format!("{scheme}://{address}"),
                     &TlsOptions {
                         authorizer: Some(given(key)),
@@ -1072,7 +1072,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                     Arc::clone(&renewals) as Arc<dyn permguard_core::Recorder>
                 )),
             );
-            let client = permguard_client::authority::client(
+            let client = permguard_peer_client::authority::client(
                 &format!("{scheme}://{plane_address}"),
                 &TlsOptions {
                     authorizer: Some(source.toward(Some(PLANE))),
@@ -1125,7 +1125,7 @@ impl permguard_core::Recorder for Accepted {
         labels: &[permguard_core::Label<'_>],
         value: f64,
     ) {
-        if metric.name() == permguard_client::token_source::RENEWALS.name()
+        if metric.name() == permguard_peer_client::token_source::RENEWALS.name()
             && labels.iter().any(|(_, value)| *value == "accepted")
         {
             self.0.fetch_add(value as u64, Ordering::SeqCst);

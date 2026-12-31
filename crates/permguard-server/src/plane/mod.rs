@@ -1352,7 +1352,7 @@ fn held_listener_key(
             key: KeyAt::Held(held),
             ..
         } if secured.is_some_and(|settings| settings.certificate() == certificate.as_path()) => {
-            permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
+            permguard_peer_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
         }
         _ => bail!(
             "`{reference}` is held by the custody: the listener serves the credential of \

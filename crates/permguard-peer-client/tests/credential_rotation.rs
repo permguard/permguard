@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use permguard_client::credentials::CertificateCredential;
 use permguard_objects::crypto::suite::SigningKey;
 use permguard_objects::crypto::suite::Suite;
+use permguard_peer_client::credentials::CertificateCredential;
 
 const ORDERS: &str =
     "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";

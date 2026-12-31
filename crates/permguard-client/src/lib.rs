@@ -28,22 +28,6 @@
 //! the one destination it names, of the profile the listener's handshake tells, bound to its
 //! certificate toward mTLS and to its key, with a DPoP proof, toward TLS.
 
-/// The most bytes this crate will accept in one answer, on either transport.
-///
-/// A client that reads whatever the socket delivers hands the server a lever
-/// over its memory — and "the server" includes a compromised one, which is
-/// exactly the peer the verification downstream exists for. The number is
-/// generous next to everything these protocols carry (NOTP batches default to
-/// 8 MiB, decision pages to 1000 records) and exists to bound a lie, not to
-/// tune a transfer.
-pub const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
-
-/// The most bytes a Host's own background exchanges take in one answer (req5 P3): its revocations
-/// watch at the Authority Plane, its registrations, reports and audit shipping at its coordinators
-/// and shared Planes. Each carries a challenge, an acknowledgement or a page of revocations, far
-/// below it, so a peer that answers more is lying and costs the Host nothing more.
-pub const MAX_BACKGROUND_RESPONSE_BYTES: u64 = 1024 * 1024;
-
 // A surface is called over a transport: a build that selects one and neither transport is an
 // invalid profile, refused here rather than left to answer every URL with a refusal.
 #[cfg(all(
@@ -64,25 +48,9 @@ compile_error!(
     "permguard-client: a surface is selected and no transport; select `http`, `grpc` or both"
 );
 
-pub mod credentials;
-pub mod dpop;
-pub mod encode;
-pub mod endpoint;
-pub mod failure;
-pub mod narrate;
-pub mod tls;
-pub mod transport;
-
 // The transports.
 #[cfg(feature = "grpc")]
 pub mod grpc;
-#[cfg(feature = "http")]
-pub mod http;
-#[cfg(feature = "http")]
-pub(crate) mod rest;
-// The names an asynchronous connection resolves.
-#[cfg(any(feature = "grpc", feature = "authority-refresh"))]
-mod resolve;
 
 // The generated contracts the gRPC transport speaks, where the surfaces name them.
 #[cfg(all(
@@ -142,10 +110,19 @@ pub mod remote_http;
 pub mod shared_planes;
 #[cfg(feature = "temporal")]
 pub mod temporal;
+
+// The transports, what they trust and what they show are `permguard-peer-client`'s; its modules are
+// reachable from here, for a caller of a surface names them in what it passes and in what it reads.
+#[cfg(feature = "http")]
+pub use permguard_peer_client::http;
 #[cfg(feature = "authority")]
-pub mod token_source;
+pub use permguard_peer_client::token_source;
 #[cfg(feature = "grpc")]
-pub mod workload_api;
+pub use permguard_peer_client::workload_api;
+pub use permguard_peer_client::{
+    Endpoint, MAX_RESPONSE_BYTES, Narrator, TlsOptions, credentials, dpop, encode, endpoint,
+    failure, narrate, tls,
+};
 
 // The verified local mirror is `permguard-mirror`'s; its modules stay reachable from here, where the
 // command line and Permguard Admin already name them.
@@ -153,7 +130,4 @@ pub use permguard_mirror::{anchored, checkpoint, objects, pull, remote, store, v
 
 #[cfg(feature = "notp")]
 pub use connect::AnyRemote;
-pub use endpoint::Endpoint;
-pub use narrate::Narrator;
 pub use permguard_mirror::{FsStore, RefAnswer, Remote, Store};
-pub use tls::TlsOptions;

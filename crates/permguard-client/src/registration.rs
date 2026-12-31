@@ -39,12 +39,12 @@ use permguard_host::session::Refusal;
 use permguard_host_core::ids::PlaneId;
 use serde::Deserialize;
 
-use crate::credentials::CertificateCredential;
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
-use crate::http::Client;
-use crate::tls::{ServerTrusted, TlsOptions};
-use crate::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 /// How long one call may take.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
@@ -284,7 +284,8 @@ impl PeerCoordinator {
         };
         let client = Client::background(TIMEOUT, tls, true)
             .map_err(|error| unavailable(error.to_string()))?;
-        crate::rest::call(&client, &self.endpoint, "POST", path, body).map_err(refused)
+        permguard_peer_client::rest::call(&client, &self.endpoint, "POST", path, body)
+            .map_err(refused)
     }
 }
 

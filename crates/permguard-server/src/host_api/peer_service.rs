@@ -56,7 +56,7 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
                 key: match key {
                     KeyAt::File(path) => ServedKey::File(path.clone()),
                     KeyAt::Held(held) => ServedKey::Held(
-                        permguard_client::credentials::held_signing_key(held)
+                        permguard_peer_client::credentials::held_signing_key(held)
                             .map_err(anyhow::Error::msg)?,
                     ),
                 },
@@ -65,8 +65,9 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
                 // The reader this process shares for the space's socket and SPIFFE ID, with its
                 // first-contact proofs and its outbound connections: renewed in the background, so
                 // a handshake reads the SVID held and never waits on the agent.
-                let api = permguard_client::workload_api::WorkloadApi::shared(socket, Some(id))
-                    .map_err(anyhow::Error::msg)?;
+                let api =
+                    permguard_peer_client::workload_api::WorkloadApi::shared(socket, Some(id))
+                        .map_err(anyhow::Error::msg)?;
                 Served::Svid {
                     spiffe_id: id.clone(),
                     read: Arc::new(move || api.fetch().map(|(chain, key)| (chain, key.to_vec()))),

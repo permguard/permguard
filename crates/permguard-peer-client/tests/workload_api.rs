@@ -15,9 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::CertificateCredential;
-use permguard_client::workload_api::{WorkloadApi, X509Svid, X509SvidRequest, X509SvidResponse};
 use permguard_host_core::x509::testing::Ca;
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::workload_api::{
+    WorkloadApi, X509Svid, X509SvidRequest, X509SvidResponse,
+};
 
 const CHECKOUT: &str = "spiffe://acme.com/ns/checkout/sa/checkout";
 const OTHER: &str = "spiffe://acme.com/ns/checkout/sa/other";

@@ -36,7 +36,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target/evaluator-fixture}"
 NEVER="permguard_host permguard_runtime permguard_std permguard_offline permguard_embedded
 permguard_data_plane permguard_data_plane_server permguard_control_plane
 permguard_control_plane_server permguard_authority_plane permguard_authority_plane_server
-permguard_server permguard_transport permguard_telemetry permguard_client permguard_contracts
+permguard_server permguard_transport permguard_telemetry permguard_client permguard_peer_client
+permguard_contracts
 permguard_tls permguard_mirror permguard_sync permguard_notp permguard_stream permguard_languages
 permguard_evaluation_worker axum tonic hyper tower_http opentelemetry rustls clap tokio"
 

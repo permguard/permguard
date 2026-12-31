@@ -13,10 +13,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_client::workload_api::WorkloadApi;
 use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_peer_client::workload_api::WorkloadApi;
 use permguard_runtime::composition::Published;
 
 /// The client library's reads of SVIDs and published Identity Sources: each Workload API the one

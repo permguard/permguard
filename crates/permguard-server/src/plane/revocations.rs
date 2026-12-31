@@ -58,7 +58,7 @@ const ANSWER_HEAD: usize = 16 * 1024;
 
 const _: () = assert!(
     permguard_authority_contract::revocations::page_longest(PAGE) + ANSWER_HEAD
-        <= permguard_client::MAX_BACKGROUND_RESPONSE_BYTES as usize,
+        <= permguard_peer_client::MAX_BACKGROUND_RESPONSE_BYTES as usize,
     "a page of revocations fits the answer of a background exchange"
 );
 
@@ -483,13 +483,13 @@ mod tests {
             )
             .expect("an identifier"),
             // The client `Registrants::authority` makes, over plain HTTP.
-            client: permguard_client::http::Client::background(
+            client: permguard_peer_client::http::Client::background(
                 Duration::from_secs(5),
-                permguard_client::tls::TlsOptions::default(),
+                permguard_peer_client::tls::TlsOptions::default(),
                 false,
             )
             .expect("a client"),
-            endpoint: permguard_client::Endpoint::parse(&format!("http://127.0.0.1:{port}"))
+            endpoint: permguard_peer_client::Endpoint::parse(&format!("http://127.0.0.1:{port}"))
                 .expect("an endpoint"),
         }
     }

@@ -49,8 +49,8 @@ const LAYERS: &[&[&str]] = &[
         "permguard-owner-only",
     ],
     // L1: the core, what the Host shares with a program that runs none, the clients of a store,
-    // the TLS and transport every endpoint shares, the policy languages and what evaluates them, and
-    // the mirror of a ledger. None knows a Host.
+    // the TLS and transport every endpoint shares, how a peer is spoken to, the policy languages and
+    // what evaluates them, and the mirror of a ledger. None knows a Host.
     &[
         "permguard-core",
         "permguard-database",
@@ -64,6 +64,7 @@ const LAYERS: &[&[&str]] = &[
         "permguard-mirror",
         "permguard-notp",
         "permguard-objects",
+        "permguard-peer-client",
         "permguard-postgres",
         "permguard-s3",
         "permguard-telemetry",

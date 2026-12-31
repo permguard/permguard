@@ -693,7 +693,7 @@ impl GrpcChannel {
         // Never from a decision (TS-4): the channel dials on its first call, so the call is where
         // the network would be reached.
         if let Err(refused) =
-            permguard_core::egress::check(permguard_core::egress::Target::ControlPlane)
+            permguard_core::egress::check(permguard_core::egress::Target::HostPeer)
         {
             self.narrate(rpc, "refused on the decision path");
             return Err(tonic::Status::unavailable(refused.to_string()));
@@ -865,8 +865,8 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
-    use crate::authority_v1::GetServerConfigurationRequest;
-    use crate::authority_v1::authority_plane_client::AuthorityPlaneClient;
+    use permguard_contracts::authority::v1::GetServerConfigurationRequest;
+    use permguard_contracts::authority::v1::authority_plane_client::AuthorityPlaneClient;
 
     /// A stream cancelled or ended with no word from a plane failed on the connection, and is
     /// diagnosed as one: on Windows a refused client certificate arrives as "operation was

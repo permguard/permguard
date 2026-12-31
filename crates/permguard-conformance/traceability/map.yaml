@@ -3651,7 +3651,7 @@ sections:
       - crates/permguard-cli/src/target.rs
       - crates/permguard-cli/src/args.rs
       - crates/permguard-cli/src/settings.rs
-      - crates/permguard-client/src/endpoint.rs
+      - crates/permguard-peer-client/src/endpoint.rs
       - crates/permguard-client/src/host.rs
     tests:
       - crates/permguard-cli/tests/cli.rs::a_command_names_one_target_class_and_never_falls_back
@@ -3661,7 +3661,7 @@ sections:
       - crates/permguard-cli/tests/transports.rs::the_host_facade_reads_the_same_over_https_and_grpcs
   "6-command-line/1-command-line.md#authentication-and-authorization":
     paths:
-      - crates/permguard-client/src/tls.rs
+      - crates/permguard-peer-client/src/tls.rs
       - crates/permguard-cli/src/target.rs
       - crates/permguard-cli/src/config.rs
       - crates/permguard-cli/src/commands/catalog.rs
@@ -4867,11 +4867,11 @@ sections:
   "2-security/1-security-overview.md#methods-and-profiles":
     paths:
       - crates/permguard-authority-plane/src/plane.rs
-      - crates/permguard-client/src/token_source.rs
+      - crates/permguard-peer-client/src/token_source.rs
       - crates/permguard-core/src/config_file.rs
       - crates/permguard-server/src/app.rs
     tests:
-      - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
+      - crates/permguard-peer-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
       - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/1-security-overview.md#documents":
@@ -4975,7 +4975,7 @@ sections:
     tests:
       - crates/permguard-authority-plane-server/src/http.rs::a_form_reads_once_and_a_client_secret_is_refused
       - crates/permguard-authority-plane/src/authority.rs::a_refusal_names_the_rule_never_the_cause
-      - crates/permguard-client/src/authority.rs::the_token_form_names_the_credential_and_carries_no_secret
+      - crates/permguard-peer-client/src/authority.rs::the_token_form_names_the_credential_and_carries_no_secret
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/8-security-authority.md#authorization":
     paths:
@@ -5033,9 +5033,9 @@ sections:
     paths:
       - crates/permguard-authority-plane/src/plane.rs
       - crates/permguard-authority-plane/src/authority.rs
-      - crates/permguard-client/src/token_source.rs
+      - crates/permguard-peer-client/src/token_source.rs
     tests:
-      - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
+      - crates/permguard-peer-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
       - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
   "2-security/8-security-authority.md#editions":
     informative: "what each edition carries, a product statement with no rule a build checks"
@@ -5103,10 +5103,10 @@ sections:
       - crates/permguard-host/src/membership/tests.rs::a_drift_of_the_authority_plane_is_reported_on_both_hosts_and_stops_nothing
   "2-security/8-security-authority.md#a-clients-token":
     paths:
-      - crates/permguard-client/src/token_source.rs
+      - crates/permguard-peer-client/src/token_source.rs
       - crates/permguard-cli/src/client_token.rs
     tests:
-      - crates/permguard-client/src/token_source.rs::a_token_is_renewed_ahead_as_its_holder_is
+      - crates/permguard-peer-client/src/token_source.rs::a_token_is_renewed_ahead_as_its_holder_is
       - crates/permguard-cli/src/client_token.rs::a_short_lived_kept_token_is_reused_until_half_its_lifetime
       - crates/permguard-cli/src/client_token.rs::every_client_keeps_its_token_apart
   "2-security/9-security-token-status.md#the-list":
@@ -5166,7 +5166,7 @@ sections:
       - crates/permguard-host/src/authz/access_tokens.rs::every_step_refuses_what_it_checks
       - crates/permguard-authority-plane/src/bench.rs::sec_059_a_request_without_a_certificate_is_refused_invalid_client
       - crates/permguard-authority-plane/src/authority.rs::a_refusal_names_the_rule_never_the_cause
-      - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
+      - crates/permguard-peer-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
   "2-security/10-security-threat-model.md#out-of-scope":
     informative: "what the threat model leaves out, stating no rule of its own"
   "2-security/5-security-management-api.md#tokens":
@@ -5213,9 +5213,9 @@ sections:
   "2-security/7-security-command-line.md#the-client":
     paths:
       - crates/permguard-cli/src/client_token.rs
-      - crates/permguard-client/src/token_source.rs
+      - crates/permguard-peer-client/src/token_source.rs
     tests:
-      - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
+      - crates/permguard-peer-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "2-security/7-security-command-line.md#tokens":
     paths:
@@ -5907,7 +5907,7 @@ gate:
       - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_a_token_has_one_confirmation_the_key_its_proof_proves_on_postgresql
       - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key
       - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key_on_postgresql
-      - crates/permguard-client/tests/dpop_wire.rs::sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs
+      - crates/permguard-peer-client/tests/dpop_wire.rs::sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs
       - crates/permguard-host/src/authz/access_tokens.rs::sec_004_no_path_turns_a_key_bound_token_into_a_bearer
   "SEC-005":
     tests:
@@ -6626,7 +6626,7 @@ gate:
     tests:
       - crates/permguard-authority-plane/src/bench/spiffe.rs::arch_004_a_jwt_svid_is_never_exchanged
       - crates/permguard-authority-plane/src/bench/spiffe.rs::arch_004_a_jwt_svid_is_never_exchanged_on_postgresql
-      - crates/permguard-client/src/dpop.rs::arch_004_a_client_proof_verifies_at_the_planes_and_follows_the_nonce
+      - crates/permguard-peer-client/src/dpop.rs::arch_004_a_client_proof_verifies_at_the_planes_and_follows_the_nonce
       - crates/permguard-host/src/authz/dpop/tests.rs::arch_004_a_proof_follows_rfc_9449_and_the_grpc_profile
       - crates/permguard-host-core/src/spiffe.rs::arch_004_a_bundle_is_read_in_the_spiffe_trust_bundle_format
   "ARCH-005":

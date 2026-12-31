@@ -234,7 +234,12 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Nor does it link the object store's client: its ledgers in the bucket are its adapter's.
     (
         "permguard-control-plane",
-        &["permguard-s3", "permguard-net", "permguard-client"],
+        &[
+            "permguard-s3",
+            "permguard-net",
+            "permguard-client",
+            "permguard-peer-client",
+        ],
     ),
     // Generated contracts have one owner, and a domain selects none of them (RD-9): only an
     // adapter, a client's or a server's, speaks a wire.
@@ -264,6 +269,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "permguard-data-plane",
             "permguard-runtime",
             "permguard-client",
+            "permguard-peer-client",
             "permguard-std",
             "tokio",
         ],
@@ -272,7 +278,12 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("permguard-tls", SERVER_STACK),
     (
         "permguard-tls",
-        &["permguard-host", "tokio", "permguard-client"],
+        &[
+            "permguard-host",
+            "tokio",
+            "permguard-client",
+            "permguard-peer-client",
+        ],
     ),
     // A client speaks the request model and compiles no policy language (RD-6).
     ("permguard-client", NO_LANGUAGE),
@@ -342,6 +353,7 @@ const NOT_A_DECISION: &[&str] = &[
     "permguard-events",
     "permguard-stream",
     "permguard-client",
+    "permguard-peer-client",
     "permguard-contracts",
     "permguard-tls",
     "permguard-languages",
@@ -428,9 +440,14 @@ const SERVER_SIDE: &[&str] = &[
     "opentelemetry",
 ];
 
-/// What a package with no network client may not reach: the client library, the generated
-/// contracts, and the rustls stack only a client or a listener links.
-const NO_CLIENT: &[&str] = &["permguard-client", "permguard-contracts", "rustls"];
+/// What a package with no network client may not reach: the client library and what it
+/// speaks to a peer with, the generated contracts, and the rustls stack only a client or a listener links.
+const NO_CLIENT: &[&str] = &[
+    "permguard-client",
+    "permguard-peer-client",
+    "permguard-contracts",
+    "rustls",
+];
 
 /// What a package that only speaks the request model may not reach: any policy language.
 const NO_LANGUAGE: &[&str] = &[
@@ -840,6 +857,7 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
     let mut problems = Vec::new();
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
+        "permguard-peer-client",
         "permguard-contracts",
         "rustls",
         "tokio-rustls",
@@ -916,6 +934,7 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     let mut problems = Vec::new();
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
+        "permguard-peer-client",
         "permguard-contracts",
         "permguard-audit-plane",
         "permguard-inventory-plane",
@@ -1242,6 +1261,7 @@ const NOT_A_RECORD: &[&str] = &[
     "permguard-authority-plane",
     "permguard-embedded",
     "permguard-client",
+    "permguard-peer-client",
     "permguard-contracts",
     "permguard-tls",
     "permguard-languages",
@@ -1432,6 +1452,7 @@ fn an_embedded_data_plane_links_only_the_languages_it_selects() {
         "permguard-telemetry",
         "permguard-std",
         "permguard-client",
+        "permguard-peer-client",
         "permguard-contracts",
         "axum",
         "tonic",

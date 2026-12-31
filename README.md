@@ -1119,6 +1119,7 @@ It then resolves every server, library and binary as it is built, and refuses a 
 | `permguard-control-plane-postgres-s3`   | planes      | The Control Plane on `postgresql-s3`: its catalog and fences, its ledgers and archives in the bucket, its import. |
 | `permguard-audit-plane-postgres-s3`     | planes      | The Audit Plane on `postgresql-s3`: the tables it adds to the Host's.                                             |
 | `permguard-inventory-plane-postgres-s3` | planes      | The Inventory Plane on `postgresql-s3`: the tables it adds to the Host's.                                         |
+| `permguard-peer-client`                 | clients     | How a peer is spoken to: endpoint, TLS, credentials, DPoP, REST and gRPC, tokens. No Host, no surface.            |
 | `permguard-client`                      | clients     | Client-side access to endpoints, trust material, catalogs, NOTP, decisions, events and tokens.                    |
 | `permguard-offline`                     | composition | Offline volume administration the server and the command line share: configuration, keys, custody.                |
 | `permguard-runtime`                     | composition | The Host's headless runtime: its composition and its own services.                                                |
