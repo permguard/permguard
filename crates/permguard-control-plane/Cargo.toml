@@ -33,6 +33,7 @@ permguard-host-core.workspace = true
 permguard-postgres.workspace = true
 # The versions of the Plane's own tables, beside the Host's and the other Planes'.
 permguard-database.workspace = true
+permguard-std = { workspace = true, features = ["catalog"] }
 permguard-stream.workspace = true
 # The randomness a fresh offset-signing key is minted from.
 ring.workspace = true

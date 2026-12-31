@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 
 use crate::audit::{AuditEvent, AuditSink, Subject};
-use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::future::{BoxFuture, ready};
 use crate::identity::ProductIdentity;
@@ -226,9 +225,6 @@ pub struct ServerContext<'a> {
     recorder: Option<AuditRecorder>,
     /// Shared rather than borrowed, unlike everything else here — see [`ServerContext::with_keys`].
     keys: Option<Arc<dyn KeyManager>>,
-    /// Shared for the same reason the key ring is: the routes that serve zones and ledgers outlive
-    /// the borrow a context could offer.
-    catalog: Option<Arc<dyn Catalog>>,
     /// The Planes' signing rings, by role, for the Host's own maintenance pass only: the rotation
     /// that moves keys through their lifecycle. A Plane signs through its handles and never reads
     /// this; `scripts/check-composition-root.sh` refuses it in a Plane crate until the lifecycle
@@ -267,7 +263,7 @@ pub struct ServerContext<'a> {
 pub const HOST_IDENTIFIER: &str = "host";
 
 /// One Plane the Host runs in a space of its own: what its surfaces, its background work and its
-/// handles are found under, and the configuration and catalog of that space alone.
+/// handles are found under, and the configuration and state of that space alone.
 #[derive(Clone)]
 pub struct PlaneInstance {
     /// What the Plane's handles, identifier and lifecycle are kept under: the kind's Plane id
@@ -275,8 +271,9 @@ pub struct PlaneInstance {
     pub key: &'static str,
     /// The configuration of this Plane: the process's, its kind's section the space's own entry.
     pub config: Arc<Config>,
-    /// The catalog of zones and ledgers this Plane keeps, when it keeps one.
-    pub catalog: Option<Arc<dyn Catalog>>,
+    /// What this Plane opened of its own as the Host started, when it opened anything: typed by the
+    /// Plane, which reads it back with [`PlaneContext::state`](crate::PlaneContext::state).
+    pub state: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PlaneInstance {
@@ -284,7 +281,7 @@ impl std::fmt::Debug for PlaneInstance {
         formatter
             .debug_struct("PlaneInstance")
             .field("key", &self.key)
-            .field("catalog", &self.catalog.is_some())
+            .field("state", &self.state.is_some())
             .finish()
     }
 }
@@ -311,7 +308,6 @@ impl<'a> ServerContext<'a> {
             pseudonymizer: None,
             recorder: None,
             keys: None,
-            catalog: None,
             maintained_rings: Vec::new(),
             plane_handles: std::collections::BTreeMap::new(),
             host_handles: None,
@@ -342,16 +338,6 @@ impl<'a> ServerContext<'a> {
     /// that has read it.
     pub fn with_audit(mut self, audit: &'a dyn AuditSink) -> Self {
         self.audit = audit;
-
-        self
-    }
-
-    /// Attaches the catalog of zones and ledgers this deployment keeps.
-    ///
-    /// Shared rather than borrowed, like the key ring and for the same reason: the routes serving
-    /// it outlive the borrow a context could offer.
-    pub fn with_catalog(mut self, catalog: Arc<dyn Catalog>) -> Self {
-        self.catalog = Some(catalog);
 
         self
     }
@@ -508,11 +494,6 @@ impl<'a> ServerContext<'a> {
     /// Returns the privacy policy audit subjects are recorded under, when this build composed one.
     pub fn pseudonymizer(&self) -> Option<&dyn Pseudonymizer> {
         self.pseudonymizer
-    }
-
-    /// Returns the catalog of zones and ledgers, when this build composed one.
-    pub fn catalog(&self) -> Option<&Arc<dyn Catalog>> {
-        self.catalog.as_ref()
     }
 
     /// Returns the key ring, when this build composed one.

@@ -59,9 +59,7 @@ use permguard_core::planes::settings::{
 };
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
-use permguard_offline::factories::{
-    audit_sink_for, catalog_for, key_manager_for, secret_store_for,
-};
+use permguard_offline::factories::{audit_sink_for, key_manager_for, secret_store_for};
 use permguard_runtime::Composition;
 use permguard_runtime::host::DefaultServerHost;
 use permguard_runtime::planes::{DeclaredStreams, data_plane_section, register_streams};
@@ -151,7 +149,6 @@ impl Builder {
         .with_secrets_factory(secret_store_for)
         .with_audit_factory(move |config| audit_sink_for(binary_name, config))
         .with_keys_factory(key_manager_for)
-        .with_catalog_factory(catalog_for)
         // The configuration a server's Data Plane reads, read the same way.
         .with_declared_settings(declared)
         .with_section_settings("runtime", runtime_settings)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the composition root builds for a plane process: the build metadata,
-//! the audit sink, the catalog, and the signing rings — each read from the
+//! the audit sink and the signing rings — each read from the
 //! materialized configuration, each optional, none of them constructed
 //! anywhere else.
 
@@ -16,7 +16,6 @@ use permguard_host::identity::Suite;
 use permguard_host::keys::registry::Opener;
 use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host_core::rings::{AUTHORITY_TOKENS, HOST_OPERATIONS};
-use permguard_std::catalog::FileCatalog;
 use permguard_std::secrets::{DirectorySecretStore, EnvironmentSecretStore};
 
 /// Build metadata from the standard Permguard environment variables.
@@ -41,27 +40,6 @@ pub fn audit_sink_for(
     match config.audit_destination() {
         AuditDestination::Tracing => Ok(None),
     }
-}
-
-/// The catalog of zones and ledgers, kept in `data`, the Control Plane's data in its space,
-/// `spaces/<plane_id>/data/`, each tenant's zones under `tenants/<tenant>/`.
-pub fn catalog_for(
-    _config: &Config,
-    data: &std::path::Path,
-) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
-    Ok(Some(Arc::new(FileCatalog::new(data))))
-}
-
-/// The catalog of the stopped server whose volume is `volume`, for an offline command to read:
-/// the Control Plane's, in the space the Host's registry holds for it; `None` when the Host never
-/// ran a Control Plane.
-pub fn catalog_on(
-    volume: &std::path::Path,
-) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
-    let data =
-        permguard_host::spaces::state_at(volume, permguard_core::identifier::Kind::ControlPlane)
-            .map_err(|error| anyhow::anyhow!("the Host's space registry: {error}"))?;
-    Ok(data.map(|data| Arc::new(FileCatalog::new(data)) as Arc<dyn permguard_core::Catalog>))
 }
 
 /// The lifecycle every Host ring follows: one discipline for every ring this deployment

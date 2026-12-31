@@ -297,11 +297,6 @@ fn on_a_volume(tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
 /// The same, the Host running `plane`.
 fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
     let root = scratch(tag);
-    let file = root.join("server.yml");
-    let text = "development_mode: true\nassurance:\n  profile: development\npublic:\n  \
-                http: 0.0.0.0:5556\n";
-    std::fs::write(&file, text).expect("the configuration");
-    let config = server_config_of(Some(&file)).ok().expect("reads");
     let held = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let spaces = opened(&VolumeSpaces::new(&held), plane);
     let space = spaces.iter().next().expect("its space").clone();
@@ -353,7 +348,7 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
         stops: &stops,
     };
     let stores = |space: Option<&Space>| match space {
-        Some(space) => volume_stores(&held, &config, space),
+        Some(space) => volume_stores(&held, space),
         None => Ok(Stores::Host(permguard_host::restore::host::State {
             held: Arc::new(
                 permguard_host::authz::held::files::FileHeld::open(&held).expect("what it holds"),

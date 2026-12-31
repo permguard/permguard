@@ -15,6 +15,7 @@
 //! | a typed business section                 | parsing and validation before anything starts      |
 //! | a ring of its own and its custody rule   | the ring opened, rotated and published             |
 //! | an artifact signed under that ring       | the protected header and the signature             |
+//! | what it keeps of its own                 | opened in its space, handed back to it alone       |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
 //! | the operations its routes authorize      | tokens and public grants decided by the Host       |
 //! | the contract of a task of its own        | granted, approved and leased as Permguard's are    |
@@ -28,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod evidence;
+pub mod receipts;
 pub mod reports;
 pub mod routes;
 pub mod settings;
@@ -38,12 +40,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_host::composition::{Declaration, Registration, RingCustody};
+use permguard_host::composition::{Declaration, Opened, Opening, Registration, RingCustody};
 use permguard_host::membership::record::ContractRole;
 use permguard_server::App;
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
 
 use crate::evidence::{FixtureAudit, RING, ReceiptV1};
+use crate::receipts::Receipts;
 use crate::reports::REPORT;
 use crate::settings::FixtureSettings;
 
@@ -93,6 +96,11 @@ impl PlaneModule for FixturePlane {
     /// Who may ask each route, which the server holds the routes to before a listener binds.
     fn contracts(&self) -> Vec<&'static str> {
         vec![include_str!("../contracts/fixture.json")]
+    }
+
+    /// What it keeps, opened before it serves: the routes read it back with `PlaneContext::state`.
+    fn open(&self, opening: &Opening<'_>) -> anyhow::Result<Opened> {
+        Ok(Opened::with_state(Receipts::open(opening)?))
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {

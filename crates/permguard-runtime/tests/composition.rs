@@ -11,6 +11,7 @@
 //! | no shutdown signal and no process signal          | refuses before it touches the volume       |
 //! | no client to read the Platform Plane with         | refuses: every Host reads its document     |
 //! | no `platform`, or an `authority` section          | refuses, naming `platform`                 |
+//! | what opens a Plane's own state                    | opens it in its space; its error refuses   |
 //!
 //! The server's own suites prove the same start with a server's adapters composed.
 
@@ -550,4 +551,138 @@ async fn iso_014_no_way_out_of_a_start_leaves_the_bootstrap_timer() {
         (0, 0, 0),
         "tasks left by (a stop, a Plane that did not register, a stop the platform asked for)"
     );
+}
+
+/// What a server host that binds nothing reads of what the Planes opened.
+struct Reading(Arc<std::sync::Mutex<Vec<(&'static str, Option<String>)>>>);
+
+impl ServerHost for Reading {
+    fn name(&self) -> &'static str {
+        "reading"
+    }
+
+    fn run<'a>(
+        &'a self,
+        context: &'a ServerContext<'a>,
+        shutdown: BoxFuture<'a, ()>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            for plane in ["data", "edge", "bare"] {
+                let state = permguard_core::PlaneContext::new(context, plane).state::<String>();
+                self.0
+                    .lock()
+                    .expect("not poisoned")
+                    .push((plane, state.map(|state| (*state).clone())));
+            }
+            shutdown.await;
+            Ok(())
+        })
+    }
+}
+
+/// ISO-007: each Plane opens what it keeps in each space it runs in, and it alone reads it back. A
+/// Plane this release gives no space opens once, in the Host's own, and one that opens nothing
+/// keeps nothing.
+#[tokio::test]
+async fn iso_007_each_plane_opens_its_own_state_and_reads_it_back() {
+    let (file, volume) = fixture("plane-opens");
+    let (cert, key) = data_credential(&file);
+    let keys = permguard_core::planes::settings::DATA_CREDENTIAL;
+    let space = [(keys.cert, cert.as_str()), (keys.key, key.as_str())];
+    let declared = |plane: &'static str| {
+        move |_: &permguard_core::Config| {
+            Some((
+                plane,
+                false,
+                permguard_host::composition::Declaration::new(plane),
+            ))
+        }
+    };
+    // What the Plane keeps: where, and of which kind of space.
+    let open: permguard_host::composition::Open = Arc::new(|opening| {
+        let kind = opening.space.map(|space| format!("{:?}", space.kind()));
+        let data = opening.data().expect("on a volume");
+        Ok(permguard_host::composition::Opened::with_state(format!(
+            "{} {kind:?} {}",
+            opening.plane,
+            data.display()
+        )))
+    });
+    let read = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reading = Composition::new(
+        ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        Box::new(Reading(Arc::clone(&read))),
+        Box::new(MemoryStorage::new()),
+        Box::new(RecordingAuditSink::new()),
+    )
+    .with_host_credential_provisioner(|config, host_id| {
+        permguard_host::credential::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
+    .with_shutdown_signal(|| Box::pin(std::future::ready(())));
+    let composed = reading_nothing(with_data_plane(reading))
+        .with_plane_declaration(declared("edge"))
+        .with_plane_declaration(declared("bare"))
+        .with_plane_open("data", Arc::clone(&open))
+        .with_plane_open("edge", Arc::clone(&open));
+
+    start(&composed, &file, &space).await.expect("the start");
+
+    let registry = std::fs::read(volume.join("host").join("spaces.cbor"));
+    let spaces = permguard_host::spaces::Spaces::decode(&registry.expect("the registry"))
+        .expect("the spaces");
+    let of_data = spaces
+        .iter()
+        .find(|space| space.kind() == permguard_core::identifier::Kind::DataPlane)
+        .expect("the Data Plane's space");
+    let at = |directory: String| volume.join(directory).join("data");
+    let edge = at(format!(
+        "spaces/{}",
+        permguard_host_core::ids::PlaneId::HOST
+    ))
+    .join("edge");
+    assert_eq!(
+        *read.lock().expect("not poisoned"),
+        [
+            (
+                "data",
+                Some(format!(
+                    "data {:?} {}",
+                    Some("DataPlane"),
+                    at(of_data.directory()).display()
+                ))
+            ),
+            ("edge", Some(format!("edge None {}", edge.display()))),
+            ("bare", None),
+        ]
+    );
+}
+
+/// A Plane that cannot open what it keeps stops the start, which names it, before anything runs.
+#[tokio::test]
+async fn iso_007_a_plane_that_cannot_open_its_state_stops_the_start() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (file, _) = fixture("plane-does-not-open");
+    let composed = reading_nothing(composition(&runs))
+        .with_shutdown_signal(|| Box::pin(std::future::ready(())))
+        .with_plane_declaration(|_| {
+            Some((
+                "edge",
+                false,
+                permguard_host::composition::Declaration::new("edge"),
+            ))
+        })
+        .with_plane_open("edge", Arc::new(|_| anyhow::bail!("its table is gone")));
+
+    let refused = start(&composed, &file, &[])
+        .await
+        .expect_err("a state that does not open");
+
+    let refused = format!("{refused:#}");
+    assert!(
+        refused.contains("opening what the edge plane keeps: its table is gone"),
+        "{refused}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
 }

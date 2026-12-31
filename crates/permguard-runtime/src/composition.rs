@@ -31,7 +31,7 @@ use anyhow::{Context, Result, bail};
 use permguard_core::identifier::{HostId, Uuid};
 
 use permguard_core::{
-    AuditRecorder, AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigFile, ConfigSection,
+    AuditRecorder, AuditSink, BoxFuture, BuildSettings, Config, ConfigFile, ConfigSection,
     KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, SecretStore,
     ServerContext, ServerHost, Service, Storage, Value,
 };
@@ -184,9 +184,6 @@ type RingFactory = Box<
         + Sync,
 >;
 
-/// Builds the catalog of zones and ledgers a deployment keeps, from its effective configuration.
-type CatalogFactory = Box<dyn Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
-
 /// Opens the stores of a backend that is not a volume (iteration 03, WP-28.1), from the
 /// configuration and the secret store: what a build that serves `postgresql-s3` registers.
 type SharedBackendFactory = Box<
@@ -256,11 +253,12 @@ pub struct Composition {
     shutdown_factory: Option<ShutdownFactory>,
     secrets_factory: Option<SecretStoreFactory>,
     keys_factory: Option<RingFactory>,
-    catalog_factory: Option<CatalogFactory>,
     shared_backend: Option<SharedBackendFactory>,
     audit_factory: Option<AuditSinkFactory>,
     checkpoint_witness: Option<Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>>,
     plane_declarations: Vec<PlaneDeclarationFactory>,
+    /// What opens each Plane's own state, by the Plane's id.
+    plane_opens: std::collections::BTreeMap<&'static str, permguard_host::composition::Open>,
     reload_handler: Option<ReloadHandler>,
     provisioner: Option<Provisioner>,
     host_credential: Option<HostCredentialProvisioner>,
@@ -308,11 +306,11 @@ impl Composition {
             shutdown_factory: None,
             secrets_factory: None,
             keys_factory: None,
-            catalog_factory: None,
             shared_backend: None,
             audit_factory: None,
             checkpoint_witness: None,
             plane_declarations: Vec::new(),
+            plane_opens: std::collections::BTreeMap::new(),
             reload_handler: None,
             provisioner: None,
             host_credential: None,
@@ -428,16 +426,6 @@ impl Composition {
         self
     }
 
-    /// Supplies how this build keeps zones and ledgers.
-    pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
-    {
-        self.catalog_factory = Some(Box::new(factory));
-
-        self
-    }
-
     /// Supplies the audit destinations this build offers a deployment a choice of.
     ///
     /// The sink handed to [`App::new`] stays the one used when the factory names none, so a build
@@ -529,6 +517,19 @@ impl Composition {
             + 'static,
     {
         self.plane_declarations.push(Box::new(declare));
+
+        self
+    }
+
+    /// Supplies what opens the state of the Plane `plane`: called once for each space it runs in,
+    /// once the Host's storage, identity and rings are open and before any Plane registers. The
+    /// Plane reads the state back with `PlaneContext::state`; one given none keeps none.
+    pub fn with_plane_open(
+        mut self,
+        plane: &'static str,
+        open: permguard_host::composition::Open,
+    ) -> Self {
+        self.plane_opens.insert(plane, open);
 
         self
     }
@@ -899,15 +900,6 @@ impl Composition {
         };
 
         Ok(chosen.unwrap_or_else(|| Arc::clone(&self.audit)))
-    }
-
-    /// Builds the catalog the effective configuration names, kept in `data`, the Control Plane's
-    /// data in its space, when this build composes one.
-    pub fn catalog_for(&self, config: &Config, data: &Path) -> Result<Option<Arc<dyn Catalog>>> {
-        match &self.catalog_factory {
-            Some(factory) => factory(config, data),
-            None => Ok(None),
-        }
     }
 
     /// Builds the Host's operations ring, `host.operations`, when the configuration enables it.
@@ -2444,60 +2436,6 @@ impl Composition {
             Arc::clone(&audit_engine),
             also,
         ));
-        // The catalog is the Control Plane's, in its space, on a volume and in the shared state
-        // alike: a Host running none keeps no catalog.
-        let catalog = match (
-            &shared,
-            &volume,
-            spaces.as_ref().and_then(|spaces| spaces.get("control")),
-        ) {
-            (Some(shared), _, Some(control)) => Some(
-                shared
-                    .catalog(control.plane_id())
-                    .map_err(anyhow::Error::msg)
-                    .context("opening the Control Plane's catalog")?,
-            ),
-            (None, Some(volume), Some(control)) => self.catalog_for(
-                config,
-                &volume
-                    .root()
-                    .join(control.directory())
-                    .join(permguard_host::spaces::DATA),
-            )?,
-            (None, None, Some(_)) => {
-                unreachable!("a process is on a volume or on a shared backend")
-            }
-            (_, _, None) => None,
-        };
-        // Beside other Control Planes, each keeps its catalog in its own space, on a volume and
-        // in the shared state alike.
-        let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
-            std::collections::BTreeMap::new();
-        for placed in &placed {
-            if placed.served.plane != "control" || placed.key == "control" {
-                continue;
-            }
-            let space = &placed.space;
-            let catalog = match (&shared, &volume) {
-                (Some(shared), _) => Some(
-                    shared
-                        .catalog(space.plane_id())
-                        .map_err(anyhow::Error::msg)
-                        .with_context(|| format!("opening the catalog of `{}`", placed.key))?,
-                ),
-                (None, Some(volume)) => self.catalog_for(
-                    &placed.served.config,
-                    &volume
-                        .root()
-                        .join(space.directory())
-                        .join(permguard_host::spaces::DATA),
-                )?,
-                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-            };
-            if let Some(catalog) = catalog {
-                catalogs.insert(placed.key, catalog);
-            }
-        }
         // Which stream runs each space keeps of what it receives: the Plane that receives them, a
         // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
         let receipts_of = |kind| {
@@ -2674,6 +2612,35 @@ impl Composition {
         if let Some(engine) = &file_mutations {
             for ring in key_registry.rings() {
                 ring.set_hold(Arc::new(engine.barrier()));
+            }
+        }
+        // What each Plane keeps of its own, opened by the Plane in each space it runs in: the Host
+        // holds it and never knows what it is.
+        let backend = match (&volume, &shared) {
+            (Some(volume), _) => permguard_host::composition::Backend::Volume(volume),
+            (None, Some(shared)) => permguard_host::composition::Backend::Shared(shared),
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        let mut opened: std::collections::BTreeMap<
+            &'static str,
+            permguard_host::composition::Opened,
+        > = std::collections::BTreeMap::new();
+        for declare in &self.plane_declarations {
+            let Some((plane, _, _)) = declare(config) else {
+                continue;
+            };
+            let Some(open) = self.plane_opens.get(plane) else {
+                continue;
+            };
+            for instance in instances_of(plane, &placed, config) {
+                let kept = open(&permguard_host::composition::Opening {
+                    plane,
+                    config: &instance.config,
+                    space: instance.space,
+                    backend,
+                })
+                .with_context(|| format!("opening what the {} plane keeps", instance.key))?;
+                opened.insert(instance.key, kept);
             }
         }
         // The Host's stream engine (WP-5.1), its runs signed under `host.operations`: the decision
@@ -3093,10 +3060,6 @@ impl Composition {
                 permguard_offline::factories::TOKEN_CUSTODY,
                 advice,
             );
-        }
-
-        if let Some(catalog) = &catalog {
-            context = context.with_catalog(Arc::clone(catalog));
         }
 
         // Bootstrap is behind us: the volume is claimed and the configuration validated, and the
@@ -4588,27 +4551,7 @@ impl Composition {
             let Some((plane, _, _)) = declare(config) else {
                 continue;
             };
-            let mut instances: Vec<permguard_core::PlaneInstance> = placed
-                .iter()
-                .filter(|placed| placed.served.plane == plane)
-                .map(|placed| permguard_core::PlaneInstance {
-                    key: placed.key,
-                    config: Arc::clone(&placed.served.config),
-                    catalog: catalogs
-                        .get(placed.key)
-                        .cloned()
-                        .or_else(|| catalog.clone()),
-                })
-                .collect();
-            // A Plane this release gives no space, an extension's, runs once, as the process.
-            if instances.is_empty() {
-                instances.push(permguard_core::PlaneInstance {
-                    key: plane,
-                    config: Arc::new(config.clone()),
-                    catalog: catalog.clone(),
-                });
-            }
-            for instance in instances {
+            for instance in instances_of(plane, &placed, config) {
                 let Some((_, required, declaration)) = declare(&instance.config) else {
                     continue;
                 };
@@ -4646,7 +4589,14 @@ impl Composition {
                     .with_context(|| format!("registering the {key} plane with the Host"))?;
                 context = context
                     .with_plane_handles(key, Arc::new(registration))
-                    .with_plane_instance(plane, instance);
+                    .with_plane_instance(
+                        plane,
+                        permguard_core::PlaneInstance {
+                            key,
+                            config: instance.config,
+                            state: opened.remove(key).and_then(|kept| kept.state),
+                        },
+                    );
             }
         }
 
@@ -5179,6 +5129,39 @@ struct Placed<'a> {
     served: &'a ServedSpace,
     key: &'static str,
     space: permguard_host::spaces::Space,
+}
+
+/// One Plane of a kind this Host runs: what it opens for, and what it registers as.
+struct Instance<'a> {
+    key: &'static str,
+    config: Arc<Config>,
+    space: Option<&'a permguard_host::spaces::Space>,
+}
+
+/// The Planes of the kind `plane` this Host runs: one for each space it was given, or, for a Plane
+/// this release gives no space, an extension's, one, as the process.
+fn instances_of<'a>(
+    plane: &'static str,
+    placed: &'a [Placed<'_>],
+    config: &Config,
+) -> Vec<Instance<'a>> {
+    let instances: Vec<Instance<'a>> = placed
+        .iter()
+        .filter(|placed| placed.served.plane == plane)
+        .map(|placed| Instance {
+            key: placed.key,
+            config: Arc::clone(&placed.served.config),
+            space: Some(&placed.space),
+        })
+        .collect();
+    if instances.is_empty() {
+        return vec![Instance {
+            key: plane,
+            config: Arc::new(config.clone()),
+            space: None,
+        }];
+    }
+    instances
 }
 
 /// The Planes `served` names, each given its key and its space in `registry`. Several Planes of

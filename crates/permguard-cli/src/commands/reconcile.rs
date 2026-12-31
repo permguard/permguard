@@ -298,7 +298,7 @@ pub fn reconcile_command(
         .recover(&permguard_host::keys::ring::Rings(&rings))
         .map_err(|error| Failure::unavailable(format!("recovering the key rings: {error}")))?;
     let stores = |space: Option<&Space>| match space {
-        Some(space) => volume_stores(&held, &config, space),
+        Some(space) => volume_stores(&held, space),
         None => Ok(Stores::Host(permguard_host::restore::host::State {
             held: Arc::new(
                 permguard_host::authz::held::files::FileHeld::open(&held).map_err(|error| {
@@ -2009,11 +2009,7 @@ impl Decoded {
 }
 
 /// The stores of `space` on the volume `held`.
-fn volume_stores(
-    held: &Volume,
-    config: &permguard_core::Config,
-    space: &Space,
-) -> Result<Stores, Failure> {
+fn volume_stores(held: &Volume, space: &Space) -> Result<Stores, Failure> {
     match space.kind() {
         Kind::AuthorityPlane => Ok(Stores::Authority(authority_state(held, space)?)),
         _ => {
@@ -2021,12 +2017,9 @@ fn volume_stores(
                 .root()
                 .join(space.directory())
                 .join(permguard_host::spaces::DATA);
-            let catalog = permguard_offline::factories::catalog_for(config, &data)
-                .map_err(|error| Failure::unavailable(format!("the catalog: {error}")))?
-                .ok_or_else(|| Failure::unavailable("this build composes no catalog"))?;
             Ok(Stores::Control {
                 state: permguard_control_plane::security::State {
-                    catalog,
+                    catalog: permguard_control_plane::open::catalog_in(&data),
                     fences: Arc::new(permguard_control_plane::fences::FileFences::new(
                         permguard_control_plane::plane::fences_directory(&data),
                     )),
@@ -2085,7 +2078,8 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                 .ok_or_else(|| Failure::internal("the shared backend keeps no registrations"))?;
             Ok(Stores::Control {
                 state: permguard_control_plane::security::State {
-                    catalog: host.shared.catalog(plane).map_err(Failure::internal)?,
+                    catalog: permguard_control_plane::open::shared_catalog(&host.shared, plane)
+                        .map_err(Failure::internal)?,
                     fences: Arc::new(permguard_control_plane_postgres_s3::PostgresFences::new(
                         host.connected.database.clone(),
                         plane,

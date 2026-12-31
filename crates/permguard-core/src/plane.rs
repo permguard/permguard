@@ -23,9 +23,7 @@ use std::time::SystemTime;
 use anyhow::Result;
 
 use crate::lifecycle::{Component, Phase, Report, ServiceState};
-use crate::{
-    BoxFuture, Catalog, Config, Health, Metrics, ProductIdentity, ServerContext, future::ready,
-};
+use crate::{BoxFuture, Config, Health, Metrics, ProductIdentity, ServerContext, future::ready};
 
 /// One Plane's view of the Host: what it serves from, and nothing the Host keeps for itself.
 pub struct PlaneContext<'a> {
@@ -68,13 +66,12 @@ impl<'a> PlaneContext<'a> {
         self.server.metrics()
     }
 
-    /// The catalog of zones and ledgers, when this build composed one: the Plane's own, kept in
-    /// its space, when the Host runs it as one of its instances.
-    pub fn catalog(&self) -> Option<&Arc<dyn Catalog>> {
-        match self.server.plane_instance(self.plane) {
-            Some(instance) => instance.catalog.as_ref(),
-            None => self.server.catalog(),
-        }
+    /// What this Plane opened of its own when the Host started, in its space, as the type it opened
+    /// it as; `None` when it opened nothing, or something of another type. Another Plane's state
+    /// is not reachable from here.
+    pub fn state<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let state = self.server.plane_instance(self.plane)?.state.as_ref()?;
+        Arc::clone(state).downcast::<T>().ok()
     }
 
     /// The handles the Host registered for this Plane, as the type the composition stored them as.

@@ -474,8 +474,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         3
     );
     assert_eq!(
-        shared
-            .catalog(control_space)
+        permguard_control_plane::open::shared_catalog(&shared, control_space)
             .expect("the Control Plane's catalog")
             .list_zones(permguard_core::identifier::Tenant::Platform)
             .expect("listed"),

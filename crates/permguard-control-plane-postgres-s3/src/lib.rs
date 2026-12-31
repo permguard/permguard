@@ -20,9 +20,10 @@ use anyhow::{Context, Result, bail};
 
 use permguard_control_plane::catalog::postgres::PostgresCatalog;
 use permguard_control_plane::decisions::cursorkey::postgres::{PostgresCursorRoots, rotate};
+use permguard_control_plane::open::SharedCatalogs;
 use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStores};
 use permguard_core::identifier::{Kind, Tenant, ZoneId};
-use permguard_host::backend::{Outage, SharedCatalogs};
+use permguard_host::backend::Outage;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
 

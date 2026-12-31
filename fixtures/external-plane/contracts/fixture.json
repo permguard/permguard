@@ -14,6 +14,14 @@
       }
     },
     "/fixture/v1/receipts": {
+      "get": {
+        "summary": "How many receipts the Plane issued since its volume was made",
+        "responses": {
+          "200": { "description": "The count." },
+          "503": { "description": "No Host opened what the Plane keeps." }
+        },
+        "x-permguard-endpoint": { "plane": "fixture", "credential": "no" }
+      },
       "post": {
         "summary": "A receipt signed under the Plane's own ring, and audited",
         "responses": {

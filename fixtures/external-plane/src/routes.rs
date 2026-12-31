@@ -8,6 +8,7 @@
 //! | ------------------------------------- | ------------------------------------------------- |
 //! | `GET /fixture/v1/ping`                | the configured greeting and the build's version   |
 //! | `POST /fixture/v1/receipts`           | a compact JWS under the Plane's ring, audited     |
+//! | `GET /fixture/v1/receipts`            | how many receipts the Plane issued, ever          |
 //! | `GET /.well-known/server-configuration` | the Plane's own discovery document              |
 //! | `GET /fixture-plane/v1/keys`          | the public keys its receipts verify under         |
 //!
@@ -30,6 +31,7 @@ use permguard_server::plane::{
 };
 
 use crate::evidence::{FixtureAudit, RECEIPT_ISSUED, RING, ReceiptV1};
+use crate::receipts::Receipts;
 use crate::settings::FixtureSettings;
 
 /// The Plane as discovery and logs name it.
@@ -42,6 +44,7 @@ struct Served {
     version: String,
     signer: Option<Arc<Signer<ReceiptV1>>>,
     audit: Option<AuditHandle<FixtureAudit>>,
+    receipts: Option<Arc<Receipts>>,
     authorization: Arc<Authorization>,
 }
 
@@ -75,12 +78,13 @@ pub fn routes(context: &PlaneContext<'_>) -> Routes {
         version: config.version().to_owned(),
         signer: signer.map(Arc::new),
         audit,
+        receipts: context.state::<Receipts>(),
         authorization,
     };
 
     Routes::new()
         .route("/fixture/v1/ping", get(ping))
-        .route("/fixture/v1/receipts", post(receipt))
+        .route("/fixture/v1/receipts", post(receipt).get(receipts))
         .with_state(served)
         .merge(plane_discovery_routes(
             PLANE_ID,
@@ -96,10 +100,24 @@ async fn ping(State(served): State<Served>) -> String {
     format!("{} {}", served.greeting, served.version)
 }
 
+/// How many receipts the Plane issued since its volume was made.
+async fn receipts(State(served): State<Served>) -> Response {
+    match served.receipts {
+        Some(receipts) => Json(serde_json::json!({ "issued": receipts.issued() })).into_response(),
+        None => NOT_COMPOSED.into_response(),
+    }
+}
+
+/// What a route answers when no Host composed the Plane.
+const NOT_COMPOSED: (StatusCode, &str) = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "no Host composed the receipt's ring, audit and count\n",
+);
+
 /// Signs a receipt for a caller holding [`crate::ISSUE_RECEIPT`] on the Plane, and records who
 /// asked. Authorized before anything else runs: a token's scope or a public grant, as the Host
-/// decides. A receipt the trail does not hold is not handed back: the audit is written first,
-/// and a refused one fails the request.
+/// decides. A receipt the trail does not hold is not handed back: the audit is written first, then
+/// the count, and either one refused fails the request.
 async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
     let principal = match served.authorization.authorize_by(
         &actor,
@@ -113,12 +131,12 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
             return (status, Json(denial.on_the_wire())).into_response();
         }
     };
-    let (Some(signer), Some(audit)) = (served.signer.as_ref(), served.audit.as_ref()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no Host composed the receipt's ring and audit\n",
-        )
-            .into_response();
+    let (Some(signer), Some(audit), Some(receipts)) = (
+        served.signer.as_ref(),
+        served.audit.as_ref(),
+        served.receipts.as_ref(),
+    ) else {
+        return NOT_COMPOSED.into_response();
     };
 
     let payload = serde_json::json!({
@@ -137,6 +155,19 @@ async fn receipt(State(served): State<Served>, ActorOf(actor): ActorOf) -> Respo
     if let Err(error) = audit.record(RECEIPT_ISSUED, subject).await {
         tracing::warn!(error = %error, "the receipt could not be audited");
         return (StatusCode::SERVICE_UNAVAILABLE, "the audit trail refused\n").into_response();
+    }
+
+    let counting = Arc::clone(receipts);
+    match tokio::task::spawn_blocking(move || counting.note()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "the receipt could not be counted");
+            return (StatusCode::SERVICE_UNAVAILABLE, "the count was not kept\n").into_response();
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "the receipt could not be counted");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "the count failed\n").into_response();
+        }
     }
 
     match signer.sign(&Jws::<ReceiptV1>::new(payload.as_bytes())) {

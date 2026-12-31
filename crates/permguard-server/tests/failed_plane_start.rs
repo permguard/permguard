@@ -299,7 +299,7 @@ async fn iso_014_a_failed_plane_whose_work_never_ends_holds_its_start_ten_second
             PlaneInstance {
                 key,
                 config: Arc::new(config.clone()),
-                catalog: None,
+                state: None,
             },
         );
         context

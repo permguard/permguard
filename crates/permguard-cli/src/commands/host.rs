@@ -614,6 +614,7 @@ fn holds_to_read(
 /// Refuses a hold whose zone, or whose ledger in that zone, the volume's catalog does not hold.
 /// A resource that is not a zone or a ledger by ids is left to the hold's own validation, which
 /// says what one is.
+#[cfg(feature = "volume-restore")]
 fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
     use permguard_core::authz::Resource;
     use permguard_core::catalog::{CatalogError, Selector};
@@ -632,7 +633,7 @@ fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
     };
     let unavailable =
         |error: CatalogError| Failure::unavailable(format!("reading the catalog: {error}"));
-    let Some(catalog) = permguard_offline::factories::catalog_on(volume)
+    let Some(catalog) = permguard_control_plane::open::catalog_on(volume)
         .map_err(|error| Failure::unavailable(error.to_string()))?
     else {
         return Err(Failure::usage(format!(
@@ -666,6 +667,21 @@ fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
         Ok(_) => Ok(()),
         Err(CatalogError::NotFound { .. }) => Err(no_ledger()),
         Err(error) => Err(unavailable(error)),
+    }
+}
+
+/// Refuses a hold on a zone or a ledger: the catalog that says whether it exists is the Control
+/// Plane's, and this build of the library links none.
+#[cfg(not(feature = "volume-restore"))]
+fn held_in_catalog(_volume: &Path, resource: &str) -> Result<(), Failure> {
+    use permguard_core::authz::Resource;
+
+    match Resource::parse(resource) {
+        Ok(Resource::Zone { .. } | Resource::Ledger { .. }) => Err(Failure::usage(format!(
+            "this build links no Control Plane, whose catalog says whether `{resource}` exists: \
+             nothing is held"
+        ))),
+        _ => Ok(()),
     }
 }
 

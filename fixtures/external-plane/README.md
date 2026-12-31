@@ -18,6 +18,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | a typed business section, a `ConfigSection`    | parsing and validation before anything binds                   |
 | a ring of its own and its custody rule         | the ring opened, rotated, journaled and published              |
 | an artifact signed under that ring             | the protected header and the signature                         |
+| what it keeps of its own                       | opened in its space, handed back to its routes and tasks alone |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
 | the contract of a task of its own              | the task granted, approved and leased as Permguard's are       |
@@ -31,6 +32,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | `src/lib.rs`             | the Plane's module, its operation, its background task, and the edition     |
 | `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
 | `src/evidence.rs`        | its ring, the receipt it signs under it, and its audit schema               |
+| `src/receipts.rs`        | what it keeps of its own, a count of its receipts on the volume             |
 | `src/reports.rs`         | the contract of its own task, `fixture.report`, and what answers it         |
 | `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
 | `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
@@ -60,8 +62,11 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
    Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.
    The kit has no client yet for the member's side of such a task: only a coordinator's side is answered.
-5. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
-6. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
+5. Open what the Plane keeps of its own in `PlaneModule::open`: it is called when the Host holds its storage, once for each space the Plane runs in, and before anything is served.
+   `Opening::data` says where on the volume, a directory a backup takes; on `postgresql-s3`, `Opening::backend` carries the handles the backend's adapters made.
+   Its routes and tasks read it back by its type, with `PlaneContext::state`; no other Plane reaches it, and an error stops the start, naming the Plane.
+6. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
+7. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
 
 ```rust
 #[tokio::main]

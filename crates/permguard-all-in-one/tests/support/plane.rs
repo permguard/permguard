@@ -16,7 +16,6 @@ use std::sync::Arc;
 use permguard_core::identifier::HostId;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
-use permguard_std::catalog::FileCatalog;
 use permguard_std::keys::testing::TestRing;
 use permguard_std::storage::MemoryStorage;
 
@@ -70,15 +69,19 @@ pub async fn start(volume: &Path) -> Plane {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("the volume is claimed");
-    let catalog = Arc::new(FileCatalog::new(
-        held.root()
-            .join(space.directory())
-            .join(permguard_host::spaces::DATA),
-    ));
     let keys = Arc::new(TestRing::new("control.attest"));
 
     // The control plane signs through the handle the Host registers for it, as in a server.
     let module = permguard_control_plane_server::module();
+    // The catalog of its space, opened as its Host opens it.
+    let opened = module
+        .open(&permguard_host::composition::Opening {
+            plane: "control",
+            config,
+            space: Some(&space),
+            backend: permguard_host::composition::Backend::Volume(&held),
+        })
+        .expect("the control plane opens what it keeps");
     let registration = permguard_host::composition::Host::builder()
         .volume(&held)
         .space_ring(
@@ -104,7 +107,14 @@ pub async fn start(volume: &Path) -> Plane {
     std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
-            .with_catalog(catalog)
+            .with_plane_instance(
+                "control",
+                permguard_core::PlaneInstance {
+                    key: "control",
+                    config: Arc::new(config.clone()),
+                    state: opened.state,
+                },
+            )
             .with_plane_handles("control", Arc::new(registration)),
     ));
     // The boundary every served surface has: nobody is anonymous without it (WP-2.4).

@@ -179,7 +179,8 @@ impl PlaneTask for VerifyService {
             let metrics = context.metrics().clone();
             // On a backend with no volume the objects are the ledgers' stores', not files below
             // the zones directory (WP-28.2).
-            let shared = crate::plane::shared_zone_stores(context).zip(context.catalog().cloned());
+            let shared =
+                crate::plane::shared_zone_stores(context).zip(crate::plane::catalog(context));
             // One instance spends a pass's budget: the job's lease (WP-28.2).
             let jobs = context
                 .extension::<permguard_host::jobs::Jobs>()

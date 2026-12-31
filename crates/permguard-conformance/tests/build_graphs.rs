@@ -86,21 +86,17 @@ const KIT: &[Held] = &[
     ("transport", ""),
 ];
 
-/// The evidence engines and the file catalog, which the runtime and the kit link for the Planes
-/// that keep them.
+/// The evidence engines, which the runtime and the kit link for the Planes that keep them.
 const EVIDENCE_UNTIL_04: &[Held] = &[
     ("decisions", "stream"),
     ("events", "storage stream"),
-    ("std", "catalog"),
     ("stream", ""),
 ];
 /// The same but for the stream engine, which the shared backend's adapter links too.
-const EVIDENCE_UNTIL_04_STREAM_ASIDE: &[Held] = &[
-    ("decisions", "stream"),
-    ("events", "storage stream"),
-    ("std", "catalog"),
-];
+const EVIDENCE_UNTIL_04_STREAM_ASIDE: &[Held] =
+    &[("decisions", "stream"), ("events", "storage stream")];
 const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
+/// The file catalog, a feature of the standard adapters until it is the Control Plane's own.
 const CATALOG_UNTIL_04: &[Held] = &[("std", "catalog")];
 
 /// What a binary adds to the kit: its command line, its signals, its custodies and its exporter.
@@ -339,7 +335,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-data-plane-server",
         selected: Selected::Released,
         holds: &[KIT, BINARY, DATA, &[("data-plane-server", "bin default")]],
-        until: &[("WP-04", CATALOG_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-inventory-plane-server",
@@ -500,7 +496,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-data-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, DATA],
-        until: &[("WP-04", CATALOG_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-inventory-plane-server",
@@ -881,10 +877,7 @@ const BUILDS: &[Build] = &[
                 ("stream", ""),
             ],
         ],
-        until: &[
-            ("WP-04", &[("events", "storage stream")]),
-            ("WP-04", CATALOG_UNTIL_04),
-        ],
+        until: &[("WP-04", &[("events", "storage stream")])],
     },
     Build {
         package: "permguard-embedded",
@@ -898,10 +891,7 @@ const BUILDS: &[Build] = &[
                 ("stream", ""),
             ],
         ],
-        until: &[
-            ("WP-04", &[("decisions", "stream")]),
-            ("WP-04", CATALOG_UNTIL_04),
-        ],
+        until: &[("WP-04", &[("decisions", "stream")])],
     },
     Build {
         package: "permguard-embedded",
@@ -988,10 +978,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-cli",
         selected: Selected::Only(""),
         holds: &[CLIENT, CLIENT_FULL, COMMANDS],
-        until: &[
-            ("WP-04", CATALOG_UNTIL_04),
-            ("WP-10", AUTHORITY_COMMANDS_UNTIL_10),
-        ],
+        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
     },
     Build {
         package: "permguard-cli",
@@ -1006,10 +993,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "cedar"),
             ],
         ],
-        until: &[
-            ("WP-04", CATALOG_UNTIL_04),
-            ("WP-10", AUTHORITY_COMMANDS_UNTIL_10),
-        ],
+        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
     },
     Build {
         package: "permguard-cli",
@@ -1024,10 +1008,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "dogwood"),
             ],
         ],
-        until: &[
-            ("WP-04", CATALOG_UNTIL_04),
-            ("WP-10", AUTHORITY_COMMANDS_UNTIL_10),
-        ],
+        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
     },
     Build {
         package: "permguard-cli",
@@ -1042,10 +1023,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "rego"),
             ],
         ],
-        until: &[
-            ("WP-04", CATALOG_UNTIL_04),
-            ("WP-10", AUTHORITY_COMMANDS_UNTIL_10),
-        ],
+        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
     },
     Build {
         package: "permguard-cli",
@@ -1056,10 +1034,7 @@ const BUILDS: &[Build] = &[
             COMMANDS,
             &[("cli", "pkcs11"), ("offline", "pkcs11")],
         ],
-        until: &[
-            ("WP-04", CATALOG_UNTIL_04),
-            ("WP-10", AUTHORITY_COMMANDS_UNTIL_10),
-        ],
+        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
     },
     // Admin runs the `authority` commands too: it selects the feature WP-10 puts them under, and
     // this list keeps what that feature brings.

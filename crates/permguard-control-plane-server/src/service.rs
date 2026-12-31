@@ -126,6 +126,13 @@ impl PlaneModule for ControlPlaneModule {
         permguard_control_plane::plane::declaration(config)
     }
 
+    fn open(
+        &self,
+        opening: &permguard_host::composition::Opening<'_>,
+    ) -> anyhow::Result<permguard_host::composition::Opened> {
+        permguard_control_plane::open::open(opening)
+    }
+
     fn verified_trees(&self) -> Vec<permguard_server::VerifiedTree> {
         permguard_control_plane::plane::verified_trees()
     }

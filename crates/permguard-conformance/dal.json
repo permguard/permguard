@@ -142,6 +142,10 @@
       "reason": "the Host's composition of the file backend: what it opens on the volume it is given"
     },
     {
+      "path": "crates/permguard-host/src/composition/opening.rs",
+      "reason": "where a Plane opens what it keeps: the volume the process claimed, or the shared backend"
+    },
+    {
       "path": "crates/permguard-host/src/hardening.rs",
       "reason": "the file backend's check that the process and the volume are private"
     },

@@ -12,7 +12,6 @@
 use permguard_core::SecretError;
 use permguard_core::config::{self, BuildSettings, Config, Layers};
 use permguard_core::secrets::{Secret, SecretRef, SecretStore};
-use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::testing::server;
 
 /// The database's password and the bucket's key, by name.
@@ -35,8 +34,7 @@ impl SecretStore for Named {
 }
 
 /// A Host alone opens the backend with its own tables and no other's: a start creates them, a
-/// second one finds them, the process is ready, and what only a Control Plane composed into the
-/// backend brings, its catalog, is refused and not answered empty.
+/// second one finds them, and the process is ready.
 #[test]
 fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
     let test = "a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3";
@@ -139,10 +137,4 @@ fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
         })
         .expect("read");
     assert_eq!(owners, [permguard_host_postgres::SCHEMA.scope]);
-
-    let refused = again
-        .catalog(PlaneId::from_bytes([7; 16]))
-        .err()
-        .expect("no Control Plane is composed");
-    assert!(refused.contains("no Control Plane's stores"), "{refused}");
 }

@@ -26,12 +26,11 @@
 //! | the backups                   | [`BackupStore`], over the mutation engine        |
 //!
 //! What is not the Host's own comes among the [`handles`](Shared::handles), each found by its type:
-//! the catalog a Control Plane serves ([`SharedCatalogs`]), and the stores of the other crates and of
+//! the stores of the other crates and of
 //! the Planes the build composed into the backend.
 
 use std::sync::Arc;
 
-use permguard_core::catalog::Catalog;
 use permguard_core::identifier::HostId;
 
 use crate::api::replay::ReplayStore;
@@ -60,13 +59,6 @@ pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
 /// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
 pub type Members =
     Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
-
-/// The catalogs of a backend, each made for the Control Plane's space it is of: every row it keeps
-/// names that space's plane id. A handle the Control Plane adds to the backend, and what a Host that
-/// serves none of them goes without.
-pub struct SharedCatalogs(
-    pub Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn Catalog> + Send + Sync>,
-);
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
@@ -207,23 +199,6 @@ impl Shared {
             engine.name_audit_plane(record.audit().identifier.to_string());
         }
         Ok(Arc::new(engine))
-    }
-
-    /// The catalog of zones and ledgers the Control Plane of the space `space` serves. Refused when
-    /// the build composed no Control Plane into the backend: its space is never served without the
-    /// catalog the backend holds for it.
-    pub fn catalog(
-        &self,
-        space: permguard_host_core::ids::PlaneId,
-    ) -> Result<Arc<dyn Catalog>, String> {
-        let catalogs = self.handle::<SharedCatalogs>().ok_or_else(|| {
-            format!(
-                "the `{}` backend of this build keeps no Control Plane's stores, and the space \
-                 {space} is a Control Plane's",
-                self.backend
-            )
-        })?;
-        Ok((catalogs.0)(space))
     }
 
     /// The handle of type `T`, when the backend made one.

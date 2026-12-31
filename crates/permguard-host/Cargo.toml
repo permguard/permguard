@@ -29,6 +29,8 @@ test-support = [
 ]
 
 [dependencies]
+# What a Plane answers when it cannot open its own state (`composition::Open`).
+anyhow.workspace = true
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # What it shares with a program that runs no Host: the storage library.

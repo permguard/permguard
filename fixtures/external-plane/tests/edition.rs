@@ -12,6 +12,7 @@
 //! | asks its own Plane's ping                  | its typed business section reached its routes     |
 //! | asks its Plane's discovery and keys        | it is published as the Planes of the kit are      |
 //! | asks for a receipt                         | the Host signs under the Plane's ring and audits  |
+//! | asks how many it issued, then starts again | what the Plane keeps is opened, and kept          |
 //! | grants its operation publicly, or does not | the Host decides on the Plane's own operation     |
 //! | sends its own task a member's report       | the Plane brings a task Permguard does not know   |
 //! | asks the Data Plane's discovery            | an open-source Plane is reused as it is           |
@@ -28,15 +29,18 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Resource, Selector};
 use permguard_core::codes::common::INVALID_ARGUMENT;
 use permguard_core::identifier::HostId;
 use permguard_external_plane_fixture::evidence::{RECEIPT_ISSUED, RING};
+use permguard_external_plane_fixture::receipts::Receipts;
 use permguard_external_plane_fixture::reports::{self, REPORT, Report};
-use permguard_external_plane_fixture::{FixturePlane, edition};
-use permguard_host::composition::{Host, RingCustody};
+use permguard_external_plane_fixture::{FixturePlane, PLANE, edition};
+use permguard_host::composition::{Backend, Host, Opening, RingCustody};
 use permguard_host::membership::record::Limits;
 use permguard_host::membership::task::{Deferred, TaskContext, TaskHandler as _};
+use permguard_host_core::storage::volume::Volume;
 use permguard_server::plane::{PlaneModule as _, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -194,6 +198,11 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         .expect("a JSON payload");
         assert_eq!(payload["greeting"], "hello", "{payload}");
 
+        // It is counted in what the Plane keeps of its own.
+        let (status, body) = call(fixture_http, "GET", "/fixture/v1/receipts").await;
+        assert!(status.contains("200"), "{status}: {body}");
+        assert_eq!(body, r#"{"issued":1}"#);
+
         // The open-source Data Plane answers beside it, from its own module, unchanged.
         let (status, body) = call(
             data_http,
@@ -220,6 +229,22 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         holds(&dir.join("volume"), RECEIPT_ISSUED.as_bytes()),
         "the Host's audit trail holds the receipt"
     );
+
+    // The next start opens what this one kept.
+    let volume = Volume::claim(&dir.join("volume"), AssuranceProfile::Development)
+        .expect("the server released its volume");
+    let opened = FixturePlane {
+        working: Arc::default(),
+    }
+    .open(&Opening {
+        plane: PLANE,
+        config: &config,
+        space: None,
+        backend: Backend::Volume(&volume),
+    })
+    .expect("what the Plane keeps");
+    let receipts = opened.state.expect("its state").downcast::<Receipts>();
+    assert_eq!(receipts.expect("the Plane's own").issued(), 1);
 }
 
 /// The Plane keeps one ring, its own, under the rule the open-source Planes' rings are opened

@@ -202,7 +202,7 @@ impl PlaneTask for ReadinessService {
 
     fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let catalog = context.catalog().cloned();
+            let catalog = crate::plane::catalog(context);
             // The ring is a requirement where the git-like store is served: a catalog to resolve
             // ledgers and a signer to attest heads.
             let signer = catalog

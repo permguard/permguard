@@ -1076,13 +1076,6 @@
       }
     },
     {
-      "source": "crates/permguard-host/src/backend.rs",
-      "until": "WP-04",
-      "names": {
-        "control plane": 1
-      }
-    },
-    {
       "source": "crates/permguard-host/src/composition.rs",
       "until": "WP-04",
       "names": {
@@ -1098,25 +1091,18 @@
       }
     },
     {
-      "source": "crates/permguard-offline/src/factories.rs",
-      "until": "WP-04",
-      "names": {
-        "control plane": 1
-      }
-    },
-    {
       "source": "crates/permguard-runtime/src/composition.rs",
       "until": "WP-04",
       "names": {
         "\"authority\"": 1,
-        "\"control\"": 6,
+        "\"control\"": 3,
         "\"data\"": 6,
         "\"decisions\"": 2,
         "\"events\"": 2,
         "audit plane": 4,
         "authority plane": 2,
         "control attest": 4,
-        "control plane": 6,
+        "control plane": 5,
         "control planes": 4,
         "control_…": 2,
         "data attest": 6,

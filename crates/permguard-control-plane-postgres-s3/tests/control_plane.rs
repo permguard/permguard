@@ -54,6 +54,36 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     );
 }
 
+/// The catalog is what the Control Plane composed into the backend brings: a build that composed none
+/// is refused it, never answered empty.
+#[test]
+fn a_backend_without_the_control_plane_refuses_its_catalog_on_postgresql_and_s3() {
+    use permguard_control_plane::open::shared_catalog;
+    use permguard_control_plane_postgres_s3::PLANE;
+    use permguard_core::identifier::Tenant;
+    use permguard_host_postgres_s3::{Connected, shared};
+
+    let test = "a_backend_without_the_control_plane_refuses_its_catalog_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
+        return;
+    };
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
+    let connected = Connected {
+        database: cases.next(),
+        bucket,
+    };
+
+    let alone = shared(&connected, &[]).expect("the Host's stores");
+    let refused = shared_catalog(&alone, SPACE)
+        .err()
+        .expect("no Control Plane is composed");
+    assert!(refused.contains("no Control Plane's stores"), "{refused}");
+
+    let composed = shared(&connected, &[PLANE]).expect("the Host's stores and the Plane's");
+    let catalog = shared_catalog(&composed, SPACE).expect("the Control Plane's catalog");
+    assert_eq!(catalog.list_zones(Tenant::Platform).expect("listed"), []);
+}
+
 /// The tenants' fences pass the contract's suite on PostgreSQL, each case on a database of its own:
 /// read at every call from the shared state, one serializable update after another (Tenants).
 #[test]

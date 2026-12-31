@@ -118,7 +118,7 @@ impl PlaneTask for InventoryService {
 
     fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let Some(catalog) = context.catalog().cloned() else {
+            let Some(catalog) = crate::plane::catalog(context) else {
                 debug!(
                     event.name = "inventory.disabled",
                     component = COMPONENT,

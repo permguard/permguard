@@ -165,7 +165,16 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
-            .with_catalog(catalog)
+            .with_plane_instance(
+                "control",
+                permguard_core::PlaneInstance {
+                    key: "control",
+                    config: Arc::new(config.clone()),
+                    state: Some(Arc::new(permguard_control_plane::open::ControlState {
+                        catalog,
+                    })),
+                },
+            )
             .with_plane_handles("control", Arc::new(registration)),
     ));
     let router = module

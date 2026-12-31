@@ -21,6 +21,7 @@ pub mod handles;
 pub mod inventory;
 pub mod members;
 pub mod notp;
+pub mod open;
 pub mod plane;
 pub mod query;
 pub mod readiness;

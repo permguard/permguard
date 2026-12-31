@@ -82,6 +82,16 @@ pub struct ComposedStores(
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ZoneStores>>>,
 );
 
+/// The catalog of zones and ledgers this plane opened in its space, for whatever reads or changes
+/// it; `None` for a plane registered with no space.
+pub fn catalog(
+    context: &PlaneContext<'_>,
+) -> Option<std::sync::Arc<dyn permguard_core::catalog::Catalog>> {
+    context
+        .state::<crate::open::ControlState>()
+        .map(|state| std::sync::Arc::clone(&state.catalog))
+}
+
 /// Where a volume keeps the fences: `fences` at the root of the Control Plane's data, beside the
 /// tenants' directories and never under one, so a tenant's deletion keeps its fence.
 pub fn fences_directory(data: &std::path::Path) -> std::path::PathBuf {
@@ -655,7 +665,7 @@ fn build_event_facade(
     }
     let facade = crate::events::facade::EventFacade {
         pool: crate::handles::store_pool(context),
-        catalog: context.catalog().map(std::sync::Arc::clone),
+        catalog: catalog(context),
         fences: Some(fences),
         host,
         index: data_directory(context)
@@ -723,7 +733,7 @@ fn build_decision_facade(
         disclosure: config.error_detail(),
         metrics: context.metrics().clone(),
         host,
-        catalog: context.catalog().map(std::sync::Arc::clone),
+        catalog: catalog(context),
         fences: Some(fences),
         base_url: permguard_core::planes::discovery::plane_http_base(
             config,
@@ -785,7 +795,7 @@ fn fences_of(
         metrics: context.metrics().clone(),
         recorder: crate::handles::audit(context),
         authorization: crate::handles::authorization(context),
-        catalog: context.catalog().map(std::sync::Arc::clone),
+        catalog: catalog(context),
     }
 }
 
@@ -794,7 +804,7 @@ fn notp_facade(
     fences: std::sync::Arc<crate::fences::Fences>,
     ledgers: std::sync::Arc<dyn crate::store::Ledgers>,
 ) -> Option<crate::notp::NotpFacade> {
-    let catalog = context.catalog()?;
+    let catalog = catalog(context)?;
     let Some(keys) = crate::handles::head_signer(context) else {
         tracing::warn!(
             event.name = "notp.disabled",
@@ -864,7 +874,7 @@ fn notp_facade(
 
     Some(
         crate::notp::NotpFacade::new(
-            std::sync::Arc::clone(catalog),
+            std::sync::Arc::clone(&catalog),
             fences,
             ledgers,
             keys,
@@ -917,18 +927,18 @@ pub fn catalog_facade(
     composition: &Composition,
     context: &PlaneContext<'_>,
 ) -> Option<CatalogFacade> {
-    let catalog = context.catalog()?;
+    let catalog = catalog(context)?;
     let stores = composition.stores.under(context)?;
     Some(CatalogFacade {
         pool: crate::handles::store_pool(context),
-        catalog: std::sync::Arc::clone(catalog),
+        catalog: std::sync::Arc::clone(&catalog),
         recorder: crate::handles::audit(context),
         disclosure: context.config().error_detail(),
         audit_refusals: context.config().audit_refusals(),
         metrics: context.metrics().clone(),
         authorization: crate::handles::authorization(context),
         host: crate::handles::registration(context),
-        mutations: catalog_mutations(context, catalog),
+        mutations: catalog_mutations(context, &catalog),
         ledgers: Some(std::sync::Arc::clone(&stores.ledgers)),
         exports: exports_of(context, stores),
         fences: composition.fences(context)?,

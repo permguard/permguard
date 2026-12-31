@@ -25,6 +25,7 @@ COMPOSITION_ROOTS=(
     "crates/permguard-server/src/plane/mod.rs"
     "crates/permguard-offline/src/factories.rs"
     "crates/permguard-offline/src/volume.rs"
+    "crates/permguard-control-plane/src/open.rs"
     "crates/permguard-control-plane/src/plane.rs"
     "crates/permguard-postgres/src/testing.rs"
     "crates/permguard-host-postgres/src/testing.rs"

@@ -47,6 +47,11 @@ is cut.
   Only the Plane a ring is named under keeps it and signs under it; `host.operations` still signs the export manifest alone.
   `App` and `Composition` take no factory of the Control Plane's or the Data Plane's signing keys any more.
   The names, the custody rules and the refusals of Permguard's own rings do not change.
+- **For Rust callers, a Plane opens what it keeps of its own.**
+  `PlaneModule::open` is called once for each space the Plane runs in, when the Host holds its storage and before anything is served; the Plane's routes and tasks read what it answers with `PlaneContext::state`.
+  `PlaneContext::catalog`, `App::with_catalog_factory` and `Composition::with_catalog_factory` are gone: the Control Plane opens its own catalog, `permguard_control_plane::open`.
+  A build of the `permguard-cli` library without its `volume-restore` feature links no Control Plane, so `host holds add` on a zone or a ledger is refused there, where nothing can say whether it exists.
+  The `permguard` binary carries the feature, and nothing changes in it.
 
 ### Fixed
 

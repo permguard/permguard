@@ -20,7 +20,7 @@ use anyhow::Result;
 use permguard_core::identifier::HostId;
 
 use permguard_core::{
-    AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigSection, Metrics, ProductIdentity,
+    AuditSink, BoxFuture, BuildSettings, Config, ConfigSection, Metrics, ProductIdentity,
     SecretStore, ServerHost, Service, Storage, Value,
 };
 
@@ -299,19 +299,6 @@ impl App {
         self
     }
 
-    /// Supplies how this build keeps zones and ledgers.
-    pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &std::path::Path) -> Result<Option<Arc<dyn Catalog>>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.composition = self.composition.with_catalog_factory(factory);
-
-        self
-    }
-
     /// Supplies the audit destinations this build offers a deployment a choice of.
     ///
     /// The sink handed to [`App::new`] stays the one used when the factory names none, so a build
@@ -344,6 +331,18 @@ impl App {
             + 'static,
     {
         self.composition = self.composition.with_plane_declaration(declare);
+
+        self
+    }
+
+    /// Supplies what opens the state of the Plane `plane`, once for each space it runs in
+    /// ([`permguard_host::composition::Open`]). A Plane given none keeps none of its own.
+    pub fn with_plane_open(
+        mut self,
+        plane: &'static str,
+        open: permguard_host::composition::Open,
+    ) -> Self {
+        self.composition = self.composition.with_plane_open(plane, open);
 
         self
     }

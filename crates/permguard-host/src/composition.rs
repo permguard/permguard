@@ -31,10 +31,13 @@
 //! (WP-2.4) build them when they land. `StreamProducer` is built by the Host's stream engine
 //! (WP-5.1), handed in by the server as a [`StreamEngine`].
 
+mod opening;
+
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+pub use opening::{Backend, Open, Opened, Opening};
 use permguard_core::identifier::{HostId, Uuid, host_id};
 #[cfg(test)]
 use permguard_core::keys::Signature;

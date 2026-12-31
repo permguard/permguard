@@ -45,7 +45,8 @@ permguard-inventory-plane-postgres-s3 = { workspace = true, optional = true }
 # The versions of the backend's tables, read and brought to the build's by `database`.
 permguard-database = { workspace = true, optional = true }
 permguard-postgres = { workspace = true, optional = true }
-# The object trees the Control Plane declares, which `restore` scans as `volume verify` does (WP-7.9).
+# The object trees the Control Plane declares, which `restore` scans as `volume verify` does
+# (WP-7.9), and its catalog, which `restore reconcile` settles and `host holds add` reads.
 permguard-control-plane = { workspace = true, optional = true }
 # The record, the chain and the signature — so `--verify` checks what the
 # planes compute, with the same code rather than a second implementation.
@@ -91,7 +92,9 @@ rustix = { workspace = true, features = ["termios"] }
 default = ["cli-bin"]
 cli-bin = ["cedar", "dogwood", "rego", "volume-restore", "shared-backend", "dep:clap_complete"]
 # `restore`: the offline restore of a Server Host's volume, which scans the object trees the
-# Control Plane declares and so links its domain, with every language it validates.
+# Control Plane declares and so links its domain, with every language it validates. Its catalog comes
+# with it: without this feature a hold on a zone or a ledger is refused, there being nothing to check
+# it against.
 volume-restore = ["dep:permguard-control-plane"]
 # The policy languages the commands validate and decide with, each linking one engine package.
 cedar = ["permguard-languages/cedar"]

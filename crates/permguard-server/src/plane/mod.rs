@@ -12,7 +12,7 @@
 //! The parts around it, split by domain: [`settings`] (the setting keys and
 //! the configuration-file sections that feed them), [`discovery`] (what the
 //! well-known documents say about which planes are loaded), and
-//! [`factories`] (what the composition root builds: rings, catalogs, sinks).
+//! [`factories`] (what the composition root builds: rings, sinks).
 
 #[cfg(all(feature = "cli", feature = "signals", feature = "authority-refresh"))]
 use std::process::ExitCode;
@@ -69,7 +69,7 @@ pub use routes::{GrpcServices, Routes};
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};
-use factories::{audit_sink_for, catalog_for, key_manager_for, secret_store_for};
+use factories::{audit_sink_for, key_manager_for, secret_store_for};
 
 /// A plane API bundle that can be hosted alone or beside other planes.
 pub trait PlaneModule: Send + Sync + 'static {
@@ -180,6 +180,19 @@ pub trait PlaneModule: Send + Sync + 'static {
         let _ = config;
 
         permguard_host::composition::Declaration::new(self.id())
+    }
+
+    /// Opens what this plane keeps of its own, once for each space it runs in: after the Host opened
+    /// its storage, its identity and its rings, and before any plane registers. Its routes and its
+    /// background work read the state back, by its type, with `PlaneContext::state`. An error
+    /// stops the start. The default opens nothing.
+    fn open(
+        &self,
+        opening: &permguard_host::composition::Opening<'_>,
+    ) -> Result<permguard_host::composition::Opened> {
+        let _ = opening;
+
+        Ok(permguard_host::composition::Opened::default())
     }
 
     /// The content-addressed trees this plane keeps on the volume, for deep verification: each
@@ -909,7 +922,6 @@ impl PlaneServer {
         let mut app = app
             .with_audit_factory(move |config| audit_sink_for(binary_name, config))
             .with_keys_factory(key_manager_for)
-            .with_catalog_factory(catalog_for)
             .with_reload_handler(|| {
                 permguard_transport::reload_all();
             })
@@ -986,6 +998,8 @@ impl PlaneServer {
                     )
                 })
             });
+            let module = plane.module();
+            app = app.with_plane_open(module.id(), Arc::new(move |opening| module.open(opening)));
         }
 
         // Every stream every selected plane declares, registered once — a validation pass, by

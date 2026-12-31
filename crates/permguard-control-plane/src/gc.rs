@@ -168,7 +168,7 @@ impl PlaneTask for GcService {
 
                 return Ok(());
             }
-            let Some(catalog) = context.catalog().cloned() else {
+            let Some(catalog) = crate::plane::catalog(context) else {
                 debug!(
                     event.name = "gc.disabled",
                     component = COMPONENT,
