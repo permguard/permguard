@@ -37,8 +37,8 @@ use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
 use permguard_host::audit::Engine;
 use permguard_host::audit::ship::{
-    Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, RolledBack, Shipper, Shipping,
-    Unreadable,
+    Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, Pass, RolledBack, Shipper,
+    Shipping, Unreadable,
 };
 use permguard_host::membership::registration::host::Registered;
 use permguard_host::membership::registration::record::Generation;
@@ -339,28 +339,16 @@ pub struct Passed {
     pub released: Vec<String>,
 }
 
-/// One pass toward the Audit Plane `record` names, through `link`, under `generation`, the
-/// registrations the Host holds `registered`, at `now` by the Host's clock: a trail's records and
-/// seals not acknowledged, then a heartbeat; `platform` asked again at once on
-/// `infrastructure_mismatch`.
-#[allow(clippy::too_many_arguments)]
-pub async fn pass(
+/// Ships through `link` what the Audit Plane `record` names has not acknowledged, one pass of it
+/// ([`Shipping::pass`]) at `now` by the Host's clock, and reports what it found: the refusals, the
+/// trails left behind, rolled back or unreadable.
+async fn ship(
     shipped: &Shipped,
     record: &PlatformRecord,
-    link: &dyn AuditPlane,
-    registered: &Registered,
-    boot_id: [u8; 16],
-    generation: Generation,
-    platform: &HeldPlatform,
+    link: &Registering<'_>,
     now: u64,
-) -> Result<Passed, String> {
-    let gated = Registering {
-        link,
-        registered,
-        boot_id,
-        generation,
-    };
-    let pass = match shipped.shipping.pass(record, &gated).await {
+) -> Result<Pass, String> {
+    let pass = match shipped.shipping.pass(record, link).await {
         Ok(pass) => pass,
         Err(error) => {
             report_failed(shipped, &error);
@@ -371,9 +359,7 @@ pub async fn pass(
         .lifecycle
         .restore(permguard_core::lifecycle::HOST, AUDIT_SHIP);
     let destination = Destination::of(record);
-    let mut mismatch = false;
     for (trail, refusal) in &pass.refused {
-        mismatch |= refusal.code == codes::iam::INFRASTRUCTURE_MISMATCH;
         if refusal.code != codes::common::UNAVAILABLE {
             tracing::warn!(
                 event.name = "host.audit_ship_refused",
@@ -402,6 +388,36 @@ pub async fn pass(
         .update(&pass.rolled_back, |trail| pass.acknowledged.contains(trail));
     report_rollback(shipped, &destination.audit_plane, &new);
     report_unreadable(shipped, &pass.unreadable);
+    Ok(pass)
+}
+
+/// One pass toward the Audit Plane `record` names, through `link`, under `generation`, the
+/// registrations the Host holds `registered`, at `now` by the Host's clock: a trail's records and
+/// seals not acknowledged, then a heartbeat; `platform` asked again at once on
+/// `infrastructure_mismatch`.
+#[allow(clippy::too_many_arguments)]
+pub async fn pass(
+    shipped: &Shipped,
+    record: &PlatformRecord,
+    link: &dyn AuditPlane,
+    registered: &Registered,
+    boot_id: [u8; 16],
+    generation: Generation,
+    platform: &HeldPlatform,
+    now: u64,
+) -> Result<Passed, String> {
+    let gated = Registering {
+        link,
+        registered,
+        boot_id,
+        generation,
+    };
+    let pass = ship(shipped, record, &gated, now).await?;
+    let destination = Destination::of(record);
+    let mut mismatch = pass
+        .refused
+        .iter()
+        .any(|(_, refusal)| refusal.code == codes::iam::INFRASTRUCTURE_MISMATCH);
     let mut passed = Passed {
         shipped: pass.shipped,
         behind: pass.behind,
@@ -739,7 +755,7 @@ pub(crate) mod tests {
         actions: Mutex<Vec<String>>,
         /// The last seal of each trail it kept.
         sealed: Mutex<BTreeMap<String, [u8; 32]>>,
-        heartbeats: Mutex<Vec<Heartbeat>>,
+        pub(crate) heartbeats: Mutex<Vec<Heartbeat>>,
     }
 
     impl Keeping {

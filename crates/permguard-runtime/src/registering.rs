@@ -827,8 +827,14 @@ mod tests {
     use permguard_host::membership::registration::host::Registered;
     use permguard_host::session::Refusal;
 
+    use permguard_host::audit::ship::AuditPlane;
+
     use super::*;
-    use crate::audit_ship::tests::{Keeping, registered_by, world};
+    use crate::audit_ship::Shipped;
+    use crate::audit_ship::tests::{Keeping, World, registered_by, world};
+
+    /// `audit.ship_interval`, longer than a test looks: past the first pass, no other is due.
+    const EVERY: Duration = Duration::from_secs(3_600);
 
     /// A backlog drains one pass after another without registering at each; only a trail handed
     /// over whose epochs the registration does not carry, or what a registration follows, makes one.
@@ -905,25 +911,17 @@ mod tests {
         }
     }
 
-    /// The driving loop, one batch a pass over a backlog of several: it leaves pass after pass
-    /// within the minute, not at the next `audit.ship_interval`, the Host registering at the first
-    /// pass alone and again at the interval.
-    #[tokio::test(start_paused = true)]
-    async fn a_backlog_leaves_pass_after_pass_under_one_registration() {
-        const EVERY: Duration = Duration::from_secs(3_600);
-        const RECORDS: u64 = 1_200;
-        let world = world("driving");
-        // Records of the Host's own `security:host`, a few hundred of them a batch.
-        let long = "x".repeat(2_048);
-        let facts = [("trail", permguard_core::Fact::Text(&long))];
-        let event = permguard_core::AuditEvent::new(
-            permguard_host::audit::AUDIT_ROLLBACK,
-            permguard_core::Subject::System("audit-ship"),
-        )
-        .with_facts(&facts);
-        for _ in 0..RECORDS {
-            world.shipped.engine.append(&event, None).expect("a record");
-        }
+    /// What a Host on `world` drives with, toward an Audit Plane that registers as `asking` and
+    /// keeps what it ships through `link`, its jobs held as `jobs` holds them: already registered
+    /// there, and asking for no other pass within `every`.
+    fn driving(
+        world: &World,
+        shipping: Shipped,
+        asking: &Arc<Asking>,
+        link: Arc<dyn AuditPlane>,
+        jobs: Jobs,
+        every: Duration,
+    ) -> Driving {
         let keys = world.volume.root().join("test-identity-keys");
         std::fs::create_dir_all(&keys).expect("a directory");
         let identity = Arc::new(
@@ -938,31 +936,19 @@ mod tests {
             )
             .expect("an identity"),
         );
-        let record =
-            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
-        let asking = Arc::new(Asking {
-            identifier: record.audit().identifier.clone(),
-            asked: AtomicUsize::new(0),
-        });
-        let keeping = Arc::new(Keeping::default());
         let coordinators = Arc::new(InProcess::new(Arc::new(permguard_core::authz::NoRules)));
-        coordinators.publish_audit(Arc::clone(&asking) as Arc<dyn Coordinator>);
-        coordinators.publish_audit_link(
-            Arc::clone(&keeping) as Arc<dyn permguard_host::audit::ship::AuditPlane>
-        );
+        coordinators.publish_audit(Arc::clone(asking) as Arc<dyn Coordinator>);
+        coordinators.publish_audit_link(link);
+        let record = platform_record();
         let platform = Arc::new(HeldPlatform::in_memory(record.platform().clone()));
         let _ = platform.offer(record);
-        let mut shipping = world.restarted();
-        shipping.shipping = shipping
-            .shipping
-            .bounded(1, permguard_host::audit::ship::LOOK_AHEAD);
-        let _driven = drive(Driving {
+        Driving {
             store: Arc::new(Kept(Mutex::new(registered_by(
                 identity.boot_id(),
                 identity.generation(),
             )))),
             identity,
-            jobs: Jobs::on_volume(),
+            jobs,
             coordinators,
             peers: None,
             platform,
@@ -972,22 +958,71 @@ mod tests {
             local: Vec::new(),
             shipping: Some(shipping),
             reporting: None,
-            every: EVERY,
+            every,
             nudged: Arc::default(),
-            report_every: EVERY,
+            report_every: every,
             time: Arc::clone(&world.time),
             at_control_planes: tokio::sync::watch::channel(0).0,
             lifecycle: permguard_core::lifecycle::Lifecycle::new(),
             metrics: world.shipped.metrics.clone(),
-        });
-        let kept = || {
-            keeping
-                .kept
-                .lock()
-                .expect("held")
-                .get("security:host")
-                .map(|through| through + 1)
-        };
+        }
+    }
+
+    fn platform_record() -> permguard_core::platform::PlatformRecord {
+        permguard_host::platform::testing::record("https://localhost:8443").expect("a record")
+    }
+
+    fn asking() -> Arc<Asking> {
+        Arc::new(Asking {
+            identifier: platform_record().audit().identifier.clone(),
+            asked: AtomicUsize::new(0),
+        })
+    }
+
+    /// A record of the Host's own `security:host`, `text` in it.
+    fn secured(engine: &permguard_host::audit::Engine, text: &str) {
+        let facts = [("trail", permguard_core::Fact::Text(text))];
+        let event = permguard_core::AuditEvent::new(
+            permguard_host::audit::AUDIT_ROLLBACK,
+            permguard_core::Subject::System("audit-ship"),
+        )
+        .with_facts(&facts);
+        engine.append(&event, None).expect("a record");
+    }
+
+    /// The last record of `security:host` the Audit Plane keeps.
+    fn kept(keeping: &Keeping) -> Option<u64> {
+        let kept = keeping.kept.lock().expect("held");
+        kept.get("security:host").copied()
+    }
+
+    /// The driving loop, one batch a pass over a backlog of several: it leaves pass after pass
+    /// within the minute, not at the next `audit.ship_interval`, the Host registering at the first
+    /// pass alone and again at the interval.
+    #[tokio::test(start_paused = true)]
+    async fn a_backlog_leaves_pass_after_pass_under_one_registration() {
+        const RECORDS: u64 = 1_200;
+        let world = world("driving");
+        // A few hundred of them a batch.
+        let long = "x".repeat(2_048);
+        for _ in 0..RECORDS {
+            secured(&world.shipped.engine, &long);
+        }
+        let (asking, keeping) = (asking(), Arc::new(Keeping::default()));
+        let mut shipping = world.restarted();
+        shipping.shipping = shipping
+            .shipping
+            .bounded(1, permguard_host::audit::ship::LOOK_AHEAD);
+        let link = Arc::clone(&keeping) as Arc<dyn AuditPlane>;
+        let _driven = drive(driving(
+            &world,
+            shipping,
+            &asking,
+            link,
+            Jobs::on_volume(),
+            EVERY,
+        ));
+        let kept = || kept(&keeping).map(|through| through + 1);
         let registered = || asking.asked.load(Ordering::SeqCst);
 
         tokio::time::sleep(LOOK / 2).await;
