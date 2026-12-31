@@ -41,6 +41,7 @@ check: ## Run lint, structural checks, and tests.
 	$(MAKE) check-headers
 	$(MAKE) check-vocabulary
 	$(MAKE) check-identifiers
+	$(MAKE) check-planes
 	$(MAKE) check-notices
 	$(MAKE) check-boundaries
 	$(MAKE) check-durability
@@ -267,6 +268,9 @@ check-vocabulary: ## Check that no file names a name the CHANGELOG lists as repl
 
 check-identifiers: ## Check that no crate but permguard-id writes, tests or splits a Permguard ID by hand, outside test code; identifiers.json allows a template of one, each with its reason.
 	cargo test -p permguard-conformance --test identifiers --locked
+
+check-planes: ## Check that no shared crate names a Plane, its kind, section, task, table or metric; plane_names.json lists what is kept on purpose, and what a package is to remove.
+	cargo test -p permguard-conformance --test plane_names --locked
 
 check-traceability: ## Check that every section and finding of the blueprint is traced to code and tests (WP-7.13).
 	cargo test -p permguard-conformance --test traceability

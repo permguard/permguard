@@ -19,6 +19,7 @@
 //! | [`literals`]               | no Rust string literal holds a run of eight spaces between two words, a lost line continuation                           |
 //! | [`vocabulary`]             | no tracked file names a replaced name, outside the CHANGELOG, but a word that keeps another meaning (D25)                |
 //! | [`identifiers`]            | no crate but `permguard-id` writes, tests or splits a Permguard ID by hand (D-022)                                       |
+//! | [`plane_names`]            | the shared crates name no Plane, outside what is kept on purpose and what a package is to remove (ISO-003)               |
 //! | `tests/crash.rs`           | a spool and a journal killed with `SIGKILL` at random points reopen to a valid chain and `STATE`                         |
 //! | `tests/log_fields.rs`      | no log field carries a payload, credential, principal or tenant name (P10 classification)                                |
 //! | `tests/release_scripts.rs` | the release's provenance verification, archive extraction and rebuild comparison behave as the release builder relies on |
@@ -40,6 +41,7 @@ pub mod literals;
 pub mod metrics;
 pub mod mutations;
 pub mod parity;
+pub mod plane_names;
 pub mod ports;
 pub mod schema;
 pub mod vocabulary;

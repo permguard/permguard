@@ -82,6 +82,14 @@ pub fn allowlist(root: &Path) -> Result<Allowlist, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Every Rust source under `src/` of the crate `package`, in order.
+pub fn sources_of(root: &Path, package: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    collect(&root.join("crates").join(package).join("src"), &mut found);
+    found.sort();
+    found
+}
+
 /// Every Rust source under `crates/*/src/` of `root`, outside the library.
 pub fn sources(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

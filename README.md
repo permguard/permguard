@@ -1194,6 +1194,7 @@ task check:systems
 task check:headers
 task check:vocabulary
 task check:identifiers
+task check:planes
 task check:boundaries
 task check:metrics
 task check:literals
@@ -1218,6 +1219,9 @@ The fuzz targets run for a short budget on every pull request and a long one nig
 
 `task check:identifiers` reads every crate's syntax tree and fails where a crate other than `permguard-id`, outside its tests, writes a Permguard ID with `format!`, tests its scheme with `starts_with`, or splits one on `/`: an identifier is built by `PermguardId`'s constructors and read by its accessors, in one place.
 `crates/permguard-conformance/identifiers.json` allows a template of one, a mapping rule's, each with its reason.
+
+`task check:planes` reads the sources and the migrations of the crates every server links, and of the capabilities, and fails where one names a Plane: its kind, its ring, its section, its task, its table or its metric.
+`crates/permguard-conformance/plane_names.json` lists what names Planes on purpose, the words that mean something else there, and how many names each file still holds until the package that removes them.
 
 `task check:metrics` reads every crate's syntax tree for the metrics it declares and the code that records each one, and fails on a metric declared that nothing records, and on a metric the Helm chart's alerts, the lab's Prometheus rules or its Grafana dashboards read that the server never records.
 `task check:literals` reads every Rust string literal of the workspace as the compiler does and fails on one that holds a run of eight spaces or more between two words of prose, what a lost line continuation leaves; a row of columns and a label aligned with its value are no prose.

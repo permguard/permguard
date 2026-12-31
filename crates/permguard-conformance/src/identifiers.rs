@@ -193,7 +193,7 @@ pub fn scan(source: &str, text: &str) -> Vec<Hit> {
 /// The files the `mod name;` items of `path` load under a gate of a feature named for tests,
 /// `#[cfg(feature = "test-support")]` or `any(test, feature = "test-support")`: the doubles and
 /// fixtures other crates' tests use, never compiled into a release.
-fn test_support_files(path: &Path, text: &str) -> Vec<std::path::PathBuf> {
+pub(crate) fn test_support_files(path: &Path, text: &str) -> Vec<std::path::PathBuf> {
     let Ok(file) = syn::parse_file(text) else {
         return Vec::new();
     };
@@ -230,16 +230,19 @@ fn test_support_files(path: &Path, text: &str) -> Vec<std::path::PathBuf> {
 /// holds only when testing, `test` or a feature whose name holds `test`, alone, in an `all(…)`,
 /// or as every leaf of an `any(…)`. `not(test)` is production.
 fn is_test_code(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let path = attr.path();
-        path.segments
-            .last()
-            .is_some_and(|last| last.ident == "test")
-            || (path.is_ident("cfg")
-                && attr
-                    .parse_args::<syn::Meta>()
-                    .is_ok_and(|meta| cfg_is_test(&meta)))
-    })
+    attrs.iter().any(|attr| is_test_attribute(&attr.meta))
+}
+
+/// Whether what an attribute says, `test` or `cfg(…)`, makes its item test code.
+pub(crate) fn is_test_attribute(meta: &syn::Meta) -> bool {
+    let path = meta.path();
+    path.segments
+        .last()
+        .is_some_and(|last| last.ident == "test")
+        || (path.is_ident("cfg")
+            && matches!(meta, syn::Meta::List(list) if list
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|meta| cfg_is_test(&meta))))
 }
 
 fn cfg_is_test(meta: &syn::Meta) -> bool {
