@@ -24,8 +24,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str =

@@ -18,9 +18,9 @@ use permguard_authority_contract::management::{
     Attach, IdentitiesDocument, IdentitySource, IdentitySourcesDocument, IdentityUpdate,
     NewIdentity,
 };
+use permguard_client::TlsOptions;
 use permguard_client::authority::{ApplyTerms, Detached, IdentityFilter, Removal, SourceTerms};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
+use permguard_peer_client::narrate::Silent;
 
 /// One request as it arrived: its method, its path with its query, its `Idempotency-Key` and its
 /// body.
@@ -415,7 +415,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         .collect();
     let sources = format!("{TENANT}/identity-sources");
     let mario = format!("{TENANT}/identities/mario");
-    let encoded = permguard_client::encode::value;
+    let encoded = permguard_peer_client::encode::value;
     let expected: Vec<(String, String)> = [
         ("GET", format!("{sources}?type=administration")),
         ("GET", format!("{sources}/acme-ca")),

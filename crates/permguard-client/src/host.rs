@@ -40,21 +40,21 @@ use permguard_host::api::streams::{
     SubscriptionView,
 };
 
-use crate::failure::Failure;
 use permguard_host::api::Planned;
+use permguard_peer_client::failure::Failure;
 
 mod ops;
-use crate::endpoint::Endpoint;
 #[cfg(feature = "grpc")]
 use crate::grpc::{GrpcChannel, id_of};
 #[cfg(feature = "grpc")]
 use crate::host_proto as map;
 #[cfg(feature = "grpc")]
 use crate::host_v1 as proto;
-#[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
 pub use ops::Operations;
+use permguard_peer_client::endpoint::Endpoint;
+#[cfg(feature = "http")]
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 /// One stream of one resource, as the stream reads name it (WP-5.7b).
 #[derive(Debug, Clone, Copy)]
@@ -202,17 +202,6 @@ pub trait Host: Operations {
     ) -> Result<MemberVerification, Failure>;
 }
 
-/// A request the caller got wrong before anything was sent.
-fn usage(detail: impl Into<String>) -> Failure {
-    let detail = detail.into();
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail,
-        usage: true,
-    }
-}
-
 #[cfg(feature = "http")]
 /// A query value, percent-encoded: everything but the unreserved characters.
 fn query_value(value: &str) -> String {
@@ -237,7 +226,7 @@ fn segment(id: &str) -> Result<&str, Failure> {
         || id == "."
         || id == ".."
     {
-        return Err(usage(format!("`{id}` is not an id")));
+        return Err(Failure::usage(format!("`{id}` is not an id")));
     }
     Ok(id)
 }
@@ -264,14 +253,14 @@ fn stream_path(stream: &StreamName<'_>, what: &str) -> Result<String, Failure> {
 
 #[cfg(feature = "http")]
 fn json(body: &impl serde::Serialize) -> Result<String, Failure> {
-    serde_json::to_string(body).map_err(|error| usage(error.to_string()))
+    serde_json::to_string(body).map_err(|error| Failure::usage(error.to_string()))
 }
 
 /// Connects to an Operations API: `https`/`http` ride REST, `grpcs`/`grpc` gRPC.
 pub fn client(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn Host>, String> {
     let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
     if endpoint.is_grpc() {
@@ -632,7 +621,7 @@ impl Host for GrpcHost {
                 self.evidence_client()
                     .list_streams(proto::ListStreamsRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(StreamList {
             streams: answer
                 .streams
@@ -671,7 +660,7 @@ impl Host for GrpcHost {
                         resource: stream.resource.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Frontier {
             resource: answer.resource,
             producer: answer
@@ -714,7 +703,7 @@ impl Host for GrpcHost {
                         resource: stream.resource.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(SignerList {
             runs: answer
                 .runs
@@ -753,7 +742,7 @@ impl Host for GrpcHost {
                     },
                 ),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(SubscriptionList {
             subscriptions: answer
                 .subscriptions
@@ -790,7 +779,7 @@ impl Host for GrpcHost {
                         resource: stream.resource.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(GapList {
             gaps: answer
                 .gaps
@@ -820,7 +809,7 @@ impl Host for GrpcHost {
                         resource: stream.resource.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AnchorList {
             anchors: answer
                 .anchors
@@ -847,7 +836,7 @@ impl Host for GrpcHost {
         let answer = self
             .0
             .run("GetStatus", client.get_status(proto::GetStatusRequest {}))
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(status_of(answer))
     }
 
@@ -860,7 +849,7 @@ impl Host for GrpcHost {
                 "GetIdentity",
                 client.get_identity(proto::GetIdentityRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         // REST carries bytes as base64url without padding; the view is that spelling on both.
         Ok(IdentityView {
             host_id: id_of("a Host", &answer.host_id, HostId::parse_hyphenated)?,
@@ -887,7 +876,7 @@ impl Host for GrpcHost {
                 "ListCredentials",
                 client.list_credentials(proto::ListCredentialsRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(CredentialsView {
             credentials: answer
                 .credentials
@@ -918,7 +907,7 @@ impl Host for GrpcHost {
                     identifier: request.identifier.clone(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(IdentityVerified {
             identifier: answer.identifier,
             host_id: id_of("a Host", &answer.host_id, HostId::parse_hyphenated)?,
@@ -941,7 +930,7 @@ impl Host for GrpcHost {
                     expected_epoch: request.expected_epoch,
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(IdentityRotated {
             receipt: map::receipt(answer.receipt),
             succession: map::b64(&answer.succession),
@@ -961,7 +950,7 @@ impl Host for GrpcHost {
                     reason: request.reason.clone(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::planned(
             answer.plan_id,
             answer.plan_digest,
@@ -976,7 +965,7 @@ impl Host for GrpcHost {
         &self,
         request: &RunAuthorityTrust,
     ) -> Result<AuthorityTrusted, Failure> {
-        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let receipt = map::raw(&request.receipt).map_err(Failure::usage)?;
         let mut client =
             proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
         let answer = self
@@ -988,7 +977,7 @@ impl Host for GrpcHost {
                     receipt,
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AuthorityTrusted {
             receipt: map::receipt(answer.receipt),
             identity: answer.identity,
@@ -1016,7 +1005,7 @@ impl Host for GrpcHost {
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(grant_changed_in(answer))
     }
 
@@ -1036,7 +1025,7 @@ impl Host for GrpcHost {
                     page_token: page_token.unwrap_or_default().to_owned(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Grants {
             grants: answer.grants.into_iter().map(grant_in).collect(),
             next_page_token: answer.next_page_token,
@@ -1052,7 +1041,7 @@ impl Host for GrpcHost {
                     grant_id: grant_id.to_owned(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(grant_in(answer.grant.unwrap_or_default()))
     }
 
@@ -1073,7 +1062,7 @@ impl Host for GrpcHost {
             GrantChangeKind::Resume => self.0.run("ResumeGrant", client.resume_grant(asked)),
             GrantChangeKind::Revoke => self.0.run("RevokeGrant", client.revoke_grant(asked)),
         }
-        .map_err(crate::grpc::failure_of)?;
+        .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(grant_changed_in(answer))
     }
 
@@ -1094,7 +1083,7 @@ impl Host for GrpcHost {
                         page_token: page_token.unwrap_or_default().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Members {
             members: answer
                 .members
@@ -1114,7 +1103,7 @@ impl Host for GrpcHost {
                     membership_id: membership_id.to_owned(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         map::member_in(answer.member.unwrap_or_default())
     }
 
@@ -1143,7 +1132,7 @@ impl Host for GrpcHost {
                         .map(|item| {
                             Ok(proto::AttestationEvidence {
                                 verifier: item.verifier.clone(),
-                                evidence: map::raw(&item.evidence).map_err(usage)?,
+                                evidence: map::raw(&item.evidence).map_err(Failure::usage)?,
                             })
                         })
                         .collect::<Result<_, Failure>>()?,
@@ -1169,7 +1158,7 @@ impl Host for GrpcHost {
                             .map(|names| proto::MemberGroups { names }),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::changed(
             answer.answer,
             answer.status,
@@ -1241,7 +1230,7 @@ impl Host for GrpcHost {
                 )
                 .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
         }
-        .map_err(crate::grpc::failure_of)?;
+        .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::changed(answer.0, answer.1, answer.2, &answer.3))
     }
 
@@ -1266,7 +1255,7 @@ impl Host for GrpcHost {
                             .map(|names| proto::MemberGroups { names }),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::changed(
             answer.answer,
             answer.status,
@@ -1292,7 +1281,7 @@ impl Host for GrpcHost {
                         reason: request.reason.clone(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(permguard_host::api::imports::ImportGapsAccepted {
             receipt: map::receipt(answer.receipt),
             accepted: answer.accepted,
@@ -1316,7 +1305,7 @@ impl Host for GrpcHost {
                         expected_revision: request.expected_revision,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::planned(
             answer.plan_id,
             answer.plan_digest,
@@ -1332,7 +1321,7 @@ impl Host for GrpcHost {
         membership_id: &str,
         request: &RunMemberRevoke,
     ) -> Result<MemberChanged, Failure> {
-        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let receipt = map::raw(&request.receipt).map_err(Failure::usage)?;
         let answer = self
             .0
             .run(
@@ -1344,7 +1333,7 @@ impl Host for GrpcHost {
                         receipt,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::changed(
             answer.answer,
             answer.status,
@@ -1363,7 +1352,7 @@ impl Host for GrpcHost {
                         membership_id: membership_id.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(MemberSessions {
             sessions: answer.sessions.into_iter().map(map::session_in).collect(),
         })
@@ -1382,7 +1371,7 @@ impl Host for GrpcHost {
                         abandon_unshipped: request.abandon_unshipped,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(ControlReplaced {
             ended: answer
                 .ended
@@ -1418,7 +1407,7 @@ impl Host for GrpcHost {
                         reason: request.reason.clone(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(ControlReleased {
             ended: answer
                 .ended
@@ -1443,7 +1432,7 @@ impl Host for GrpcHost {
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         map::member_in(answer.member.unwrap_or_default())
     }
 
@@ -1462,7 +1451,7 @@ impl Host for GrpcHost {
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(MemberVerification {
             receipt: map::receipt(answer.receipt),
             membership_id: answer.membership_id,
@@ -1477,19 +1466,24 @@ impl Host for GrpcHost {
 impl GrpcHost {
     fn members_client(
         &self,
-    ) -> proto::membership_service_client::MembershipServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::membership_service_client::MembershipServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::membership_service_client::MembershipServiceClient::new(self.0.channel())
     }
 
     fn grants_client(
         &self,
-    ) -> proto::grant_service_client::GrantServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::grant_service_client::GrantServiceClient<permguard_peer_client::grpc::AuthChannel>
+    {
         proto::grant_service_client::GrantServiceClient::new(self.0.channel())
     }
 
     fn evidence_client(
         &self,
-    ) -> proto::evidence_service_client::EvidenceServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::evidence_service_client::EvidenceServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::evidence_service_client::EvidenceServiceClient::new(self.0.channel())
     }
 }

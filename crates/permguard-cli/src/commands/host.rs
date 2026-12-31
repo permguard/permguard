@@ -1211,7 +1211,7 @@ fn streams(
     use permguard_client::host::StreamName;
 
     let host = online_host_about(globals, trace, about.resource())?;
-    let failed = |failure: permguard_client::catalog::Failure| Failure::from_client(&failure);
+    let failed = |failure: permguard_client::Failure| Failure::from_client(&failure);
     let args = match &action {
         StreamsAction::List => {
             render_json(&host.streams().map_err(failed)?, globals, trace)?;

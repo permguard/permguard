@@ -16,10 +16,9 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use permguard_client::narrate::Silent;
+use permguard_client::TlsOptions;
 use permguard_client::remote::Remote;
 use permguard_client::remote_http::HttpRemote;
-use permguard_client::tls::TlsOptions;
 use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_notp::{
     CommitPushRequest, FetchObjectsRequest, NegotiatePullRequest, NegotiatePullResponse,
@@ -28,6 +27,7 @@ use permguard_notp::{
 };
 use permguard_objects::digest::Digest;
 use permguard_objects::{cbor, compress};
+use permguard_peer_client::narrate::Silent;
 
 /// What the stub was asked, so a test can assert on the bytes that arrived.
 type Seen = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
@@ -537,7 +537,9 @@ fn a_token_never_travels_over_rest_in_the_clear() {
     let refused = HttpRemote::connect(
         &format!("http://{}", stub.address),
         &TlsOptions {
-            token: Some(permguard_client::tls::Secret::new(b"op-token-456".to_vec())),
+            token: Some(permguard_peer_client::tls::Secret::new(
+                b"op-token-456".to_vec(),
+            )),
             ..TlsOptions::default()
         },
         Box::new(Silent),

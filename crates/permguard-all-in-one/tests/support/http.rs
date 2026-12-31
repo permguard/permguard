@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_client::tls::TlsOptions;
+use permguard_client::TlsOptions;
 
 /// How long a test waits for a connection, a write or a read.
 const WAIT: Duration = Duration::from_secs(10);

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use permguard_client::tls::Secret;
+use permguard_peer_client::tls::Secret;
 
 /// The most a token file may hold: a token is a line, not a document.
 const TOKEN_FILE_MAX: u64 = 64 * 1024;

@@ -481,7 +481,7 @@ impl Kube {
             (endpoint.is_tls() && ca.exists()).then_some(ca)
         });
         let token = match token_file {
-            Some(path) => Some(permguard_client::tls::Secret::new(
+            Some(path) => Some(permguard_peer_client::tls::Secret::new(
                 std::fs::read_to_string(&path)
                     .map_err(|error| format!("reading {}: {error}", path.display()))?
                     .trim()
@@ -490,7 +490,7 @@ impl Kube {
             )),
             None => None,
         };
-        let tls = permguard_client::tls::TlsOptions {
+        let tls = permguard_client::TlsOptions {
             ca_file,
             token,
             ..Default::default()

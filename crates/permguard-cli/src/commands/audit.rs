@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use permguard_client::audit::AuditClient;
-use permguard_client::tls::ServerTrusted;
 use permguard_host::authz::server::UnderAnchor;
+use permguard_peer_client::tls::ServerTrusted;
 
 use super::host::{Reserved, render_json, rooted_file};
 use crate::args::{AuditPlaneAction, Globals};
@@ -94,7 +94,7 @@ pub(super) fn audit_planes(
     Ok(clients)
 }
 
-fn failed(failure: permguard_client::failure::Failure) -> Failure {
+fn failed(failure: permguard_client::Failure) -> Failure {
     Failure::from_client(&failure)
 }
 

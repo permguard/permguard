@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The surfaces over gRPC: the generated wire types of each contract in, the client's own vocabulary
-//! out, over `permguard-peer-client`'s [`GrpcChannel`].
+//! out, over `permguard-peer-client`'s [`GrpcChannel`], the one item of its transport they show.
 //!
 //! | Module    | Holds                                                    |
 //! | --------- | -------------------------------------------------------- |
@@ -16,10 +16,10 @@
 #[cfg(any(feature = "catalog", feature = "notp"))]
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
-#[cfg(any(feature = "catalog", feature = "notp", feature = "host"))]
-use crate::failure::Failure;
 #[cfg(any(feature = "catalog", feature = "notp"))]
 use crate::v1 as proto;
+#[cfg(any(feature = "catalog", feature = "notp", feature = "host"))]
+use permguard_peer_client::failure::Failure;
 
 #[cfg(feature = "catalog")]
 mod catalog;
@@ -44,10 +44,8 @@ pub use data::probe_data_plane;
 pub use notp::GrpcRemote;
 #[cfg(feature = "pdp")]
 pub use pdp::GrpcPdp;
-pub use permguard_peer_client::grpc::{
-    AuthChannel, GRPC_ERROR_CLASS, GRPC_ERROR_CODE, GrpcChannel, Limits, failure_of, reason_of,
-    refusal_of,
-};
+/// The channel a call of these surfaces is made on.
+pub use permguard_peer_client::grpc::GrpcChannel;
 
 /// What a plane says it is.
 #[cfg(any(feature = "control", feature = "data"))]

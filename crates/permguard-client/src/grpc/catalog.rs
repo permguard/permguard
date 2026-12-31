@@ -6,13 +6,11 @@
 use permguard_core::catalog::{DEFAULT_REF, FIRST_REVISION, Ledger, LedgerState, Zone};
 use permguard_core::identifier::{HostId, LedgerId, Tenant, ZoneId};
 
-use super::{
-    AuthChannel, GrpcChannel, failure_of, id_of, provenance_of, source_host_of, source_zone_of,
-    undecoded,
-};
+use super::{GrpcChannel, id_of, provenance_of, source_host_of, source_zone_of, undecoded};
 use crate::catalog::ServedLedger;
-use crate::failure::Failure as CatalogFailure;
 use crate::v1 as proto;
+use permguard_peer_client::failure::Failure as CatalogFailure;
+use permguard_peer_client::grpc::{AuthChannel, failure_of};
 
 /// A fence as gRPC answers it.
 fn fence_of(fence: Option<proto::Fence>) -> Result<crate::catalog::Fence, CatalogFailure> {
@@ -365,7 +363,7 @@ impl GrpcAdmin {
         proto::zone_catalog_client::ZoneCatalogClient::new(self.0.channel())
             // An export's archive is as large as the server lets one message be (WP-7.10): the
             // same ceiling REST reads under.
-            .max_decoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn failure(status: tonic::Status) -> CatalogFailure {

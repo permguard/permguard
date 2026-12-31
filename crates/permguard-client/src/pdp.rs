@@ -42,11 +42,11 @@
 
 use serde_json::{Map, Value};
 
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
 #[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 #[cfg(feature = "http")]
 /// How long one decision may take. A PDP that has not answered in five
@@ -66,11 +66,11 @@ pub trait Pdp {
 /// The client for an endpoint, chosen by its scheme.
 ///
 /// `narrator` is told about each exchange — the CLI's `-v`, a server's
-/// tracing — and [`crate::narrate::Silent`] for a caller that does not care.
+/// tracing — and [`permguard_peer_client::narrate::Silent`] for a caller that does not care.
 pub fn client(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn Pdp>, String> {
     if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
@@ -100,7 +100,7 @@ impl HttpPdp {
     fn new(
         endpoint: Endpoint,
         tls: TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let client = Client::new(TIMEOUT, tls, endpoint.is_tls())
             .map_err(|error| error.to_string())?

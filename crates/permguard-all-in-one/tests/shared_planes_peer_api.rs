@@ -29,11 +29,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_client::credentials::CertificateCredential;
 use permguard_client::host_v1 as proto;
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
@@ -44,6 +40,10 @@ use permguard_host::membership::registration::registrar::{
 };
 use permguard_host::membership::registration::store::VolumeRegistrations;
 use permguard_host_core::ids::PlaneId;
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
 const AUTHORITY_PLANE: &str =

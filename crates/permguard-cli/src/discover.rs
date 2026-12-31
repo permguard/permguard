@@ -36,9 +36,9 @@ use serde::{Deserialize, Serialize};
 use crate::output::{Report, printable};
 use crate::trace::Trace;
 use permguard_client::Endpoint;
+use permguard_client::TlsOptions;
 use permguard_client::documents::{self, Documents, Interface, Plane};
 use permguard_client::http::Client;
-use permguard_client::tls::TlsOptions;
 
 /// The well-known path every layer of the chain starts from.
 const WELL_KNOWN: &str = "/.well-known/server-configuration";
@@ -59,7 +59,7 @@ pub enum DiscoverError {
     /// The start address could not be reached: the transport's failure, with its code and
     /// class, a certificate or a scheme the operator's to fix (DEC-0008 option A, BUG-0253), and
     /// the sentence that says so.
-    Unanswered(permguard_client::failure::Failure, String),
+    Unanswered(permguard_client::Failure, String),
 }
 
 /// What the walk found from one address.
@@ -255,7 +255,7 @@ struct Walk<'a> {
     visited: HashSet<String>,
     trace: &'a Trace,
     /// The first transport failure, kept to report the start address with.
-    failed: Option<permguard_client::failure::Failure>,
+    failed: Option<permguard_client::Failure>,
 }
 
 impl Walk<'_> {
@@ -323,7 +323,7 @@ impl Walk<'_> {
             &url,
             plane,
             self.tls,
-            Box::new(permguard_client::narrate::Silent),
+            Box::new(permguard_peer_client::narrate::Silent),
         ) {
             Ok(read) => read,
             Err(why) => {

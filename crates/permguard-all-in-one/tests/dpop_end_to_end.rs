@@ -36,12 +36,16 @@ use std::sync::{Arc, Mutex};
 
 use permguard_authority_contract::management::{Attach, NewIdentity};
 use permguard_authority_plane::state::files::FileTable;
+use permguard_client::Failure;
 use permguard_client::authority::TokenAsk;
-use permguard_client::credentials::{Authorizer, Certificate, CertificateCredential, Listener};
-use permguard_client::failure::Failure;
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{Secret, TlsOptions};
-use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
+use permguard_peer_client::credentials::{
+    Authorizer, Certificate, CertificateCredential, Listener,
+};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::token_source::{
+    self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource,
+};
 
 /// The development Authority Plane's identifier, as its credential names it.
 const AUTHORITY_PLANE: &str =

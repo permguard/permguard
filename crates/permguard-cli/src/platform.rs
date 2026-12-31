@@ -21,11 +21,11 @@
 use std::sync::Arc;
 
 use permguard_client::TlsOptions;
-use permguard_client::tls::ServerTrusted;
 use permguard_core::identifier::{Kind, PermguardId};
 use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::platform::document::{WELL_KNOWN_PATH, decode};
+use permguard_peer_client::tls::ServerTrusted;
 
 use crate::args::Globals;
 use crate::failure::Failure;
@@ -179,7 +179,8 @@ pub fn read(
         )),
     }
     tls.expect_identifier = identifier.as_ref().map(ToString::to_string);
-    let failed = |error: &permguard_client::http::Error| Failure::from_client(&error.failure());
+    let failed =
+        |error: &permguard_peer_client::http::Error| Failure::from_client(&error.failure());
     let endpoint = permguard_client::Endpoint::parse(&address)
         .map_err(|error| Failure::usage(format!("the Platform Plane `{address}`: {error}")))?;
     let answer = permguard_client::http::Client::new(READ_TIMEOUT, tls, true)

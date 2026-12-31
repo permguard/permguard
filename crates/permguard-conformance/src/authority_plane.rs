@@ -146,7 +146,7 @@ pub fn run(options: &Options) -> Result<Vec<Checked>, String> {
     let client_id = match &options.client_id {
         Some(client_id) => client_id.clone(),
         None => {
-            use permguard_client::credentials::Certificate;
+            use permguard_peer_client::credentials::Certificate;
             let named = Certificate::read(&options.certificate, &options.key)?.client_id;
             named.ok_or_else(|| {
                 format!(

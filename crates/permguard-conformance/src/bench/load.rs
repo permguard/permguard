@@ -83,8 +83,8 @@ impl Client {
             "http" => Ok(Self::Http(HttpClient::new(http)?)),
             "grpc" => Ok(Self::Grpc(permguard_client::pdp::client(
                 grpc,
-                &permguard_client::tls::TlsOptions::default(),
-                Box::new(permguard_client::narrate::Silent),
+                &permguard_client::TlsOptions::default(),
+                Box::new(permguard_peer_client::narrate::Silent),
             )?)),
             other => Err(format!("no interface `{other}`")),
         }

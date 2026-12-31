@@ -20,7 +20,7 @@ use crate::grpc::GrpcRemote;
 use crate::remote::{RefAnswer, Remote};
 #[cfg(feature = "http")]
 use crate::remote_http::HttpRemote;
-use crate::tls::TlsOptions;
+use permguard_peer_client::tls::TlsOptions;
 
 /// Whether a discovery document is the control plane's: a remote is the plane that clones and
 /// applies ledgers, and another Permguard plane is refused by name, on both transports (BUG-0022,
@@ -63,7 +63,7 @@ impl AnyRemote {
     pub fn connect(
         url: &str,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         if permguard_peer_client::transport::is_grpc(url) {
             #[cfg(feature = "grpc")]
@@ -117,7 +117,7 @@ impl AnyRemote {
 
     /// The last failure this remote met, taken, with the class and code the engine's `String`
     /// cannot carry: what a command reports a remote's refusal or absence with (BUG-0002).
-    pub fn take_failure(&self) -> Option<crate::failure::Failure> {
+    pub fn take_failure(&self) -> Option<permguard_peer_client::failure::Failure> {
         match self {
             #[cfg(feature = "http")]
             Self::Http(remote) => remote.take_failure(),
@@ -230,7 +230,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
-    use crate::narrate::Silent;
+    use permguard_peer_client::narrate::Silent;
 
     fn scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

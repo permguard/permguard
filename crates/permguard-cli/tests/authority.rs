@@ -2467,9 +2467,9 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
 /// would be: what the library's calls over gRPC carry, bound to that certificate, which the
 /// connection shows beside it.
 fn admin_token(endpoint: &str, ca: &str, administrator: &Issued) -> String {
+    use permguard_client::TlsOptions;
     use permguard_client::authority::TokenAsk;
-    use permguard_client::narrate::Silent;
-    use permguard_client::tls::TlsOptions;
+    use permguard_peer_client::narrate::Silent;
     permguard_client::authority::client(
         endpoint,
         &TlsOptions {
@@ -3426,14 +3426,14 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let token = admin_token(&endpoint, &ca, &served.administrator);
     let grpc = permguard_client::authority::management(
         &format!("grpcs://localhost:{}", served.address.port()),
-        &permguard_client::tls::TlsOptions {
+        &permguard_client::TlsOptions {
             ca_file: Some(PathBuf::from(&ca)),
             cert_file: Some(served.administrator.certificate.clone()),
             key_file: Some(served.administrator.key.clone()),
-            token: Some(permguard_client::tls::Secret::new(token.into_bytes())),
-            ..permguard_client::tls::TlsOptions::default()
+            token: Some(permguard_peer_client::tls::Secret::new(token.into_bytes())),
+            ..permguard_client::TlsOptions::default()
         },
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("the Authority Plane over gRPC");
     let listed = grpc
@@ -4056,8 +4056,8 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
 #[test]
 fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_its_own_identity() {
     use permguard_client::authority::TokenAsk;
-    use permguard_client::narrate::Silent;
-    use permguard_client::tls::{Secret, TlsOptions};
+    use permguard_peer_client::narrate::Silent;
+    use permguard_peer_client::tls::{Secret, TlsOptions};
 
     let dir = scratch("whoami-own-identity");
     let (ca, certificate, key) = pki(&dir);

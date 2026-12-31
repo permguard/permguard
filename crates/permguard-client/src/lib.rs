@@ -53,6 +53,11 @@ compile_error!(
 // The transports.
 #[cfg(feature = "grpc")]
 pub mod grpc;
+/// REST: the connection the calls of `catalog` are made on.
+#[cfg(feature = "http")]
+pub mod http {
+    pub use permguard_peer_client::http::Client;
+}
 
 // The generated contracts the gRPC transport speaks, each with the surfaces that name it.
 #[cfg(all(feature = "grpc", feature = "authority"))]
@@ -104,18 +109,12 @@ pub mod remote_http;
 #[cfg(feature = "temporal")]
 pub mod temporal;
 
-// The transports, what they trust and what they show are `permguard-peer-client`'s; its modules are
-// reachable from here, for a caller of a surface names them in what it passes and in what it reads.
-#[cfg(feature = "http")]
-pub use permguard_peer_client::http;
-#[cfg(feature = "authority")]
-pub use permguard_peer_client::token_source;
-#[cfg(feature = "grpc")]
-pub use permguard_peer_client::workload_api;
-pub use permguard_peer_client::{
-    Endpoint, MAX_RESPONSE_BYTES, Narrator, TlsOptions, credentials, dpop, encode, endpoint,
-    failure, narrate, tls,
-};
+// What the signatures of the surfaces name of `permguard-peer-client`: where a server is, what it
+// takes to trust it, who is told of each exchange, and what a call that failed says. `http` and
+// `grpc` name the connection some of them take, and `authority` shows the token exchange, which is
+// part of that surface. Nothing else of it is reachable from here: what builds a credential, a
+// token's source or a proof names that crate.
+pub use permguard_peer_client::{Endpoint, Narrator, TlsOptions, failure::Failure};
 
 // The verified local mirror is `permguard-mirror`'s; its modules stay reachable from here, where the
 // command line and Permguard Admin already name them.

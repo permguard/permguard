@@ -62,7 +62,7 @@ pub fn catalog_command(
     // fix, a plane that is not answering and a failure inside one exit as three different
     // statuses here exactly as they do from `check`. The message stays clean: the code is its own
     // field, and only the terminal rendering appends it in parentheses.
-    let failed = |failure: catalog::Failure| Failure::from_client(&failure);
+    let failed = |failure: permguard_client::Failure| Failure::from_client(&failure);
 
     match action {
         CatalogAction::Zones(action) => match action {

@@ -28,14 +28,14 @@ use permguard_host::gc::{Entry, Kept, Report};
 use super::GrpcHost;
 #[cfg(feature = "http")]
 use super::RestHost;
+use super::segment;
 #[cfg(feature = "http")]
 use super::{json, query_value};
-use super::{segment, usage};
-use crate::failure::Failure;
 #[cfg(feature = "grpc")]
 use crate::host_proto as map;
 #[cfg(feature = "grpc")]
 use crate::host_v1 as proto;
+use permguard_peer_client::failure::Failure;
 
 /// The Host's key rings, audit trails, configuration and plans (TC-2).
 pub trait Operations {
@@ -404,13 +404,17 @@ fn plan_in(plan: proto::OperationPlan) -> PlanView {
 
 #[cfg(feature = "grpc")]
 impl GrpcHost {
-    fn keys_client(&self) -> proto::key_service_client::KeyServiceClient<crate::grpc::AuthChannel> {
+    fn keys_client(
+        &self,
+    ) -> proto::key_service_client::KeyServiceClient<permguard_peer_client::grpc::AuthChannel> {
         proto::key_service_client::KeyServiceClient::new(self.0.channel())
     }
 
     pub(super) fn operations_client(
         &self,
-    ) -> proto::operations_service_client::OperationsServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::operations_service_client::OperationsServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::operations_service_client::OperationsServiceClient::new(self.0.channel())
     }
 }
@@ -425,7 +429,7 @@ impl Operations for GrpcHost {
                 self.keys_client()
                     .list_key_rings(proto::ListKeyRingsRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Rings {
             rings: answer
                 .rings
@@ -450,7 +454,7 @@ impl Operations for GrpcHost {
                     ring: ring.to_owned(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(ring_in(answer))
     }
 
@@ -465,7 +469,7 @@ impl Operations for GrpcHost {
                         ring: ring.to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(key_states_in(answer))
     }
 
@@ -482,7 +486,7 @@ impl Operations for GrpcHost {
                         expected_epoch: request.expected_epoch,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(RingRotated {
             receipt: map::receipt(answer.receipt),
             kid: answer.kid,
@@ -505,7 +509,7 @@ impl Operations for GrpcHost {
                         expected_epoch: request.expected_epoch,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Planned {
             plan_id: answer.plan_id,
             plan_digest: answer.plan_digest,
@@ -518,7 +522,7 @@ impl Operations for GrpcHost {
 
     fn run_key_revoke(&self, ring: &str, request: &RunKeyRevoke) -> Result<KeyRevoked, Failure> {
         segment(ring)?;
-        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let receipt = map::raw(&request.receipt).map_err(Failure::usage)?;
         let answer = self
             .0
             .run(
@@ -530,7 +534,7 @@ impl Operations for GrpcHost {
                         receipt,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(KeyRevoked {
             receipt: map::receipt(answer.receipt),
             kid: answer.kid,
@@ -550,7 +554,7 @@ impl Operations for GrpcHost {
                         limit: asked.limit,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(KeyBundlePage {
             resource: answer.resource,
             manifest: map::b64(&answer.manifest),
@@ -577,7 +581,7 @@ impl Operations for GrpcHost {
                         limit: asked.limit,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AuditRecordPage {
             class: answer.class,
             resource: answer.resource,
@@ -606,7 +610,7 @@ impl Operations for GrpcHost {
                         period: blank(asked.period.as_ref()),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AuditCheckpoints {
             class: answer.class,
             resource: answer.resource,
@@ -633,7 +637,7 @@ impl Operations for GrpcHost {
                         resource: request.resource.clone(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AuditCheckpointTaken {
             class: answer.class,
             resource: answer.resource,
@@ -661,7 +665,7 @@ impl Operations for GrpcHost {
                         limit: asked.limit,
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(AuditExportPage {
             class: answer.class,
             resource: answer.resource,
@@ -685,7 +689,7 @@ impl Operations for GrpcHost {
                 self.operations_client()
                     .get_effective_config(proto::GetEffectiveConfigRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Effective {
             revision: answer.revision,
             settings: answer
@@ -722,7 +726,7 @@ impl Operations for GrpcHost {
                         status: status.unwrap_or_default().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(PlanList {
             plans: answer.plans.into_iter().map(plan_in).collect(),
         })
@@ -740,7 +744,7 @@ impl Operations for GrpcHost {
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(PlanApproved {
             receipt: map::receipt(answer.receipt),
             plan: plan_in(answer.plan.unwrap_or_default()),
@@ -755,7 +759,7 @@ impl Operations for GrpcHost {
                 self.operations_client()
                     .prepare_backup(proto::PrepareBackupRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(BackupPrepared {
             operation_id: answer.operation_id,
             manifest: answer.manifest,
@@ -776,7 +780,7 @@ impl Operations for GrpcHost {
                         snapshot_id: request.snapshot_id.clone(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(ended(
             answer.backup,
             answer.state,
@@ -795,7 +799,7 @@ impl Operations for GrpcHost {
                         token: request.token.clone(),
                     }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(ended(
             answer.backup,
             answer.state,
@@ -812,7 +816,7 @@ impl Operations for GrpcHost {
                 self.operations_client()
                     .list_backups(proto::ListBackupsRequest {}),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(BackupList {
             backups: answer
                 .backups
@@ -841,7 +845,7 @@ impl Operations for GrpcHost {
                     resource: request.resource.clone().unwrap_or_default(),
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(GcPlanned {
             receipt: map::b64(&answer.receipt),
             job: answer.job,
@@ -856,7 +860,7 @@ impl Operations for GrpcHost {
 
     fn run_gc(&self, job: &str, request: &RunGc) -> Result<GcRan, Failure> {
         segment(job)?;
-        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let receipt = map::raw(&request.receipt).map_err(Failure::usage)?;
         let answer = self
             .0
             .run(
@@ -867,7 +871,7 @@ impl Operations for GrpcHost {
                     receipt,
                 }),
             )
-            .map_err(crate::grpc::failure_of)?;
+            .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(GcRan {
             receipt: map::receipt(answer.receipt),
             job: answer.job,

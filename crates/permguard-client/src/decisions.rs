@@ -24,10 +24,10 @@ use permguard_core::identifier::{HostId, Tenant, host_id};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::endpoint::Endpoint;
+use permguard_peer_client::endpoint::Endpoint;
 #[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 #[cfg(feature = "http")]
 /// How long one shipment may take.
@@ -50,8 +50,8 @@ impl<T: DecisionReader + Send + Sync> DecisionLog for T {}
 /// with the same types, and callers never branch on the scheme themselves.
 pub fn client(
     url: &str,
-    tls: &crate::tls::TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    tls: &permguard_peer_client::tls::TlsOptions,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn DecisionLog>, String> {
     if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
@@ -328,7 +328,7 @@ impl HttpSink {
     pub fn connect(
         url: &str,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
         let client = Client::new(TIMEOUT, tls.clone(), endpoint.is_tls())
@@ -365,8 +365,8 @@ impl DecisionReader for HttpSink {
     ) -> Result<serde_json::Value, ReadError> {
         let mut path = format!(
             "/decisions/v1/streams/{}/{}/signers?tenant={tenant}",
-            crate::encode::value(pdp_id),
-            crate::encode::value(instance)
+            permguard_peer_client::encode::value(pdp_id),
+            permguard_peer_client::encode::value(instance)
         );
         if from_seq > 0 {
             path.push_str(&format!("&from_seq={from_seq}"));
@@ -425,8 +425,8 @@ impl DecisionReader for HttpSink {
                 ledger,
             } => format!(
                 "/decisions/v1/zones/{}/ledgers/{}/records?tenant={tenant}",
-                crate::encode::value(zone),
-                crate::encode::value(ledger)
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger)
             ),
             ReadScope::Stream {
                 tenant,
@@ -434,8 +434,8 @@ impl DecisionReader for HttpSink {
                 instance,
             } => format!(
                 "/decisions/v1/streams/{}/{}/records?tenant={tenant}",
-                crate::encode::value(pdp_id),
-                crate::encode::value(instance)
+                permguard_peer_client::encode::value(pdp_id),
+                permguard_peer_client::encode::value(instance)
             ),
         };
         if window.limit_records > 0 {
@@ -450,10 +450,16 @@ impl DecisionReader for HttpSink {
         // Offsets and watermarks are opaque and base64url, so they are already safe in a query
         // string: encoding them again would change them.
         if let Some(offset) = &window.from {
-            path.push_str(&format!("&from={}", crate::encode::value(offset)));
+            path.push_str(&format!(
+                "&from={}",
+                permguard_peer_client::encode::value(offset)
+            ));
         }
         if let Some(until) = &window.until {
-            path.push_str(&format!("&until={}", crate::encode::value(until)));
+            path.push_str(&format!(
+                "&until={}",
+                permguard_peer_client::encode::value(until)
+            ));
         }
         if window.wait_ms > 0 {
             path.push_str(&format!("&wait_ms={}", window.wait_ms));

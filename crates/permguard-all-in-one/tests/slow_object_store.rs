@@ -175,14 +175,15 @@ struct Ports {
 
 /// A client trusting the volume's local CA, presenting the certificate `stem`, sending `token`
 /// when given.
-fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::tls::TlsOptions {
+fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::TlsOptions {
     let tls = dir.join("tls");
-    permguard_client::tls::TlsOptions {
+    permguard_client::TlsOptions {
         ca_file: Some(tls.join("ca.pem")),
         cert_file: Some(tls.join(format!("{stem}.pem"))),
         key_file: Some(tls.join(format!("{stem}.key"))),
-        token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
-        ..permguard_client::tls::TlsOptions::default()
+        token: token
+            .map(|token| permguard_peer_client::tls::Secret::new(token.as_bytes().to_vec())),
+        ..permguard_client::TlsOptions::default()
     }
 }
 
@@ -191,7 +192,7 @@ fn administrator_toward(dir: &Path, authority: u16, resource: &str) -> String {
     permguard_client::authority::client(
         &format!("https://localhost:{authority}"),
         &presenting(dir, "administrator", None),
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("the Authority Plane's client")
     .issue_token(&permguard_client::authority::TokenAsk {
@@ -227,7 +228,7 @@ impl Pulled {
 /// The ledger's pull, as a client starts one: everything reachable from `main`, nothing held.
 #[derive(Clone)]
 struct Puller {
-    tls: permguard_client::tls::TlsOptions,
+    tls: permguard_client::TlsOptions,
     url: String,
     path: String,
 }

@@ -19,11 +19,11 @@ use permguard_notp::{
 use permguard_objects::{compress, limits};
 use serde::Deserialize;
 
-use crate::endpoint::Endpoint;
-use crate::http::Client;
-use crate::narrate::Narrator;
 use crate::remote::{RefAnswer, Remote};
-use crate::tls::TlsOptions;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::narrate::Narrator;
+use permguard_peer_client::tls::TlsOptions;
 
 /// A remote reached over the control plane's HTTP surface.
 pub struct HttpRemote {
@@ -44,7 +44,7 @@ pub struct HttpRemote {
     /// the engine: batches leave compressed and arrive decompressed.
     compression: RefCell<Option<String>>,
     /// The last failure, with the class and code a string loses (BUG-0002, BUG-0087).
-    failed: RefCell<Option<crate::failure::Failure>>,
+    failed: RefCell<Option<permguard_peer_client::failure::Failure>>,
     /// The tenant the ledger's zone belongs to, `application` when none is named: what the
     /// catalog builds the call's resource from before it reads the zone.
     tenant: RefCell<Option<String>>,
@@ -116,7 +116,7 @@ impl HttpRemote {
         let body = self.get_json(&format!(
             "{}/control-plane/v1/ring-statement?challenge={}",
             self.prefix,
-            crate::encode::value(challenge)
+            permguard_peer_client::encode::value(challenge)
         ))?;
         let answer = serde_json::from_slice::<Answer>(&body)
             .map_err(|error| format!("the first-contact answer does not parse: {error}"))?;
@@ -134,12 +134,12 @@ impl HttpRemote {
 
     /// The last failure this remote met, taken: its class and code, which the `String` the
     /// engine sees cannot carry.
-    pub fn take_failure(&self) -> Option<crate::failure::Failure> {
+    pub fn take_failure(&self) -> Option<permguard_peer_client::failure::Failure> {
         self.failed.borrow_mut().take()
     }
 
     /// Keeps `failure` for [`take_failure`](Self::take_failure) and answers its sentence.
-    fn failed(&self, failure: crate::failure::Failure) -> String {
+    fn failed(&self, failure: permguard_peer_client::failure::Failure) -> String {
         let said = failure.detail.clone();
         *self.failed.borrow_mut() = Some(failure);
         said
@@ -147,7 +147,7 @@ impl HttpRemote {
 
     /// A transport that could not reach the server: the world's, unless what was refused is the
     /// operator's to fix, a certificate or a scheme (DEC-0008 option A).
-    fn unreachable(&self, error: &crate::http::Error) -> String {
+    fn unreachable(&self, error: &permguard_peer_client::http::Error) -> String {
         self.failed(error.failure())
     }
 
@@ -224,9 +224,9 @@ impl HttpRemote {
 /// A refusal, as every other client of this crate reads one: the server's class, code and
 /// sentence; a denial at a listener's gate, its code and no class (TC-1); anything else, the status
 /// (BUG-0087).
-fn refusal(body: &[u8], status: u16) -> crate::failure::Failure {
+fn refusal(body: &[u8], status: u16) -> permguard_peer_client::failure::Failure {
     if let Ok(refusal) = serde_json::from_slice::<Refusal>(body) {
-        return crate::failure::Failure {
+        return permguard_peer_client::failure::Failure {
             usage: matches!(
                 refusal.class.as_str(),
                 "validation" | "conflict" | "not_found"
@@ -237,13 +237,13 @@ fn refusal(body: &[u8], status: u16) -> crate::failure::Failure {
         };
     }
     match serde_json::from_slice::<permguard_core::api::WireDenial>(body) {
-        Ok(denial) if matches!(status, 401 | 403) => crate::failure::Failure {
+        Ok(denial) if matches!(status, 401 | 403) => permguard_peer_client::failure::Failure {
             class: String::new(),
             reason: denial.code,
             detail: denial.message,
             usage: true,
         },
-        _ => crate::failure::Failure {
+        _ => permguard_peer_client::failure::Failure {
             class: "internal".to_owned(),
             reason: permguard_core::codes::client::HTTP_STATUS.to_owned(),
             detail: format!("the server answered {status}"),
@@ -266,7 +266,7 @@ pub(crate) fn split_prefix(url: &str) -> Result<(String, String), String> {
     let (authority, prefix) = rest.split_once('/').unwrap_or((rest, ""));
     // The base is read through the one endpoint grammar (DEC-0017): its port, userinfo, query and
     // fragment, and its canonical form.
-    let base = crate::Endpoint::parse(&format!("{scheme}://{authority}"))
+    let base = permguard_peer_client::Endpoint::parse(&format!("{scheme}://{authority}"))
         .map_err(|error| error.to_string())?
         .to_string();
     if prefix.contains(['?', '#']) {
@@ -296,13 +296,13 @@ impl Remote for HttpRemote {
             .tenant
             .borrow()
             .as_deref()
-            .map(|tenant| format!("?tenant={}", crate::encode::value(tenant)))
+            .map(|tenant| format!("?tenant={}", permguard_peer_client::encode::value(tenant)))
             .unwrap_or_default();
         let ledger_body = self.get_json(&format!(
             "{}/catalog/v1/zones/{}/ledgers/{}{tenant}",
             self.prefix,
-            crate::encode::value(zone),
-            crate::encode::value(ledger)
+            permguard_peer_client::encode::value(zone),
+            permguard_peer_client::encode::value(ledger)
         ))?;
         let ledger = serde_json::from_slice::<LedgerAnswer>(&ledger_body)
             .map_err(|error| format!("the ledger answer does not parse: {error}"))?;

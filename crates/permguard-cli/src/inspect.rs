@@ -451,7 +451,7 @@ fn read_plane_grpc(
     let channel = permguard_client::grpc::GrpcChannel::connect(
         &endpoint.to_string(),
         prober.tls,
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .map_err(|detail| Unreachable {
         reason: permguard_core::codes::client::CONNECT_FAILED.to_owned(),
@@ -466,7 +466,7 @@ fn read_plane_grpc(
     let (info, health) = answered.map_err(|status| {
         // A denial at the gate, or a refusal the channel diagnosed as the operator's (a
         // certificate, a scheme), carries its code: the plane answered and refused.
-        let denied = permguard_client::grpc::refusal_of(&status);
+        let denied = permguard_peer_client::grpc::refusal_of(&status);
         match denied {
             Some(code) => Unreachable {
                 reason: code,
@@ -474,7 +474,7 @@ fn read_plane_grpc(
                 refused: true,
             },
             None => Unreachable {
-                reason: permguard_client::grpc::reason_of(&status).to_owned(),
+                reason: permguard_peer_client::grpc::reason_of(&status).to_owned(),
                 detail: format!("`{endpoint}` did not answer GetInfo: {}", status.message()),
                 refused: false,
             },

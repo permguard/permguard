@@ -33,14 +33,14 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::CertificateCredential;
-use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{HostId, PermguardId};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
 use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
 const AUTHORITY_PLANE: &str =

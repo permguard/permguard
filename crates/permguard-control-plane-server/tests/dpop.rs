@@ -607,11 +607,11 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
     // gRPC: the same on the same port, the proof as `dpop` metadata.
     let channel = permguard_client::grpc::GrpcChannel::connect(
         &format!("grpcs://localhost:{port}"),
-        &permguard_client::tls::TlsOptions {
+        &permguard_client::TlsOptions {
             ca_file: Some(ca),
-            ..permguard_client::tls::TlsOptions::default()
+            ..permguard_client::TlsOptions::default()
         },
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("a channel");
     let rpc_url = format!("https://localhost:{port}/permguard.control.v1.ZoneCatalog/ListZones");
@@ -637,7 +637,7 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
     let refused =
         call("DPoP", Some(&key.proof("POST", &rpc_url, &token, None))).expect_err("no nonce yet");
     assert_eq!(
-        permguard_client::grpc::refusal_of(&refused).as_deref(),
+        permguard_peer_client::grpc::refusal_of(&refused).as_deref(),
         Some(permguard_core::codes::iam::USE_DPOP_NONCE),
         "{refused:?}"
     );
@@ -651,7 +651,7 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
     call("DPoP", Some(&proof)).expect("served with its proof and the nonce");
     let replayed = call("DPoP", Some(&proof)).expect_err("the same proof again");
     assert_eq!(
-        permguard_client::grpc::refusal_of(&replayed).as_deref(),
+        permguard_peer_client::grpc::refusal_of(&replayed).as_deref(),
         Some(permguard_core::codes::iam::DPOP_PROOF_REPLAYED),
         "{replayed:?}"
     );

@@ -14,12 +14,13 @@ use permguard_notp::{
 use permguard_objects::digest::Digest;
 use permguard_objects::{compress, limits};
 
-use super::{AuthChannel, GrpcChannel, control, failure_of, id_of, provenance_of};
-use crate::failure::Failure as CatalogFailure;
-use crate::narrate::Narrator;
+use super::{GrpcChannel, control, id_of, provenance_of};
 use crate::remote::{RefAnswer, Remote};
-use crate::tls::TlsOptions;
 use crate::v1 as proto;
+use permguard_peer_client::failure::Failure as CatalogFailure;
+use permguard_peer_client::grpc::{AuthChannel, failure_of};
+use permguard_peer_client::narrate::Narrator;
+use permguard_peer_client::tls::TlsOptions;
 
 /// Whether `document` is a Permguard control plane's discovery document.
 fn plane_document(document: &str) -> Result<(), String> {
@@ -167,7 +168,7 @@ impl GrpcRemote {
             // Above tonic's 4 MiB default, deliberately: a fetch batch is as
             // large as the server negotiated, and the negotiation is the
             // authority — bounded by the crate-wide response ceiling.
-            .max_decoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn bound(&self) -> Result<(ZoneId, LedgerId), String> {

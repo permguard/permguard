@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
+use permguard_client::TlsOptions;
+use permguard_peer_client::narrate::Silent;
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));

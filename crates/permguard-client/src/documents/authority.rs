@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::{Documents, HealthComponent, Interface, Plane, decoded, health_document, not_on, run};
 use crate::authority_v1 as proto;
-use crate::failure::Failure;
-use crate::grpc::GrpcChannel;
+use permguard_peer_client::failure::Failure;
+use permguard_peer_client::grpc::GrpcChannel;
 
 /// The Authority Plane's documents, over gRPC.
 pub(super) struct Published(pub(super) GrpcChannel);

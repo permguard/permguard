@@ -493,7 +493,7 @@ pub(crate) fn server_name_of(
             None => return Ok(None),
         },
     };
-    permguard_client::tls::server_name(&value).map_err(|_| {
+    permguard_peer_client::tls::server_name(&value).map_err(|_| {
         Failure::usage(format!(
             "{said} is `{value}`, which is not a name a certificate can be checked against: \
              write a host name, such as localhost, or an IP address"
@@ -532,8 +532,8 @@ pub fn credential_files(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-) -> Result<Option<permguard_client::credentials::CertificateFiles>, Failure> {
-    use permguard_client::credentials::KeyAt;
+) -> Result<Option<permguard_peer_client::credentials::CertificateFiles>, Failure> {
+    use permguard_peer_client::credentials::KeyAt;
     let certificate = match &globals.credential_cert {
         Some(flag) => Some(rooted_at(&globals.workdir, flag)),
         None => configured("credential.cert", store, globals),
@@ -566,7 +566,7 @@ pub fn credential_files(
     };
     match (certificate, key) {
         (Some(certificate), Some(key)) => {
-            Ok(Some(permguard_client::credentials::CertificateFiles {
+            Ok(Some(permguard_peer_client::credentials::CertificateFiles {
                 certificate,
                 chain,
                 key,
@@ -595,8 +595,8 @@ fn key_by_reference(
     store: &Store,
     globals: &Globals,
     trace: &Trace,
-) -> Result<permguard_client::credentials::KeyAt, Failure> {
-    use permguard_client::credentials::KeyAt;
+) -> Result<permguard_peer_client::credentials::KeyAt, Failure> {
+    use permguard_peer_client::credentials::KeyAt;
     match reference.split_once(':') {
         Some(("env", name)) if !name.is_empty() => {
             trace.say(format!(
@@ -676,7 +676,7 @@ pub(crate) fn rooted_at(base: &std::path::Path, path: &std::path::Path) -> std::
 }
 
 /// Reads the bearer token from `path`, by the library's rule (TC-1): a refusal is a usage error.
-pub fn read_token(path: &std::path::Path) -> Result<permguard_client::tls::Secret, Failure> {
+pub fn read_token(path: &std::path::Path) -> Result<permguard_peer_client::tls::Secret, Failure> {
     crate::token::read(path).map_err(Failure::usage)
 }
 

@@ -472,14 +472,15 @@ impl Cluster {
         &self,
         credential: &Credential,
         token: Option<&str>,
-    ) -> permguard_client::tls::TlsOptions {
-        permguard_client::tls::TlsOptions {
+    ) -> permguard_client::TlsOptions {
+        permguard_client::TlsOptions {
             ca_file: Some(self.root.join("tls/ca.pem")),
             cert_file: Some(credential.certificate.clone()),
             key_file: Some(credential.key.clone()),
             chain_file: credential.chain.clone(),
-            token: token.map(|token| permguard_client::tls::Secret::new(token.as_bytes().to_vec())),
-            ..permguard_client::tls::TlsOptions::default()
+            token: token
+                .map(|token| permguard_peer_client::tls::Secret::new(token.as_bytes().to_vec())),
+            ..permguard_client::TlsOptions::default()
         }
     }
 
@@ -494,7 +495,7 @@ impl Cluster {
         permguard_client::authority::client(
             &format!("https://localhost:{}", self.authority),
             &self.presenting(credential, None),
-            Box::new(permguard_client::narrate::Silent),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the Authority Plane's client")
         .issue_token(&permguard_client::authority::TokenAsk {
@@ -801,7 +802,7 @@ impl Cluster {
             permguard_client::pdp::client(
                 &format!("https://localhost:{port}"),
                 &self.presenting(credential, Some(&token)),
-                Box::new(permguard_client::narrate::Silent),
+                Box::new(permguard_peer_client::narrate::Silent),
             )
             .expect("the Data Plane's client")
             .evaluate(&request)
@@ -820,17 +821,17 @@ impl Cluster {
         zone: &str,
         ledger: &str,
     ) -> serde_json::Value {
-        use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
-        let mut files = permguard_client::credentials::CertificateCredential::new(
+        use permguard_peer_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
+        let mut files = permguard_peer_client::credentials::CertificateCredential::new(
             credential.certificate.clone(),
             credential.key.clone(),
         );
         if let Some(chain) = &credential.chain {
             files = files.with_chain(chain.clone()).expect("a chain file");
         }
-        let trusted = permguard_client::tls::TlsOptions {
+        let trusted = permguard_client::TlsOptions {
             ca_file: Some(self.root.join("tls/ca.pem")),
-            ..permguard_client::tls::TlsOptions::default()
+            ..permguard_client::TlsOptions::default()
         };
         let source = Arc::new(
             TokenSource::new(
@@ -842,7 +843,7 @@ impl Cluster {
             )
             .expect("the client's token source"),
         );
-        let options = permguard_client::tls::TlsOptions {
+        let options = permguard_client::TlsOptions {
             authorizer: Some(source.toward(Some(DATA))),
             ..trusted
         };
@@ -851,7 +852,7 @@ impl Cluster {
             permguard_client::pdp::client(
                 &format!("https://localhost:{port}"),
                 &options,
-                Box::new(permguard_client::narrate::Silent),
+                Box::new(permguard_peer_client::narrate::Silent),
             )
             .expect("the Data Plane's client")
             .evaluate(&request)

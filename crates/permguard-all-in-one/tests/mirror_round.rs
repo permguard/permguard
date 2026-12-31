@@ -1283,7 +1283,7 @@ async fn a_recreated_ledger_replaces_its_deleted_namesake_at_once() {
     let catalog = permguard_client::catalog::client(
         &url,
         &permguard_client::TlsOptions::default(),
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
         None,
     )
     .expect("the catalog client connects");
@@ -1361,7 +1361,7 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
     let catalog = permguard_client::catalog::client(
         &url,
         &permguard_client::TlsOptions::default(),
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
         None,
     )
     .expect("the catalog client connects");

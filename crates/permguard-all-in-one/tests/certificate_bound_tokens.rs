@@ -32,8 +32,8 @@ use std::process::{Child, Command};
 
 use base64::Engine as _;
 use permguard_authority_contract::management::{Attach, NewIdentity};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str =

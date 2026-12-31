@@ -27,11 +27,11 @@ use permguard_core::identifier::Tenant;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::encode;
-use crate::endpoint::Endpoint;
+use permguard_peer_client::encode;
+use permguard_peer_client::endpoint::Endpoint;
 #[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 #[cfg(feature = "http")]
 /// How long one exchange may take.
@@ -53,7 +53,7 @@ impl HttpEventSink {
     pub fn connect(
         url: &str,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
         let client = Client::new(TIMEOUT, tls.clone(), endpoint.is_tls())
@@ -498,7 +498,7 @@ fn read_refusal(body: &str, status: u16) -> ReadError {
 pub fn client(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn EventLog>, String> {
     if url.starts_with("grpc") {
         #[cfg(feature = "grpc")]

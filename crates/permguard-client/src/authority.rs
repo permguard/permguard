@@ -38,13 +38,13 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "grpc")]
 use crate::authority_v1 as proto;
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
 #[cfg(feature = "grpc")]
-use crate::grpc::GrpcChannel;
+use permguard_peer_client::grpc::GrpcChannel;
 #[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 // ---- What a call is asked with -----------------------------------------------------------------
 
@@ -255,22 +255,12 @@ pub trait Management {
     fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure>;
 }
 
-#[cfg(feature = "http")]
-fn usage(detail: impl Into<String>) -> Failure {
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail: detail.into(),
-        usage: true,
-    }
-}
-
 /// The management level of the Authority Plane at `url`: REST for `https`/`http`, gRPC for
 /// `grpcs`/`grpc`, the bearer the options carry sent on every call.
 pub fn management(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn Management + Send + Sync>, String> {
     let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
     if endpoint.is_grpc() {
@@ -292,14 +282,14 @@ pub fn management(
 fn segment(text: &str) -> Result<String, Failure> {
     if text.is_empty() || text.contains(['/', '?', '#', '%']) || text.chars().any(char::is_control)
     {
-        return Err(usage(format!("`{text}` is not a name")));
+        return Err(Failure::usage(format!("`{text}` is not a name")));
     }
-    Ok(crate::encode::value(text))
+    Ok(permguard_peer_client::encode::value(text))
 }
 
 #[cfg(feature = "http")]
 fn json(body: &impl Serialize) -> Result<String, Failure> {
-    serde_json::to_string(body).map_err(|error| usage(error.to_string()))
+    serde_json::to_string(body).map_err(|error| Failure::usage(error.to_string()))
 }
 
 /// `path` asking the page after `page_token`, when one is given.
@@ -307,7 +297,10 @@ fn json(body: &impl Serialize) -> Result<String, Failure> {
 fn paged(mut path: String, page_token: Option<&str>) -> String {
     if let Some(page) = page_token.filter(|page| !page.is_empty()) {
         path.push(if path.contains('?') { '&' } else { '?' });
-        path.push_str(&format!("page_token={}", crate::encode::value(page)));
+        path.push_str(&format!(
+            "page_token={}",
+            permguard_peer_client::encode::value(page)
+        ));
     }
     path
 }
@@ -333,7 +326,7 @@ fn queried(path: String, query: &[(&str, Option<String>)]) -> String {
             value
                 .as_deref()
                 .filter(|value| !value.is_empty())
-                .map(|value| format!("{name}={}", crate::encode::value(value)))
+                .map(|value| format!("{name}={}", permguard_peer_client::encode::value(value)))
         })
         .collect();
     if members.is_empty() {
@@ -348,7 +341,7 @@ impl RestManagement {
     fn new(
         endpoint: Endpoint,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let client = Client::new(
             std::time::Duration::from_secs(30),
@@ -458,7 +451,7 @@ impl Management for RestManagement {
     ) -> Result<IdentitySourceAnswer, Failure> {
         let mut body = terms_body(terms);
         body["identity_source"] =
-            serde_json::to_value(source).map_err(|error| usage(error.to_string()))?;
+            serde_json::to_value(source).map_err(|error| Failure::usage(error.to_string()))?;
         self.change(
             "POST",
             &tenant_path(tenant, "identity-sources")?,
@@ -476,7 +469,7 @@ impl Management for RestManagement {
     ) -> Result<IdentitySourceAnswer, Failure> {
         let mut body = terms_body(terms);
         body["identity_source"] =
-            serde_json::to_value(source).map_err(|error| usage(error.to_string()))?;
+            serde_json::to_value(source).map_err(|error| Failure::usage(error.to_string()))?;
         self.change(
             "PATCH",
             &Self::source_path(tenant, &source.name, "")?,
@@ -900,12 +893,7 @@ fn settings_in(
 
 #[cfg(feature = "grpc")]
 fn settings_out(source: &IdentitySource) -> Result<String, Failure> {
-    serde_json::to_string(&source.settings).map_err(|error| Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail: error.to_string(),
-        usage: true,
-    })
+    serde_json::to_string(&source.settings).map_err(|error| Failure::usage(error.to_string()))
 }
 
 #[cfg(feature = "grpc")]
@@ -1191,32 +1179,39 @@ fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
 impl GrpcManagement {
     fn tokens_client(
         &self,
-    ) -> proto::token_service_client::TokenServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::token_service_client::TokenServiceClient<permguard_peer_client::grpc::AuthChannel>
+    {
         proto::token_service_client::TokenServiceClient::new(self.0.channel())
     }
 
     fn sources_client(
         &self,
-    ) -> proto::identity_source_service_client::IdentitySourceServiceClient<crate::grpc::AuthChannel>
-    {
+    ) -> proto::identity_source_service_client::IdentitySourceServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::identity_source_service_client::IdentitySourceServiceClient::new(self.0.channel())
     }
 
     fn identities_client(
         &self,
-    ) -> proto::identity_service_client::IdentityServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::identity_service_client::IdentityServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::identity_service_client::IdentityServiceClient::new(self.0.channel())
     }
 
     fn permissions_client(
         &self,
-    ) -> proto::permission_service_client::PermissionServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::permission_service_client::PermissionServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::permission_service_client::PermissionServiceClient::new(self.0.channel())
     }
 
     fn plans_client(
         &self,
-    ) -> proto::plan_service_client::PlanServiceClient<crate::grpc::AuthChannel> {
+    ) -> proto::plan_service_client::PlanServiceClient<permguard_peer_client::grpc::AuthChannel>
+    {
         proto::plan_service_client::PlanServiceClient::new(self.0.channel())
     }
 
@@ -1226,7 +1221,9 @@ impl GrpcManagement {
         rpc: &str,
         future: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
     ) -> Result<T, Failure> {
-        self.0.run(rpc, future).map_err(crate::grpc::failure_of)
+        self.0
+            .run(rpc, future)
+            .map_err(permguard_peer_client::grpc::failure_of)
     }
 
     fn source_change(

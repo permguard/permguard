@@ -6,24 +6,15 @@
 //! Host, each under `inventory.read` with the reader's token toward the Inventory Plane. The views
 //! are answered as the contract writes them, `contracts/openapi/inventory.json`.
 
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 /// The Inventory Plane at one address, over REST.
 pub struct Inventory {
     client: Client,
     endpoint: Endpoint,
-}
-
-fn usage(detail: impl Into<String>) -> Failure {
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail: detail.into(),
-        usage: true,
-    }
 }
 
 /// A path segment or a query value: refused when it would change the path.
@@ -32,16 +23,16 @@ fn segment(text: &str) -> Result<String, Failure> {
         || text.contains(['/', '?', '#', '%', '&'])
         || text.chars().any(char::is_control)
     {
-        return Err(usage(format!("`{text}` is not a name")));
+        return Err(Failure::usage(format!("`{text}` is not a name")));
     }
-    Ok(crate::encode::value(text))
+    Ok(permguard_peer_client::encode::value(text))
 }
 
 /// The client of the Inventory Plane at `url`, its public listener, over `https`.
 pub fn client(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Inventory, String> {
     let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
     if endpoint.is_grpc() {

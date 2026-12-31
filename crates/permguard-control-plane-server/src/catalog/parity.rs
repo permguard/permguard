@@ -95,8 +95,8 @@ mod tests {
     fn connect(url: &str) -> Box<dyn Catalog> {
         client(
             url,
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
             None,
         )
         .expect("the endpoint parses")

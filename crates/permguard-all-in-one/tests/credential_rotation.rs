@@ -31,10 +31,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use permguard_authority_contract::management::{Attach, NewIdentity};
-use permguard_client::credentials::{CertificateCredential, Listener};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{Secret, TlsOptions};
-use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
+use permguard_peer_client::credentials::{CertificateCredential, Listener};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str =

@@ -1845,8 +1845,8 @@ fn the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report
 #[test]
 fn the_host_facade_reads_the_same_over_https_and_grpcs() {
     use permguard_client::host;
-    use permguard_client::narrate::Silent;
-    use permguard_client::tls::{Secret, TlsOptions};
+    use permguard_peer_client::narrate::Silent;
+    use permguard_peer_client::tls::{Secret, TlsOptions};
 
     let dir = scratch("host");
     let pki = pki(&dir);
@@ -2309,14 +2309,14 @@ fn a_push_over_https_carries_the_operators_token() {
     let address = serve(rest().merge(grpc()), &pki, Arc::clone(&seen));
     let remote = permguard_client::remote_http::HttpRemote::connect(
         &format!("https://localhost:{}", address.port()),
-        &permguard_client::tls::TlsOptions {
+        &permguard_client::TlsOptions {
             ca_file: Some(pki.authority.clone()),
-            token: Some(permguard_client::tls::Secret::new(
+            token: Some(permguard_peer_client::tls::Secret::new(
                 TOKEN.as_bytes().to_vec(),
             )),
             ..Default::default()
         },
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("connects");
     remote.bind(

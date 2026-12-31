@@ -11,11 +11,11 @@
 use tonic::Request;
 
 use crate::events::{Coverage, EventReader, Page, ReadError, ReadScope, ReadWindow};
-use crate::grpc::GrpcChannel;
-use crate::narrate::Narrator;
-use crate::tls::TlsOptions;
 use crate::v1::event_log_client::EventLogClient;
 use crate::v1::{GetRecordRequest, ListRecordsRequest};
+use permguard_peer_client::grpc::GrpcChannel;
+use permguard_peer_client::narrate::Narrator;
+use permguard_peer_client::tls::TlsOptions;
 
 /// The metadata a refusal's code travels in.
 const CODE: &str = permguard_core::GRPC_ERROR_CODE;
@@ -37,13 +37,13 @@ impl GrpcEventSink {
         })
     }
 
-    fn client(&self) -> EventLogClient<crate::grpc::AuthChannel> {
+    fn client(&self) -> EventLogClient<permguard_peer_client::grpc::AuthChannel> {
         EventLogClient::new(self.endpoint.channel())
-            .max_decoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
             // A batch carries up to ten thousand records: tonic's 4 MiB default is not a number
             // anybody chose for that, and a shipper whose batches are refused by its own client
             // would report the control plane as the problem.
-            .max_encoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
+            .max_encoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn code_of(status: &tonic::Status) -> String {

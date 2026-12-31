@@ -11,13 +11,13 @@ use permguard_language_core::temporal::{
 };
 use serde_json::Value;
 
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
-#[cfg(feature = "http")]
-use crate::http::Client;
 #[cfg(feature = "grpc")]
 use crate::pdp_v1 as proto;
-use crate::tls::TlsOptions;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
+#[cfg(feature = "http")]
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 #[cfg(feature = "http")]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -30,7 +30,7 @@ pub trait TemporalPdp {
 pub fn client(
     url: &str,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn TemporalPdp>, String> {
     if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
@@ -63,7 +63,7 @@ impl HttpTemporal {
     fn new(
         endpoint: Endpoint,
         tls: TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let client = Client::new(TIMEOUT, tls, endpoint.is_tls())
             .map_err(|error| error.to_string())?
@@ -121,22 +121,24 @@ impl TemporalPdp for HttpTemporal {
 }
 
 #[cfg(feature = "grpc")]
-struct GrpcTemporal(crate::grpc::GrpcChannel);
+struct GrpcTemporal(permguard_peer_client::grpc::GrpcChannel);
 
 #[cfg(feature = "grpc")]
 impl GrpcTemporal {
     fn connect(
         url: &str,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
-        Ok(Self(crate::grpc::GrpcChannel::connect(url, tls, narrator)?))
+        Ok(Self(permguard_peer_client::grpc::GrpcChannel::connect(
+            url, tls, narrator,
+        )?))
     }
 
     fn client(
         &self,
     ) -> proto::temporal_policy_decision_point_client::TemporalPolicyDecisionPointClient<
-        crate::grpc::AuthChannel,
+        permguard_peer_client::grpc::AuthChannel,
     > {
         proto::temporal_policy_decision_point_client::TemporalPolicyDecisionPointClient::new(
             self.0.channel(),
@@ -475,8 +477,10 @@ fn grpc_refusal(status: tonic::Status) -> Failure {
     };
 
     Failure {
-        class: metadata(crate::grpc::GRPC_ERROR_CLASS).unwrap_or_else(|| class.to_owned()),
-        reason: metadata(crate::grpc::GRPC_ERROR_CODE).unwrap_or_else(|| reason.to_owned()),
+        class: metadata(permguard_peer_client::grpc::GRPC_ERROR_CLASS)
+            .unwrap_or_else(|| class.to_owned()),
+        reason: metadata(permguard_peer_client::grpc::GRPC_ERROR_CODE)
+            .unwrap_or_else(|| reason.to_owned()),
         detail: status.message().to_owned(),
         usage,
     }

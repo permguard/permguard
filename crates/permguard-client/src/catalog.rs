@@ -23,9 +23,9 @@ use permguard_core::catalog::{Ledger, Zone};
 use permguard_core::identifier::{HostId, LedgerId, ZoneId, host_id};
 use serde::{Deserialize, Serialize};
 
-use crate::endpoint::Endpoint;
+use permguard_peer_client::endpoint::Endpoint;
 #[cfg(feature = "http")]
-use crate::http::Client;
+use permguard_peer_client::http::Client;
 
 /// One page of zones (Management APIs, List): `next_page_token` is empty on the last.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +107,7 @@ pub struct ServingProgress {
     pub stale: bool,
 }
 
-pub use crate::failure::Failure;
+use permguard_peer_client::failure::Failure;
 
 #[cfg(feature = "http")]
 pub(crate) use permguard_peer_client::rest::call;
@@ -181,7 +181,10 @@ pub fn list_zones(
         query.push(format!("page_size={size}"));
     }
     if let Some(token) = page_token.filter(|token| !token.is_empty()) {
-        query.push(format!("page_token={}", crate::encode::value(token)));
+        query.push(format!(
+            "page_token={}",
+            permguard_peer_client::encode::value(token)
+        ));
     }
     let path = if query.is_empty() {
         "/catalog/v1/zones".to_owned()
@@ -211,7 +214,10 @@ fn tenanted(path: String, tenant: Option<&str>) -> String {
         None => path,
         Some(tenant) => {
             let separator = if path.contains('?') { '&' } else { '?' };
-            format!("{path}{separator}tenant={}", crate::encode::value(tenant))
+            format!(
+                "{path}{separator}tenant={}",
+                permguard_peer_client::encode::value(tenant)
+            )
         }
     }
 }
@@ -228,7 +234,10 @@ pub fn get_zone(
         endpoint,
         "GET",
         &tenanted(
-            format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+            format!(
+                "/catalog/v1/zones/{}",
+                permguard_peer_client::encode::value(zone)
+            ),
             tenant,
         ),
         None,
@@ -249,7 +258,10 @@ pub fn rename_zone(
         endpoint,
         "PATCH",
         &tenanted(
-            format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+            format!(
+                "/catalog/v1/zones/{}",
+                permguard_peer_client::encode::value(zone)
+            ),
             tenant,
         ),
         Some(&name_body(name, Some(expected_revision))?),
@@ -279,7 +291,7 @@ pub fn delete_zone(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}?{}",
-                crate::encode::value(zone),
+                permguard_peer_client::encode::value(zone),
                 deletion(expected_revision)?
             ),
             tenant,
@@ -303,7 +315,10 @@ pub fn create_ledger(
         endpoint,
         "POST",
         &tenanted(
-            format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
+            format!(
+                "/catalog/v1/zones/{}/ledgers",
+                permguard_peer_client::encode::value(zone)
+            ),
             tenant,
         ),
         Some(&name_body(name, None)?),
@@ -326,7 +341,10 @@ pub fn list_ledgers(
         "GET",
         &tenanted(
             paged(
-                &format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
+                &format!(
+                    "/catalog/v1/zones/{}/ledgers",
+                    permguard_peer_client::encode::value(zone)
+                ),
                 page,
                 size,
             ),
@@ -351,8 +369,8 @@ pub fn get_ledger(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}/ledgers/{}",
-                crate::encode::value(zone),
-                crate::encode::value(ledger)
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger)
             ),
             tenant,
         ),
@@ -377,8 +395,8 @@ pub fn rename_ledger(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}/ledgers/{}",
-                crate::encode::value(zone),
-                crate::encode::value(ledger)
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger)
             ),
             tenant,
         ),
@@ -416,8 +434,8 @@ pub fn set_ledger_state(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}/ledgers/{}/{verb}",
-                crate::encode::value(zone),
-                crate::encode::value(ledger)
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger)
             ),
             tenant,
         ),
@@ -442,8 +460,8 @@ pub fn delete_ledger(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}/ledgers/{}?{}",
-                crate::encode::value(zone),
-                crate::encode::value(ledger),
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger),
                 deletion(expected_revision)?
             ),
             tenant,
@@ -640,7 +658,10 @@ pub struct Exclusion {
 
 #[cfg(feature = "http")]
 fn fence_path(tenant: &str) -> String {
-    format!("/catalog/v1/tenants/{}/fence", crate::encode::value(tenant))
+    format!(
+        "/catalog/v1/tenants/{}/fence",
+        permguard_peer_client::encode::value(tenant)
+    )
 }
 
 #[cfg(feature = "http")]
@@ -723,7 +744,10 @@ pub fn import(
         endpoint,
         "POST",
         &tenanted(
-            format!("/catalog/v1/zones/{}/import", crate::encode::value(zone)),
+            format!(
+                "/catalog/v1/zones/{}/import",
+                permguard_peer_client::encode::value(zone)
+            ),
             tenant,
         ),
         Some(&body.to_string()),
@@ -805,8 +829,8 @@ pub fn export_ledger(
         &tenanted(
             format!(
                 "/catalog/v1/zones/{}/ledgers/{}/export",
-                crate::encode::value(zone),
-                crate::encode::value(ledger)
+                permguard_peer_client::encode::value(zone),
+                permguard_peer_client::encode::value(ledger)
             ),
             tenant,
         ),
@@ -825,7 +849,10 @@ pub fn export_zone(
         client,
         endpoint,
         &tenanted(
-            format!("/catalog/v1/zones/{}/export", crate::encode::value(zone)),
+            format!(
+                "/catalog/v1/zones/{}/export",
+                permguard_peer_client::encode::value(zone)
+            ),
             tenant,
         ),
     )
@@ -1056,7 +1083,7 @@ impl Catalog for HttpCatalog {
             &format!(
                 "{}/plans/{}:approve",
                 fence_path(tenant),
-                crate::encode::value(plan)
+                permguard_peer_client::encode::value(plan)
             ),
             None,
             &idempotency_key()?,
@@ -1088,14 +1115,14 @@ impl Catalog for HttpCatalog {
 /// answer, and a question that never returns is worse than one that fails.
 pub fn client(
     url: &str,
-    tls: &crate::tls::TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    tls: &permguard_peer_client::tls::TlsOptions,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     tenant: Option<&str>,
 ) -> Result<Box<dyn Catalog>, String> {
     if permguard_peer_client::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
         {
-            let channel = crate::grpc::GrpcChannel::connect(url, tls, narrator)?;
+            let channel = permguard_peer_client::grpc::GrpcChannel::connect(url, tls, narrator)?;
             return Ok(Box::new(crate::grpc::GrpcAdmin(
                 channel,
                 tenant.unwrap_or_default().to_owned(),

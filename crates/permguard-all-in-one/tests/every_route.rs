@@ -24,9 +24,9 @@ use std::io::Read as _;
 use std::path::Path;
 use std::process::{Child, Command};
 
-use permguard_client::credentials::{CertificateCredential, Listener};
-use permguard_client::dpop::ProofKey;
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
+use permguard_peer_client::credentials::{CertificateCredential, Listener};
+use permguard_peer_client::dpop::ProofKey;
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::{Value, json};
 
 fn binary() -> Command {
@@ -449,9 +449,9 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             Credential::Certificate(CertificateCredential::new(certificate.clone(), key.clone())),
             None,
             Renewal::Workload,
-            permguard_client::tls::TlsOptions {
+            permguard_client::TlsOptions {
                 ca_file: Some(dir.join("tls").join("ca.pem")),
-                ..permguard_client::tls::TlsOptions::default()
+                ..permguard_client::TlsOptions::default()
             },
         )
         .map_err(|failure| failure.detail)?;

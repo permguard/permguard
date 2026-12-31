@@ -4,7 +4,7 @@
 //! The JOSE of the profile: the DPoP proofs it signs, with the vectors' test keys or with the
 //! credential's key, and the Authority Plane's signed documents it checks under `/keys`.
 //!
-//! It is not `permguard_client::dpop`'s on purpose: a client signs well-formed proofs of its own
+//! It is not `permguard_peer_client::dpop`'s on purpose: a client signs well-formed proofs of its own
 //! key, while the profile signs each vector's header and claims as the vector writes them, a
 //! malformed one included, with the vector's private JWK, in every algorithm the vectors use,
 //! `RS256` among them, which no client of Permguard signs with.

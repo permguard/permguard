@@ -19,11 +19,11 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
-use permguard_client::credentials::CertificateCredential;
+use permguard_client::TlsOptions;
 use permguard_client::documents::{self, Interface, Plane};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::Value;
 
 fn binary() -> Command {
@@ -267,7 +267,7 @@ fn planes(registry: &Value) -> Vec<(Plane, Option<String>, Option<String>)> {
 fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Value)> {
     let read = documents::client(url, plane, tls, Box::new(Silent))
         .unwrap_or_else(|error| panic!("{url}: {error}"));
-    let answer = |what: &str, answered: Result<Value, permguard_client::catalog::Failure>| {
+    let answer = |what: &str, answered: Result<Value, permguard_client::Failure>| {
         answered.unwrap_or_else(|failure| {
             panic!("{} `{what}` at {url}: {}", plane.name(), failure.detail)
         })

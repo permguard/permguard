@@ -15,11 +15,11 @@ use serde_json::Value;
 use tonic::Request;
 
 use crate::decisions::{DecisionReader, Page, ReadError};
-use crate::grpc::GrpcChannel;
-use crate::narrate::Narrator;
-use crate::tls::TlsOptions;
 use crate::v1::ReadRequest;
 use crate::v1::decision_log_client::DecisionLogClient;
+use permguard_peer_client::grpc::GrpcChannel;
+use permguard_peer_client::narrate::Narrator;
+use permguard_peer_client::tls::TlsOptions;
 
 /// The metadata a refusal's code travels in.
 const CODE: &str = permguard_core::GRPC_ERROR_CODE;
@@ -41,11 +41,11 @@ impl GrpcSink {
         })
     }
 
-    fn client(&self) -> DecisionLogClient<crate::grpc::AuthChannel> {
+    fn client(&self) -> DecisionLogClient<permguard_peer_client::grpc::AuthChannel> {
         DecisionLogClient::new(self.endpoint.channel())
             // A read page carries up to a thousand records plus their proofs:
             // tonic's 4 MiB default is not a number anybody chose for that.
-            .max_decoding_message_size(crate::MAX_RESPONSE_BYTES as usize)
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn code_of(status: &tonic::Status) -> String {
@@ -123,7 +123,7 @@ impl DecisionReader for GrpcSink {
                 Err(ReadError::Unavailable(status.message().to_owned()))
             }
             Err(status) => Err(ReadError::Refused {
-                class: crate::grpc::failure_of(status.clone()).class,
+                class: permguard_peer_client::grpc::failure_of(status.clone()).class,
                 code: Self::code_of(&status),
                 detail: status.message().to_owned(),
             }),
@@ -215,7 +215,7 @@ impl DecisionReader for GrpcSink {
                 Err(ReadError::Unavailable(status.message().to_owned()))
             }
             Err(status) => Err(ReadError::Refused {
-                class: crate::grpc::failure_of(status.clone()).class,
+                class: permguard_peer_client::grpc::failure_of(status.clone()).class,
                 code: Self::code_of(&status),
                 detail: status.message().to_owned(),
             }),

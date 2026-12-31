@@ -3,12 +3,13 @@
 
 //! The decision endpoint over gRPC.
 
+use super::GrpcChannel;
 use super::values::{header_json, proto_value, structure};
-use super::{AuthChannel, GrpcChannel, failure_of};
-use crate::failure::Failure as CatalogFailure;
-use crate::narrate::Narrator;
 use crate::pdp_v1 as pdp;
-use crate::tls::TlsOptions;
+use permguard_peer_client::failure::Failure as CatalogFailure;
+use permguard_peer_client::grpc::{AuthChannel, failure_of};
+use permguard_peer_client::narrate::Narrator;
+use permguard_peer_client::tls::TlsOptions;
 
 /// The data plane's decision endpoint over gRPC.
 ///

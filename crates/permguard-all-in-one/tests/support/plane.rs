@@ -144,7 +144,7 @@ pub fn provision(url: &str, zone: &str, ledgers: &[&str]) {
     let catalog = permguard_client::catalog::client(
         url,
         &permguard_client::TlsOptions::default(),
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
         None,
     )
     .expect("the catalog client connects");

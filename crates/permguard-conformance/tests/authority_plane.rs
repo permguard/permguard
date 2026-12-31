@@ -94,15 +94,14 @@ async fn serve(path: &Path, stop: tokio::sync::oneshot::Receiver<()>) {
 fn discovered(ca: PathBuf, port: u16) -> Option<serde_json::Value> {
     let client = permguard_client::http::Client::new(
         std::time::Duration::from_secs(5),
-        permguard_client::tls::TlsOptions {
+        permguard_client::TlsOptions {
             ca_file: Some(ca),
-            ..permguard_client::tls::TlsOptions::default()
+            ..permguard_client::TlsOptions::default()
         },
         true,
     )
     .ok()?;
-    let endpoint =
-        permguard_client::endpoint::Endpoint::parse(&format!("https://localhost:{port}")).ok()?;
+    let endpoint = permguard_client::Endpoint::parse(&format!("https://localhost:{port}")).ok()?;
     let answer = client
         .get(&endpoint, "/.well-known/server-configuration")
         .ok()?;

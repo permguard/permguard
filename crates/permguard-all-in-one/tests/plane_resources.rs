@@ -25,8 +25,8 @@ use std::process::{Child, Command};
 
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::catalog::Catalog;
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{Secret, TlsOptions};
 
 /// The development Authority Plane, as provisioning attests it.
 const AUTHORITY_PLANE: &str =
@@ -282,7 +282,7 @@ fn decide(
 }
 
 /// The refusal's stable code.
-fn code(failure: &permguard_client::catalog::Failure) -> &str {
+fn code(failure: &permguard_client::Failure) -> &str {
     failure.reason.as_str()
 }
 

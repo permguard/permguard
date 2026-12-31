@@ -41,7 +41,7 @@ pub fn discover_command(
             DiscoverError::Address(why) => Failure::usage(why),
             DiscoverError::Unreachable(why) => Failure::unavailable(why),
             DiscoverError::Unanswered(failed, why) => {
-                Failure::from_client(&permguard_client::failure::Failure {
+                Failure::from_client(&permguard_client::Failure {
                     detail: why,
                     ..failed
                 })

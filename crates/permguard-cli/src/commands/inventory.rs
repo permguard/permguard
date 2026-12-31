@@ -179,7 +179,7 @@ pub fn inventory_command(
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
-    let failed = |failure: permguard_client::failure::Failure| Failure::from_client(&failure);
+    let failed = |failure: permguard_client::Failure| Failure::from_client(&failure);
     let shown = match action {
         InventoryAction::Show {
             region,

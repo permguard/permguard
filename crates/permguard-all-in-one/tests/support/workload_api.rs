@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// A SPIFFE Workload API answering `svids`, counting the requests it was asked.
 #[derive(Clone)]
 struct Workload {
-    svids: Vec<permguard_client::workload_api::X509Svid>,
+    svids: Vec<permguard_peer_client::workload_api::X509Svid>,
     asked: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -22,17 +22,17 @@ impl tonic::server::NamedService for Workload {
 type Answers = std::pin::Pin<
     Box<
         dyn futures_core::Stream<
-                Item = Result<permguard_client::workload_api::X509SvidResponse, tonic::Status>,
+                Item = Result<permguard_peer_client::workload_api::X509SvidResponse, tonic::Status>,
             > + Send,
     >,
 >;
 
-struct Fetch(Vec<permguard_client::workload_api::X509Svid>);
+struct Fetch(Vec<permguard_peer_client::workload_api::X509Svid>);
 
-impl tonic::server::ServerStreamingService<permguard_client::workload_api::X509SvidRequest>
+impl tonic::server::ServerStreamingService<permguard_peer_client::workload_api::X509SvidRequest>
     for Fetch
 {
-    type Response = permguard_client::workload_api::X509SvidResponse;
+    type Response = permguard_peer_client::workload_api::X509SvidResponse;
     type ResponseStream = Answers;
     type Future = std::pin::Pin<
         Box<
@@ -43,12 +43,12 @@ impl tonic::server::ServerStreamingService<permguard_client::workload_api::X509S
 
     fn call(
         &mut self,
-        _: tonic::Request<permguard_client::workload_api::X509SvidRequest>,
+        _: tonic::Request<permguard_peer_client::workload_api::X509SvidRequest>,
     ) -> Self::Future {
         let svids = self.0.clone();
         Box::pin(async move {
             let answers: Answers = Box::pin(async_stream::stream! {
-                yield Ok(permguard_client::workload_api::X509SvidResponse { svids });
+                yield Ok(permguard_peer_client::workload_api::X509SvidResponse { svids });
             });
             Ok(tonic::Response::new(answers))
         })
@@ -74,8 +74,8 @@ impl tower::Service<http::Request<tonic::body::Body>> for Workload {
         let fetch = Fetch(self.svids.clone());
         Box::pin(async move {
             let codec = tonic_prost::ProstCodec::<
-                permguard_client::workload_api::X509SvidResponse,
-                permguard_client::workload_api::X509SvidRequest,
+                permguard_peer_client::workload_api::X509SvidResponse,
+                permguard_peer_client::workload_api::X509SvidRequest,
             >::default();
             Ok(tonic::server::Grpc::new(codec)
                 .server_streaming(fetch, request)
@@ -124,7 +124,7 @@ fn serve(
         svids: svids
             .into_iter()
             .map(
-                |(spiffe_id, der, key)| permguard_client::workload_api::X509Svid {
+                |(spiffe_id, der, key)| permguard_peer_client::workload_api::X509Svid {
                     spiffe_id,
                     x509_svid: [der, ca.der()].concat(),
                     x509_svid_key: key.serialize_der(),

@@ -2241,8 +2241,8 @@ mod grpc_socket {
         let url = serve(&root);
         let over_grpc = permguard_client::pdp::client(
             &url,
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses")
         .configuration()
@@ -2288,8 +2288,8 @@ mod grpc_socket {
         let url = serve(&root);
         let client = permguard_client::pdp::client(
             &url,
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses");
 
@@ -2355,8 +2355,8 @@ mod grpc_socket {
         let url = serve(&root);
         let client = permguard_client::pdp::client(
             &url,
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses");
         let body = json!({
@@ -2528,8 +2528,8 @@ mod parity {
     fn pdp(url: &str) -> Box<dyn permguard_client::pdp::Pdp> {
         permguard_client::pdp::client(
             url,
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses")
     }
@@ -3238,8 +3238,8 @@ mod indeterminate {
         let pdp = |url: &str| {
             permguard_client::pdp::client(
                 url,
-                &permguard_client::tls::TlsOptions::default(),
-                Box::new(permguard_client::narrate::Silent),
+                &permguard_client::TlsOptions::default(),
+                Box::new(permguard_peer_client::narrate::Silent),
             )
             .expect("the endpoint parses")
         };
@@ -3303,8 +3303,8 @@ mod indeterminate {
         let pdp = |url: &str| {
             permguard_client::pdp::client(
                 url,
-                &permguard_client::tls::TlsOptions::default(),
-                Box::new(permguard_client::narrate::Silent),
+                &permguard_client::TlsOptions::default(),
+                Box::new(permguard_peer_client::narrate::Silent),
             )
             .expect("the endpoint parses")
         };
@@ -6178,8 +6178,8 @@ mod signed_response {
 
         let client = permguard_client::pdp::client(
             &serve_signed(Arc::clone(&decider), authenticating as Anonymising),
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses");
         let over_grpc = client.evaluate(&body).expect("signed");
@@ -6246,8 +6246,8 @@ mod signed_response {
         // Nobody authenticated over gRPC: `UNAUTHENTICATED`, as REST answers `401`.
         let anonymous = permguard_client::pdp::client(
             &serve_signed(Arc::clone(&decider), anonymous_interceptor as Anonymising),
-            &permguard_client::tls::TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            &permguard_client::TlsOptions::default(),
+            Box::new(permguard_peer_client::narrate::Silent),
         )
         .expect("the endpoint parses");
         let refused = anonymous

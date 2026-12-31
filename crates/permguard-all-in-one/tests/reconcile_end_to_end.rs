@@ -2063,14 +2063,14 @@ fn day_files(trail: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 /// The recovery export of the Host `host_id` over gRPC, to the certificate `tls` shows.
 fn exported_over_grpc(
     ports: Ports,
-    tls: &permguard_client::tls::TlsOptions,
+    tls: &permguard_client::TlsOptions,
     host_id: &str,
 ) -> permguard_contracts::audit::v1::RecoveryExport {
     use permguard_contracts::audit::v1::{ExportRecoveryRequest, audit_service_client};
     let channel = permguard_client::grpc::GrpcChannel::connect(
         &format!("grpcs://audit-plane.localhost:{}", ports.audit),
         tls,
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("a channel");
     let mut client = audit_service_client::AuditServiceClient::new(channel.channel());
@@ -2359,16 +2359,16 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     std::fs::write(whole_dir.join("config.yml"), &config).expect("the config writes");
     whole = start(&whole_dir, true);
     revoke();
-    let tls = permguard_client::tls::TlsOptions {
+    let tls = permguard_client::TlsOptions {
         ca_file: Some(whole_dir.join("tls/ca.pem")),
         cert_file: Some(whole_dir.join("tls/developer.pem")),
         key_file: Some(whole_dir.join("tls/developer.key")),
-        ..permguard_client::tls::TlsOptions::default()
+        ..permguard_client::TlsOptions::default()
     };
     let audit = permguard_client::audit::AuditClient::new(
         &format!("https://audit-plane.localhost:{}", ports.audit),
         &tls,
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("a client");
     let host_text = host_id.hyphenated();
@@ -2621,11 +2621,11 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     assert_eq!(refused.reason, "unauthenticated", "{refused}");
     let anonymous = permguard_client::audit::AuditClient::new(
         &format!("https://audit-plane.localhost:{}", ports.audit),
-        &permguard_client::tls::TlsOptions {
+        &permguard_client::TlsOptions {
             ca_file: Some(whole_dir.join("tls/ca.pem")),
-            ..permguard_client::tls::TlsOptions::default()
+            ..permguard_client::TlsOptions::default()
         },
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .expect("a client");
     let refused = anonymous

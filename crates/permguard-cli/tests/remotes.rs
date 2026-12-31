@@ -473,9 +473,9 @@ fn sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named() {
 #[test]
 fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
     use permguard_cli::proof::{Platform, Unproved, first_contact};
-    use permguard_client::narrate::Silent;
-    use permguard_client::tls::TlsOptions;
+    use permguard_client::TlsOptions;
     use permguard_core::identifier::PermguardId;
+    use permguard_peer_client::narrate::Silent;
 
     let lab = Lab::new("library");
     let anchor = Arc::new(

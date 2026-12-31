@@ -371,7 +371,7 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
         setting.key,
         "tls.server_name" | "auth.client.tls_server_name"
     ) {
-        permguard_client::tls::server_name(value).map_err(|_| Error::InvalidValue {
+        permguard_peer_client::tls::server_name(value).map_err(|_| Error::InvalidValue {
             key: setting.key.to_owned(),
             detail: format!(
                 "`{value}` is not a name a certificate can be checked against: write a host \

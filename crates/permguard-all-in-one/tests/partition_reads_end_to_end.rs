@@ -29,15 +29,15 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_client::credentials::CertificateCredential;
 use permguard_client::grpc::GrpcChannel;
-use permguard_client::narrate::Silent;
-use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::audit::v1 as audit_pb;
 use permguard_contracts::inventory::v1 as inventory_pb;
 use permguard_core::identifier::PermguardId;
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 use support::hosts::{self, ADMINISTRATOR, AUTHORITY, Answered, Cli, PREFIX, Scratch};
 

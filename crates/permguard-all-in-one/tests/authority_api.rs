@@ -33,13 +33,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_client::Endpoint;
-use permguard_client::credentials::CertificateCredential;
+use permguard_client::TlsOptions;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::http::Client as RestClient;
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::authority::v1 as proto;
+use permguard_peer_client::credentials::CertificateCredential;
+use permguard_peer_client::narrate::Silent;
+use permguard_peer_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::{Value, json};
 
 /// The development Authority Plane, as provisioning attests it.
@@ -223,29 +223,31 @@ impl Api {
     fn sources(
         &self,
     ) -> proto::identity_source_service_client::IdentitySourceServiceClient<
-        permguard_client::grpc::AuthChannel,
+        permguard_peer_client::grpc::AuthChannel,
     > {
         proto::identity_source_service_client::IdentitySourceServiceClient::new(self.grpc.channel())
     }
 
     fn identities(
         &self,
-    ) -> proto::identity_service_client::IdentityServiceClient<permguard_client::grpc::AuthChannel>
-    {
+    ) -> proto::identity_service_client::IdentityServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
         proto::identity_service_client::IdentityServiceClient::new(self.grpc.channel())
     }
 
     fn permissions(
         &self,
     ) -> proto::permission_service_client::PermissionServiceClient<
-        permguard_client::grpc::AuthChannel,
+        permguard_peer_client::grpc::AuthChannel,
     > {
         proto::permission_service_client::PermissionServiceClient::new(self.grpc.channel())
     }
 
     fn tokens(
         &self,
-    ) -> proto::token_service_client::TokenServiceClient<permguard_client::grpc::AuthChannel> {
+    ) -> proto::token_service_client::TokenServiceClient<permguard_peer_client::grpc::AuthChannel>
+    {
         proto::token_service_client::TokenServiceClient::new(self.grpc.channel())
     }
 }

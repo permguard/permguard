@@ -359,7 +359,7 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
         ),
         ..failure
     })?;
-    let failed = |failure: permguard_client::catalog::Failure| Failure::from_client(&failure);
+    let failed = |failure: permguard_client::Failure| Failure::from_client(&failure);
     let mut runs = Vec::new();
     for stream in host
         .streams()

@@ -1322,7 +1322,7 @@ impl Answering {
     fn client(&self) -> AuditClient {
         AuditClient::new(
             &self.url,
-            &permguard_client::tls::TlsOptions::default(),
+            &permguard_client::TlsOptions::default(),
             crate::narrator::for_run(false),
         )
         .expect("a client")

@@ -6,10 +6,10 @@
 
 use serde_json::Value;
 
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
-use crate::http::Client;
-use crate::tls::TlsOptions;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
+use permguard_peer_client::http::Client;
+use permguard_peer_client::tls::TlsOptions;
 
 /// The Audit Plane at one address.
 pub struct AuditClient {
@@ -24,7 +24,7 @@ fn query(members: &[(&str, Option<String>)]) -> String {
         .filter_map(|(name, value)| {
             value
                 .as_ref()
-                .map(|value| format!("{name}={}", crate::encode::value(value)))
+                .map(|value| format!("{name}={}", permguard_peer_client::encode::value(value)))
         })
         .collect();
     if pairs.is_empty() {
@@ -39,7 +39,7 @@ impl AuditClient {
     pub fn new(
         url: &str,
         tls: &TlsOptions,
-        narrator: Box<dyn crate::narrate::Narrator>,
+        narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
         if endpoint.is_grpc() {
@@ -65,7 +65,7 @@ impl AuditClient {
     pub fn trails(&self, tenant: &str, page_token: Option<String>) -> Result<Value, Failure> {
         self.get(&format!(
             "/audit/v1/tenants/{}/trails{}",
-            crate::encode::value(tenant),
+            permguard_peer_client::encode::value(tenant),
             query(&[("page_token", page_token)])
         ))
     }
@@ -79,8 +79,8 @@ impl AuditClient {
     ) -> Result<Value, Failure> {
         self.get(&format!(
             "/audit/v1/tenants/{}/trails/{}/records{}",
-            crate::encode::value(tenant),
-            crate::encode::value(trail),
+            permguard_peer_client::encode::value(tenant),
+            permguard_peer_client::encode::value(trail),
             query(filters)
         ))
     }
@@ -89,8 +89,8 @@ impl AuditClient {
     pub fn export(&self, tenant: &str, trail: &str) -> Result<Value, Failure> {
         self.get(&format!(
             "/audit/v1/tenants/{}/trails/{}/export",
-            crate::encode::value(tenant),
-            crate::encode::value(trail)
+            permguard_peer_client::encode::value(tenant),
+            permguard_peer_client::encode::value(trail)
         ))
     }
 
@@ -102,7 +102,7 @@ impl AuditClient {
     ) -> Result<Value, Failure> {
         self.get(&format!(
             "/audit/v1/tenants/{}/records{}",
-            crate::encode::value(tenant),
+            permguard_peer_client::encode::value(tenant),
             query(filters)
         ))
     }
@@ -112,7 +112,7 @@ impl AuditClient {
     pub fn recovery_export(&self, host_id: &str) -> Result<Value, Failure> {
         self.get(&format!(
             "/audit/v1/recovery/hosts/{}",
-            crate::encode::value(host_id)
+            permguard_peer_client::encode::value(host_id)
         ))
     }
 
@@ -125,7 +125,7 @@ impl AuditClient {
         match host_id {
             Some(host_id) => self.get(&format!(
                 "/audit/v1/hosts/{}",
-                crate::encode::value(host_id)
+                permguard_peer_client::encode::value(host_id)
             )),
             None => self.get(&format!(
                 "/audit/v1/hosts{}",

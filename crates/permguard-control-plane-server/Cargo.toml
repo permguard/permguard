@@ -89,6 +89,7 @@ permguard-host = { workspace = true, features = ["test-support"] }
 permguard-control-plane = { workspace = true, features = ["test-support"] }
 # The client half of the catalog's REST/gRPC parity, driven against these routes.
 permguard-client = { workspace = true, features = ["http", "grpc", "catalog"] }
+permguard-peer-client = { workspace = true, features = ["grpc"] }
 # Transport parity, fault injection and the boundary registry, shared by every plane.
 permguard-conformance.workspace = true
 # The file catalog and the key manager the tests compose stores and signers with.

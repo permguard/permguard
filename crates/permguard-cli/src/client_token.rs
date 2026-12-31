@@ -27,13 +27,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_client::credentials::{
+use permguard_client::Failure as ClientFailure;
+use permguard_peer_client::credentials::{
     Authorizer, Certificate, CertificateCredential, CertificateFiles, Listener,
 };
-use permguard_client::dpop::ProofKey;
-use permguard_client::failure::Failure as ClientFailure;
-use permguard_client::tls::{Secret, TlsOptions};
-use permguard_client::token_source::{
+use permguard_peer_client::dpop::ProofKey;
+use permguard_peer_client::tls::{Secret, TlsOptions};
+use permguard_peer_client::token_source::{
     self, AuthorityPlane, Issued, Jwt, Profile, REFRESH_AHEAD, Renewal, TokenSource,
 };
 use zeroize::Zeroizing;
@@ -93,7 +93,7 @@ impl GivenToken {
                         path.display()
                     ))
                 })?;
-                tls.authorizer = Some(Arc::new(permguard_client::token_source::Given::new(
+                tls.authorizer = Some(Arc::new(permguard_peer_client::token_source::Given::new(
                     token.clone(),
                     key,
                 )));
@@ -932,8 +932,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_short_lived_kept_token_is_reused_until_half_its_lifetime() {
-        use permguard_client::tls::Secret;
-        use permguard_client::token_source::{Issued, Profile, Renewal};
+        use permguard_peer_client::tls::Secret;
+        use permguard_peer_client::token_source::{Issued, Profile, Renewal};
 
         let dir = std::env::temp_dir().join(format!(
             "permguard-cli-kept-token-{}-{:?}",

@@ -1574,7 +1574,7 @@ fn recovery_planes(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Vec<(String, AuditClient)>, Failure> {
-    use permguard_client::tls::ServerTrusted;
+    use permguard_peer_client::tls::ServerTrusted;
     let store = crate::session::open_store(globals, trace)?;
     let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
         Failure::usage(

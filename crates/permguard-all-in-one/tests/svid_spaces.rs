@@ -30,9 +30,9 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use permguard_client::TlsOptions;
 use permguard_client::documents::{self, Plane};
-use permguard_client::narrate::Silent;
-use permguard_client::tls::TlsOptions;
+use permguard_peer_client::narrate::Silent;
 use support::hosts::{self, Cli, Scratch};
 
 const PAYMENTS: &str =

@@ -17,9 +17,9 @@ use permguard_host::api::members::{
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
-use crate::failure::Failure;
 use crate::grpc::id_of;
 use crate::host_v1 as proto;
+use permguard_peer_client::failure::Failure;
 
 /// Bytes as the views spell them.
 pub(crate) fn b64(bytes: &[u8]) -> String {

@@ -32,6 +32,8 @@ permguard-languages = { workspace = true, features = ["cedar", "dogwood", "rego"
 serde_norway.workspace = true
 sha2.workspace = true
 permguard-client = { workspace = true, features = ["http", "grpc", "catalog", "pdp"] }
+# The credential and the proof the external profile shows, and the narrator of the benchmark.
+permguard-peer-client.workspace = true
 permguard-core.workspace = true
 # The external Authority Plane profile (`authority_plane`): the runtime contract's types, the
 # Planes' RFC 7638 thumbprint and a credential's URI SAN, its own TLS and JOSE.

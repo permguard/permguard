@@ -9,9 +9,9 @@ use super::{
     Documents, HealthComponent, Interface, Plane, decoded, header, health_document, limits, not_on,
     run,
 };
-use crate::failure::Failure;
-use crate::grpc::GrpcChannel;
 use crate::v1 as proto;
+use permguard_peer_client::failure::Failure;
+use permguard_peer_client::grpc::GrpcChannel;
 
 /// The Control Plane's documents, over gRPC.
 pub(super) struct Published(pub(super) GrpcChannel);

@@ -30,7 +30,7 @@ use crate::trace::Trace;
 /// Host that never stops answering a cursor cannot keep the command running.
 const MAX_PAGES: usize = 100_000;
 
-fn failed(failure: permguard_client::catalog::Failure) -> Failure {
+fn failed(failure: permguard_client::Failure) -> Failure {
     Failure::from_client(&failure)
 }
 
@@ -1183,7 +1183,7 @@ mod tests {
 
     use std::cell::RefCell;
 
-    use permguard_client::catalog::Failure as ClientFailure;
+    use permguard_client::Failure as ClientFailure;
     use permguard_host::api::Planned;
     use permguard_host::api::audit::{AuditCheckpoints, AuditExportPage, AuditRecordPage};
     use permguard_host::api::config::Effective;

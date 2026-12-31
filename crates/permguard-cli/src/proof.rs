@@ -23,8 +23,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use permguard_client::AnyRemote;
-use permguard_client::narrate::Narrator;
-use permguard_client::tls::TlsOptions;
+use permguard_client::Narrator;
+use permguard_client::TlsOptions;
 use permguard_client::verify::Anchor;
 use permguard_core::identifier::PermguardId;
 use permguard_core::platform::PlatformRecord;
@@ -67,7 +67,7 @@ pub enum Unproved<E> {
     /// network's, the caller's or the server's.
     Unanswered {
         error: String,
-        failure: Option<permguard_client::failure::Failure>,
+        failure: Option<permguard_client::Failure>,
     },
     /// What answered is not proved to be the Control Plane expected.
     Refused(String),

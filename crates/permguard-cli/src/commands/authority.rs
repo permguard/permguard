@@ -16,8 +16,8 @@ use permguard_authority_contract::management::{
 use permguard_client::authority::{
     ApplyTerms, Detached, IdentityFilter, Management, Removal, SourceTerms,
 };
-use permguard_client::tls::Secret;
 use permguard_core::identifier::Tenant;
+use permguard_peer_client::tls::Secret;
 
 use super::host::{Reserved, idempotency_key, rooted_file, volume_of};
 use crate::args::{
@@ -74,11 +74,11 @@ fn authority(
 fn authority_over(
     globals: &Globals,
     store: &crate::settings::Store,
-    tls: permguard_client::tls::TlsOptions,
+    tls: permguard_client::TlsOptions,
     trace: &Trace,
 ) -> Result<Box<dyn Management + Send + Sync>, Failure> {
     let (record, anchored) = crate::client_token::authority_plane(globals, store, trace)?;
-    let tls = permguard_client::tls::TlsOptions {
+    let tls = permguard_client::TlsOptions {
         server_trust: anchored.server_trust,
         expect_identifier: anchored.expect_identifier,
         ..tls
@@ -101,13 +101,13 @@ fn authority_over(
 fn managed_there(
     globals: &Globals,
     authority: &permguard_core::platform::AuthorityPlane,
-    tls: &permguard_client::tls::TlsOptions,
+    tls: &permguard_client::TlsOptions,
     trace: &Trace,
 ) -> Result<(), Failure> {
     use permguard_authority_contract::discovery::{Discovery, MANAGEMENT};
 
     // Discovery is public: read without the credential's token.
-    let bare = permguard_client::tls::TlsOptions {
+    let bare = permguard_client::TlsOptions {
         token: None,
         authorizer: None,
         ..tls.clone()
@@ -440,7 +440,7 @@ fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> 
     Ok(ExitCode::from(EXIT_READY))
 }
 
-fn failed(failure: permguard_client::catalog::Failure) -> Failure {
+fn failed(failure: permguard_client::Failure) -> Failure {
     Failure::from_client(&failure)
 }
 
@@ -483,7 +483,7 @@ pub fn authority_command(
 
 /// Every item of a listing, page after page, until the page that names no next one.
 fn every_page<T>(
-    mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, String), permguard_client::catalog::Failure>,
+    mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, String), permguard_client::Failure>,
 ) -> Result<Vec<T>, Failure> {
     let mut every = Vec::new();
     let mut next: Option<String> = None;
@@ -923,7 +923,7 @@ fn sources_type(
 fn exported<T: serde::Serialize>(
     globals: &Globals,
     out: &Path,
-    export: impl FnOnce() -> Result<T, permguard_client::failure::Failure>,
+    export: impl FnOnce() -> Result<T, permguard_client::Failure>,
     said: impl FnOnce(&T) -> serde_json::Value,
     trace: &Trace,
 ) -> Result<(), Failure> {
@@ -977,7 +977,7 @@ fn identity_sources(
         &str,
     ) -> Result<
         permguard_authority_contract::management::IdentitySourceAnswer,
-        permguard_client::failure::Failure,
+        permguard_client::Failure,
     >|
      -> Result<(), Failure> {
         let tenant_type = sources_type(&of.tenant, of.tenant_type, true)?;

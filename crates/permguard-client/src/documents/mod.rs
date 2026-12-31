@@ -26,16 +26,16 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::endpoint::Endpoint;
-use crate::failure::Failure;
-#[cfg(feature = "grpc")]
-use crate::grpc::GrpcChannel;
-#[cfg(feature = "http")]
-use crate::http::Client;
-use crate::tls::TlsOptions;
 use permguard_core::domains::interface;
+use permguard_peer_client::endpoint::Endpoint;
+use permguard_peer_client::failure::Failure;
+#[cfg(feature = "grpc")]
+use permguard_peer_client::grpc::GrpcChannel;
+#[cfg(feature = "http")]
+use permguard_peer_client::http::Client;
 #[cfg(feature = "http")]
 use permguard_peer_client::rest::call;
+use permguard_peer_client::tls::TlsOptions;
 
 #[cfg(all(feature = "grpc", feature = "audit"))]
 mod audit;
@@ -190,7 +190,7 @@ pub fn client(
     url: &str,
     plane: Plane,
     tls: &TlsOptions,
-    narrator: Box<dyn crate::narrate::Narrator>,
+    narrator: Box<dyn permguard_peer_client::narrate::Narrator>,
 ) -> Result<Box<dyn Documents + Send + Sync>, String> {
     if !plane.in_this_build() {
         return Err(not_in_this_build(plane));
@@ -252,18 +252,9 @@ fn over_grpc(
     })
 }
 
-fn usage(detail: String) -> Failure {
-    Failure {
-        class: "validation".to_owned(),
-        reason: permguard_core::codes::client::USAGE.to_owned(),
-        detail,
-        usage: true,
-    }
-}
-
 /// A read this plane does not publish: asked of the wrong plane, refused before anything is sent.
 fn not_on(plane: Plane, what: &str) -> Failure {
-    usage(format!("the {} publishes no {what}", plane.name()))
+    Failure::usage(format!("the {} publishes no {what}", plane.name()))
 }
 
 #[cfg(feature = "grpc")]
@@ -335,7 +326,9 @@ fn run<T, F>(channel: &GrpcChannel, rpc: &str, future: F) -> Result<T, Failure>
 where
     F: std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
 {
-    channel.run(rpc, future).map_err(crate::grpc::failure_of)
+    channel
+        .run(rpc, future)
+        .map_err(permguard_peer_client::grpc::failure_of)
 }
 
 #[cfg(feature = "grpc")]

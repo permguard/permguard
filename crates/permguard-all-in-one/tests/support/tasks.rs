@@ -186,7 +186,7 @@ fn answer(
         let catalog = permguard_client::catalog::client(
             url,
             &TlsOptions::default(),
-            Box::new(permguard_client::narrate::Silent),
+            Box::new(permguard_peer_client::narrate::Silent),
             None,
         )
         .map_err(failed)?;
@@ -250,7 +250,7 @@ fn answer(
     let remote = AnyRemote::connect(
         url,
         &TlsOptions::default(),
-        Box::new(permguard_client::narrate::Silent),
+        Box::new(permguard_peer_client::narrate::Silent),
     )
     .map_err(failed)?;
     // A round reads a ledger by the ids its listing gave.
