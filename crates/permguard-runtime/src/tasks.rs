@@ -12,8 +12,14 @@
 //! An abort ends a task at its next `.await`. It never stops a call that blocks its thread, nor one
 //! a task had given to a blocking thread: that one runs to its end.
 
+use std::time::Duration;
+
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+/// The least time an ended task is given to have its turn: far more than an idle one needs, and too
+/// little for a stop to notice.
+const TURN: Duration = Duration::from_millis(100);
 
 /// The running tasks, each with the name a stop calls it by.
 #[derive(Default)]
@@ -31,8 +37,13 @@ impl Tasks {
     }
 
     /// Ends every task and waits for each until `deadline`: the names of those still running then.
+    ///
+    /// A task ends when its runtime gives it a turn, so the wait is never shorter than [`TURN`],
+    /// past the deadline too: a stop that used its whole budget names the task that does not end,
+    /// never one that was only waiting its turn.
     pub async fn finish(mut self, deadline: Instant) -> Vec<&'static str> {
         self.abort();
+        let deadline = deadline.max(Instant::now() + TURN);
         let mut left = Vec::new();
         for (name, task) in &mut self.0 {
             if tokio::time::timeout_at(deadline, task).await.is_err() {
@@ -59,8 +70,6 @@ impl Drop for Tasks {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use std::time::Duration;
-
     use super::*;
 
     /// A task waiting is ended and not named; one that holds its thread past the deadline is.
@@ -82,6 +91,20 @@ mod tests {
 
         assert_eq!(left, ["holds its thread"]);
         drop(release);
+    }
+
+    /// A task that waits is not one left running, however late the stop is: on one thread it has
+    /// had no turn when the budget is already spent.
+    #[tokio::test]
+    async fn iso_014_a_task_that_waits_is_not_named_past_the_deadline() {
+        let mut tasks = Tasks::default();
+        for name in ["one", "two", "three"] {
+            tasks.spawn(name, std::future::pending());
+        }
+        let deadline = Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert_eq!(tasks.finish(deadline).await, [""; 0]);
     }
 
     /// The owner dropped, for a way out that cannot wait, ends its tasks all the same.
