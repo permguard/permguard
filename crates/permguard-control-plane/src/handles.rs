@@ -83,7 +83,7 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
     let declaration = if config.control_signing_keys_enabled() {
         Declaration::new(PLANE).keeps_ring(CONTROL_ATTEST, RingCustody::Credential)
     } else {
-        Declaration::new(PLANE)
+        Declaration::new(PLANE).turns_ring_off(CONTROL_ATTEST)
     };
     declaration
         .signs::<HeadStatementV1>()
@@ -384,7 +384,11 @@ pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
     permguard_host::composition::Host::builder()
         .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         .build()
-        .register(Declaration::new(PLANE).signs::<HeadStatementV1>())
+        .register(
+            Declaration::new(PLANE)
+                .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                .signs::<HeadStatementV1>(),
+        )
         .ok()
         .and_then(|registration| registration.signer::<HeadStatementV1>().ok().flatten())
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))
@@ -419,7 +423,11 @@ pub(crate) fn import_signer_for_tests(keys: TestRing) -> Signer<ImportCheckpoint
     permguard_host::composition::Host::builder()
         .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         .build()
-        .register(Declaration::new(PLANE).signs::<ImportCheckpointV1>())
+        .register(
+            Declaration::new(PLANE)
+                .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                .signs::<ImportCheckpointV1>(),
+        )
         .ok()
         .and_then(|registration| registration.signer::<ImportCheckpointV1>().ok().flatten())
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))

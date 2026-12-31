@@ -19,7 +19,7 @@ use permguard_host::authz::Authorization;
 use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, Host, IdentitySourcesV1,
-    Presenter, StatusListTokenV1,
+    Presenter, RingCustody, StatusListTokenV1,
 };
 use permguard_host::time::TimeGuard;
 use permguard_host_postgres::testing::{Cases, server};
@@ -196,8 +196,10 @@ fn parts(
         .build()
         .register(
             Declaration::new(PLANE)
+                .keeps_ring(AUTHORITY_TOKENS, RingCustody::Default)
                 .signs::<AccessTokenV1>()
                 .signs::<StatusListTokenV1>()
+                .keeps_ring(AUTHORITY_TRUST, RingCustody::Default)
                 .signs::<IdentitySourcesV1>()
                 .presents_ring(AUTHORITY_TOKENS)
                 .presents_ring(AUTHORITY_TRUST),

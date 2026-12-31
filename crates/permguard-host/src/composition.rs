@@ -226,7 +226,8 @@ pub trait AuditSchema: 'static {
 pub struct Declaration {
     plane: String,
     signers: Vec<(&'static str, RingId)>,
-    kept: Vec<(RingId, RingCustody)>,
+    /// Each key set of its own with its custody, `None` for one its configuration turns off.
+    kept: Vec<(RingId, Option<RingCustody>)>,
     public_rings: Vec<RingId>,
     audit: Vec<(&'static str, &'static [&'static str])>,
     audit_records: Vec<crate::audit::ActionSchema>,
@@ -270,10 +271,17 @@ impl Declaration {
 
     /// Declares that this Plane keeps the key set `ring`, named `<plane>.<purpose>`, opened under
     /// the rule `custody`: the Host opens it in the Plane's space, or among its own rings for a
-    /// Plane that runs in no space, rotates it, journals it and publishes its public keys. A
-    /// signer on a ring the Plane does not keep is not composed ([`Registration::signer`]).
+    /// Plane that runs in no space, rotates it, journals it and publishes its public keys.
     pub fn keeps_ring(mut self, ring: RingId, custody: RingCustody) -> Self {
-        self.kept.push((ring, custody));
+        self.kept.push((ring, Some(custody)));
+        self
+    }
+
+    /// Declares that this Plane's configuration turns its key set `ring` off: the Host opens none,
+    /// and the signer of each artifact on it is `None` ([`Registration::signer`]). A ring the
+    /// Plane signs under is declared here or with [`Self::keeps_ring`], or the Plane is refused.
+    pub fn turns_ring_off(mut self, ring: RingId) -> Self {
+        self.kept.push((ring, None));
         self
     }
 
@@ -510,9 +518,9 @@ impl Declaration {
     /// as that refusal, and none is opened.
     pub fn kept_rings(&self) -> Result<Vec<(RingId, RingCustody)>, CompositionError> {
         self.check_rings()?;
-        let mut kept = self.kept.clone();
-        kept.sort_by_key(|(ring, _)| *ring);
-        if let Some(twice) = kept.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        let mut stated = self.kept.clone();
+        stated.sort_by_key(|(ring, _)| *ring);
+        if let Some(twice) = stated.windows(2).find(|pair| pair[0].0 == pair[1].0) {
             return Err(CompositionError::Collision {
                 what: "key set",
                 name: twice[0].0.as_str().to_owned(),
@@ -520,13 +528,17 @@ impl Declaration {
                 second: self.plane.clone(),
             });
         }
-        Ok(kept)
+        Ok(stated
+            .into_iter()
+            .filter_map(|(ring, custody)| Some((ring, custody?)))
+            .collect())
     }
 
-    /// Refuses a ring this Plane keeps or signs under that is not named under it, and one it
-    /// presents and does not sign under. A Plane's ring is its own alone: whoever signs under
-    /// `authority.tokens` decides on every Plane. `host.operations` is the Host's: a Plane signs
-    /// under it only a payload the Host writes (WP-7.10).
+    /// Refuses a ring this Plane keeps or signs under that is not named under it, one it signs
+    /// under and declares neither kept nor turned off, and one it presents and does not sign
+    /// under. A Plane's ring is its own alone: whoever signs under `authority.tokens` decides on
+    /// every Plane. `host.operations` is the Host's: a Plane signs under it only a payload the
+    /// Host writes (WP-7.10).
     fn check_rings(&self) -> Result<(), CompositionError> {
         if let Some((artifact, _)) = self.signers.iter().find(|(artifact, ring)| {
             *ring == HOST_OPERATIONS && !OPERATIONS_ARTIFACTS.contains(artifact)
@@ -542,7 +554,7 @@ impl Declaration {
         if let Some((ring, _)) = self
             .kept
             .iter()
-            .find(|(_, custody)| *custody == RingCustody::Tokens && !self.feeds_trust)
+            .find(|(_, custody)| *custody == Some(RingCustody::Tokens) && !self.feeds_trust)
         {
             return Err(CompositionError::ReservedCustody {
                 plane: self.plane.clone(),
@@ -565,9 +577,21 @@ impl Declaration {
             // its own artifacts verify with, never another Plane's or the Host identity's
             // (iteration 06, D9).
             .or_else(|| self.presented.iter().copied().find(|ring| !signed(*ring)));
-        match foreign {
-            Some(ring) => Err(CompositionError::ForeignRing {
+        if let Some(ring) = foreign {
+            return Err(CompositionError::ForeignRing {
                 plane: self.plane.clone(),
+                ring: ring.as_str().to_owned(),
+            });
+        }
+        // Without it the Plane would start with no signer, as one whose ring is turned off, and
+        // nothing would say that its declaration forgot a line.
+        let unstated = self.signers.iter().find(|(_, ring)| {
+            *ring != HOST_OPERATIONS && self.kept.iter().all(|(held, _)| held != ring)
+        });
+        match unstated {
+            Some((artifact, ring)) => Err(CompositionError::UnstatedRing {
+                plane: self.plane.clone(),
+                artifact: (*artifact).to_owned(),
                 ring: ring.as_str().to_owned(),
             }),
             None => Ok(()),
@@ -619,6 +643,13 @@ pub enum CompositionError {
     /// A Plane keeps or signs under a ring that is not named under it (HX-3), or presents one it does
     /// not sign under.
     ForeignRing { plane: String, ring: String },
+    /// A Plane signs an artifact under a ring of its own that it declares neither kept nor turned
+    /// off.
+    UnstatedRing {
+        plane: String,
+        artifact: String,
+        ring: String,
+    },
     /// A Plane that feeds no token trust keeps a ring under the custody of the access tokens.
     ReservedCustody { plane: String, ring: String },
     /// A Plane registered an audit action outside its own domain or root, or declared one that
@@ -664,6 +695,15 @@ impl std::fmt::Display for CompositionError {
                 "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
                  `{plane}.<purpose>`, so it never names the Host's, a first-party Plane's or \
                  another Plane's"
+            ),
+            Self::UnstatedRing {
+                plane,
+                artifact,
+                ring,
+            } => write!(
+                f,
+                "the plane `{plane}` signs `{artifact}` under the ring `{ring}`, and declares \
+                 neither that it keeps the ring nor that its configuration turns it off"
             ),
             Self::ReservedCustody { plane, ring } => write!(
                 f,
@@ -1984,7 +2024,8 @@ impl std::fmt::Debug for Registration {
 }
 
 impl Registration {
-    /// The signer for artifact `T`: `None` when its ring is not composed in this deployment.
+    /// The signer for artifact `T`: `None` when the Plane's configuration turns its ring off
+    /// ([`Declaration::turns_ring_off`]), or the ring is not composed in this deployment.
     pub fn signer<T: Artifact>(&self) -> Result<Option<Signer<T>>, CompositionError> {
         if !self.declared_signers.contains(&T::TYPE) {
             return Err(self.undeclared(format!("a signer for `{}`", T::TYPE)));
@@ -5210,7 +5251,11 @@ mod tests {
                     }),
                 )
                 .build()
-                .register(Declaration::new("control").signs::<HeadStatementV1>())
+                .register(
+                    Declaration::new("control")
+                        .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                        .signs::<HeadStatementV1>(),
+                )
                 .expect("registers")
                 .signer::<HeadStatementV1>()
                 .expect("declared")
@@ -5626,6 +5671,7 @@ mod tests {
             .build();
         let declared = || {
             Declaration::new("control")
+                .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
                 .signs::<HeadStatementV1>()
                 .audits::<CatalogActions>()
                 .mutates("catalog")
@@ -5837,6 +5883,7 @@ mod tests {
         let registration = host()
             .register(
                 Declaration::new("data")
+                    .keeps_ring(DATA_ATTEST, RingCustody::Default)
                     .signs::<DecisionBatchV1>()
                     .signs::<EventBatchV1>(),
             )
@@ -5926,6 +5973,7 @@ mod tests {
         let data = host
             .register(
                 Declaration::new("data")
+                    .keeps_ring(DATA_ATTEST, RingCustody::Default)
                     .signs::<DecisionBatchV1>()
                     .signs::<EventBatchV1>(),
             )
@@ -5971,10 +6019,18 @@ mod tests {
             .time(time)
             .build();
         let control = host
-            .register(Declaration::new("control").signs::<HeadStatementV1>())
+            .register(
+                Declaration::new("control")
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                    .signs::<HeadStatementV1>(),
+            )
             .expect("registers");
         let data = host
-            .register(Declaration::new("data").signs::<DecisionBatchV1>())
+            .register(
+                Declaration::new("data")
+                    .keeps_ring(DATA_ATTEST, RingCustody::Default)
+                    .signs::<DecisionBatchV1>(),
+            )
             .expect("registers");
         let heads = control
             .signer::<HeadStatementV1>()
@@ -6018,7 +6074,11 @@ mod tests {
             .time(time)
             .build();
         let data = host
-            .register(Declaration::new("data").signs::<DecisionResponseV1>())
+            .register(
+                Declaration::new("data")
+                    .keeps_ring(DATA_ATTEST, RingCustody::Default)
+                    .signs::<DecisionResponseV1>(),
+            )
             .expect("registers");
         let responses = data
             .signer::<DecisionResponseV1>()
@@ -6839,6 +6899,7 @@ mod tests {
     #[test]
     fn iso_007_a_plane_keeps_the_rings_it_declares() {
         let signed = || Declaration::new("edge").signs::<EdgeReceiptV1>();
+        let attest = RingId::new("edge.attest");
         let kept = signed()
             .keeps_ring(RingId::new("edge.seal"), RingCustody::Default)
             .keeps_ring(RingId::new("edge.attest"), RingCustody::Credential)
@@ -6851,18 +6912,43 @@ mod tests {
                 (RingId::new("edge.seal"), RingCustody::Default),
             ]
         );
-        assert_eq!(signed().kept_rings().expect("none"), Vec::new());
-
-        // One ring is opened under one rule.
-        let twice = signed()
-            .keeps_ring(RingId::new("edge.attest"), RingCustody::Default)
-            .keeps_ring(RingId::new("edge.attest"), RingCustody::Credential)
-            .kept_rings()
-            .expect_err("stated twice");
+        // Turned off, it opens none and signs nothing; not stated at all, the Plane is refused,
+        // where the runtime opens its rings and where it registers.
+        let off = || signed().turns_ring_off(attest);
+        assert_eq!(off().kept_rings().expect("none"), Vec::new());
+        let registration = Host::builder().build().register(off()).expect("registers");
         assert!(
-            matches!(&twice, CompositionError::Collision { what: "key set", name, .. } if name == "edge.attest"),
-            "{twice}"
+            registration
+                .signer::<EdgeReceiptV1>()
+                .expect("declared")
+                .is_none()
         );
+        for refused in [
+            signed().kept_rings().expect_err("forgotten"),
+            Host::builder()
+                .build()
+                .register(signed())
+                .expect_err("forgotten"),
+        ] {
+            assert_eq!(
+                refused.to_string(),
+                "the plane `edge` signs `edge.receipt.v1` under the ring `edge.attest`, and \
+                 declares neither that it keeps the ring nor that its configuration turns it off"
+            );
+        }
+
+        // One ring is opened under one rule, or is off.
+        let kept = || signed().keeps_ring(attest, RingCustody::Default);
+        for twice in [
+            kept().keeps_ring(attest, RingCustody::Credential),
+            kept().turns_ring_off(attest),
+        ] {
+            let twice = twice.kept_rings().expect_err("stated twice");
+            assert!(
+                matches!(&twice, CompositionError::Collision { what: "key set", name, .. } if name == "edge.attest"),
+                "{twice}"
+            );
+        }
     }
 
     /// ISO-007: a Plane keeps no ring but its own, whatever it is called, and is refused at the
@@ -6963,6 +7049,7 @@ mod tests {
             .build()
             .register(
                 Declaration::new("edge")
+                    .keeps_ring(RingId::new("edge.attest"), RingCustody::Default)
                     .signs::<EdgeReceiptV1>()
                     .reads_public_keys(RingId::new("edge.attest")),
             )
@@ -6993,8 +7080,12 @@ mod tests {
     #[test]
     fn a_plane_cannot_sign_under_another_plane_s_ring() {
         let host = Host::builder().build();
-        host.register(Declaration::new("edge").signs::<EdgeReceiptV1>())
-            .expect("the first registers");
+        host.register(
+            Declaration::new("edge")
+                .keeps_ring(RingId::new("edge.attest"), RingCustody::Default)
+                .signs::<EdgeReceiptV1>(),
+        )
+        .expect("the first registers");
 
         struct Borrowed;
         impl Artifact for Borrowed {
@@ -7027,6 +7118,7 @@ mod tests {
             .build()
             .register(
                 Declaration::new("control")
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
                     .signs::<HeadStatementV1>()
                     .presents_ring(CONTROL_ATTEST),
             )
@@ -7045,6 +7137,7 @@ mod tests {
             .build()
             .register(
                 Declaration::new("control")
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
                     .signs::<HeadStatementV1>()
                     .presents_ring(CONTROL_ATTEST),
             )
@@ -7067,6 +7160,7 @@ mod tests {
                 matches!(
                     host.register(
                         Declaration::new("control")
+                            .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
                             .signs::<HeadStatementV1>()
                             .presents_ring(ring),
                     ),
@@ -7077,7 +7171,11 @@ mod tests {
             );
         }
         let registration = host
-            .register(Declaration::new("control").signs::<HeadStatementV1>())
+            .register(
+                Declaration::new("control")
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                    .signs::<HeadStatementV1>(),
+            )
             .expect("the declaration registers");
         assert!(matches!(
             registration.ring_presentation(CONTROL_ATTEST),

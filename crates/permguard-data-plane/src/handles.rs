@@ -61,7 +61,7 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
     let declaration = if config.data_signing_keys_enabled() {
         Declaration::new(PLANE).keeps_ring(DATA_ATTEST, RingCustody::Credential)
     } else {
-        Declaration::new(PLANE)
+        Declaration::new(PLANE).turns_ring_off(DATA_ATTEST)
     };
     let declaration = declaration
         .signs::<DecisionBatchV1>()

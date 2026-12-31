@@ -995,7 +995,9 @@ mod tests {
     use permguard_core::catalog::CatalogError;
     use permguard_core::keys::{Jwk, KeyId, KeyManager, Maintenance, PublicSet, Sign, Signature};
     use permguard_core::time::Clock as _;
-    use permguard_host::composition::{CONTROL_ATTEST, Declaration, HeadStatementV1, Host};
+    use permguard_host::composition::{
+        CONTROL_ATTEST, Declaration, HeadStatementV1, Host, RingCustody,
+    };
     use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
     use permguard_objects::digest::Digest;
     use permguard_std::catalog::FileCatalog;
@@ -1054,7 +1056,11 @@ mod tests {
             .ring(CONTROL_ATTEST, Arc::new(Ring))
             .time(time)
             .build()
-            .register(Declaration::new("control").signs::<HeadStatementV1>())
+            .register(
+                Declaration::new("control")
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                    .signs::<HeadStatementV1>(),
+            )
             .expect("registers")
             .signer::<HeadStatementV1>()
             .expect("declared")

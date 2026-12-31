@@ -1150,7 +1150,7 @@ mod tests {
         serde_json::Value,
     ) {
         use permguard_host::composition::{
-            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter,
+            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter, RingCustody,
         };
 
         struct Golden {
@@ -1199,6 +1199,7 @@ mod tests {
             .build()
             .register(
                 Declaration::new(permguard_control_plane::PLANE)
+                    .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
                     .signs::<HeadStatementV1>()
                     .presents_ring(CONTROL_ATTEST),
             )

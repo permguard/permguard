@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use permguard_core::identifier::{LedgerId, ZoneId};
 use permguard_core::keys::PublicSet;
-use permguard_host::composition::{Declaration, HeadStatementV1, LedgerExportV1, Signer};
+use permguard_host::composition::{
+    CONTROL_ATTEST, Declaration, HeadStatementV1, LedgerExportV1, RingCustody, Signer,
+};
 
 /// A mutation transaction of the catalog over an offline engine of its own on a fresh volume
 /// under `directory`, for a test.
@@ -133,9 +135,13 @@ impl permguard_core::KeyManager for EpochOne {
 pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
-        .ring(permguard_host::composition::CONTROL_ATTEST, keys)
+        .ring(CONTROL_ATTEST, keys)
         .build()
-        .register(Declaration::new(crate::PLANE).signs::<HeadStatementV1>())
+        .register(
+            Declaration::new(crate::PLANE)
+                .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+                .signs::<HeadStatementV1>(),
+        )
         .ok()
         .and_then(|registration| registration.signer::<HeadStatementV1>().ok().flatten())
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))

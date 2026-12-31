@@ -41,8 +41,9 @@ is cut.
   `TaskType` is a name, `TaskType::POLICY_MIRROR` and its like for Permguard's own; `Task` says which role provides it; `permguard_host::membership::contracts::Contracts` takes the place of `Capabilities`.
   No signed record changes: those in force read, sign and verify as before.
 - **For Rust callers, a Plane declares the key sets it keeps.**
-  `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened, and its signer is `None`.
-  A Plane written outside this repository that signs under a ring of its own adds that line.
+  `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
+  A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.
+  A Plane that signs under a ring and declares neither does not start, and the refusal names the ring.
   Only the Plane a ring is named under keeps it and signs under it; `host.operations` still signs the export manifest alone.
   `App` and `Composition` take no factory of the Control Plane's or the Data Plane's signing keys any more.
   The names, the custody rules and the refusals of Permguard's own rings do not change.

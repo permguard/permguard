@@ -54,7 +54,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 4. Declare in `PlaneModule::declaration` which rings the Plane keeps, what it signs under them, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
    `Declaration::keeps_ring` names the ring, `reme.<purpose>`, and the custody it is opened under: `RingCustody::Default` takes the Host's, `RingCustody::Credential` also refuses, under `regulated`, any but a PKCS#11 token or a KMS.
-   A signer on a ring the Plane does not keep is `None`, as when the Plane's configuration turns its signing off.
+   When the Plane's configuration turns its signing off, it declares `Declaration::turns_ring_off` in its place, and the signer is `None`.
+   A Plane that signs under a ring and declares neither does not start, and the refusal names the ring.
    A task of its own is a static `Contract`: its name, its version, which role provides it and the kind of membership a grant of it makes, if any.
    `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
    Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.
