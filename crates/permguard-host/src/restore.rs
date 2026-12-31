@@ -1323,7 +1323,9 @@ pub fn retire_copied_spaces(volume: &Volume) -> Result<Vec<Space>, String> {
 /// library's verification finds in its files (`req1-iam-community.md` Restore and clone: the scan
 /// covers every space): a space registry that does not read; an entry of `spaces/` that is not the
 /// directory of a plane id; and, in each space, an entry of a `tenants/` directory, under `data/`,
-/// `secrets/` or a stream's `consumer/`, that is not the directory of a tenant. Reads only.
+/// `secrets/` or a stream's `consumer/`, that is not the directory of a tenant. The Host's own space,
+/// `spaces/<nil>/`, holds what a Plane that runs in none keeps, below that Plane's name: what it
+/// keeps in `data/` is its own to lay out, and its streams are read as any other's. Reads only.
 pub fn layout_findings(root: &std::path::Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut found = |path: std::path::PathBuf, what: String| findings.push(Finding { path, what });
@@ -1350,27 +1352,35 @@ pub fn layout_findings(root: &std::path::Path) -> Vec<Finding> {
     let spaces = root.join(crate::spaces::DIRECTORY);
     for (path, name, is_dir) in entries(&spaces, &mut found) {
         let space = PlaneId::parse(&name);
-        if !is_dir || space.is_none_or(|space| space == PlaneId::HOST) {
+        if !is_dir || space.is_none() {
             found(
                 path,
                 "not the directory of a space: its name is no plane id".to_owned(),
             );
             continue;
         }
-        let mut tenants = vec![
-            path.join(crate::spaces::DATA)
-                .join(crate::spaces::tenants::TENANTS),
-            path.join(crate::spaces::SECRETS)
-                .join(crate::spaces::tenants::TENANTS),
-        ];
         let streams = path.join(STREAMS);
-        for (stream, _, is_dir) in entries(&streams, &mut found) {
-            if !is_dir {
-                continue;
-            }
-            for (version, _, is_dir) in entries(&stream, &mut found) {
-                if is_dir {
-                    tenants.push(version.join(CONSUMER).join(crate::spaces::tenants::TENANTS));
+        let (mut tenants, planes) = if space == Some(PlaneId::HOST) {
+            let planes = entries(&streams, &mut found)
+                .into_iter()
+                .filter(|(_, _, is_dir)| *is_dir)
+                .map(|(plane, _, _)| plane)
+                .collect();
+            (Vec::new(), planes)
+        } else {
+            let tenants = [crate::spaces::DATA, crate::spaces::SECRETS]
+                .map(|kept| path.join(kept).join(crate::spaces::tenants::TENANTS));
+            (tenants.to_vec(), vec![streams])
+        };
+        for streams in planes {
+            for (stream, _, is_dir) in entries(&streams, &mut found) {
+                if !is_dir {
+                    continue;
+                }
+                for (version, _, is_dir) in entries(&stream, &mut found) {
+                    if is_dir {
+                        tenants.push(version.join(CONSUMER).join(crate::spaces::tenants::TENANTS));
+                    }
                 }
             }
         }
@@ -2306,6 +2316,16 @@ mod tests {
         ] {
             std::fs::create_dir_all(space.join(good)).expect("laid out");
         }
+        // The Host's own space, for the Planes that run in none, each below its name (iteration 6).
+        let host_space = root.join("spaces").join(PlaneId::HOST.to_string());
+        for good in [
+            "data/fixture/receipts",
+            "data/tenants/of-its-own",
+            "streams/fixture/receipts/1/consumer/tenants/platform",
+            "streams/fixture/receipts/1/producer/abc",
+        ] {
+            std::fs::create_dir_all(host_space.join(good)).expect("laid out");
+        }
         assert_eq!(layout_findings(&root), Vec::new());
 
         for bad in [
@@ -2317,7 +2337,10 @@ mod tests {
         }
         std::fs::write(space.join("data/tenants/stray"), b"a file").expect("written");
         std::fs::create_dir_all(root.join("spaces/not-a-plane")).expect("laid out");
-        std::fs::create_dir_all(root.join(format!("spaces/{}", PlaneId::HOST))).expect("laid out");
+        std::fs::create_dir_all(
+            host_space.join("streams/fixture/receipts/1/consumer/tenants/nobody"),
+        )
+        .expect("laid out");
         std::fs::write(root.join("spaces/stray"), b"a file").expect("written");
         // Compared as paths, component by component: a finding names a path of the platform's own
         // separator, which on Windows is not the `/` these are written with.
@@ -2345,7 +2368,10 @@ mod tests {
             at("secrets/tenants/0048293746102938"),
             at("streams/events/1/consumer/tenants/nobody"),
             relative("spaces/not-a-plane"),
-            relative(&format!("spaces/{}", PlaneId::HOST)),
+            relative(&format!(
+                "spaces/{}/streams/fixture/receipts/1/consumer/tenants/nobody",
+                PlaneId::HOST
+            )),
             relative("spaces/stray"),
         ];
         expected.sort();

@@ -20,12 +20,6 @@ use crate::{Connected, Handle, Plane, claim_home, drawn};
 /// The scope the Host's clock mark is kept under.
 pub(crate) const CLOCK_MARK: &str = "host";
 
-/// The name a stream consumer's runs are kept under in its space: its descriptor's
-/// `type/version`, the space keyed by its plane id, never by its kind.
-pub(crate) fn consumer_name(stream_type: &str, version: &str) -> String {
-    format!("{stream_type}/{version}")
-}
-
 /// Every store of the Host over `connected`, and those each of `planes` adds.
 pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
     let database = connected.database.clone();
@@ -250,16 +244,16 @@ pub fn audit(
     )
 }
 
-/// The runs of each stream consumer, kept under the plane id of the space it lives in and its
-/// descriptor's `type/version`.
+/// The runs of each stream consumer, kept under the plane id of the space it lives in, never under
+/// its kind, and the name its stream has there.
 fn consumer_runs(connected: &Connected) -> permguard_stream::engine::consumer::store::ConsumerRuns {
     let connected = connected.clone();
-    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |space, descriptor| {
+    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |place, descriptor| {
         Arc::new(PostgresRuns::new(
             connected.database.clone(),
             connected.bucket.clone(),
-            space,
-            &consumer_name(&descriptor.stream_type, &descriptor.version.to_string()),
+            place.plane_id(),
+            &place.name_of(&descriptor.stream_type, &descriptor.version.to_string()),
         ))
     }))
 }

@@ -99,11 +99,12 @@ pub struct Exported {
     pub resource_views: Vec<(String, String, Vec<u8>)>,
 }
 
-/// The runs of the consumer of one descriptor in the space it lives in, made by a backend that is
+/// The runs of the consumer of one descriptor in the place it lives in, made by a backend that is
 /// not a volume: every run is kept under that space's plane id, as a volume keeps it under
-/// `spaces/<plane_id>/streams/` (`req1-iam-community.md`, Files on the volume).
+/// `spaces/<plane_id>/streams/` (`req1-iam-community.md`, Files on the volume), and under the name
+/// [`super::super::Place::name_of`] gives the stream there.
 pub type MakeRuns = Box<
-    dyn Fn(permguard_host_core::ids::PlaneId, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
+    dyn Fn(super::super::Place<'_>, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
         + Send
         + Sync,
 >;
@@ -218,6 +219,8 @@ pub struct FileRuns {
     dir: Dir,
     claim: u64,
     segment_bytes: u64,
+    /// The directory, held against a second consumer that writes it; `None` for one read at rest.
+    held: Option<permguard_host_core::storage::volume::SoleWriter>,
 }
 
 /// The subdirectory `name` of `dir`, created when `create`, `None` when absent otherwise.
@@ -236,7 +239,17 @@ impl FileRuns {
             dir,
             claim,
             segment_bytes,
+            held: None,
         }
+    }
+
+    /// These, their directory held by `writer` for as long as they live.
+    pub(crate) fn held_by(
+        mut self,
+        writer: permguard_host_core::storage::volume::SoleWriter,
+    ) -> Self {
+        self.held = Some(writer);
+        self
     }
 
     /// The directory of `component`, a path of one or more names below the consumer's.

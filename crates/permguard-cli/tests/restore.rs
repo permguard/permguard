@@ -534,28 +534,66 @@ fn a_dr_restore_rolls_the_producer_runs_over() {
     assert_eq!((after[0].seq, recorded_after[0].seq), (1, 1));
 }
 
-/// WP-7.7: a producer stream the restore cannot roll over refuses a `dr` restore, nothing written.
+/// WP-7.7: a producer stream the restore cannot roll over refuses a `dr` restore, nothing written:
+/// one in a space, and one of a Plane that runs in none (iteration 6), named by its Plane.
 #[test]
 fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
-    let snapshot = Snapshot::new("dr-unknown-stream", "");
-    let unknown = snapshot
+    use permguard_host_core::ids::PlaneId;
+
+    for (tag, space, stream, named) in [
+        (
+            "dr-unknown-stream",
+            PlaneId::from_bytes([0x5a; 16]),
+            "unknown/1",
+            "`unknown` version 1",
+        ),
+        (
+            "dr-unknown-plane",
+            PlaneId::HOST,
+            "fixture/unknown/1",
+            "`fixture/unknown` version 1, of the plane `fixture`",
+        ),
+    ] {
+        let snapshot = Snapshot::new(tag, "");
+        let unknown = snapshot
+            .volume
+            .join("spaces")
+            .join(space.to_string())
+            .join("streams")
+            .join(stream)
+            .join("producer/somewhere");
+        std::fs::create_dir_all(&unknown).expect("a producer directory");
+        let previous = snapshot.boot();
+        snapshot.claim(previous.generation + 1);
+        let plan = snapshot.dir.join("restore.plan");
+        json(&snapshot.plan("dr", &plan));
+        let refused = snapshot.restore("dr", &plan);
+        assert!(!refused.status.success());
+        assert!(stderr(&refused).contains(named), "{}", stderr(&refused));
+        assert!(snapshot.marker().is_none(), "nothing was recorded");
+    }
+}
+
+/// What a Plane that runs in no space keeps and nobody ships, its own files and a stream it only
+/// receives, is no damage: a volume that holds it is restored (iteration 6).
+#[test]
+fn a_volume_with_the_files_of_a_plane_without_a_space_is_restored() {
+    let snapshot = Snapshot::new("dr-no-space", "");
+    let own = snapshot
         .volume
         .join("spaces")
-        .join(permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]).to_string())
-        .join("streams/unknown/1/producer/somewhere");
-    std::fs::create_dir_all(&unknown).expect("a producer directory");
-    let previous = snapshot.boot();
-    snapshot.claim(previous.generation + 1);
+        .join(permguard_host_core::ids::PlaneId::HOST.to_string());
+    for kept in [
+        "data/fixture",
+        "streams/fixture/receipts/1/consumer/tenants/platform",
+    ] {
+        std::fs::create_dir_all(own.join(kept)).expect("laid out");
+    }
+    snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("dr", &plan));
-    let refused = snapshot.restore("dr", &plan);
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("`unknown` version 1"),
-        "{}",
-        stderr(&refused)
-    );
-    assert!(snapshot.marker().is_none(), "nothing was recorded");
+    json(&snapshot.restore("dr", &plan));
+    assert!(own.join("data/fixture").is_dir(), "kept");
 }
 
 /// WP-7.9: the run requires the claim the plan proved the fence under; raised since, it is

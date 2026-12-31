@@ -67,6 +67,8 @@ is cut.
   The streams of a Plane that runs in a space are handed with `HostBuilder::space_streams` alone.
   `Contract` has a field more, `ring`: the key set that seals the batches the task ships.
   `permguard-runtime` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
+  A Plane that runs in no space keeps its streams below its own name, `spaces/<nil>/streams/<plane>/<type>/<version>`, so two such Planes may each have a stream of one type; those of a Plane with a space stay where they are.
+  A stream has one producer and one consumer open at a time on a Host, whatever engine opens them; a second is refused, before only within one engine, and two of them lost records that had been answered.
   A build that leaves out the decision log or the events opens none of their streams, and `GET /host/v1/streams` no longer lists them there; the shipped binaries carry both, and list what they listed.
   No signed batch, run or file changes.
 - **For Rust callers, a Plane declares its part in what a Host does as a whole.**
@@ -79,6 +81,9 @@ is cut.
 
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
+- **A restore takes a volume on which a Plane that runs in no space keeps data.**
+  Before, `spaces/<nil>` was read as no space's directory, and the restore was refused.
+  A restore for disaster recovery still refuses, before it changes anything, a volume that holds producer runs of such a Plane: `permguard restore` does not know that Plane and cannot roll them over.
 - **A caller without standing is refused before the handler on every spelling of a route.**
   A ref of several segments, `GET /notp/v1/zones/<zone>/ledgers/<ledger>/refs/<a>/<b>`, a custom method with its colon percent-encoded, and a `HEAD` on a route that answers `GET` passed the first of the two checks, and only the handler refused them.
   Nobody was let in: a caller with no credential is answered `401`, as before.

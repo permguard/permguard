@@ -6,8 +6,8 @@
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
@@ -381,7 +381,7 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
     let ring = host.ring("fixture.attest");
     let producer = host
         .streams()
-        .register_producer(PlaneId::HOST, own(), Text)
+        .register_producer(Place::Host("fixture"), own(), Text)
         .expect("registered")
         .with_signer(Arc::clone(&ring))
         .expect("its own ring");
@@ -412,20 +412,123 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
 fn a_duplicate_identity_or_handler_is_refused() {
     let host = Host::new("duplicate");
     let streams = host.streams();
-    streams
+    let _producer = streams
         .register_producer(SPACE, descriptor(), Text)
         .expect("the producer");
     assert!(matches!(
         streams.register_producer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
-    streams
+    let _consumer = streams
         .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     assert!(matches!(
         streams.register_consumer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
+}
+
+/// Each handle keeps in memory where the next record of its files goes, so a stream and role has one
+/// at a time on a volume, whichever engine opens it (iteration 6, WP-04): two would answer both their
+/// callers and keep the records of one. Dropping it is what lets the next one open.
+#[test]
+fn a_second_handle_of_a_stream_is_refused_whichever_engine_opens_it() {
+    let host = Host::new("two-engines");
+    let (first, second) = (host.streams(), host.streams());
+    let writes = first
+        .register_producer(SPACE, descriptor(), Text)
+        .expect("the producer");
+    let receives = first
+        .register_consumer(SPACE, descriptor(), Text)
+        .expect("the consumer");
+    let refused = second
+        .register_producer(SPACE, descriptor(), Text)
+        .err()
+        .expect("a second producer");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the producer of `data/decisions` version 1 in the space {SPACE} is registered twice"
+        )
+    );
+    assert!(matches!(
+        second.register_consumer(SPACE, descriptor(), Text),
+        Err(StreamError::Duplicate(_))
+    ));
+    writes
+        .append(&ledger(1), &"a".to_owned())
+        .expect("the first goes on");
+    drop(writes);
+    let after = second
+        .register_producer(SPACE, descriptor(), Text)
+        .expect("the first is gone")
+        .with_signer(Arc::clone(&host.attest))
+        .expect("the descriptor's ring");
+    after
+        .append(&ledger(1), &"b".to_owned())
+        .expect("appended after it");
+    let mut records = Vec::new();
+    while let Sealing::Sealed { bytes, .. } = after.seal(&ledger(1), 100).expect("sealed") {
+        records.extend(open_batch(&bytes, &host.attest_keys()).1);
+    }
+    assert_eq!(records, [b"a".to_vec(), b"b".to_vec()], "none lost");
+    drop(receives);
+    second
+        .register_consumer(SPACE, descriptor(), Text)
+        .expect("the first is gone");
+}
+
+/// The Planes that run in no space keep their streams in the Host's, each below its own name: two of
+/// them may have a type of the same name, and one removed leaves nothing the other trips on
+/// (iteration 6, WP-04). A stream there names its Plane, or is refused.
+#[test]
+fn two_planes_without_a_space_have_streams_of_one_type() {
+    let host = Host::new("no-space");
+    let of = |plane: &'static str| {
+        let mut own = descriptor();
+        own.plane = plane.to_owned();
+        own.stream_type = "receipts".to_owned();
+        own.task = None;
+        (own.batch_typ, own.record_domain, own.ring) = match plane {
+            "alpha" => (
+                "alpha.receipt.batch.v1",
+                "alpha.receipt.v1\n",
+                "alpha.attest",
+            ),
+            _ => ("beta.receipt.batch.v1", "beta.receipt.v1\n", "beta.attest"),
+        };
+        own.resource_shape = ResourceShape::Plane;
+        own
+    };
+    let streams = host.streams();
+    for plane in ["alpha", "beta"] {
+        let producer = streams
+            .register_producer(Place::Host(plane), of(plane), Text)
+            .unwrap_or_else(|refused| panic!("{plane}: {refused}"));
+        producer
+            .append(&Resource::plane(plane), &plane.to_owned())
+            .expect("appended");
+        assert!(
+            host.root
+                .join("spaces")
+                .join(PlaneId::HOST.to_string())
+                .join(STREAMS)
+                .join(plane)
+                .join("receipts/1/producer")
+                .is_dir(),
+            "{plane}: below its own name"
+        );
+    }
+    let refused = streams
+        .register_producer(PlaneId::HOST, of("alpha"), Text)
+        .err()
+        .expect("nobody's");
+    assert!(
+        refused
+            .to_string()
+            .contains("without the name of the Plane"),
+        "{refused}"
+    );
 }
 
 /// Every Plane of a Host opens an engine of its own on the one volume (iteration 6, WP-04). Engines
@@ -579,6 +682,12 @@ fn a_plane_opens_its_streams_under_its_own_key_set() {
                 .is_dir(),
             "in its space"
         );
+        let twice = opened("data", Some(space), &[(DATA_SET, Some(Arc::clone(ring)))])
+            .expect_err("opened again while the first is held");
+        assert!(
+            format!("{twice:#}").contains("is registered twice"),
+            "{twice:#}"
+        );
     }
     let refused = opened("data", Some(&first), &[]).expect_err("a key set it did not declare");
     assert!(format!("{refused:#}").contains(DATA_ATTEST), "{refused:#}");
@@ -598,9 +707,9 @@ fn a_plane_opens_its_streams_under_its_own_key_set() {
             .join("spaces")
             .join(PlaneId::HOST.to_string())
             .join(STREAMS)
-            .join("decisions")
+            .join("data/decisions")
             .is_dir(),
-        "in the Host's"
+        "in the Host's, below its name"
     );
 }
 
@@ -714,6 +823,7 @@ fn a_genesis_run_is_signed_under_host_operations_and_starts_at_one() {
         1
     );
     // The run statement on disk verifies under the ring and names the stream key.
+    drop(producer);
     let reopened = host.producer();
     assert_eq!(
         reopened.read(&ledger(1), 1, 10).expect("read").records,
@@ -795,6 +905,7 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
 
     // A fresh handle surveys, and refuses to seal the ended run again.
     producer.append(&ledger(1), &"d".to_owned()).expect("d");
+    drop(producer);
     let fresh = host.sealer();
     assert!(matches!(
         fresh.seal(&ledger(1), 10),
@@ -829,7 +940,7 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
     {
         use permguard_host::api::streams::StreamReads as _;
         let reads = permguard_host::streams::Reads::default()
-            .with(Arc::new(host.sealer()) as Arc<dyn permguard_host::streams::Inspect>);
+            .with(Arc::new(fresh) as Arc<dyn permguard_host::streams::Inspect>);
         let frontier = reads
             .frontier("data", "decisions", &ledger(1).to_string())
             .expect("read")
@@ -850,6 +961,7 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
     producer.append(&ledger(1), &"b".to_owned()).expect("b");
     let producer_dir = host.producer_dir(&ledger(1));
     std::fs::remove_dir_all(producer_dir.join("batches").join(hex(&only.run_id))).expect("removed");
+    drop(producer);
     assert!(matches!(
         host.sealer().seal(&ledger(1), 10),
         Err(StreamError::Corruption(_))
@@ -1090,8 +1202,7 @@ fn an_ended_runs_batches_removed_while_its_successor_is_empty_are_found_and_neve
     {
         use permguard_host::api::streams::StreamReads as _;
         let reads = permguard_host::streams::Reads::default()
-            .with(Arc::new(one_frame_producer(&host, true))
-                as Arc<dyn permguard_host::streams::Inspect>);
+            .with(Arc::new(fresh) as Arc<dyn permguard_host::streams::Inspect>);
         let frontier = reads
             .frontier("data", "decisions", &ledger(1).to_string())
             .expect("read")
@@ -1340,6 +1451,7 @@ fn a_rollover_names_the_terminal_record_and_a_successor_after_a_fork_names_an_ap
         1
     );
     // Everything reads back across a reopen.
+    drop(producer);
     let reopened = host.producer();
     assert_eq!(
         reopened.open_run(&ledger(1), None).expect("run").run_id,
@@ -1358,6 +1470,7 @@ fn a_forked_stream_opens_no_run_of_its_own() {
         producer.rollover(&ledger(1), None),
         Err(StreamError::Forked { at_seq: 1 })
     ));
+    drop(producer);
     let reopened = host.producer();
     assert!(matches!(
         reopened.rollover(&ledger(1), None),
@@ -1547,6 +1660,7 @@ fn concurrent_appenders_never_share_a_sequence() {
         (1..=800).collect::<Vec<_>>(),
         "each once, none skipped"
     );
+    drop(producer);
     assert_eq!(
         host.producer()
             .read(&ledger(1), 1, 1000)
@@ -2267,6 +2381,7 @@ fn appends_interleaved_with_rollovers_are_each_answered_in_their_run() {
     producer
         .append(&ledger(1), &"last".to_owned())
         .expect("the stream did not stop");
+    drop(producer);
     host.producer()
         .append(&ledger(1), &"reopened".to_owned())
         .expect("the segments reopen");
@@ -2867,6 +2982,7 @@ fn a_sealed_batch_verifies_and_carries_the_exact_record_bytes() {
             .is_err(),
         "another ring's keys"
     );
+    drop(producer);
     assert!(matches!(
         host.producer().with_signer(Arc::clone(&host.operations)),
         Err(StreamError::Sign(_))
@@ -2973,6 +3089,7 @@ fn a_sealed_batch_is_kept_before_it_is_answered_and_never_signed_again() {
     reopened
         .append(&ledger(1), &"r4".to_owned())
         .expect("appended");
+    drop(reopened);
     assert!(matches!(
         host.sealer().seal(&ledger(1), 2),
         Err(StreamError::Corruption(_))
@@ -4037,7 +4154,7 @@ fn a_range_below_the_oldest_retained_is_gone() {
 fn an_unverifiable_batch_stores_nothing() {
     let host = Host::new("ingest-unverifiable");
     let consumer = consumer_on(&host);
-    let (_producer, run, batches) = shipped(&host, 2, 2);
+    let (producer, run, batches) = shipped(&host, 2, 2);
     let body = ship_of(&host, &batches[0]);
     let outcome =
         |answer: Result<(Answer, Option<Forked>), StreamError>| answer.expect("answered").0.outcome;
@@ -4087,6 +4204,7 @@ fn an_unverifiable_batch_stores_nothing() {
         Outcome::Unverifiable
     );
     // Another membership's batch.
+    drop(producer);
     let other_membership = {
         let producer = host.sealer();
         producer
@@ -5267,6 +5385,7 @@ fn a_subscription_fences_the_streams_its_task_covers() {
         "the genesis run's record is due at once"
     );
     // A producer handed no ring seals nothing, so its pressure is unknown, never `None`.
+    drop(producer);
     let unsealed = host.producer();
     unsealed
         .append(&ledger(3), &"r".to_owned())

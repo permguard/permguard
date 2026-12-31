@@ -1402,11 +1402,18 @@ fn roll_over_streams(
 ) -> Result<StreamsReport, Failure> {
     use permguard_stream::engine::{STREAMS, Streams};
 
-    // Each space's producer spools: `spaces/<plane_id>/streams/<type>/<version>/producer/`.
+    // Each space's producer spools: `spaces/<plane_id>/streams/<type>/<version>/producer/`, and, for
+    // a Plane that runs in none, `spaces/<nil>/streams/<plane>/<type>/<version>/producer/`.
     let spaces = held.root().join(permguard_host::spaces::DIRECTORY);
     let mut found = Vec::new();
     for space in subdirs(&spaces)? {
         let root = spaces.join(&space).join(STREAMS);
+        if space == permguard_host_core::ids::PlaneId::HOST.to_string() {
+            for plane in subdirs(&root)? {
+                refuse_unknown_producers(&root.join(&plane), &plane)?;
+            }
+            continue;
+        }
         for stream_type in subdirs(&root)? {
             for version in subdirs(&root.join(&stream_type))? {
                 let producers = root.join(&stream_type).join(&version).join("producer");
@@ -1485,6 +1492,25 @@ fn roll_over_streams(
             })
             .collect(),
     })
+}
+
+/// Refuses the producer runs below `streams`, those of the Plane `plane`, which runs in no space:
+/// this command knows no Plane but Permguard's, each of which runs in one, and a run nobody rolls
+/// over would go on where the coordinator may hold more than the snapshot did.
+fn refuse_unknown_producers(streams: &Path, plane: &str) -> Result<(), Failure> {
+    for stream_type in subdirs(streams)? {
+        for version in subdirs(&streams.join(&stream_type))? {
+            let producers = streams.join(&stream_type).join(&version).join("producer");
+            if !subdirs(&producers)?.is_empty() {
+                return Err(Failure::unavailable(format!(
+                    "the volume holds producer runs of `{plane}/{stream_type}` version {version}, \
+                     of the plane `{plane}`, which this restore cannot roll over: nothing was \
+                     changed"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The directory names below `path`, sorted; none when it does not exist.

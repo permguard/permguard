@@ -26,6 +26,7 @@ use permguard_host::keys::ring::Ring;
 use permguard_host::listed::Listed;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::storage::journal::{Journal, Options};
+use permguard_host_core::storage::volume::SoleWriter;
 use permguard_host_core::storage::write::{allocate, read_view, release, replace_view};
 use permguard_host_core::storage::{Dir, format};
 use permguard_objects::cbor::Value;
@@ -64,6 +65,8 @@ pub const MAX_GROUP_FRAME_BYTES: usize = 2 * GROUP_BYTES;
 /// What a producer handle runs with.
 pub(crate) struct Context {
     pub(crate) dir: Dir,
+    /// The spool, held against a second producer of it for as long as this one lives.
+    pub(crate) _held: SoleWriter,
     pub(crate) host_id: HostId,
     pub(crate) boot_id: [u8; 16],
     pub(crate) claim: u64,

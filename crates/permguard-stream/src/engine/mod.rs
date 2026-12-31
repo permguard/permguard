@@ -6,8 +6,8 @@
 //!
 //! ```text
 //! Plane declaration ─▶ Descriptor::check: names, version, registered domains, ring and task
-//!   ─▶ beneath host/streams/<plane>/<type>/<version>/, its protected fields pinned in DESCRIPTOR
-//!   ─▶ no second registration of the same stream and role
+//!   ─▶ beneath its space's streams/<type>/<version>/, its protected fields pinned in DESCRIPTOR
+//!   ─▶ one handle of the same stream and role at a time, whichever engine of the volume opens it
 //!   ─▶ Producer<C> / Consumer<C>: typed handles over the codec the Plane gives
 //!
 //! append(resource, record) ─▶ the stream key (plane, type, resource, producer_host_id)
@@ -29,7 +29,8 @@
 //!
 //! A stream lives in the space of the Plane that produces it, or consumes it: each Plane its own
 //! copy, named by its plane id, never by its kind (`req1-iam-community.md`, Files on the volume,
-//! Tenants on the volume).
+//! Tenants on the volume). A Plane that runs in no space has its own in the Host's, below its name:
+//! `spaces/<nil>/streams/<plane>/<type>/<version>/`.
 //!
 //! A resource is in a path as its digest, a Host and a run as their hex ids: validated
 //! identifiers or fixed digests, never a caller's text. ANCHOR, batches, signers and
@@ -56,7 +57,7 @@ use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
@@ -66,9 +67,9 @@ use permguard_host::membership::record::TaskType;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::rings::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
-use permguard_host_core::storage::volume::Volume;
+use permguard_host_core::storage::volume::{SoleWriter, SoleWriters, Volume};
 use permguard_host_core::storage::write::{read_view, replace_view};
-use permguard_host_core::storage::{Dir, format};
+use permguard_host_core::storage::{Dir, StorageError, format};
 use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -476,16 +477,62 @@ pub trait RecordCodec: Send + Sync + 'static {
     fn decode(&self, bytes: &[u8]) -> Result<Self::Record, String>;
 }
 
-/// The engine of one Host.
+/// Where the streams of a Plane live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place<'a> {
+    /// The space the Plane runs in: `spaces/<plane_id>/streams/<type>/<version>`.
+    Space(PlaneId),
+    /// The Host's own space, for the Plane of this name, which runs in none:
+    /// `spaces/<nil>/streams/<plane>/<type>/<version>`.
+    Host(&'a str),
+}
+
+impl Place<'_> {
+    /// The plane id of the space the streams are kept in.
+    pub fn plane_id(self) -> PlaneId {
+        match self {
+            Self::Space(space) => space,
+            Self::Host(_) => PlaneId::HOST,
+        }
+    }
+
+    /// What names a stream in that space: `<type>/<version>`, below the name of a Plane that has
+    /// no space of its own.
+    pub fn name_of(self, stream_type: &str, version: &str) -> String {
+        match self {
+            Self::Space(_) => format!("{stream_type}/{version}"),
+            Self::Host(plane) => format!("{plane}/{stream_type}/{version}"),
+        }
+    }
+}
+
+impl From<PlaneId> for Place<'_> {
+    fn from(space: PlaneId) -> Self {
+        Self::Space(space)
+    }
+}
+
+impl fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Space(space) => write!(f, "the space {space}"),
+            Self::Host(plane) => write!(f, "the Host's space, for the plane `{plane}`"),
+        }
+    }
+}
+
+/// The engine of one Plane of a Host.
 pub struct Streams {
     /// The volume's root: each stream lives below the space it is registered in.
     root: Dir,
+    /// What each engine of the volume has open: one handle of a stream and role at a time, since
+    /// each keeps in memory where the next record of its files goes.
+    writers: SoleWriters,
     host_id: HostId,
     boot_id: [u8; 16],
     claim: u64,
     operations: Arc<Ring>,
     time: Arc<TimeGuard>,
-    registered: Mutex<BTreeSet<(PlaneId, String, u32, &'static str)>>,
     /// The size past which a stream's journal segment rolls: where a prefix deletion can end.
     segment_bytes: u64,
 }
@@ -515,12 +562,12 @@ impl Streams {
         }
         Ok(Self {
             root: Dir::open(volume.root())?,
+            writers: volume.writers().clone(),
             host_id: identity.host_id(),
             boot_id: identity.boot_id(),
             claim: volume.generation(),
             operations,
             time,
-            registered: Mutex::new(BTreeSet::new()),
             segment_bytes: permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
         })
     }
@@ -532,41 +579,52 @@ impl Streams {
         self
     }
 
-    /// The directory of `descriptor` and `role` in `space`, after checking the descriptor and
-    /// pinning its protected fields: a version whose fields changed is refused.
+    /// The directory of `descriptor` and `role` in `place`, held for the handle opened on it until
+    /// that is dropped, after checking the descriptor and pinning its protected fields: a version
+    /// whose fields changed is refused, and so is a second handle on the same directory, whichever
+    /// engine of the volume holds the first.
     fn register(
         &self,
-        space: PlaneId,
+        place: Place<'_>,
         descriptor: &Descriptor,
         role: &'static str,
-    ) -> Result<Dir, StreamError> {
+    ) -> Result<(Dir, SoleWriter), StreamError> {
         descriptor.check()?;
-        let mut registered = self
-            .registered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let identity = (
-            space,
-            descriptor.stream_type.clone(),
-            descriptor.version,
-            role,
-        );
-        if registered.contains(&identity) {
-            return Err(StreamError::Duplicate(format!(
-                "the {role} of `{}/{}` version {} in the space {space}",
-                descriptor.plane, descriptor.stream_type, descriptor.version
-            )));
-        }
-        let version = self
+        let mut version = self
             .root
             .subdir(permguard_host::spaces::DIRECTORY, true)?
-            .subdir(&space.to_string(), true)?
-            .subdir(STREAMS, true)?
+            .subdir(&place.plane_id().to_string(), true)?
+            .subdir(STREAMS, true)?;
+        match place {
+            Place::Space(space) if space == PlaneId::HOST => {
+                return Err(StreamError::Descriptor(format!(
+                    "`{}/{}` is opened in the Host's space without the name of the Plane whose it \
+                     is",
+                    descriptor.plane, descriptor.stream_type
+                )));
+            }
+            Place::Space(_) => {}
+            Place::Host(plane) => {
+                name(plane, "Plane")?;
+                version = version.subdir(plane, true)?;
+            }
+        }
+        let version = version
             .subdir(&descriptor.stream_type, true)?
             .subdir(&descriptor.version.to_string(), true)?;
+        let held = self
+            .writers
+            .take(version.child_path(role))
+            .map_err(|error| match error {
+                StorageError::Held(_) => StreamError::Duplicate(format!(
+                    "the {role} of `{}/{}` version {} in {place}",
+                    descriptor.plane, descriptor.stream_type, descriptor.version
+                )),
+                other => other.into(),
+            })?;
         let digest = descriptor.protected_digest();
         match read_view(&version, DESCRIPTOR, format::VIEW)? {
-            Some(held) if held != digest => {
+            Some(pinned) if pinned != digest => {
                 return Err(StreamError::Descriptor(format!(
                     "`{}/{}` version {} was registered with other protected fields: a change \
                      is a new version",
@@ -576,22 +634,21 @@ impl Streams {
             Some(_) => {}
             None => replace_view(&version, DESCRIPTOR, format::VIEW, &digest)?,
         }
-        let dir = version.subdir(role, true)?;
-        registered.insert(identity);
-        Ok(dir)
+        Ok((version.subdir(role, true)?, held))
     }
 
-    /// The typed producer handle of `descriptor`, its spool in `space`, the producing Plane's.
-    pub fn register_producer<C: RecordCodec>(
+    /// The typed producer handle of `descriptor`, its spool in `place`, the producing Plane's.
+    pub fn register_producer<'a, C: RecordCodec>(
         &self,
-        space: PlaneId,
+        place: impl Into<Place<'a>>,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Producer<C>, StreamError> {
-        let dir = self.register(space, &descriptor, "producer")?;
+        let (dir, held) = self.register(place.into(), &descriptor, "producer")?;
         Ok(Producer::new(
             producer::Context {
                 dir,
+                _held: held,
                 host_id: self.host_id,
                 boot_id: self.boot_id,
                 claim: self.claim,
@@ -604,21 +661,19 @@ impl Streams {
         ))
     }
 
-    /// The typed consumer handle of `descriptor`, its runs in `space`, the receiving Plane's, by
+    /// The typed consumer handle of `descriptor`, its runs in `place`, the receiving Plane's, by
     /// tenant.
-    pub fn register_consumer<C: RecordCodec>(
+    pub fn register_consumer<'a, C: RecordCodec>(
         &self,
-        space: PlaneId,
+        place: impl Into<Place<'a>>,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Consumer<C>, StreamError> {
-        let dir = self.register(space, &descriptor, "consumer")?;
+        let (dir, held) = self.register(place.into(), &descriptor, "consumer")?;
         Ok(Consumer::new(
-            Arc::new(consumer::store::FileRuns::new(
-                dir,
-                self.claim,
-                self.segment_bytes,
-            )),
+            Arc::new(
+                consumer::store::FileRuns::new(dir, self.claim, self.segment_bytes).held_by(held),
+            ),
             descriptor,
             codec,
             Arc::clone(&self.time),

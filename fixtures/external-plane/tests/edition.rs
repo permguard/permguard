@@ -233,10 +233,11 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         holds(&dir.join("volume"), RECEIPT_ISSUED.as_bytes()),
         "the Host's audit trail holds the receipt"
     );
-    // The Plane runs in no space of its own: its stream is in the Host's, a line for the receipt.
+    // The Plane runs in no space of its own: its stream is in the Host's, below the Plane's name, a
+    // line for the receipt.
     let streams = dir
         .join("volume/spaces/00000000-0000-0000-0000-000000000000/streams")
-        .join(STREAM.trim_start_matches("fixture/"));
+        .join(STREAM);
     assert!(
         holds(&streams, br#"{"receipt":1}"#),
         "{} holds the receipt's line",

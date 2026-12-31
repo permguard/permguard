@@ -7,16 +7,15 @@
 //!
 //! Each Plane opens an engine of its own on the volume. A stream lives in the space of the Plane
 //! that opens it, `spaces/<plane_id>/streams/`; a Plane that runs in no space keeps its own in the
-//! Host's.
+//! Host's, `spaces/<nil>/streams/<plane>/`.
 
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use permguard_host::composition::{Backend, Opening, StreamOpening};
-use permguard_host_core::ids::PlaneId;
 
 use super::consumer::store::ConsumerRuns;
-use super::{Consumer, Descriptor, Producer, RecordCodec, Streams};
+use super::{Consumer, Descriptor, Place, Producer, RecordCodec, Streams};
 
 /// Where the streams of one Plane live.
 enum Kept {
@@ -31,7 +30,7 @@ enum Kept {
 pub struct PlaneStreams<'a> {
     opening: &'a Opening<'a>,
     host: &'a StreamOpening<'a>,
-    space: PlaneId,
+    place: Place<'a>,
     kept: Kept,
 }
 
@@ -61,9 +60,9 @@ impl<'a> PlaneStreams<'a> {
         Ok(Some(Self {
             opening,
             host,
-            space: opening
-                .space
-                .map_or(PlaneId::HOST, permguard_host::spaces::Space::plane_id),
+            place: opening.space.map_or(Place::Host(opening.plane), |space| {
+                Place::Space(space.plane_id())
+            }),
             kept,
         }))
     }
@@ -89,7 +88,7 @@ impl<'a> PlaneStreams<'a> {
             None
         };
         let producer = engine
-            .register_producer(self.space, descriptor, codec)
+            .register_producer(self.place, descriptor, codec)
             .context("opening the stream engine")?
             .with_acknowledged_retention(self.opening.config.stream_acknowledged_retention());
         Ok(Some(match ring {
@@ -109,10 +108,10 @@ impl<'a> PlaneStreams<'a> {
     ) -> anyhow::Result<Consumer<C>> {
         let consumer = match &self.kept {
             Kept::Volume(engine) => engine
-                .register_consumer(self.space, descriptor, codec)
+                .register_consumer(self.place, descriptor, codec)
                 .context("opening the stream engine")?,
             Kept::Shared(runs) => Consumer::over(
-                (runs.0)(self.space, &descriptor),
+                (runs.0)(self.place, &descriptor),
                 descriptor,
                 codec,
                 Arc::clone(self.host.time),

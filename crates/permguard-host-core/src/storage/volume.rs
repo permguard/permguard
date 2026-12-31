@@ -34,8 +34,10 @@
 //! provider guarantee. Without one, failover is not automatic, and the operator confirms the old
 //! writer is gone before the claim moves.
 
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::assurance::AssuranceProfile;
 
@@ -71,6 +73,49 @@ pub struct Volume {
     id: [u8; 16],
     generation: u64,
     lock: File,
+    writers: SoleWriters,
+}
+
+/// The directories of a claimed volume that a writer of this process holds for itself.
+///
+/// `LOCK` keeps every other process out; inside this one, two writers of one directory would each
+/// keep a view of it the other changes. Whoever opens a writer takes its directory here first, and
+/// holds it until the writer is dropped.
+#[derive(Debug, Clone, Default)]
+pub struct SoleWriters(Arc<Mutex<BTreeSet<PathBuf>>>);
+
+/// One directory a writer holds, given back when this is dropped.
+#[derive(Debug)]
+pub struct SoleWriter {
+    directory: PathBuf,
+    held: SoleWriters,
+}
+
+impl SoleWriters {
+    /// Takes `directory` for one writer; [`StorageError::Held`] while another has it.
+    pub fn take(&self, directory: PathBuf) -> Result<SoleWriter> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !held.insert(directory.clone()) {
+            return Err(StorageError::Held(format!(
+                "{} is held by another writer of this process",
+                directory.display()
+            )));
+        }
+        Ok(SoleWriter {
+            directory,
+            held: self.clone(),
+        })
+    }
+}
+
+impl Drop for SoleWriter {
+    fn drop(&mut self) {
+        self.held
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.directory);
+    }
 }
 
 impl Drop for Volume {
@@ -148,6 +193,7 @@ impl Volume {
             id,
             generation,
             lock,
+            writers: SoleWriters::default(),
         })
     }
 
@@ -175,6 +221,11 @@ impl Volume {
     /// The `host` directory.
     pub fn host(&self) -> &Dir {
         &self.host
+    }
+
+    /// The directories of this volume a writer of this process holds for itself.
+    pub fn writers(&self) -> &SoleWriters {
+        &self.writers
     }
 
     /// `options` for a journal this process writes: its frames carry this claim's generation, and
@@ -450,6 +501,26 @@ mod tests {
         for name in [LOCK, VOLUME_ID, FORMAT] {
             assert!(host.join(name).exists(), "{name}");
         }
+    }
+
+    /// One writer of a directory at a time in this process, whoever asks; dropping it gives the
+    /// directory back, and another directory is nobody's concern.
+    #[test]
+    fn a_directory_of_the_volume_has_one_writer_at_a_time() {
+        let root = scratch("writers");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claims");
+        let elsewhere = volume.writers().clone();
+        let held = volume.writers().take(root.join("a")).expect("free");
+        let refused = elsewhere.take(root.join("a")).expect_err("held");
+        assert!(matches!(refused, StorageError::Held(_)), "{refused}");
+        let beside = elsewhere
+            .take(root.join("a").join("b"))
+            .expect("another directory");
+        drop(held);
+        let again = elsewhere.take(root.join("a")).expect("given back");
+        drop((beside, again));
+        drop(volume);
+        std::fs::remove_dir_all(root).expect("cleaned");
     }
 
     #[test]
