@@ -13,7 +13,7 @@
 //! | [`held`]     | a private key a key custody holds, which a handshake signs through        |
 //! | [`credential`] | the certificate at the other end, proving a key with no authority, chained to the Authority Plane's, or the server expected |
 //!
-//! A listener is `permguard-transport`'s and a client is `permguard-client`'s: each builds its
+//! A listener is `permguard-transport`'s and a client is `permguard-peer-client`'s: each builds its
 //! configuration on this, so neither links the other to agree on an algorithm.
 
 pub mod binding;

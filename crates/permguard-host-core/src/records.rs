@@ -13,6 +13,11 @@
 //!
 //! Every map is closed and canonical. A succession record is cited by the digest of its
 //! envelope's bytes under `digest::HOST_SUCCESSION`; the first record cites the zero digest.
+//!
+//! [`encode`], [`uint`] and [`Labelled`] are the codec of a Host's own records, these and those the
+//! Host keeps of its keys, spaces, memberships and sessions: one closed, canonical map, each field
+//! under its label, a field unknown or left over refused. They are for those records alone, no
+//! general CBOR library: what crosses a contract is written with that contract's types.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -240,10 +245,12 @@ impl Boot {
     }
 }
 
+/// The canonical bytes of a record: one map, each label with its value.
 pub fn encode(pairs: Vec<(Value, Value)>) -> Result<Vec<u8>, RecordError> {
     cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError(error.to_string()))
 }
 
+/// An unsigned number as a record holds it, within the signed 64-bit range.
 pub fn uint(value: u64) -> Result<Value, RecordError> {
     i64::try_from(value)
         .map(Value::Int)

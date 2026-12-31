@@ -328,7 +328,7 @@ After a `forensic` restore, the commands that write refuse the backend.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers must prove the Control Plane's identifier.
-An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the coordinator, by the identifier of the Control Plane, so the entry is corrected or removed.
+An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the coordinator's identifier, so the entry is corrected or removed.
 
 ## Traces over OTLP
 

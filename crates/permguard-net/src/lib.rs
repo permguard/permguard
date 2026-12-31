@@ -11,11 +11,11 @@
 //! next is tried when it does not, as the peer client does for the Peer API and the trust fetcher
 //! for an Identity Source.
 //!
-//! | Caller                | Crate               |
-//! | --------------------- | ------------------- |
-//! | the Authority refresh | `permguard-client`  |
-//! | S3                    | `permguard-s3`      |
-//! | Vault Transit custody | `permguard-offline` |
+//! | Caller                | Crate                |
+//! | --------------------- | -------------------- |
+//! | the Authority refresh | `permguard-outbound` |
+//! | S3                    | `permguard-s3`       |
+//! | Vault Transit custody | `permguard-offline`  |
 //!
 //! It opens a TCP connection and speaks nothing on it: the TLS and the protocol are the caller's. It
 //! is a package of its own because its callers share no other below them that may hold it:
