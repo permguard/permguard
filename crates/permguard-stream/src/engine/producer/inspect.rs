@@ -318,10 +318,23 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             return Ok(Vec::new());
         };
         let subscriptions = subscriptions_held(&physical.writer().dir)?;
+        let unverified = self
+            .unverified
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(subscriptions
             .into_iter()
             .map(|subscription| {
+                let waits = unverified.contains_key(&(
+                    physical.key.resource.clone(),
+                    subscription.membership_id,
+                    subscription.task_id.clone(),
+                ));
                 let (state, reason) = match &subscription.state {
+                    SubscriptionState::Active if waits => (
+                        "paused",
+                        Some(permguard_core::codes::stream::UNVERIFIABLE.to_owned()),
+                    ),
                     SubscriptionState::Active => ("active", None),
                     SubscriptionState::Stopped { reason } => ("stopped", Some(reason.clone())),
                 };

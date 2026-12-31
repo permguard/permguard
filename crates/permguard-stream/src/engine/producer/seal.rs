@@ -311,7 +311,7 @@ fn span_jwk(text: &str, kid: &str) -> Result<Jwk, StreamError> {
 
 /// The JWK of `kid` in `signer`, whatever its state: a span names a key that may have left the
 /// published set since it signed (after the review). `None` when the ring never held it.
-fn known(signer: &Ring, kid: &str) -> Result<Option<Jwk>, StreamError> {
+pub(super) fn known(signer: &Ring, kid: &str) -> Result<Option<Jwk>, StreamError> {
     let view = signer
         .view()
         .map_err(|error| StreamError::Sign(error.to_string()))?;

@@ -14,13 +14,13 @@
 //!
 //! Each subscription keeps its own acknowledgement per run. `truncate_safe` of a run is the least
 //! acknowledgement of the required subscriptions; it is kept as STATE's `acknowledged_seq` of the
-//! current run, and the batch files every required subscription acknowledged are deleted, never
-//! one beyond it. An optional subscription never blocks; with no required one nothing does. The
-//! answers move a subscription as the contract says: `ok` moves its ack, `out_of_order` resends
-//! from `expected_seq`, `unverifiable` pauses it until the membership's epoch moves, `fork` and
-//! `gone` stop it, an ack beyond what the producer holds stops it as `ack_ahead`; a deferral backs
-//! it off, from 100 ms doubled to 30 s with full jitter, in memory, on the monotonic clock
-//! (iteration 04, G4).
+//! current run, and the batch files every required subscription acknowledged are deleted, never one
+//! beyond it. An optional subscription never blocks; with no required one nothing does. The answers
+//! move a subscription as the contract says: `ok` moves its ack, `out_of_order` resends from
+//! `expected_seq`, `unverifiable` backs it off and is shown as `paused` until another answer,
+//! `fork` and `gone` stop it, an ack beyond what the producer holds stops it as `ack_ahead`; a
+//! deferral backs it off, from 100 ms doubled to 30 s with full jitter, in memory, on the monotonic
+//! clock (iteration 04, G4).
 //!
 //! A coordinator restored from a snapshot (WP-7.9b) answers under a new boot id with what it held
 //! then. Each run's acknowledgement keeps the boot id of the incarnation that answered it: the
@@ -51,8 +51,8 @@ use super::super::codec::{Map, encode, uint};
 use super::super::ingest::{Answer, Outcome, Ship};
 use super::super::state::Unshipped;
 use super::super::{RecordCodec, StreamError};
-use super::seal::{batches_of, pruned_of};
-use super::{Physical, Producer, RECORDS, decode_group};
+use super::seal::{batches_of, known, pruned_of};
+use super::{HeldKey, Physical, Producer, RECORDS, Unverified, decode_group};
 
 const SUBSCRIPTIONS: &str = "subscriptions";
 const BATCHES: &str = "batches";
@@ -915,11 +915,7 @@ impl<C: RecordCodec> Producer<C> {
                     .filter(|held| *held != subscribed.membership_id)
             })
             .flatten();
-        let key = (
-            physical.key.resource.clone(),
-            subscribed.membership_id,
-            subscribed.task_id.to_owned(),
-        );
+        let key = Self::held_key(&physical.key.resource, subscribed);
         let mut held_by = self.held_by.lock().unwrap_or_else(PoisonError::into_inner);
         match holder {
             Some(holder) => {
@@ -945,6 +941,75 @@ impl<C: RecordCodec> Producer<C> {
         self.signer.as_deref().ok_or_else(|| {
             StreamError::Sign("the producer was handed no ring to seal under".to_owned())
         })
+    }
+
+    /// What a subscription of `resource` is held, and shown, under.
+    fn held_key(resource: &str, subscribed: &Subscribed<'_>) -> HeldKey {
+        (
+            resource.to_owned(),
+            subscribed.membership_id,
+            subscribed.task_id.to_owned(),
+        )
+    }
+
+    /// Keeps the batch `subscribed` waits with, which its coordinator cannot verify, and says it.
+    fn note_unverified(
+        &self,
+        resource: &str,
+        subscribed: &Subscribed<'_>,
+        shipment: &Shipment,
+    ) -> Result<(), StreamError> {
+        let kid = SealedBatch::decode(&Ship::decode(&shipment.body)?.batch)?.kid()?;
+        let own = known(self.signer_ring()?, &kid)?.is_some();
+        // Said when it happens (BUG-0104): a rotation's key, which this space's next registration
+        // carries; the subscription backs off and ships the batch again then. A key the ring never
+        // held is in no registration of this space, whatever it waits.
+        if own {
+            tracing::warn!(
+                event.name = "host.stream.unverifiable",
+                component = "host",
+                code = codes::stream::UNVERIFIABLE,
+                stream = %resource,
+                run = %hex(&shipment.run),
+                kid = %kid,
+                "the coordinator cannot verify the batch under the keys this space registered \
+                 there: shipped again once its registration carries the key"
+            );
+        } else {
+            tracing::warn!(
+                event.name = "host.stream.unverifiable",
+                component = "host",
+                code = codes::stream::UNVERIFIABLE,
+                stream = %resource,
+                run = %hex(&shipment.run),
+                first_seq = shipment.first_seq,
+                kid = %kid,
+                "the batch is sealed by a key this space's ring never held, so no registration \
+                 carries it: nothing from it on reaches the coordinator until an operator acts"
+            );
+        }
+        self.unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                Self::held_key(resource, subscribed),
+                Unverified {
+                    run: shipment.run,
+                    first_seq: shipment.first_seq,
+                    last_seq: shipment.last_seq,
+                    kid,
+                    own,
+                },
+            );
+        Ok(())
+    }
+
+    /// Forgets the batch `subscribed` waited with: its coordinator answered otherwise.
+    fn forget_unverified(&self, resource: &str, subscribed: &Subscribed<'_>) {
+        self.unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&Self::held_key(resource, subscribed));
     }
 
     fn backoff_key(resource: &str, subscribed: &Subscribed<'_>) -> String {
@@ -1505,6 +1570,32 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 ),
             });
         }
+        // A batch no registration will ever let its coordinator verify; one that waits for a
+        // rotation's registration ships by itself, and is said by its subscription alone.
+        for ((resource, membership_id, task_id), waits) in self
+            .unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, waits)| !waits.own)
+        {
+            found.push(composition::RefusedShipping {
+                membership_id: *membership_id,
+                stream: self.stream_name(),
+                resource: resource.clone(),
+                task_id: task_id.clone(),
+                state: format!(
+                    "paused: {}: batch {}-{} of run {} is sealed by key `{}`, which this space \
+                     never held: nothing from it on ships until this membership is revoked at \
+                     its coordinator and the space joins again",
+                    codes::stream::UNVERIFIABLE,
+                    waits.first_seq,
+                    waits.last_seq,
+                    hex(&waits.run),
+                    waits.kid
+                ),
+            });
+        }
         Ok(found)
     }
 
@@ -1880,19 +1971,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     subscription.set_acked(shipment.run, answer.acked);
                     true
                 }
-                // Said when it happens (BUG-0104): the batch is signed by a key the coordinator
-                // holds no registration of yet, a rotation this space's next registration
-                // carries; the subscription backs off and ships it again then.
                 Outcome::Unverifiable => {
-                    tracing::warn!(
-                        event.name = "host.stream.unverifiable",
-                        component = "host",
-                        code = codes::stream::UNVERIFIABLE,
-                        stream = %resource,
-                        run = %hex(&shipment.run),
-                        "the coordinator cannot verify the batch under the keys this space \
-                         registered there: shipped again once its registration carries the key"
-                    );
+                    self.note_unverified(resource, subscribed, shipment)
+                        .map_err(wrap)?;
                     false
                 }
                 Outcome::Fork | Outcome::Gone | Outcome::Closed => {
@@ -1936,6 +2017,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         if answer.outcome == Outcome::Unverifiable {
             self.deferred(subscribed, resource)?;
         } else {
+            self.forget_unverified(resource, subscribed);
             self.backoff
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1976,6 +2058,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             }
             keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
         }
+        self.forget_unverified(resource, subscribed);
         self.backoff
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2004,6 +2087,10 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         // A task dropped, or a membership that ended, fences no run any more (BUG-0198).
         self.forget_fences(membership_id, task_ids);
         self.held_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, held, task), _| held != membership_id || task_ids.contains(task));
+        self.unverified
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(_, held, task), _| held != membership_id || task_ids.contains(task));

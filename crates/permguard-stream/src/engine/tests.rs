@@ -3574,7 +3574,12 @@ fn fence(epoch: u64) -> Fence {
 /// The keys of the member's `data.attest` set as it stands, as its registration at the
 /// coordinator registers them.
 fn keys_of(host: &Host) -> Vec<Vec<u8>> {
-    permguard_host::membership::statement_of(&host.attest)
+    keys_in(&host.attest)
+}
+
+/// The public keys `ring` states.
+fn keys_in(ring: &Ring) -> Vec<Vec<u8>> {
+    permguard_host::membership::statement_of(ring)
         .expect("a statement")
         .keys
         .iter()
@@ -5167,6 +5172,121 @@ fn a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifes
     assert_eq!(
         producer.truncate_safe(&ledger(1), &run).expect("safe"),
         Some(2)
+    );
+}
+
+/// A subscription whose next batch its coordinator cannot verify is shown `paused`, with why, until
+/// another answer comes (iteration 6, WP-04). One that waits for a rotation's registration ships by
+/// itself; one sealed by a key the ring never held, as 0.4.4 left on a Host of several Data Planes,
+/// is on no registration to come, and is named on the Host's health with its key, until its
+/// membership ends and the next one takes what waited.
+#[test]
+fn a_subscription_that_waits_with_a_batch_nobody_verifies_is_shown_paused() {
+    use permguard_host::composition::StreamAppender as _;
+    use permguard_host::streams::Inspect as _;
+    let (host, wall, mono) = manual_host("fanout-paused");
+    let consumer = consumer_on(&host);
+    let resource = ledger(1).to_string();
+    let ship = subscribed("decisions", true, 1);
+    let shown = |producer: &Producer<Text>| {
+        let shown = producer.subscriptions(&resource).expect("read");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        (shown[0].state.clone(), shown[0].reason.clone())
+    };
+    let paused = (
+        "paused".to_owned(),
+        Some(permguard_core::codes::stream::UNVERIFIABLE.to_owned()),
+    );
+    let due = |producer: &Producer<Text>| {
+        while producer.due(&ship).expect("due").is_empty() {
+            wall.jump(1);
+            mono.advance(Duration::from_secs(1));
+        }
+    };
+
+    // Its own key, not registered there yet.
+    let (producer, run) = streaming(&host, 1);
+    assert_eq!(
+        pump(&producer, &consumer, &host, &ship, Vec::new(), 1),
+        vec![Outcome::Unverifiable]
+    );
+    assert_eq!(shown(&producer), paused);
+    assert_eq!(
+        producer.refused().expect("read"),
+        Vec::new(),
+        "it ships by itself once registered"
+    );
+    due(&producer);
+    assert_eq!(
+        pump(&producer, &consumer, &host, &ship, keys_of(&host), 2),
+        vec![Outcome::Ok]
+    );
+    assert_eq!(shown(&producer), ("active".to_owned(), None));
+
+    // Sealed under this ring, then opened again by a Plane whose own ring never held its key.
+    producer
+        .append(&ledger(1), &"next".to_owned())
+        .expect("appended");
+    let (_, first, last, bytes) = sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    let kid = batch::SealedBatch::decode(&bytes)
+        .expect("a batch")
+        .kid()
+        .expect("its key");
+    drop(producer);
+    let own = host.ring(permguard_host_core::rings::in_space(
+        PlaneId::from_bytes([0x02; 16]),
+        DATA_ATTEST,
+    ));
+    let producer = host
+        .producer()
+        .with_signer(Arc::clone(&own))
+        .expect("the descriptor's ring");
+    producer.due(&ship).expect("due");
+    assert_eq!(
+        shown(&producer),
+        ("active".to_owned(), None),
+        "learned at the next answer"
+    );
+    assert_eq!(
+        pump(&producer, &consumer, &host, &ship, keys_in(&own), 3),
+        vec![Outcome::Unverifiable]
+    );
+    assert_eq!(shown(&producer), paused);
+    let refused = producer.refused().expect("read");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].membership_id, MEMBERSHIP);
+    for part in [
+        format!("batch {first}-{last} of run {}", hex(&run)),
+        kid,
+        permguard_core::codes::stream::UNVERIFIABLE.to_owned(),
+    ] {
+        assert!(refused[0].state.contains(&part), "{part} in {refused:?}");
+    }
+    // The way out: the membership ends, and what it never acknowledged is carried into the run of
+    // the next one, sealed again under this Plane's own ring.
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer.retain(&MEMBERSHIP, &[]).expect("retained");
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let next = subscribed_by([6; 16], &covering, 4);
+    assert_eq!(
+        pump_under(&producer, &consumer, &host, &next, keys_in(&own)),
+        vec![Outcome::Ok]
+    );
+    assert_eq!(shown(&producer), ("active".to_owned(), None));
+    assert_eq!(producer.refused().expect("read"), Vec::new());
+    let taken = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .into_iter()
+        .map(|taken| taken.run)
+        .find(|taken| *taken != run)
+        .expect("the run of the next membership");
+    assert_eq!(
+        consumer
+            .acked(&ledger(1), host.identity.host_id(), taken)
+            .expect("acked"),
+        1,
+        "the record that waited, and it alone"
     );
 }
 
@@ -10351,13 +10471,23 @@ fn pump_as(
     member: &Host,
     subscription: &Subscribed<'_>,
 ) -> Vec<Outcome> {
+    pump_under(producer, consumer, member, subscription, keys_of(member))
+}
+
+/// As [`pump_as`], the keys the member registered being `keys`.
+fn pump_under(
+    producer: &Producer<Text>,
+    consumer: &Consumer<Text>,
+    member: &Host,
+    subscription: &Subscribed<'_>,
+    keys: Vec<Vec<u8>>,
+) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     let resource = ledger(1).to_string();
     let due = producer.due(subscription).expect("due");
     if !due.contains(&resource) {
         return outcomes;
     }
-    let keys = keys_of(member);
     let registered = move |public: &[u8]| keys.iter().any(|key| key.as_slice() == public);
     while let Some(shipment) = producer
         .next(subscription, &resource, 448 * 1024, u64::MAX)

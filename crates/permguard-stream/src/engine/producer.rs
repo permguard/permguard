@@ -105,6 +105,19 @@ pub struct Restored {
 /// A subscription a stream's open run is held from: `(resource, membership, task)`.
 pub(crate) type HeldKey = (String, [u8; 16], String);
 
+/// The batch a subscription waits with: its coordinator cannot verify it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unverified {
+    pub(crate) run: [u8; 16],
+    pub(crate) first_seq: u64,
+    pub(crate) last_seq: u64,
+    /// The key the batch is sealed by.
+    pub(crate) kid: String,
+    /// Whether the ring holds that key: a registration then carries it, and the batch ships. No
+    /// registration ever carries one it does not hold.
+    pub(crate) own: bool,
+}
+
 /// The typed producer handle of one descriptor.
 pub struct Producer<C> {
     context: Context,
@@ -128,6 +141,10 @@ pub struct Producer<C> {
     /// by `(resource, membership, task)`, with that membership: named on health until the run is
     /// its own (BUG-0198, BUG-0229).
     pub(crate) held_by: Mutex<BTreeMap<HeldKey, [u8; 16]>>,
+    /// The batch each subscription waits with since its coordinator answered it `unverifiable`:
+    /// read with the subscriptions, and named on health when no registration will carry its key
+    /// (iteration 6, WP-04). In memory: a restart learns it at the next answer.
+    pub(crate) unverified: Mutex<BTreeMap<HeldKey, Unverified>>,
     /// The runs whose records no live membership ships, stated at WARN by this process
     /// (BUG-0105): each said once, and named on health while the process runs (BUG-0115).
     pub(crate) stated: Mutex<BTreeMap<[u8; 16], permguard_host::composition::RefusedShipping>>,
@@ -169,6 +186,7 @@ impl<C: RecordCodec> Producer<C> {
             lease: super::retention::Lease::default(),
             fences: Mutex::new(Vec::new()),
             held_by: Mutex::new(BTreeMap::new()),
+            unverified: Mutex::new(BTreeMap::new()),
             stated: Mutex::new(BTreeMap::new()),
             corrupt: Mutex::new(BTreeMap::new()),
             closed: std::sync::atomic::AtomicBool::new(false),

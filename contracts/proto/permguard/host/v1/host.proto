@@ -1406,8 +1406,9 @@ message StreamSubscription {
   string membership = 1;
   string task = 2;
   bool required = 3;
-  // `active`, `paused` or `stopped`.
+  // `active`, `paused` while its next batch cannot be verified by the coordinator, or `stopped`.
   string state = 4;
+  // Why it is paused or stopped.
   optional string reason = 5;
   repeated StreamRunAck acked = 6;
 }

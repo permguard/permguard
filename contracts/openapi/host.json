@@ -12475,7 +12475,7 @@
               "string",
               "null"
             ],
-            "description": "Why it stopped; `null` otherwise.",
+            "description": "Why it is paused or stopped; `null` otherwise.",
             "x-grpc-field": "reason"
           },
           "acked": {

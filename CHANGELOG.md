@@ -81,6 +81,13 @@ is cut.
 
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
+  It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.
+  Upgrading seals what is recorded from then on, and does not free a stream already stuck: its first batch stays sealed by the other key set, the ones after it wait behind it, and a decision log that must record refuses decisions once its spool is full.
+  For each Data Plane named under `degraded: evidence_shipping` after the upgrade, revoke its membership that ships the evidence at its Control Plane, `permguard host members revoke plan` and `run` with `--space` that Control Plane; it joins again by itself, within the grant that admitted it, or waits for its approval.
+  What waited is then sealed again under the Plane's own keys and reaches the Control Plane, nothing of that run lost; the batches as they were sealed first stay on the Host.
+- **A stream whose next batch the Control Plane cannot verify is shown.**
+  `permguard host streams subscriptions` answers `state: paused` with `reason: unverifiable`, before `active` with none, until another answer comes.
+  When the key is one the space never held, so that no registration will carry it, the Host is `degraded: evidence_shipping` too, naming the batch, its key and what to do.
 - **A batch sealed by a key its Plane's key set never held stops nothing after it.**
   A Host of several Data Planes that crashed on 0.4.4 between a batch and the record of its signer would, once upgraded, have sealed nothing more of that stream: the start went on, and a decision log that must record refused every decision.
   The batch stays as it is, no signer is recorded for it, and `host.stream.signer_unknown` says so in the Host's log.
