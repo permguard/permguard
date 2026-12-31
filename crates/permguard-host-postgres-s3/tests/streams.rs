@@ -14,10 +14,33 @@ use std::sync::Arc;
 use permguard_core::identifier::HostId;
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_host_postgres_s3::streams::PostgresRuns;
+use permguard_stream::engine::Place;
 
 #[test]
 fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
-    let test = "a_consumers_runs_keep_their_contract_on_postgresql_and_s3";
+    contract(
+        "a_consumers_runs_keep_their_contract_on_postgresql_and_s3",
+        Place::Space(SPACE),
+        "decisions",
+    );
+}
+
+/// A Plane that runs in no space keeps its streams in the Host's, each named below the Plane: its
+/// consumer's runs keep the same contract under that name.
+#[test]
+fn a_spaceless_planes_runs_keep_the_same_contract_on_postgresql_and_s3() {
+    contract(
+        "a_spaceless_planes_runs_keep_the_same_contract_on_postgresql_and_s3",
+        Place::Host("fixture"),
+        "receipts",
+    );
+}
+
+/// The conformance suite over the runs of the consumer of `stream_type`, version 1, in `place`,
+/// named as the backend names them.
+fn contract(test: &str, place: Place<'_>, stream_type: &str) {
+    let consumer = place.name_of(stream_type, "1");
+    let space = place.plane_id();
     let Some(server) = server(test) else {
         return;
     };
@@ -25,12 +48,7 @@ fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
     permguard_stream::engine::consumer::suite::run(
         &|| {
             let bucket = permguard_s3::testing::scratch(test).expect("the run names a bucket");
-            Arc::new(PostgresRuns::new(
-                cases.next(),
-                bucket,
-                SPACE,
-                "decisions/1",
-            ))
+            Arc::new(PostgresRuns::new(cases.next(), bucket, space, &consumer))
         },
         // A row of the case made last, whose runs these are.
         &|_, component, producer, run| {
@@ -43,8 +61,8 @@ fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
                 .write(|unit| {
                     unit.execute(
                         "INSERT INTO permguard_stream_runs (plane_id, tenant, consumer, component, producer, run, first_index, next_index)
-                         VALUES ($1, $2, 'decisions/1', $3, $4, $5, 0, 0)",
-                        &[&&SPACE.as_bytes()[..], &tenant, &component, &producer, &run],
+                         VALUES ($1, $2, $3, $4, $5, $6, 0, 0)",
+                        &[&&space.as_bytes()[..], &tenant, &consumer, &component, &producer, &run],
                     )
                 })
                 .expect("kept");
