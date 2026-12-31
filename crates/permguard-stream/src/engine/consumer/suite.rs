@@ -476,7 +476,7 @@ fn a_name_that_is_no_id_is_said<R: Runs + 'static>(runs: &Arc<R>, stray: Stray<'
     use permguard_host::api::streams::Frontier;
     use permguard_host::composition::{ClusterData, StreamConsumerReads};
 
-    use super::super::reads::Inspect as _;
+    use permguard_host::streams::Inspect as _;
     use permguard_host::streams::Pass as _;
 
     let (consumer, descriptor) = consumer_over(Arc::clone(runs) as Arc<dyn Runs>);
@@ -565,7 +565,7 @@ fn a_name_that_is_no_id_is_said<R: Runs + 'static>(runs: &Arc<R>, stray: Stray<'
         assert!(refused.contains(path.as_str()), "{refused}");
         assert!(matches!(
             frontier(resource),
-            Err(StreamError::Corruption(why)) if why.contains(path.as_str())
+            Err(why) if why.starts_with("the stream is corrupt: ") && why.contains(path.as_str())
         ));
     }
     assert!(matches!(

@@ -1238,7 +1238,7 @@ impl Composition {
                 .with(permguard_events::stream::STREAM, Arc::clone(&events));
             streams.spaces.insert(
                 space,
-                permguard_stream::engine::Served::default()
+                permguard_host::streams::Served::default()
                     .with(permguard_decisions::stream::STREAM, decisions)
                     .with(permguard_events::stream::STREAM, events),
             );
@@ -5520,11 +5520,11 @@ type Consumers = (
 #[derive(Default)]
 struct HostStreams {
     /// Every producer of the Host, whatever space it lives in.
-    all: permguard_stream::engine::Served,
+    all: permguard_host::streams::Served,
     /// Each space's producers and consumers.
     spaces: std::collections::BTreeMap<
         permguard_host_core::ids::PlaneId,
-        permguard_stream::engine::Served,
+        permguard_host::streams::Served,
     >,
     /// Each consuming space's consumers.
     consumers: std::collections::BTreeMap<permguard_host_core::ids::PlaneId, Consumers>,

@@ -2,11 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the Host knows of an evidence stream, whoever owns it: its declaration ([`descriptor`]),
-//! and the passes that delete what is past its retention ([`retention`]). How a stream is
-//! written, signed and read is its engine's, `permguard-stream`.
+//! the passes that delete what is past its retention ([`retention`]), what the Operations API reads
+//! of it ([`reads`]) and what the Host serves of them all ([`served`]). How a stream is written,
+//! signed and read is its engine's, `permguard-stream`.
 
 pub mod descriptor;
+pub mod reads;
 pub mod retention;
+pub mod served;
 
 pub use descriptor::{RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry};
+pub use reads::{Inspect, Reads};
 pub use retention::{Pass, PassAudit, Passed, Retention};
+pub use served::Served;

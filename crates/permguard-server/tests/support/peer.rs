@@ -482,7 +482,7 @@ pub async fn side_with(
     });
     let served = engine.as_ref().map(|(producer, _)| {
         Arc::new(
-            permguard_stream::engine::Served::default()
+            permguard_host::streams::Served::default()
                 .with(permguard_decisions::stream::STREAM, Arc::clone(producer)),
         )
     });

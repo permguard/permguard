@@ -288,6 +288,77 @@ fn a_duplicate_identity_or_handler_is_refused() {
     ));
 }
 
+/// Every Plane of a Host opens an engine of its own on the one volume (iteration 6, WP-04). Engines
+/// opened together register at the same moment, each writes its own streams while the others write
+/// theirs, a record one ships is taken by the consumer another registered in the same space, and
+/// each reads back its own on reopening.
+#[test]
+fn several_engines_live_on_one_volume_one_for_each_plane() {
+    const ENGINES: u8 = 4;
+    const RECORDS: usize = 20;
+    let space = |n: u8| PlaneId::from_bytes([0x60 + n; 16]);
+    let host = Host::new("several-engines");
+    let sealer = |streams: &Streams, n: u8| {
+        streams
+            .register_producer(space(n), descriptor(), Text)
+            .expect("the producer of this engine's space")
+            .with_signer(Arc::clone(&host.attest))
+            .expect("the descriptor's ring")
+    };
+    // The records of `ledger(1)` in this engine's space, as its batches carry them.
+    let sealed_records = |producer: &Producer<Text>| {
+        let mut found = Vec::new();
+        while let Sealing::Sealed { bytes, .. } = producer.seal(&ledger(1), 100).expect("sealed") {
+            found.extend(open_batch(&bytes, &host.attest_keys()).1);
+        }
+        found
+    };
+    let gate = std::sync::Barrier::new(usize::from(ENGINES));
+    std::thread::scope(|scope| {
+        for n in 0..ENGINES {
+            let (host, gate, sealer) = (&host, &gate, &sealer);
+            scope.spawn(move || {
+                let streams = host.streams();
+                gate.wait();
+                let producer = sealer(&streams, n);
+                streams
+                    .register_consumer(space((n + 1) % ENGINES), descriptor(), Text)
+                    .expect("the consumer in another engine's space");
+                for at in 0..RECORDS {
+                    producer
+                        .append(&ledger(1), &format!("{n}/{at}"))
+                        .expect("appended");
+                }
+            });
+        }
+    });
+    for n in 0..ENGINES {
+        let expected: Vec<Vec<u8>> = (0..RECORDS)
+            .map(|at| format!("{n}/{at}").into_bytes())
+            .collect();
+        assert_eq!(sealed_records(&sealer(&host.streams(), n)), expected);
+    }
+
+    // What one engine's producer seals, another engine's consumer of the same space takes.
+    let member = Host::new("several-engines-member");
+    let (producer, _, batches) = shipped(&member, 3, 100);
+    let consumer = member
+        .streams()
+        .register_consumer(SPACE, descriptor(), Text)
+        .expect("the consumer beside the producer");
+    let (answer, forked) = ingest(
+        &consumer,
+        &member,
+        &ship_of(&member, batches.first().expect("a batch")),
+    )
+    .expect("taken");
+    assert!(forked.is_none(), "{forked:?}");
+    assert_eq!(answer.acked, 3);
+    producer
+        .append(&ledger(1), &"after".to_owned())
+        .expect("the producer goes on");
+}
+
 /// WP-5.1: the stream key is `(plane, type, resource, producer_host_id)`; a resource of another
 /// shape or plane is refused, and paths hold its digest, never its text.
 #[test]
@@ -512,8 +583,8 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
     // run's batches prove, not read back as never sealed (AC3).
     {
         use permguard_host::api::streams::StreamReads as _;
-        let reads = super::reads::Reads::default()
-            .with(Arc::new(host.sealer()) as Arc<dyn super::reads::Inspect>);
+        let reads = permguard_host::streams::Reads::default()
+            .with(Arc::new(host.sealer()) as Arc<dyn permguard_host::streams::Inspect>);
         let frontier = reads
             .frontier("data", "decisions", &ledger(1).to_string())
             .expect("read")
@@ -773,8 +844,9 @@ fn an_ended_runs_batches_removed_while_its_successor_is_empty_are_found_and_neve
     ));
     {
         use permguard_host::api::streams::StreamReads as _;
-        let reads = super::reads::Reads::default()
-            .with(Arc::new(one_frame_producer(&host, true)) as Arc<dyn super::reads::Inspect>);
+        let reads = permguard_host::streams::Reads::default()
+            .with(Arc::new(one_frame_producer(&host, true))
+                as Arc<dyn permguard_host::streams::Inspect>);
         let frontier = reads
             .frontier("data", "decisions", &ledger(1).to_string())
             .expect("read")
@@ -3067,8 +3139,8 @@ fn spans_and_stream_directories_are_checked() {
     )
     .expect("moved");
     assert!(matches!(
-        super::reads::Inspect::view(&moved.sealer()),
-        Err(StreamError::Corruption(_))
+        permguard_host::streams::Inspect::view(&moved.sealer()),
+        Err(why) if why.starts_with("the stream is corrupt: ")
     ));
 }
 
@@ -6991,9 +7063,9 @@ fn the_operations_api_reads_what_the_engine_holds() {
     let run = acknowledged(&producer, &consumer, &host, 6);
     gc(producer.as_ref());
     gc_at(consumer.as_ref(), host.time.now_secs() + 10);
-    let reads = super::reads::Reads::default()
-        .with(Arc::clone(&producer) as Arc<dyn super::reads::Inspect>)
-        .with(Arc::clone(&consumer) as Arc<dyn super::reads::Inspect>);
+    let reads = permguard_host::streams::Reads::default()
+        .with(Arc::clone(&producer) as Arc<dyn permguard_host::streams::Inspect>)
+        .with(Arc::clone(&consumer) as Arc<dyn permguard_host::streams::Inspect>);
     let resource = ledger(1).to_string();
     let me = host.identity.host_id();
 
@@ -7229,8 +7301,8 @@ fn a_frontier_read_writes_nothing_and_answers_a_forked_stream() {
     producer
         .append(&ledger(1), &"r0".to_owned())
         .expect("appended");
-    let reads = super::reads::Reads::default()
-        .with(Arc::clone(&producer) as Arc<dyn super::reads::Inspect>);
+    let reads = permguard_host::streams::Reads::default()
+        .with(Arc::clone(&producer) as Arc<dyn permguard_host::streams::Inspect>);
     let dir = host.producer_dir(&ledger(1));
     let listing = || {
         let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -9594,7 +9666,7 @@ fn a_closed_producer_seals_its_tail_and_takes_no_more_records() {
 /// retired producer and its record count, and listed `retired`; its journal is only read.
 #[test]
 fn a_stream_a_retired_identity_left_is_stated_and_listed() {
-    use super::reads::Inspect as _;
+    use permguard_host::streams::Inspect as _;
 
     let host = Host::new("retired-left");
     {

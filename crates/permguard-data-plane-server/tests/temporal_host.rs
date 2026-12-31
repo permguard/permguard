@@ -27,10 +27,11 @@ use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host::streams::Served;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
-use permguard_stream::engine::{Producer as EngineProducer, Served, Streams as Engine};
+use permguard_stream::engine::{Producer as EngineProducer, Streams as Engine};
 use serde_json::json;
 
 const ZONE_ID: ZoneId = ZoneId::from_bytes([0xa1; 16]);

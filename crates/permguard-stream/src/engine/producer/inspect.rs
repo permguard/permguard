@@ -13,9 +13,10 @@ use permguard_host::api::streams::{
     AnchorView, Frontier, ProducerRun, RecordPage, ResourceState, RunAck, RunSigners, StreamView,
     SubscriptionView,
 };
+use permguard_host::streams::Inspect;
 
 use super::super::anchor::{Anchor, anchor_in};
-use super::super::reads::{Inspect, anchor_view, page_view, span_view};
+use super::super::reads::{anchor_view, page_view, span_view};
 use super::super::{RecordCodec, StreamError};
 use super::seal::spans_of;
 use super::ship::{subscriptions_held, truncate_safe_of};
@@ -169,7 +170,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
         self.descriptor.plane == plane && self.descriptor.stream_type == stream_type
     }
 
-    fn view(&self) -> Result<StreamView, StreamError> {
+    fn view(&self) -> Result<StreamView, String> {
         let mut resources = Vec::new();
         for physical in self.every()? {
             let writer = physical.writer();
@@ -205,7 +206,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
         })
     }
 
-    fn unnamed_producers(&self) -> Result<Vec<String>, StreamError> {
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
         let keeper = permguard_host::streams::Pass::name(self);
         Ok(self
             .retired_streams()?
@@ -215,7 +216,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             .collect())
     }
 
-    fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), StreamError> {
+    fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), String> {
         let Some(physical) = self.held(resource)? else {
             return Ok(());
         };
@@ -265,7 +266,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
         run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
-    ) -> Result<Option<RecordPage>, StreamError> {
+    ) -> Result<Option<RecordPage>, String> {
         if run.is_some() {
             return Ok(None);
         }
@@ -292,7 +293,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
         )?))
     }
 
-    fn signers(&self, resource: &str) -> Result<Vec<RunSigners>, StreamError> {
+    fn signers(&self, resource: &str) -> Result<Vec<RunSigners>, String> {
         let Some(physical) = self.held(resource)? else {
             return Ok(Vec::new());
         };
@@ -309,7 +310,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             .collect())
     }
 
-    fn subscriptions(&self, resource: &str) -> Result<Vec<SubscriptionView>, StreamError> {
+    fn subscriptions(&self, resource: &str) -> Result<Vec<SubscriptionView>, String> {
         let Some(physical) = self.held(resource)? else {
             return Ok(Vec::new());
         };
@@ -340,7 +341,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             .collect())
     }
 
-    fn anchors(&self, resource: &str) -> Result<Vec<AnchorView>, StreamError> {
+    fn anchors(&self, resource: &str) -> Result<Vec<AnchorView>, String> {
         let Some(physical) = self.held(resource)? else {
             return Ok(Vec::new());
         };

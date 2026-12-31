@@ -12,9 +12,10 @@ use permguard_host::api::streams::{
     SubscriptionView,
 };
 use permguard_host::listed::Listed;
+use permguard_host::streams::Inspect;
 
 use super::super::anchor::anchor_in;
-use super::super::reads::{Inspect, anchor_view, page_view, span_view};
+use super::super::reads::{anchor_view, page_view, span_view};
 use super::super::{RecordCodec, StreamError, StreamKey};
 use super::Consumer;
 use super::prune::HeldRuns;
@@ -55,7 +56,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         self.descriptor.plane == plane && self.descriptor.stream_type == stream_type
     }
 
-    fn view(&self) -> Result<StreamView, StreamError> {
+    fn view(&self) -> Result<StreamView, String> {
         let mut resources: Vec<ResourceState> = Vec::new();
         for (key, _) in self.runs()?.warn_and_go_on(&self.keeper()) {
             if resources.iter().any(|held| held.resource == key.resource) {
@@ -79,11 +80,11 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         })
     }
 
-    fn unnamed_producers(&self) -> Result<Vec<String>, StreamError> {
+    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
 
-    fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), StreamError> {
+    fn frontier(&self, resource: &str, into: &mut Frontier) -> Result<(), String> {
         // From each run's STATE, written after its records: no journal is opened (after the
         // review).
         for (key, run) in self.all_held_runs(resource)? {
@@ -110,7 +111,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         run: Option<(&HostId, &[u8; 16])>,
         from: u64,
         limit: usize,
-    ) -> Result<Option<RecordPage>, StreamError> {
+    ) -> Result<Option<RecordPage>, String> {
         let Some((producer, run)) = run else {
             return Ok(None);
         };
@@ -140,7 +141,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         )?))
     }
 
-    fn signers(&self, resource: &str) -> Result<Vec<RunSigners>, StreamError> {
+    fn signers(&self, resource: &str) -> Result<Vec<RunSigners>, String> {
         let mut found = Vec::new();
         for (key, run) in self.all_held_runs(resource)? {
             let Some(dir) = self.peek(&key, &run)? else {
@@ -164,12 +165,12 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         Ok(found)
     }
 
-    fn subscriptions(&self, _resource: &str) -> Result<Vec<SubscriptionView>, StreamError> {
+    fn subscriptions(&self, _resource: &str) -> Result<Vec<SubscriptionView>, String> {
         // A consumer is subscribed to, it keeps no subscription of its own.
         Ok(Vec::new())
     }
 
-    fn anchors(&self, resource: &str) -> Result<Vec<AnchorView>, StreamError> {
+    fn anchors(&self, resource: &str) -> Result<Vec<AnchorView>, String> {
         let mut found = Vec::new();
         for (key, run) in self.all_held_runs(resource)? {
             let Some(dir) = self.peek(&key, &run)? else {

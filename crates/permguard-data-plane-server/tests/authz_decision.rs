@@ -3630,10 +3630,11 @@ mod host_log {
     use permguard_host::keys::ring::testing::DATA_ATTEST;
     use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::membership::record::TaskType;
+    use permguard_host::streams::Served;
     use permguard_host::time::TimeGuard;
     use permguard_host_core::rings::HOST_OPERATIONS;
     use permguard_host_core::storage::volume::Volume;
-    use permguard_stream::engine::{Producer, Served, Streams};
+    use permguard_stream::engine::{Producer, Streams};
     use serde_json::{Value, json};
 
     /// The zone and the ledger every decision of these tests is taken in.
