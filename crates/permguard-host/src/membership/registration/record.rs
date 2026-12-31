@@ -8,7 +8,7 @@
 //! | Host enrollment        | COSE_Sign1 `permguard.host.enrollment.v1`, by the identity key, its epoch the kid | {1 version, 2 host_id, 3 document, 4 successions, 5 first_public_key, 6 challenge, 7 issued_at, 8 expires_at} |
 //! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `credential`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 credential_key, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
 //! | A registered key       | an item of label 10                              | {1 set, 2 purpose, 3 epoch, 4 suite, 5 public} |
-//! | An earlier epoch       | an item of label 15, the Host's own space only    | {1 epoch, 2 suite, 3 keys [public], 4 binding} |
+//! | An earlier epoch       | an item of label 15, the Host's own space only    | {1 epoch, 2 suite, 3 keys \[public\], 4 binding} |
 //!
 //! An earlier epoch (D-942) is a `host.operations` key set the Host no longer signs with, carried
 //! to an Audit Plane that receives seals of it past its predecessor's last checkpoint: proved by

@@ -74,7 +74,7 @@ pub struct TrailReport {
     pub held: Option<String>,
     pub warnings: Vec<String>,
     pub problems: Vec<String>,
-    /// Problems beyond [`MAX_PROBLEMS`], counted.
+    /// Problems beyond `MAX_PROBLEMS`, counted.
     pub more_problems: usize,
     /// The keys that signed the checkpoints verified, each once, with the ring it came from when
     /// the volume's keys were read: this Host's, or one an identity reset retired (BUG-0107).

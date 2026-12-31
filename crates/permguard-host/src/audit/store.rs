@@ -7,7 +7,7 @@
 //! deletes and what a query answers are the same on every backend. What differs is where the
 //! trails rest and how one of them is held while it changes, and that is [`Trails`]. A trail
 //! handed to the engine is a [`Trail`], whose bytes rest in a
-//! [`TrailStore`](super::trail::TrailStore).
+//! [`TrailStore`].
 //!
 //! | Backend                  | Keeps the trails in                                   |
 //! | ------------------------ | ----------------------------------------------------- |

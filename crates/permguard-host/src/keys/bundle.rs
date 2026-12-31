@@ -9,7 +9,7 @@
 //!
 //! | Item         | Shape                                                                             |
 //! | ------------ | --------------------------------------------------------------------------------- |
-//! | `identity`   | {1 type, 2 document, 3 successions [bytes], 4 first_public_key}                   |
+//! | `identity`   | {1 type, 2 document, 3 successions \[bytes\], 4 first_public_key}                 |
 //! | `key`        | {1 type, 2 ring, 3 kid, 4 jwk, 5 epoch it was prepublished at, 6 state there}     |
 //! | `binding`    | {1 type, 2 ring, 3 epoch, 4 envelope}: the first binding of that epoch            |
 //! | `revocation` | {1 type, 2 ring, 3 kid, 4 epoch, 5 at, 6 reason, 7? compromised_at}               |

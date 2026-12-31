@@ -171,7 +171,7 @@ impl std::error::Error for ClockAnomaly {}
 
 /// The span before this process started in which the volume holds no sign of the Host running:
 /// from the high-water mark a previous process left to this start. The mark is written at most
-/// [`PERSIST_EVERY`] behind the clock, so the span covers the outage and may start up to that much
+/// `PERSIST_EVERY` behind the clock, so the span covers the outage and may start up to that much
 /// before it; it never misses any of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Downtime {

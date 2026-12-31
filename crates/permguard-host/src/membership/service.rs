@@ -15,6 +15,8 @@
 //!
 //! A refusal tells the peer one stable code; the reason goes to the log and the audit record,
 //! never on the wire.
+//!
+//! [`MembershipAnswer`]: super::record::MembershipAnswer
 
 use std::sync::Arc;
 

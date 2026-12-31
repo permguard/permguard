@@ -615,7 +615,7 @@ fn walk(
     Ok(())
 }
 
-/// The inventory of the volume at `root`: every file [`files`] finds, in path order, each with
+/// The inventory of the volume at `root`: every file `files` finds, in path order, each with
 /// its length and digest.
 pub fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
     files(root)?
