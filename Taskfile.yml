@@ -278,9 +278,9 @@ tasks:
       - ./scripts/check-core-dependencies.sh
 
   check:layers:
-    desc: Check that every crate has a layer and links only what its layer allows.
+    desc: Check that every crate links only what its layer allows, and every build holds only what is allowed to it.
     cmds:
-      - cargo test -p permguard-conformance --test crate_layers --locked
+      - cargo test -p permguard-conformance --test crate_layers --test build_graphs --locked
 
   check:seams:
     desc: Check that concrete collaborators are constructed only in application crates.

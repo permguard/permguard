@@ -62,8 +62,8 @@ coverage-lcov: ## Write coverage as lcov.info, for editors and CI uploaders.
 check-core-deps: ## Check that permguard-core keeps its dependency list minimal.
 	./scripts/check-core-dependencies.sh
 
-check-layers: ## Check that every crate has a layer and links only what its layer allows.
-	cargo test -p permguard-conformance --test crate_layers --locked
+check-layers: ## Check that every crate links only what its layer allows, and every build what is allowed to it.
+	cargo test -p permguard-conformance --test crate_layers --test build_graphs --locked
 
 check-seams: ## Check that concrete collaborators are constructed only in application crates.
 	./scripts/check-composition-root.sh

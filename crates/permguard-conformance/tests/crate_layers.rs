@@ -24,8 +24,8 @@
 //! an edge behind a feature is an edge. Of the dev-dependencies, those on a Plane's packages and on
 //! what composes them count too, and no other: they reach no build, and still a manifest that names
 //! a package stops resolving when the package goes. So a Plane is removed by deleting its packages
-//! and its line in each composition (ISO-012). `dependency_direction.rs` reads the resolved graph
-//! for the narrower rules, transitive ones included.
+//! and its line in each composition (ISO-012). `build_graphs.rs` reads what each build holds once
+//! resolved, and `dependency_direction.rs` the narrower rules, transitive ones included.
 
 #![allow(clippy::expect_used)]
 

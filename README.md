@@ -1080,6 +1080,7 @@ task bench:grafana
 The dependency direction is composition, then planes, then Host contracts and codecs, then core primitives.
 The Host never depends on a concrete plane, and a Plane's server links no Plane but its own; the Control Plane's binary alone may serve the Authority Plane beside it.
 `task check:layers` gives every crate its layer and refuses a link upward, or across, that is not a recorded composition.
+It then resolves every server, library and binary as it is built, and refuses a crate or a feature that is not in that build's list.
 
 | Crate                                   | Layer       | Purpose                                                                                                           |
 | --------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------- |

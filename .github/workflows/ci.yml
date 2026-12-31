@@ -77,8 +77,8 @@ jobs:
         run: ./scripts/check-composition-root.sh
       - name: permguard-core keeps its dependency allowlist
         run: ./scripts/check-core-dependencies.sh
-      - name: every crate has a layer and links only what its layer allows
-        run: cargo test -p permguard-conformance --test crate_layers --locked
+      - name: every crate links only what its layer allows, and every build holds only what is allowed to it
+        run: cargo test -p permguard-conformance --test crate_layers --test build_graphs --locked
       - name: the Makefile and the Taskfile agree
         run: ./scripts/check-build-systems.sh
       - name: every source file carries the licence header
