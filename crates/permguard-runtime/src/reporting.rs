@@ -18,7 +18,7 @@
 //! | ----------- | ---------------------------------------------------------------------------- |
 //! | sequence    | rises with every report and heartbeat of this boot                           |
 //! | endpoints   | each the `public_url` its listener is configured with, else `https://` and its address; the Operations API never |
-//! | tenants     | a Control Plane's, the tenants of the zones it holds, with their zones; a Data Plane's, those its memberships' selectors reach, its zones those it holds; the shared Planes none |
+//! | tenants     | by what its Plane declares it holds ([`TenantsHeld`]): the tenants of the zones it holds, with their zones; or every tenant it holds something of and those its memberships' selectors reach, its zones those it holds; or none, for a Plane that serves the whole partition |
 //! | usage       | `bytes` what the space holds of the tenant, as its Plane measures it on either backend ([`SpaceHoldings`]); `decisions` and `events` the counters of this boot |
 //! | a new Plane | an Inventory Plane other than the one that acknowledged gets the report whole |
 
@@ -27,11 +27,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Selector;
 use permguard_core::codes;
-use permguard_core::identifier::{HostId, Kind, PermguardId, ZoneId};
+use permguard_core::identifier::{HostId, PermguardId, ZoneId};
 use permguard_core::lifecycle::Lifecycle;
 use permguard_core::metrics::labels::OUTCOME;
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
+use permguard_host::composition::TenantsHeld;
 use permguard_host::inventory::{
     Counted, Destination, Generation, Heartbeat, InventoryPlane, Membership, PlatformStanding,
     Report, SpaceHoldings, SpaceReport, TenantServed, Usage,
@@ -56,6 +57,10 @@ pub struct Space {
     pub endpoint: Option<String>,
     /// Its component on the Host's health.
     pub component: String,
+    /// Which tenants it is reported with, as its Plane declares; `None` for a Plane that serves the
+    /// whole partition, shown under its region and never under a tenant (Inventory Plane, Shared
+    /// Planes).
+    pub tenants: Option<TenantsHeld>,
 }
 
 /// What the reporter reads the Host's state from.
@@ -186,12 +191,9 @@ impl Reporting {
         space: &Space,
         memberships: &[(PermguardId, String, Selector)],
     ) -> Vec<TenantServed> {
-        let kind = space.identifier.kind();
-        if !matches!(kind, Kind::ControlPlane | Kind::DataPlane) {
-            // The Authority, Audit, Inventory and Platform Planes serve the whole partition: they
-            // show under their region, never under a tenant (Inventory Plane, Shared Planes).
+        let Some(holds) = space.tenants else {
             return Vec::new();
-        }
+        };
         let held = match self.holdings.of(*space.plane_id.as_bytes()) {
             Some(holdings) => holdings.by_tenant().unwrap_or_else(|error| {
                 tracing::warn!(
@@ -208,11 +210,11 @@ impl Reporting {
         };
         let mut zones: BTreeMap<String, BTreeSet<ZoneId>> = held
             .iter()
-            .filter(|(_, tenant)| kind == Kind::DataPlane || !tenant.zones.is_empty())
+            .filter(|(_, tenant)| holds == TenantsHeld::All || !tenant.zones.is_empty())
             .map(|(tenant, held)| (tenant.clone(), held.zones.clone()))
             .collect();
-        if kind == Kind::DataPlane {
-            // A Data Plane serves the tenants its memberships' selectors reach, zones or none.
+        if holds == TenantsHeld::All {
+            // Those its memberships' selectors reach, zones or none.
             for (_, _, selector) in memberships {
                 if let Some(tenant) = tenant_of(selector) {
                     zones.entry(tenant).or_default();
@@ -486,6 +488,7 @@ mod tests {
                 .expect("an identifier"),
                 endpoint: Some("https://cp.example:6443".to_owned()),
                 component: "control".to_owned(),
+                tenants: Some(TenantsHeld::WithZones),
             }],
             Sides::default(),
             Arc::new(Counted::default()),
@@ -557,6 +560,28 @@ mod tests {
         assert_eq!(space.tenants[0].usage.bytes, 100);
         assert_eq!(space.tenants[0].usage.decisions, 0);
         assert_eq!(changed.spaces[0].tenants[0].usage.decisions, 1);
+    }
+
+    /// WP-04: which tenants a space is reported with is what its Plane declares it holds, never its
+    /// kind: those it holds a zone of, every one it holds something of, or none.
+    #[test]
+    fn a_space_is_reported_with_the_tenants_its_plane_declares_it_holds() {
+        let named = |holds: Option<TenantsHeld>| -> Vec<String> {
+            let mut reporting = reporting();
+            reporting.spaces[0].tenants = holds;
+            reporting
+                .space(&reporting.spaces[0])
+                .tenants
+                .into_iter()
+                .map(|tenant| tenant.tenant)
+                .collect()
+        };
+        assert_eq!(named(Some(TenantsHeld::WithZones)), ["platform"]);
+        assert_eq!(
+            named(Some(TenantsHeld::All)),
+            ["0198f2aa-0000-7000-8000-0000000000b1", "platform"]
+        );
+        assert!(named(None).is_empty());
     }
 
     /// A refused report is sent whole at the next step, and an Inventory Plane that refuses the

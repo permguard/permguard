@@ -24,7 +24,7 @@ use permguard_core::keys::PublicSet;
 use permguard_core::{Config, PlaneContext};
 use permguard_host::composition::{
     AuditHandle, AuditSchema, DATA_ATTEST, DecisionBatchV1, Declaration, EventBatchV1,
-    Registration, RingCustody,
+    Registration, RingCustody, TenantsHeld,
 };
 #[cfg(feature = "decision-evidence")]
 use permguard_host::secrets::ZonePurpose;
@@ -71,7 +71,10 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
         // A mirror a hold names is never reaped (WP-7.2 follow-up, WP-7.3c).
         .reads_holds()
         // Which batches of the history its Host imports it keeps (Tenants on the volume).
-        .receives_imports();
+        .receives_imports()
+        .holds_tenants(TenantsHeld::All)
+        // Its state is a mirror and the evidence it has not shipped yet, on its own disk.
+        .keeps_files_alone();
     // The task contracts this plane takes part in as a member (WP-4.4, owner decision), each only
     // in a build that carries its capability; the member's Host consumes `events.import` itself
     // (WP-6.2c1).
@@ -80,6 +83,7 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
     let declaration = event_contract(declaration);
     let declaration = event_reads(declaration, config);
     let declaration = decision_keys(declaration, config);
+    let declaration = decision_spool(declaration, config);
     // The streams of the evidence this build carries, enabled or not.
     #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
     let declaration = crate::plane::streams(config)
@@ -92,6 +96,22 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
 /// declares (iteration 05, decision C9): what its discovery document says.
 pub fn memberships(config: &Config) -> permguard_host::composition::PlaneMemberships {
     declaration(config).memberships()
+}
+
+/// The spool of the decision log, what `spool_headroom` and the declared outage are judged by, when
+/// the configuration keeps the log.
+fn decision_spool(declaration: Declaration, config: &Config) -> Declaration {
+    #[cfg(feature = "decision-evidence")]
+    if config.log_enabled() {
+        return declaration.spools(permguard_host::composition::Spool {
+            gauge: crate::decisions::measure::SPOOL_BYTES,
+            bytes: config.log_spool_bytes(),
+            age: config.log_spool_age(),
+        });
+    }
+    #[cfg(not(feature = "decision-evidence"))]
+    let _ = config;
+    declaration
 }
 
 /// The member side of `policy.mirror`, in a build that runs the round.

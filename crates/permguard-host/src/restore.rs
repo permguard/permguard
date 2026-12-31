@@ -61,13 +61,14 @@ pub mod reconcile;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_core::codes::iam::RESTORE_NOT_RECONCILED as NOT_RECONCILED;
-use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
+use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_core::security::SecuritySeq;
 
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
     Applied, Applying, Begin, Domain, Engine, Failure, MutationError, Observed,
 };
+use crate::spaces::rules::PlaneRules;
 use crate::spaces::{Space, SpaceStore as _, Spaces, VolumeSpaces};
 use permguard_host_core::ids::{OperationId, PlaneId};
 use permguard_host_core::records::Boot;
@@ -1245,8 +1246,8 @@ impl Domain for Restores<'_> {
     }
 }
 
-/// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, the Authority and
-/// Control Planes', and the Host's own, each with the last number of its `security_seq` the
+/// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, those of the Planes
+/// that `planes` says await one, and the Host's own, each with the last number of its `security_seq` the
 /// snapshot holds, as `last` answers it, and its trails, as `known` does, `None` when they do not
 /// read: what the snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and
 /// clone). `marked` is the marker the snapshot itself holds, of an earlier restore: what its
@@ -1255,6 +1256,7 @@ impl Domain for Restores<'_> {
 /// Plane, serves at once, and reconcile replays its records whenever it runs.
 pub fn awaiting(
     spaces: &Spaces,
+    planes: &PlaneRules,
     last: impl Fn(&PlaneId) -> Option<SecuritySeq>,
     known: impl Fn(PlaneId) -> Option<Vec<reconcile::Known>>,
     marked: Option<&Marker>,
@@ -1280,7 +1282,7 @@ pub fn awaiting(
     // In plane id order, as the marker keeps them.
     let mut awaiting: Vec<Awaiting> = spaces
         .iter()
-        .filter(|space| matches!(space.kind(), Kind::AuthorityPlane | Kind::ControlPlane))
+        .filter(|space| planes.of(space).awaits_reconcile)
         .map(|space| space.plane_id())
         .chain(std::iter::once(PlaneId::HOST))
         .map(|plane_id| Awaiting {
@@ -1488,10 +1490,11 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_core::identifier::PermguardId;
+    use permguard_core::identifier::{Kind, PermguardId};
 
     use super::*;
     use crate::operations::mutation::Mutations;
+    use crate::spaces::rules::StorageRules;
 
     const AUDIT_PLANE: &str =
         "permguard://cluster.local/global/local-region/platform/audit-plane/default";
@@ -1505,6 +1508,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory");
         dir
+    }
+
+    /// The Planes that await a reconcile: the Control and the Authority Plane, no other.
+    fn reconciled() -> PlaneRules {
+        let awaits = StorageRules {
+            awaits_reconcile: true,
+            ..StorageRules::default()
+        };
+        PlaneRules::default()
+            .with(Kind::ControlPlane, awaits)
+            .with(Kind::AuthorityPlane, awaits)
     }
 
     fn marker(mode: Mode) -> Marker {
@@ -2067,6 +2081,7 @@ mod tests {
         };
         let mut awaiting = super::awaiting(
             &spaces,
+            &reconciled(),
             |space| mutations.last_security_seq(space),
             |space| (space != authority).then(|| vec![known(space)]),
             None,
@@ -2151,6 +2166,7 @@ mod tests {
         let marked = Marker::decode(&marked.encode().expect("encodes")).expect("reads");
         let awaiting = super::awaiting(
             &spaces,
+            &reconciled(),
             |_| None,
             |space| (space != authority).then(|| vec![own.clone()]),
             Some(&marked),

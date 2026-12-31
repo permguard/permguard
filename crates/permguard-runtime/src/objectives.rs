@@ -7,7 +7,7 @@
 //! | Objective               | Measured as                                                    | Held when                       |
 //! | ----------------------- | -------------------------------------------------------------- | ------------------------------- |
 //! | `mirror_staleness`      | `permguard_sync_mirror_age_seconds`, the stalest mirror        | past four fifths of it          |
-//! | `spool_headroom`        | `permguard_decisions_spool_bytes` against the spool's capacity | less free than the headroom     |
+//! | `spool_headroom`        | the gauge of the spool a Plane declares, against its capacity  | less free than the headroom     |
 //! | `audit_ingestion_lag`   | the oldest record no Audit Plane acknowledged                  | past four fifths of it          |
 //! | `audit_acknowledgement_lag` | the oldest seal no Audit Plane acknowledged                | past four fifths of it          |
 //! | `audit_silence`         | since the Audit Plane last acknowledged a batch or a heartbeat | past four fifths of it          |
@@ -157,7 +157,7 @@ pub fn shipping_degradation(stalled: &[(String, Duration)], bound: Duration) -> 
 pub struct Measures {
     /// Seconds since the stalest mirror last synchronized.
     pub mirror_age: Option<f64>,
-    /// Bytes the decision spool holds, and the most it may hold.
+    /// Bytes the spool of a Plane holds, and the most it may hold.
     pub spool: Option<(f64, u64)>,
     /// How far the Host's trails stand behind its Audit Plane; `None` when this process ships no
     /// trail.
@@ -370,8 +370,8 @@ pub struct Sources {
     /// The Host's backups, on its volume or on `postgresql-s3`: the interval since the last one
     /// finalized is measured from them.
     pub backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>>,
-    /// The decision spool's capacity, when this process spools decisions.
-    pub spool_capacity: Option<u64>,
+    /// The spool a Plane of this process keeps, by its declaration.
+    pub spool: Option<permguard_host::composition::Spool>,
     /// The Host's guarded time: a monitor never reads a clock of its own.
     pub time: Arc<permguard_host::time::TimeGuard>,
     /// When the volume was created, in seconds: without a finalized backup, the backup interval
@@ -608,7 +608,9 @@ fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
     let qualification_expired_at = expired(sources.qualification_expires_at, sources.time.now());
     Measures {
         mirror_age: gauge("permguard_sync_mirror_age_seconds"),
-        spool: gauge("permguard_decisions_spool_bytes").zip(sources.spool_capacity),
+        spool: sources
+            .spool
+            .and_then(|spool| Some((gauge(spool.gauge.name())?, spool.bytes))),
         audit: sources.audit.as_ref().map(|lag| lag.measure(now)),
         audit_verdict_stands: false,
         since_backup,
@@ -1101,7 +1103,7 @@ mod tests {
                     health: health.clone(),
                     metrics: shipped.metrics.clone(),
                     backups: None,
-                    spool_capacity: None,
+                    spool: None,
                     time: Arc::clone(&world.time),
                     volume_created: world.time.now_secs(),
                     qualification_expires_at: None,

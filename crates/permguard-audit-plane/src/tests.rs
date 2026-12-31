@@ -3050,13 +3050,13 @@ fn a_backup_taken_while_a_host_ships_holds_the_audit_planes_space_quiesced() {
     w.write();
 
     let spaces = |root: &std::path::Path| -> Vec<backup::Entry> {
-        backup::inventory(root)
+        backup::inventory(root, &Default::default())
             .expect("the inventory")
             .into_iter()
             .filter(|entry| entry.path.starts_with("spaces/"))
             .collect()
     };
-    let backups = Backups::open(&w.volume).expect("the backups");
+    let backups = Backups::open(&w.volume, Default::default()).expect("the backups");
     let prepared = backups
         .prepare(
             &w.barrier,

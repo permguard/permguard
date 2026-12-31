@@ -27,6 +27,7 @@
 
 use std::fmt;
 
+pub mod rules;
 pub mod tenants;
 
 use permguard_core::codes::iam::SPACES_MISMATCH;
@@ -477,23 +478,28 @@ pub fn remove_cluster(
     Ok(removed)
 }
 
-/// The space of the Plane of `kind` on the volume at `root`, as the Host's registry holds it:
-/// `None` when the Host never ran such a Plane. What an offline command, run with every instance
-/// stopped, finds a Plane's state through; the registry is one view, replaced whole, so reading it
-/// takes no lock. A Host that runs several Planes of `kind` is refused: which one is the command's
-/// to name, never this function's to guess.
-pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, String> {
+/// The spaces the registry of the volume at `root` holds, `None` for a volume no Host ran on. One
+/// view, replaced whole, so reading it takes no lock.
+pub fn registry_at(root: &std::path::Path) -> Result<Option<Spaces>, String> {
     let host = root.join(permguard_host_core::storage::volume::HOST);
     if !host.is_dir() {
         return Ok(None);
     }
     let dir = permguard_host_core::storage::Dir::open(&host).map_err(|error| error.to_string())?;
-    let Some(body) = write::read_view(&dir, FILE, format::VIEW)
+    write::read_view(&dir, FILE, format::VIEW)
         .map_err(|error| format!("reading host/{FILE}: {error}"))?
-    else {
+        .map(|body| Spaces::decode(&body).map_err(|error| format!("host/{FILE}: {error}")))
+        .transpose()
+}
+
+/// The space of the Plane of `kind` on the volume at `root`, as the Host's registry holds it:
+/// `None` when the Host never ran such a Plane. What an offline command, run with every instance
+/// stopped, finds a Plane's state through. A Host that runs several Planes of `kind` is refused:
+/// which one is the command's to name, never this function's to guess.
+pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, String> {
+    let Some(spaces) = registry_at(root)? else {
         return Ok(None);
     };
-    let spaces = Spaces::decode(&body).map_err(|error| format!("host/{FILE}: {error}"))?;
     let mut of_kind = spaces.iter().filter(|space| space.kind() == kind);
     let space = of_kind.next().cloned();
     if of_kind.next().is_some() {

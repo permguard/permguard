@@ -63,6 +63,11 @@ is cut.
   `permguard-runtime` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
   A build that leaves out the decision log or the events opens none of their streams, and `GET /host/v1/streams` no longer lists them there; the shipped binaries carry both, and list what they listed.
   No signed batch, run or file changes.
+- **For Rust callers, a Plane declares its part in what a Host does as a whole.**
+  `Declaration::storage` says what its space holds past a backup's barrier and whether a restore for disaster recovery leaves it awaiting `restore reconcile`.
+  `Declaration::holds_tenants` says which tenants the Host reports for it, `Declaration::spools` which gauge and bounds `spool_headroom` is judged by, and `Declaration::keeps_files_alone` that it runs on no shared backend.
+  A Plane that has no space and declares what the Host holds in one is refused when it registers.
+  `backup::Backups::open`, `backup::inventory`, `backup::verify` and `restore::awaiting` take the rules of the Planes the process knows; a space of any other is read strictly.
 
 ### Fixed
 

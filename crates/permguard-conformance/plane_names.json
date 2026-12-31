@@ -747,6 +747,26 @@
       "reason": "the platform record"
     },
     {
+      "source": "crates/permguard-runtime/src/composition.rs",
+      "within": ["serve_composed"],
+      "names": {
+        "authority plane": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition.rs",
+      "within": ["serve_composed"],
+      "names": {
+        "audit plane": 4,
+        "inventory plane": 2,
+        "platform plane": 2
+      },
+      "part": "platform",
+      "reason": "the platform record, with the shipping of a Host's own audit trail and the reports every Host makes"
+    },
+    {
       "source": "crates/permguard-runtime/src/objectives.rs",
       "names": {
         "audit plane": 7
@@ -1080,49 +1100,30 @@
   "exceptions": [
     {
       "source": "crates/permguard-host/src/composition.rs",
-      "until": "WP-04",
+      "until": "WP-05",
       "names": {
         "mirror": 67
       }
     },
     {
-      "source": "crates/permguard-host/src/restore.rs",
-      "until": "WP-04",
-      "names": {
-        "authority plane": 1,
-        "control plane": 1
-      }
-    },
-    {
       "source": "crates/permguard-runtime/src/composition.rs",
-      "until": "WP-04",
+      "until": "WP-05",
       "names": {
-        "\"authority\"": 1,
-        "\"control\"": 3,
-        "\"data\"": 6,
-        "audit plane": 4,
-        "authority plane": 2,
-        "control attest": 4,
-        "control plane": 5,
+        "control attest": 1,
+        "control plane": 1,
         "control planes": 4,
-        "control_…": 2,
-        "data attest": 4,
-        "data plane": 4,
-        "data_…": 2,
-        "inventory plane": 2,
-        "mirror": 15,
+        "data plane": 1,
+        "mirror": 12,
         "mirrors": 6,
-        "platform plane": 2,
         "policy mirror": 1,
         "zone secrets": 1
       }
     },
     {
       "source": "crates/permguard-runtime/src/objectives.rs",
-      "until": "WP-04",
+      "until": "WP-08",
       "names": {
         "mirror": 6,
-        "permguard_decisions_spool_bytes": 1,
         "permguard_stream": 1,
         "permguard_sync_mirror_age_seconds": 1
       }
@@ -1140,8 +1141,6 @@
       "source": "crates/permguard-runtime/src/reporting.rs",
       "until": "WP-04",
       "names": {
-        "control plane": 1,
-        "data plane": 3,
         "decisions": 2
       }
     },
@@ -1942,15 +1941,9 @@
     },
     {
       "source": "crates/permguard-runtime/src/composition.rs",
-      "within": ["is_trust_root", "plane_configs", "refuse_svid_on_trust_root", "served_spaces"],
+      "within": ["is_trust_root", "refuse_svid_on_trust_root", "served_spaces"],
       "until": "WP-08",
       "names": {
-        "\"audit\"": 1,
-        "\"authority\"": 1,
-        "\"control\"": 1,
-        "\"data\"": 1,
-        "\"inventory\"": 1,
-        "\"platform\"": 1,
         "authority plane": 3,
         "control plane": 1,
         "data plane": 2,

@@ -255,6 +255,32 @@ pub struct Declaration {
     feeds_trust: bool,
     presented: Vec<RingId>,
     layouts: Vec<(&'static str, u16)>,
+    storage: Option<crate::spaces::rules::StorageRules>,
+    tenants: Option<TenantsHeld>,
+    spool: Option<Spool>,
+    on_files_alone: bool,
+}
+
+/// Which tenants the Host reports for the space of a Plane that holds what is theirs. A Plane that
+/// serves the whole partition holds none: it shows under its region, never under a tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantsHeld {
+    /// Those it holds a zone of.
+    WithZones,
+    /// Every one it holds something of, and those the selectors of its memberships reach.
+    All,
+}
+
+/// The local store of what a Plane records and other Planes acknowledge: what the Host judges the
+/// objective `spool_headroom` and the declared outage by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spool {
+    /// The gauge of the bytes it holds, one the Plane measures.
+    pub gauge: permguard_core::metrics::Metric,
+    /// The most it may hold.
+    pub bytes: u64,
+    /// The oldest a record may grow in it.
+    pub age: std::time::Duration,
 }
 
 impl Declaration {
@@ -511,6 +537,95 @@ impl Declaration {
         self
     }
 
+    /// Declares this Plane's part in a backup and in a restore, in the space it runs in: what it
+    /// writes there past the backup's barrier, and whether a restore for disaster recovery leaves
+    /// it awaiting a reconcile. The CLI's offline commands read the same rules from the Plane's
+    /// crate, so a Plane states them once, as a constant.
+    pub fn storage(mut self, rules: crate::spaces::rules::StorageRules) -> Self {
+        self.storage = Some(rules);
+        self
+    }
+
+    /// Declares that this Plane holds what is of tenants, and which of them the Host reports for
+    /// its space (Inventory Plane, Tenants).
+    pub fn holds_tenants(mut self, tenants: TenantsHeld) -> Self {
+        self.tenants = Some(tenants);
+        self
+    }
+
+    /// The tenants the Host reports for this Plane's space, `None` for a Plane that holds none.
+    pub fn tenants_held(&self) -> Option<TenantsHeld> {
+        self.tenants
+    }
+
+    /// Declares that this Plane spools what it records until another Plane acknowledges it: the
+    /// Host judges its objectives by it.
+    pub fn spools(mut self, spool: Spool) -> Self {
+        self.spool = Some(spool);
+        self
+    }
+
+    /// The spool of this Plane, `None` for one that keeps none under its configuration.
+    pub fn spool(&self) -> Option<Spool> {
+        self.spool
+    }
+
+    /// Declares that this Plane keeps its state on files alone: a process that runs it is refused
+    /// on a shared backend, before anything is opened.
+    pub fn keeps_files_alone(mut self) -> Self {
+        self.on_files_alone = true;
+        self
+    }
+
+    /// Whether this Plane keeps its state on files alone.
+    pub fn is_on_files_alone(&self) -> bool {
+        self.on_files_alone
+    }
+
+    /// Whether this Plane takes part in the memberships as `role`, by the task contracts it brings.
+    pub fn takes_part_as(&self, role: crate::membership::record::Role) -> bool {
+        self.tasks
+            .iter()
+            .any(|(contract, side)| contract.role_of(*side) == role)
+    }
+
+    /// Whether this Plane decides which stream runs its Host keeps ([`Self::receives_runs`]).
+    pub fn is_receiving_runs(&self) -> bool {
+        self.receives_runs
+    }
+
+    /// Whether this Plane decides what its Host keeps of the history it imports
+    /// ([`Self::receives_imports`]).
+    pub fn is_receiving_imports(&self) -> bool {
+        self.receives_imports
+    }
+
+    /// Whether this Plane keeps the fences of the tenants ([`Self::fences_tenants`]).
+    pub fn is_fencing_tenants(&self) -> bool {
+        self.fences_tenants
+    }
+
+    /// Whether this Plane learns which Hosts are revoked ([`Self::learns_revoked_hosts`]).
+    pub fn is_learning_revoked_hosts(&self) -> bool {
+        self.learns_revoked_hosts
+    }
+
+    /// Whether this Plane's space coordinates Key registration
+    /// ([`Self::coordinates_registrations`]).
+    pub fn is_coordinating_registrations(&self) -> bool {
+        self.coordinates_registrations
+    }
+
+    /// Whether this Plane hands the Host the token trust ([`Self::feeds_token_trust`]).
+    pub fn is_feeding_token_trust(&self) -> bool {
+        self.feeds_trust
+    }
+
+    /// What this Plane declares of its space for a backup and a restore, `None` when nothing.
+    pub fn storage_rules(&self) -> Option<crate::spaces::rules::StorageRules> {
+        self.storage
+    }
+
     /// Declares a resource scope schema this Plane owns.
     pub fn owns_scope_schema(mut self, schema: impl Into<String>) -> Self {
         self.scope_schemas.push(schema.into());
@@ -650,6 +765,22 @@ impl Declaration {
         &self.operations
     }
 
+    /// The first thing declared here that holds in a space alone, which a Plane that runs in none
+    /// has no place for.
+    fn needs_a_space(&self) -> Option<&'static str> {
+        [
+            (self.storage.is_some(), "storage rules"),
+            (self.tenants.is_some(), "the tenants it holds"),
+            (self.receives_runs, "the receipt of stream runs"),
+            (self.receives_imports, "the receipt of imported history"),
+            (self.fences_tenants, "tenant fences"),
+            (self.learns_revoked_hosts, "the revoked Hosts"),
+            (self.coordinates_registrations, "Key registration"),
+        ]
+        .into_iter()
+        .find_map(|(declared, what)| declared.then_some(what))
+    }
+
     /// The layouts this Plane lays out on a volume, each with the one version it reads: what the
     /// start checks every manifest of the volume against, beside the Host's own.
     pub fn own_layouts(&self) -> &[(&'static str, u16)] {
@@ -680,6 +811,8 @@ pub enum CompositionError {
     Reserved { plane: String, artifact: String },
     /// A Plane declared a garbage-collection job the Host does not serve (WP-7.11b).
     UnknownGcJob { plane: String, job: String },
+    /// A Plane that runs in no space declared something the Host holds in a space alone.
+    NeedsSpace { plane: String, what: &'static str },
     /// A Plane keeps or signs under a ring that is not named under it (HX-3), or presents one it does
     /// not sign under.
     ForeignRing { plane: String, ring: String },
@@ -771,6 +904,11 @@ impl std::fmt::Display for CompositionError {
             Self::Undeclared { plane, what } => write!(
                 f,
                 "the plane `{plane}` asked for {what}, which it did not declare"
+            ),
+            Self::NeedsSpace { plane, what } => write!(
+                f,
+                "the plane `{plane}` declared {what}, which the Host holds in the space of a \
+                 Plane, and it runs in none"
             ),
             Self::UnknownGcJob { plane, job } => write!(
                 f,
@@ -1195,6 +1333,12 @@ impl Host {
             });
         }
         declaration.kept_rings()?;
+        if let Some(what) = declaration
+            .needs_a_space()
+            .filter(|_| crate::credential::Space::of_plane(&plane).is_none())
+        {
+            return Err(CompositionError::NeedsSpace { plane, what });
+        }
         // An action of its own is named and rooted under the Plane, never one the Host registers;
         // and an action nobody registers would be refused at its first record, so it is refused
         // here, where a human composing the build is watching.
@@ -6657,6 +6801,37 @@ mod tests {
         ) -> Result<crate::gc::Report, crate::gc::GcError> {
             Ok(crate::gc::Report::default())
         }
+    }
+
+    /// WP-04: what the Host holds in the space of a Plane is refused to one that runs in none, which
+    /// would declare it and never be given it.
+    #[test]
+    fn a_plane_in_no_space_declares_nothing_the_host_holds_in_one() {
+        let host = Host::builder().build();
+        let rules = crate::spaces::rules::StorageRules::default();
+        for (declaration, what) in [
+            (Declaration::new("other").storage(rules), "storage rules"),
+            (
+                Declaration::new("other").holds_tenants(TenantsHeld::All),
+                "the tenants it holds",
+            ),
+            (Declaration::new("other").fences_tenants(), "tenant fences"),
+        ] {
+            let refused = host.register(declaration).expect_err("it runs in no space");
+            assert_eq!(
+                refused,
+                CompositionError::NeedsSpace {
+                    plane: "other".to_owned(),
+                    what
+                }
+            );
+        }
+        host.register(
+            Declaration::new("audit")
+                .storage(rules)
+                .holds_tenants(TenantsHeld::All),
+        )
+        .expect("a Plane this release gives a space");
     }
 
     /// WP-7.11b: a gc job is one the Host serves, declared and provided by the Plane that sweeps

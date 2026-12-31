@@ -78,6 +78,7 @@ use super::mutation::{
     Applied, BARRIER_DOMAIN, Begin, Domain, Failure, Mutations, Observed, Outcome,
 };
 use crate::keys::ring::Ring;
+use crate::spaces::rules::{PlaneRules, SpaceRules, StorageRules};
 use permguard_host_core::ids::OperationId;
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
@@ -108,18 +109,24 @@ const HELD_BY_THE_BARRIER: [&str; 4] =
 /// barrier as the Host's rings' does, and the journal of its side of its memberships.
 const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 2] = ["keys/", "members/journal.cborseq"];
 
-/// The stores of a tenant the barrier does not hold, below
-/// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
-/// mutation transaction. Every other store of a tenant, a Control Plane's catalog, ledgers and
-/// archives and the Authority Plane's identities, is written only inside it, so the barrier holds it.
-const ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT: [&str; 1] = ["tokens/"];
-
-/// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.
-fn in_a_space(path: &str) -> Option<&str> {
+/// The space of a file at `path` below the volume, by its plane id, and its path below it:
+/// `spaces/<plane_id>/<rest>`.
+fn space_of(path: &str) -> Option<(&str, &str)> {
     path.strip_prefix(crate::spaces::DIRECTORY)?
         .strip_prefix('/')?
         .split_once('/')
-        .map(|(_, rest)| rest)
+}
+
+/// The path below its space of a file at `path` below the volume.
+fn in_a_space(path: &str) -> Option<&str> {
+    space_of(path).map(|(_, rest)| rest)
+}
+
+/// What the Plane of the space `path` is in declares of it, strict for one that declares nothing.
+fn declared(path: &str, rules: &SpaceRules) -> StorageRules {
+    space_of(path)
+        .map(|(plane_id, _)| rules.of(plane_id))
+        .unwrap_or_default()
 }
 
 /// The path below its tenant of a file at `path` below the volume,
@@ -135,12 +142,12 @@ fn in_a_tenant(path: &str) -> Option<&str> {
 }
 
 /// Views a writer outside the barrier replaces with a later value, never another state: the
-/// clock's high-water mark, and the Authority Plane's status lists and their signing marks, which
-/// it signs again on a cadence for the same revocations (BUG-0206). One that changed is
-/// information, never a difference.
-fn refreshes(path: &str) -> bool {
+/// clock's high-water mark, the status lists the Host holds of the issuer, and what the Plane of a
+/// space signs again on a cadence for the same state (BUG-0206). One that changed is information,
+/// never a difference.
+fn refreshes(path: &str, rules: &SpaceRules) -> bool {
     path == "host/state/CLOCK"
-        || in_a_space(path) == Some("data/lists/signed.json")
+        || in_a_space(path).is_some_and(|rest| declared(path, rules).signed_again.contains(&rest))
         || (path.starts_with("host/authority/lists/") && path.ends_with(".jwt"))
 }
 
@@ -152,16 +159,21 @@ const STARTED_OUTSIDE_THE_BARRIER: [&str; 1] = ["host/audit/"];
 const STARTED_OUTSIDE_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["audit/"];
 
 /// Whether the file at `path` below the volume may grow past its inventory in a snapshot: an
-/// append-only file of a writer the barrier does not pause.
-fn grows_outside_the_barrier(path: &str) -> bool {
+/// append-only file of a writer the barrier does not pause. A store of a tenant is written only
+/// inside the mutation transaction, so the barrier holds it, but for those its Plane declares.
+fn grows_outside_the_barrier(path: &str, rules: &SpaceRules) -> bool {
     let held_in = |path: &str, held: &[&str]| {
         held.iter()
             .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
     };
     !held_in(path, &HELD_BY_THE_BARRIER)
         && in_a_space(path).is_none_or(|rest| !held_in(rest, &HELD_BY_THE_BARRIER_IN_A_SPACE))
-        && in_a_tenant(path)
-            .is_none_or(|rest| held_in(rest, &ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT))
+        && in_a_tenant(path).is_none_or(|rest| {
+            held_in(
+                rest,
+                declared(path, rules).issued_outside_the_barrier_in_a_tenant,
+            )
+        })
 }
 /// How long a barrier holds at most before it aborts and mutations resume.
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -528,8 +540,8 @@ fn file_digest(path: &Path, limit: Option<u64>) -> Result<([u8; 32], u64), Strin
 
 /// Whether the file at `path`, named `name`, at `below` under the volume, only ever grows past the
 /// barrier: a storage journal segment or a CBOR sequence of a writer the barrier does not pause.
-fn appends(below: &str, path: &Path, name: &str) -> bool {
-    if !grows_outside_the_barrier(below) {
+fn appends(below: &str, path: &Path, name: &str, rules: &SpaceRules) -> bool {
+    if !grows_outside_the_barrier(below, rules) {
         return false;
     }
     if name.ends_with(".cborseq") {
@@ -544,9 +556,9 @@ fn appends(below: &str, path: &Path, name: &str) -> bool {
 /// Whether the file at `path`, named `name`, at `below` under the volume, which the inventory does
 /// not bind, was started past the prepare by a writer the barrier does not pause: an append-only
 /// file, or a file of the audit's store.
-fn started(below: &str, path: &Path, name: &str) -> bool {
-    appends(below, path, name)
-        || (grows_outside_the_barrier(below)
+fn started(below: &str, path: &Path, name: &str, rules: &SpaceRules) -> bool {
+    appends(below, path, name, rules)
+        || (grows_outside_the_barrier(below, rules)
             && (STARTED_OUTSIDE_THE_BARRIER
                 .iter()
                 .any(|store| below.starts_with(store))
@@ -616,14 +628,16 @@ fn walk(
 }
 
 /// The inventory of the volume at `root`: every file `files` finds, in path order, each with
-/// its length and digest.
-pub fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
+/// its length and digest. `planes` says which stores of its space each Plane writes past the
+/// barrier.
+pub fn inventory(root: &Path, planes: &PlaneRules) -> Result<Vec<Entry>, String> {
+    let rules = planes.at(root)?;
     files(root)?
         .into_iter()
         .map(|(child, path, name)| {
             let (digest, length) = file_digest(&path, None)?;
             Ok(Entry {
-                append: appends(&child, &path, &name),
+                append: appends(&child, &path, &name, &rules),
                 path: child,
                 length,
                 digest,
@@ -812,6 +826,8 @@ pub struct Signing<'a> {
 pub struct Backups {
     root: PathBuf,
     volume_id: [u8; 16],
+    /// What the Planes of this Host declare of their spaces.
+    planes: PlaneRules,
     dir: Dir,
     held: Mutex<Option<Held>>,
     lifetime: Duration,
@@ -837,13 +853,15 @@ fn same(left: &[u8; 32], right: &[u8; 32]) -> bool {
 
 impl Backups {
     /// Opens `host/backups/` on `volume`, changing nothing: the transaction's recovery meets its
-    /// operations before [`Backups::cut`] judges what a restart left prepared.
-    pub fn open(volume: &Volume) -> Result<Self, StorageError> {
+    /// operations before [`Backups::cut`] judges what a restart left prepared. `planes` are the
+    /// rules the Planes of this Host declare of their spaces.
+    pub fn open(volume: &Volume, planes: PlaneRules) -> Result<Self, StorageError> {
         let dir = volume.host().subdir(DIRECTORY, true)?;
         dir.sweep_temps()?;
         Ok(Self {
             root: volume.root().to_path_buf(),
             volume_id: volume.id(),
+            planes,
             dir,
             held: Mutex::new(None),
             lifetime: LIFETIME,
@@ -1058,7 +1076,7 @@ impl Backups {
         signing: &Signing<'_>,
         now: u64,
     ) -> Result<Vec<u8>, String> {
-        let entries = inventory(&self.root)?;
+        let entries = inventory(&self.root, &self.planes)?;
         let manifest = SnapshotManifest {
             operation_id: *operation_id.as_bytes(),
             volume_id: self.volume_id,
@@ -1864,10 +1882,14 @@ pub fn bound<'a>(
 /// 4. the inventory beside the manifest against the manifest's digest and each root's;
 /// 5. every file: the same bytes, or for an append-only one the same prefix.
 ///
+/// `planes` are the rules of the Planes this process knows, each held to its own spaces: a space of
+/// another is read strictly, so what its Plane wrote past the barrier is a difference.
+///
 /// A bundle, a signature, a volume or an inventory that does not verify is refused, never
 /// labelled; a file that differs labels the snapshot crash-consistent.
 pub fn verify(
     volume: &Path,
+    planes: &PlaneRules,
     manifest: &[u8],
     bundle_manifest: &[u8],
     bundle_items: &[Vec<u8>],
@@ -1901,6 +1923,9 @@ pub fn verify(
         .map(|item| Entry::read(item, &ROOTS))
         .collect::<Result<_, _>>()?;
     let names = bound(&manifest, &entries, &ROOTS)?;
+    // A registry that does not read is a file the inventory binds, so a difference of its own: every
+    // space is held to the strict reading then.
+    let rules = planes.at(volume).unwrap_or_default();
 
     let mut differences = Vec::new();
     let mut grown = Vec::new();
@@ -1914,7 +1939,7 @@ pub fn verify(
         if bound.contains(path.as_str()) {
             continue;
         }
-        if started(&path, &at, &name) {
+        if started(&path, &at, &name, &rules) {
             started_past.push(path);
         } else {
             differences.push(format!("{path}: not in the manifest"));
@@ -1930,10 +1955,10 @@ pub fn verify(
             differences.push(format!("{}: not a regular file", entry.path));
             continue;
         }
-        let refreshes = refreshes(&entry.path);
+        let refreshes = refreshes(&entry.path, &rules);
         // Whatever the inventory marked, a store the barrier holds never grows: an inventory
         // made before that rule is read under it (BUG-0184).
-        let append = entry.append && grows_outside_the_barrier(&entry.path);
+        let append = entry.append && grows_outside_the_barrier(&entry.path, &rules);
         let shorter = metadata.len() < entry.length;
         let longer = metadata.len() > entry.length;
         if refreshes && (shorter || longer) {
@@ -2105,7 +2130,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("dirs");
             std::fs::write(path, bytes).expect("written");
         }
-        let entries = inventory(&root).expect("the inventory");
+        let entries = inventory(&root, &PlaneRules::default()).expect("the inventory");
         let paths: Vec<(&str, bool)> = entries
             .iter()
             .map(|entry| (entry.path.as_str(), entry.append))
@@ -2179,7 +2204,7 @@ mod tests {
                 &Uuid::from_bytes([3; 16]),
             )
             .expect("delivered");
-        let entries = inventory(&root).expect("the inventory");
+        let entries = inventory(&root, &PlaneRules::default()).expect("the inventory");
         let bound = |prefix: String| {
             entries
                 .iter()
@@ -2212,7 +2237,7 @@ mod tests {
     fn a_backup_a_restart_cut_short_is_recorded_aborted() {
         let root = scratch("restart");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let backups = Backups::open(&volume).expect("opens");
+        let backups = Backups::open(&volume, PlaneRules::default()).expect("opens");
         let cut = backups.cut(10).expect("cut");
         assert!(cut.is_empty());
         for (name, state) in [("a".repeat(32), PREPARED), ("b".repeat(32), FINALIZED)] {
@@ -2228,7 +2253,7 @@ mod tests {
             .expect("written");
         }
         drop(backups);
-        let backups = Backups::open(&volume).expect("reopens");
+        let backups = Backups::open(&volume, PlaneRules::default()).expect("reopens");
         let cut = backups.cut(20).expect("cut");
         assert_eq!(cut, vec!["a".repeat(32)]);
         let listed = backups.list().expect("listed");
@@ -2360,7 +2385,7 @@ mod tests {
             std::sync::Arc::new(crate::time::TimeGuard::system(Duration::from_secs(30))),
         )
         .expect("the transaction");
-        let backups = Backups::open(&volume).expect("opens");
+        let backups = Backups::open(&volume, PlaneRules::default()).expect("opens");
         let held = OperationId::from_bytes([0xaa; 16]);
         let name = held.to_string();
         let dir = backups.dir.subdir(&name, true).expect("a backup");
@@ -2477,7 +2502,7 @@ mod tests {
         let backup = OperationId::from_bytes([0xaa; 16]).to_string();
         {
             let mutations = open();
-            let backups = Backups::open(&volume).expect("opens");
+            let backups = Backups::open(&volume, PlaneRules::default()).expect("opens");
             let dir = backups.dir.subdir(&backup, true).expect("a backup");
             write_state(
                 &dir,
@@ -2505,7 +2530,7 @@ mod tests {
             assert!(interrupted.is_err());
         }
         let mutations = open();
-        let backups = Backups::open(&volume).expect("reopens");
+        let backups = Backups::open(&volume, PlaneRules::default()).expect("reopens");
         let recovered = mutations.recover(&backups).expect("recovered");
         assert!(
             recovered.reconciled.is_empty(),

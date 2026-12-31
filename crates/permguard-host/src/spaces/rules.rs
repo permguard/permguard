@@ -1,0 +1,103 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a Plane declares of its space for the backup and the restore, which the Host does as a
+//! whole and which know no Plane.
+//!
+//! | Rule                                     | Read by                                          |
+//! | ---------------------------------------- | ------------------------------------------------ |
+//! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification     |
+//! | what it signs again                      | the backup's verification                        |
+//! | whether it awaits `restore reconcile`    | the restore for disaster recovery                |
+//!
+//! A rule holds in the spaces of its Plane alone: one Plane's never excuses a difference in
+//! another's. A space whose Plane declares nothing, or whose Plane this process does not know, is
+//! held to the strict reading: every store of a tenant bound exactly, every view the same.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use permguard_core::identifier::Kind;
+use permguard_host_core::ids::PlaneId;
+
+use super::{Space, Spaces};
+
+/// A Plane's part in a backup and in a restore, in the space it runs in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StorageRules {
+    /// The stores of a tenant it writes outside the mutation transaction, so the backup's barrier
+    /// does not hold them: directories below `data/tenants/<tenant>/`, each ending with `/`.
+    pub issued_outside_the_barrier_in_a_tenant: &'static [&'static str],
+    /// The views it signs again on a cadence for the same state, by their path below the space: one
+    /// that changed since the inventory is information, never a difference.
+    pub signed_again: &'static [&'static str],
+    /// Whether a restore for disaster recovery leaves its space awaiting `restore reconcile`.
+    pub awaits_reconcile: bool,
+}
+
+/// The rules of the Planes a process knows, by the kind of their spaces: those a server composes,
+/// or those the CLI links for its offline commands.
+#[derive(Debug, Clone, Default)]
+pub struct PlaneRules(BTreeMap<Kind, StorageRules>);
+
+impl PlaneRules {
+    /// These and `rules`, those of the Plane whose spaces are of `kind`.
+    #[must_use]
+    pub fn with(mut self, kind: Kind, rules: StorageRules) -> Self {
+        self.0.insert(kind, rules);
+        self
+    }
+
+    /// The rules of `space`: the strict ones when its Plane declares none.
+    pub fn of(&self, space: &Space) -> StorageRules {
+        self.0.get(&space.kind()).copied().unwrap_or_default()
+    }
+
+    /// The rules of each space the registry of the volume at `root` holds.
+    pub fn at(&self, root: &Path) -> Result<SpaceRules, String> {
+        Ok(self.of_spaces(&super::registry_at(root)?.unwrap_or_default()))
+    }
+
+    fn of_spaces(&self, spaces: &Spaces) -> SpaceRules {
+        SpaceRules(
+            spaces
+                .iter()
+                .map(|space| (space.plane_id(), self.of(space)))
+                .collect(),
+        )
+    }
+}
+
+/// The rules of the spaces of one volume. The default holds none, so every space to the strict
+/// reading.
+#[derive(Debug, Clone, Default)]
+pub struct SpaceRules(BTreeMap<PlaneId, StorageRules>);
+
+impl SpaceRules {
+    /// The rules of the space whose directory is named `plane_id`.
+    pub(crate) fn of(&self, plane_id: &str) -> StorageRules {
+        PlaneId::parse(plane_id)
+            .and_then(|plane_id| self.0.get(&plane_id))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// The rules the tests of the Host read, those of no Plane but shaped as one's.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::{Kind, PlaneRules, StorageRules};
+
+    /// A Plane of `kind` that keeps `tokens/` in its tenants outside the barrier, signs
+    /// `data/lists/signed.json` again and awaits a reconcile.
+    pub fn issuing(kind: Kind) -> PlaneRules {
+        PlaneRules::default().with(
+            kind,
+            StorageRules {
+                issued_outside_the_barrier_in_a_tenant: &["tokens/"],
+                signed_again: &["data/lists/signed.json"],
+                awaits_reconcile: true,
+            },
+        )
+    }
+}

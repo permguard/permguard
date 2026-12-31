@@ -1094,6 +1094,7 @@ impl Fixture<'_> {
         let of = self.space.plane_id();
         let mut awaiting = restore::awaiting(
             &self.host.spaces,
+            &crate::commands::offline_ops::plane_rules(),
             |_| settled.watermark,
             |space| {
                 let none = permguard_host::audit::ship::Shipped::default();

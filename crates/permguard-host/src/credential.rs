@@ -202,19 +202,25 @@ pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
     },
 ];
 
+/// The Planes this release gives an identifier, and so a space, each under its Plane id: in the
+/// order a Host reads their credentials and gives them their spaces.
+pub const PLANES: [(&str, Space); 6] = [
+    ("platform", PLATFORM_PLANE),
+    ("authority", AUTHORITY_PLANE),
+    ("audit", AUDIT_PLANE),
+    ("control", CONTROL_PLANE),
+    ("data", DATA_PLANE),
+    ("inventory", INVENTORY_PLANE),
+];
+
 impl Space {
-    /// The space of the Plane `plane` (`platform`, `authority`, `audit`, `control`, `data`,
-    /// `inventory`); `None` for another, which this release gives no identifier.
+    /// The space of the Plane `plane`, one of [`PLANES`]; `None` for another, which this release
+    /// gives no identifier.
     pub fn of_plane(plane: &str) -> Option<Self> {
-        match plane {
-            "platform" => Some(PLATFORM_PLANE),
-            "authority" => Some(AUTHORITY_PLANE),
-            "audit" => Some(AUDIT_PLANE),
-            "control" => Some(CONTROL_PLANE),
-            "data" => Some(DATA_PLANE),
-            "inventory" => Some(INVENTORY_PLANE),
-            _ => None,
-        }
+        PLANES
+            .iter()
+            .find(|(id, _)| *id == plane)
+            .map(|(_, space)| *space)
     }
 }
 

@@ -493,8 +493,11 @@ fn launch_host(
                 .with_backups(
                     Arc::new(permguard_host::operations::backup::OnVolume::new(
                         Arc::new(
-                            permguard_host::operations::backup::Backups::open(&volume)
-                                .expect("the backups open"),
+                            permguard_host::operations::backup::Backups::open(
+                                &volume,
+                                Default::default(),
+                            )
+                            .expect("the backups open"),
                         ),
                         Arc::clone(&mutations),
                     )),

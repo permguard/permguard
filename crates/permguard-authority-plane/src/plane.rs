@@ -31,6 +31,7 @@ use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, IdentitySourcesV1, RingCustody,
     StatusListTokenV1,
 };
+use permguard_host::spaces::rules::StorageRules;
 
 use crate::authority::{Authority, AuthorityAudit, Parts};
 use crate::identities::local::LocalDirectory;
@@ -825,6 +826,16 @@ fn seed_development(
     Ok(())
 }
 
+/// The Authority Plane's part in a backup and in a restore. A token is issued outside the mutation
+/// transaction, so its journal grows while a backup's barrier holds; the status lists' marks are
+/// written again at each signing of the same revocations (BUG-0206); and a restore starts it once
+/// `restore reconcile` replayed what it knew after the snapshot.
+pub const STORAGE: StorageRules = StorageRules {
+    issued_outside_the_barrier_in_a_tenant: &["tokens/"],
+    signed_again: &["data/lists/signed.json"],
+    awaits_reconcile: true,
+};
+
 /// What the Authority Plane declares to the Host: the three artifacts it signs, the two key sets
 /// it keeps and publishes with the Host's presentation, its audit schema, the domains it mutates, and the
 /// token trust it feeds.
@@ -848,6 +859,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(crate::successions::DOMAIN)
         .provides_gc_job(permguard_host::gc::TENANT)
         .feeds_token_trust()
+        .storage(STORAGE)
         .lays_out(crate::layout::SUBSYSTEM, crate::layout::VERSION)
 }
 

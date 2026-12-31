@@ -1351,7 +1351,7 @@ fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps
 
     // The manifest lists every file of both spaces.
     let listed: std::collections::BTreeSet<String> =
-        permguard_host::operations::backup::inventory(&snapshot.volume)
+        permguard_host::operations::backup::inventory(&snapshot.volume, &Default::default())
             .expect("the inventory")
             .into_iter()
             .map(|entry| entry.path)

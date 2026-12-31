@@ -347,7 +347,9 @@ async fn test_a_process_that_serves_the_data_plane_is_refused_on_the_shared_back
     };
     let refused = app()
         .with_shared_backend(adapter)
-        .with_plane_declaration(|_| Some(("data", true, Declaration::new("data"))))
+        .with_plane_declaration(|_| {
+            Some(("data", true, Declaration::new("data").keeps_files_alone()))
+        })
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
         .expect_err("the Data Plane keeps its state on files");

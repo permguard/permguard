@@ -24,7 +24,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
+use permguard_core::identifier::Kind;
 use permguard_host::operations::backup::{self, Consistency};
+use permguard_host::spaces::rules::PlaneRules;
 
 use super::host::{rooted_file, volume_of};
 use super::host_ops::BundleFile;
@@ -106,6 +108,21 @@ fn read(path: &Path, flag: &str, what: &str) -> Result<Vec<u8>, Failure> {
     crate::confirm::read_named(path, flag, what, MAX_FILE_BYTES)
 }
 
+/// What each Plane declares of its space for a backup and a restore, from the Plane's own crate:
+/// a space of a Plane this build does not link is held to the strict reading.
+pub(crate) fn plane_rules() -> PlaneRules {
+    let rules = PlaneRules::default().with(
+        Kind::AuthorityPlane,
+        permguard_authority_plane::plane::STORAGE,
+    );
+    #[cfg(feature = "volume-restore")]
+    let rules = rules.with(
+        Kind::ControlPlane,
+        permguard_control_plane::handles::STORAGE,
+    );
+    rules
+}
+
 /// Runs `permguard backup …`.
 pub fn backup_command(
     globals: &Globals,
@@ -146,6 +163,7 @@ pub fn backup_command(
     } else {
         backup::verify(
             &volume_of(globals)?,
+            &plane_rules(),
             &manifest,
             &bundle_manifest,
             &items,

@@ -301,8 +301,8 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     }
     // The volume stays claimed for the life of the test process: the store holds its directory.
     // The volume's backups (WP-7.8), opened while the volume is claimed.
-    let backups =
-        permguard_host::operations::backup::Backups::open(&volume).expect("the backups open");
+    let backups = permguard_host::operations::backup::Backups::open(&volume, Default::default())
+        .expect("the backups open");
     std::mem::forget(volume);
     let api = Arc::new(
         HostApi::new(Composition {

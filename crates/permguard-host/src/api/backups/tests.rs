@@ -4,7 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::encoding::hex;
-use permguard_core::identifier::{HostId, LedgerId, ZoneId};
+use permguard_core::identifier::{HostId, Kind, LedgerId, PermguardId, ZoneId};
 use std::time::Duration;
 
 use permguard_objects::cose::Sign1;
@@ -13,9 +13,51 @@ use super::*;
 use crate::api::keys::KeyBundleQuery;
 use crate::api::testing::{Recording, actor, admin, reopen_with, scratch};
 use crate::operations::backup::{Consistency, SnapshotManifest};
+use crate::spaces::rules::PlaneRules;
+use crate::spaces::rules::testing::issuing;
+use crate::spaces::{Space, SpaceStore as _, Spaces, VolumeSpaces};
+use permguard_host_core::ids::PlaneId;
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
+}
+
+/// The space of an Authority Plane, whose tokens and signing marks are written past the barrier.
+const AUTHORITY_SPACE: &str = "0198f2aa-0000-7000-8000-000000000004";
+/// The space of a Control Plane, which declares nothing it writes past it.
+const CONTROL_SPACE: &str = "0198f2aa-0000-7000-8000-000000000005";
+
+fn spaces() -> Spaces {
+    let space = |plane_id: &str, identifier: &str| {
+        Space::new(
+            PlaneId::parse(plane_id).expect("a plane id"),
+            PermguardId::parse(identifier).expect("an identifier"),
+        )
+        .expect("a space")
+    };
+    Spaces::from_spaces(vec![
+        space(
+            AUTHORITY_SPACE,
+            "permguard://cluster.local/global/local-region/platform/authority-plane",
+        ),
+        space(
+            CONTROL_SPACE,
+            "permguard://cluster.local/global/local-region/platform/control-plane/default",
+        ),
+    ])
+    .expect("the registry")
+}
+
+/// The snapshot at `at` verified under the rules `backed` gives the store it was taken by.
+fn verified(
+    at: &std::path::Path,
+    manifest: &[u8],
+    bundle_manifest: &[u8],
+    items: &[Vec<u8>],
+    pin: &str,
+) -> Result<backup::Verdict, String> {
+    let planes = issuing(Kind::AuthorityPlane);
+    backup::verify(at, &planes, manifest, bundle_manifest, items, pin)
 }
 
 /// A facade over a fresh volume that keeps its backups, its barriers lasting `lifetime`; the
@@ -28,7 +70,12 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
         vec![HOST_OPERATIONS, crate::keys::ring::testing::DATA_ATTEST],
         Arc::clone(&trail),
     );
-    let backups = backup::Backups::open(&volume).expect("the backups open");
+    let backups =
+        backup::Backups::open(&volume, issuing(Kind::AuthorityPlane)).expect("the backups open");
+    let store = VolumeSpaces::new(&volume);
+    if store.load().expect("the registry").is_none() {
+        store.store(&spaces()).expect("the registry");
+    }
     assert!(
         backups
             .cut(permguard_core::time::unix_now())
@@ -590,7 +637,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     );
     let (bundle_manifest, items, pin) = bundle(&api);
     let verify = |at: &std::path::Path| {
-        backup::verify(at, &manifest, &bundle_manifest, &items, &pin).expect("labelled")
+        verified(at, &manifest, &bundle_manifest, &items, &pin).expect("labelled")
     };
     let append = |at: &std::path::Path, path: &str, bytes: &[u8]| {
         let mut held = std::fs::read(at.join(path)).expect("reads");
@@ -749,6 +796,66 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     }
 }
 
+/// WP-04: what a Plane declares it writes past the barrier is excused in its own space alone. The
+/// same store grown in the space of a Plane that declares nothing is a difference, and so is every
+/// one for a process that does not know the Plane.
+#[tokio::test]
+async fn a_planes_storage_rules_hold_in_its_own_space_alone() {
+    let (api, root, _) = backed("backup-rules", None);
+    let tokens =
+        |space: &str| format!("spaces/{space}/data/tenants/platform/tokens/journal/seg-0.pgj");
+    let marks = |space: &str| format!("spaces/{space}/data/lists/signed.json");
+    let magic = permguard_core::domains::magic::JOURNAL_SEGMENT.as_bytes();
+    // The journal grows; the view is written again whole.
+    let write = |below: &std::path::Path, records: &[u8], signed: &[u8]| {
+        for space in [AUTHORITY_SPACE, CONTROL_SPACE] {
+            for (path, content) in [
+                (tokens(space), [magic, records].concat()),
+                (marks(space), signed.to_vec()),
+            ] {
+                let path = below.join(path);
+                std::fs::create_dir_all(path.parent().expect("a parent")).expect("dirs");
+                std::fs::write(path, content).expect("written");
+            }
+        }
+    };
+    write(&root, b"1", b"signed at 1");
+    let prepared = api
+        .prepare_backup(&admin(), PrepareBackup {})
+        .expect("prepared");
+    let inside = scratch("backup-rules-inside");
+    copy(&root, &inside);
+    let (manifest, _) = manifest_of(&prepared);
+    let (bundle_manifest, items, pin) = bundle(&api);
+    write(&inside, b"1-and-2", b"signed at 2");
+    let differences = |planes: &PlaneRules| -> Vec<String> {
+        let verdict = backup::verify(&inside, planes, &manifest, &bundle_manifest, &items, &pin)
+            .expect("labelled");
+        let Consistency::CrashConsistent(differences) = verdict.consistency else {
+            panic!("a store no rule excuses grew: {verdict:?}");
+        };
+        differences
+            .iter()
+            .filter_map(|difference| difference.split_once(": ").map(|(path, _)| path.to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        differences(&issuing(Kind::AuthorityPlane)),
+        [marks(CONTROL_SPACE), tokens(CONTROL_SPACE)],
+        "the Authority Plane's own are excused, the Control Plane's are not"
+    );
+    assert_eq!(
+        differences(&PlaneRules::default()),
+        [
+            marks(AUTHORITY_SPACE),
+            tokens(AUTHORITY_SPACE),
+            marks(CONTROL_SPACE),
+            tokens(CONTROL_SPACE)
+        ],
+        "a process that does not know a Plane excuses nothing of it"
+    );
+}
+
 /// WP-7.8, done when: a snapshot taken inside the barrier verifies against its external bundle
 /// as application-consistent; a copy of the live volume after a mutation is labelled
 /// crash-consistent only, naming what differs; a wrong pin, a changed manifest or another volume
@@ -778,7 +885,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     let (manifest, _) = manifest_of(&prepared);
     let (bundle_manifest, items, pin) = bundle(&api);
 
-    let verdict = backup::verify(&inside, &manifest, &bundle_manifest, &items, &pin)
+    let verdict = verified(&inside, &manifest, &bundle_manifest, &items, &pin)
         .expect("the snapshot verifies");
     assert_eq!(verdict.consistency, Consistency::ApplicationConsistent);
     assert_eq!(hex(&verdict.manifest.operation_id), prepared.operation_id);
@@ -788,7 +895,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         vec!["host/audit/mutations/journal.cborseq".to_owned()]
     );
 
-    let verdict = backup::verify(&outside, &manifest, &bundle_manifest, &items, &pin)
+    let verdict = verified(&outside, &manifest, &bundle_manifest, &items, &pin)
         .expect("verified, and labelled");
     let Consistency::CrashConsistent(differences) = verdict.consistency else {
         panic!("a copy outside the barrier is not application-consistent");
@@ -807,24 +914,24 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     bytes.push(0);
     std::fs::write(victim.path(), bytes).expect("changed");
     assert!(matches!(
-        backup::verify(&changed, &manifest, &bundle_manifest, &items, &pin)
+        verified(&changed, &manifest, &bundle_manifest, &items, &pin)
             .expect("labelled")
             .consistency,
         Consistency::CrashConsistent(_)
     ));
 
-    let refused = backup::verify(&inside, &manifest, &bundle_manifest, &items, "not-the-pin")
+    let refused = verified(&inside, &manifest, &bundle_manifest, &items, "not-the-pin")
         .expect_err("another pin");
     assert!(refused.contains("bundle"), "{refused}");
     let mut forged = manifest.clone();
     let last = forged.len() - 1;
     forged[last] ^= 1;
-    let refused = backup::verify(&inside, &forged, &bundle_manifest, &items, &pin)
-        .expect_err("a changed manifest");
+    let refused =
+        verified(&inside, &forged, &bundle_manifest, &items, &pin).expect_err("a changed manifest");
     assert!(refused.contains("signature"), "{refused}");
     let (other, other_root, _) = backed("backup-verify-other", None);
     let _ = other;
-    let refused = backup::verify(&other_root, &manifest, &bundle_manifest, &items, &pin)
+    let refused = verified(&other_root, &manifest, &bundle_manifest, &items, &pin)
         .expect_err("another volume");
     assert!(refused.contains("volume"), "{refused}");
 
@@ -836,7 +943,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         std::fs::write(extra.join("spaces").join("late"), b"after").expect("written");
     });
     let Consistency::CrashConsistent(differences) =
-        backup::verify(&extra, &manifest, &bundle_manifest, &items, &pin)
+        verified(&extra, &manifest, &bundle_manifest, &items, &pin)
             .expect("labelled")
             .consistency
     else {
@@ -859,7 +966,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     bytes[last] ^= 1;
     std::fs::write(&inventory, bytes).expect("written");
     assert!(
-        backup::verify(&tampered, &manifest, &bundle_manifest, &items, &pin).is_err(),
+        verified(&tampered, &manifest, &bundle_manifest, &items, &pin).is_err(),
         "a changed inventory"
     );
 
@@ -890,7 +997,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         bytes.extend(permguard_objects::cbor::encode(item).expect("encodes"));
     }
     std::fs::write(&path, bytes).expect("written");
-    let refused = backup::verify(&reordered, &manifest, &bundle_manifest, &items, &pin)
+    let refused = verified(&reordered, &manifest, &bundle_manifest, &items, &pin)
         .expect_err("another inventory");
     assert_eq!(refused, "the inventory is not the one the manifest binds");
 
@@ -905,8 +1012,8 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         },
     )
     .expect("signed");
-    let refused = backup::verify(&inside, &other_host, &bundle_manifest, &items, &pin)
-        .expect_err("another Host");
+    let refused =
+        verified(&inside, &other_host, &bundle_manifest, &items, &pin).expect_err("another Host");
     assert!(refused.contains("another Host"), "{refused}");
     let mut roots = held.roots.clone();
     roots[0].files += 1;
@@ -918,12 +1025,12 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         },
     )
     .expect("signed");
-    let refused = backup::verify(&inside, &other_roots, &bundle_manifest, &items, &pin)
-        .expect_err("other roots");
+    let refused =
+        verified(&inside, &other_roots, &bundle_manifest, &items, &pin).expect_err("other roots");
     assert!(refused.contains("roots"), "{refused}");
     let too_large = vec![0u8; backup::MAX_MANIFEST_BYTES + 1];
     let refused =
-        backup::verify(&inside, &too_large, &bundle_manifest, &items, &pin).expect_err("too large");
+        verified(&inside, &too_large, &bundle_manifest, &items, &pin).expect_err("too large");
     assert!(refused.contains("at most"), "{refused}");
     // Only `host.operations` signs a manifest.
     let attest = api
@@ -997,8 +1104,8 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
     .await
     .expect("revoked");
     let (bundle_manifest, items, pin) = bundle(&api);
-    let refused = backup::verify(&inside, &manifest, &bundle_manifest, &items, &pin)
-        .expect_err("a revoked key");
+    let refused =
+        verified(&inside, &manifest, &bundle_manifest, &items, &pin).expect_err("a revoked key");
     assert!(refused.contains("revoked"), "{refused}");
 }
 

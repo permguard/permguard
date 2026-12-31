@@ -23,8 +23,9 @@ use permguard_core::identifier::HostId;
 use permguard_core::keys::PublicSet;
 use permguard_host::composition::{
     AuditHandle, AuditSchema, CONTROL_ATTEST, DATA_ATTEST, Declaration, HeadStatementV1,
-    ImportCheckpointV1, LedgerExportV1, Registration, RingCustody, Signer,
+    ImportCheckpointV1, LedgerExportV1, Registration, RingCustody, Signer, TenantsHeld,
 };
+use permguard_host::spaces::rules::StorageRules;
 
 use crate::PLANE;
 
@@ -71,6 +72,15 @@ impl AuditSchema for ControlPlaneAudit {
 
 /// This plane's audit handle.
 pub type Audit = AuditHandle<ControlPlaneAudit>;
+
+/// The Control Plane's part in a backup and in a restore: every store of its tenants, its catalog,
+/// ledgers and archives, is written inside the mutation transaction, and a restore starts it once
+/// `restore reconcile` replayed what it knew after the snapshot.
+pub const STORAGE: StorageRules = StorageRules {
+    issued_outside_the_barrier_in_a_tenant: &[],
+    signed_again: &[],
+    awaits_reconcile: true,
+};
 
 /// What this plane declares to the Host under `config`: the ring its head statements verify under is
 /// kept only when the configuration enables it.
@@ -122,6 +132,8 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
         // change an operation of the transaction (Memberships, step 3).
         .mutates(permguard_host::membership::registration::registrar::DOMAIN)
         .coordinates_registrations()
+        .storage(STORAGE)
+        .holds_tenants(TenantsHeld::WithZones)
         .task(&contracts::POLICY_MIRROR, ContractRole::Provider)
         .task(&contracts::EVENTS_IMPORT, ContractRole::Provider)
         .task(&contracts::DECISIONS_SHIP, ContractRole::Consumer)

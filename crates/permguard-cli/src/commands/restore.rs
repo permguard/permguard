@@ -917,6 +917,7 @@ fn run(
             let shipped = VolumeShipped::new(held.root()).load();
             restore::awaiting(
                 &spaces,
+                &super::offline_ops::plane_rules(),
                 |space| mutations.last_security_seq(space),
                 known_of(&audit, &shipped, trace),
                 marked.as_ref(),
@@ -1979,6 +1980,7 @@ fn ran_shared(
                 .map_err(|error| format!("{error:#}"));
             restore::awaiting(
                 &spaces,
+                &super::offline_ops::plane_rules(),
                 |space| taken.get(space).copied(),
                 known_of(&host.audit, &shipped, trace),
                 marked.as_ref(),
