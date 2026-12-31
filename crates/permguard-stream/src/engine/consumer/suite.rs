@@ -477,7 +477,7 @@ fn a_name_that_is_no_id_is_said<R: Runs + 'static>(runs: &Arc<R>, stray: Stray<'
     use permguard_host::composition::{ClusterData, StreamConsumerReads};
 
     use super::super::reads::Inspect as _;
-    use super::super::retention::Prunable as _;
+    use permguard_host::streams::Pass as _;
 
     let (consumer, descriptor) = consumer_over(Arc::clone(runs) as Arc<dyn Runs>);
     let producer = HostId::from_bytes([0x01; 16]);
@@ -535,7 +535,7 @@ fn a_name_that_is_no_id_is_said<R: Runs + 'static>(runs: &Arc<R>, stray: Stray<'
     };
     let mut expected = [name(first, &sound), name(second, &beside)];
     expected.sort();
-    let streams = |pruned: Vec<super::super::retention::Pruned>| {
+    let streams = |pruned: Vec<permguard_host::streams::Passed>| {
         let mut streams: Vec<String> = pruned.into_iter().map(|pruned| pruned.stream).collect();
         streams.sort();
         streams

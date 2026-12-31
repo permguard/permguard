@@ -5974,9 +5974,31 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
     assert!(producer.settle_unshipped().expect("settled").is_empty());
 }
 
-/// One garbage collection pass over `prunable`, every record accepted (WP-5.6b).
-fn gc(prunable: &dyn super::retention::Prunable) -> Vec<super::retention::Pruned> {
-    prunable
+/// One garbage collection pass over `handle`, every record accepted (WP-5.6b).
+/// The task that ships the streams of these tests.
+const SHIPPED: permguard_host::membership::record::TaskType =
+    permguard_host::membership::record::TaskType::DecisionsShip;
+
+/// A retention that answers one thing of every stream.
+struct Kept(Option<u64>);
+
+impl permguard_host::streams::Retention for Kept {
+    fn seconds(
+        &self,
+        _: permguard_host::membership::record::TaskType,
+        _: &str,
+        _: &HostId,
+    ) -> Option<u64> {
+        self.0
+    }
+
+    fn receives(&self, _: permguard_host::membership::record::TaskType, _: &str) -> bool {
+        false
+    }
+}
+
+fn gc(handle: &dyn permguard_host::streams::Pass) -> Vec<permguard_host::streams::Passed> {
+    handle
         .run(u64::MAX / 4, &|_| Ok(()))
         .expect("a pass")
         .expect("no pass running")
@@ -6039,7 +6061,7 @@ fn a_pass_anchors_audits_then_deletes_what_was_acknowledged() {
     assert!(segments_before > 2, "{segments_before} segments");
 
     let audited = std::sync::Mutex::new(Vec::new());
-    let pruned = super::retention::Prunable::run(&producer, 0, &|record| {
+    let pruned = permguard_host::streams::Pass::run(&producer, 0, &|record| {
         // The anchor first, every batch file still there.
         assert!(batches.join(super::anchor::ANCHOR).exists());
         assert!(batches.join("1-2.jws").exists());
@@ -6141,7 +6163,7 @@ fn a_pass_anchors_audits_then_deletes_what_was_acknowledged() {
     let nothing = gc(&producer);
     assert_eq!(
         nothing,
-        vec![super::retention::Pruned::nothing(
+        vec![permguard_host::streams::Passed::nothing(
             nothing[0].stream.clone(),
             "producer"
         )]
@@ -6163,11 +6185,11 @@ fn an_unaudited_pass_deletes_nothing_and_passes_never_overlap() {
     let records = host.producer_dir(&ledger(1)).join("records");
     let before = std::fs::read_dir(&records).expect("records").count();
 
-    let planned = super::retention::Prunable::plan(&producer, 0).expect("planned");
+    let planned = permguard_host::streams::Pass::plan(&producer, 0).expect("planned");
     assert_eq!((planned[0].through, planned[0].batches), (4, 2));
     assert!(batches.join("1-2.jws").exists(), "a plan deletes nothing");
 
-    let refused = super::retention::Prunable::run(&producer, 0, &|_| Err("full".to_owned()));
+    let refused = permguard_host::streams::Pass::run(&producer, 0, &|_| Err("full".to_owned()));
     assert_eq!(refused.expect("the pass goes on"), Some(Vec::new()));
     assert!(batches.join("1-2.jws").exists() && batches.join("3-4.jws").exists());
     assert_eq!(
@@ -6179,7 +6201,7 @@ fn an_unaudited_pass_deletes_nothing_and_passes_never_overlap() {
     {
         let _held = producer.lease.take().expect("free");
         assert_eq!(
-            super::retention::Prunable::run(&producer, 0, &|_| Ok(())).expect("a pass"),
+            permguard_host::streams::Pass::run(&producer, 0, &|_| Ok(())).expect("a pass"),
             None
         );
     }
@@ -6251,7 +6273,7 @@ fn a_producer_pass_deletes_more_than_one_step_of_acknowledged_batches() {
     let producer = host.sealer();
     let run = acknowledged(&producer, &consumer, &host, 2 * (bound as usize + 3));
     let audited = std::sync::Mutex::new(Vec::new());
-    let pruned = super::retention::Prunable::run(&producer, 0, &|record| {
+    let pruned = permguard_host::streams::Pass::run(&producer, 0, &|record| {
         audited.lock().expect("held").push(record.clone());
         Ok(())
     })
@@ -6279,18 +6301,12 @@ fn a_producer_pass_deletes_more_than_one_step_of_acknowledged_batches() {
 /// BUG-0412: a consumer's pass, as a producer's, steps until every batch past its retention went.
 #[test]
 fn a_consumer_pass_deletes_more_than_one_step_past_its_retention() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(60)
-        }
-    }
     let bound = 4;
     super::retention::TEST_PRUNE_BOUND.with(|held| held.set(Some(4)));
     let (host, wall, mono) = manual_host("prune-consumer-steps");
     let (producer, run, batches) = shipped(&host, bound as usize + 3, 1);
     drop(producer);
-    let consumer = consumer_on(&host).with_retention_source(Arc::new(Source));
+    let consumer = consumer_on(&host).with_retention(Arc::new(Kept(Some(60))), SHIPPED);
     for body in &batches {
         ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
     }
@@ -6361,19 +6377,13 @@ fn a_consumer_answers_the_batches_covering_a_page_at_once() {
 /// its anchor and the record; below them a batch is `gone`; reopened, it holds what it kept.
 #[test]
 fn a_consumer_deletes_what_its_retention_passed() {
-    struct Source(Option<u64>);
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            self.0
-        }
-    }
     let (host, wall, mono) = manual_host("prune-consumer");
     let small = |source: Option<u64>| {
         host.streams()
             .with_segment_bytes(256)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention_source(Arc::new(Source(source)))
+            .with_retention(Arc::new(Kept(source)), SHIPPED)
     };
     let (producer, run, batches) = shipped(&host, 8, 2);
     drop(producer);
@@ -6383,7 +6393,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
     }
     let now = host.time.now_secs();
     // Not yet past the retention: nothing, audited.
-    let early = super::retention::Prunable::run(&consumer, now + 59, &|_| Ok(()))
+    let early = permguard_host::streams::Pass::run(&consumer, now + 59, &|_| Ok(()))
         .expect("a pass")
         .expect("free");
     assert_eq!(early.len(), 1);
@@ -6400,7 +6410,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
     for body in &batches[2..] {
         ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
     }
-    let pruned = super::retention::Prunable::run(&consumer, now + 61, &|_| Ok(()))
+    let pruned = permguard_host::streams::Pass::run(&consumer, now + 61, &|_| Ok(()))
         .expect("a pass")
         .expect("free");
     assert_eq!(
@@ -6519,7 +6529,7 @@ fn a_pass_stopped_after_its_anchor_or_its_base_is_finished() {
     let batches = dir.join("batches").join(hex(&run));
     // The stream whose record is refused is skipped, logged, and nothing of it goes.
     assert_eq!(
-        super::retention::Prunable::run(&producer, 0, &|_| Err("down".to_owned()))
+        permguard_host::streams::Pass::run(&producer, 0, &|_| Err("down".to_owned()))
             .expect("the pass goes on"),
         Some(Vec::new())
     );
@@ -6595,12 +6605,6 @@ fn a_pass_stopped_after_its_anchor_or_its_base_is_finished() {
 /// head from the anchor.
 #[test]
 fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("prune-consumer-crashed");
     // One frame a segment: once everything held went, no RECORDS frame is left.
     let small = || {
@@ -6608,7 +6612,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
             .with_segment_bytes(1)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention_source(Arc::new(Source))
+            .with_retention(Arc::new(Kept(Some(1))), SHIPPED)
     };
     let (producer, run, batches) = shipped(&host, 10, 2);
     drop(producer);
@@ -6619,11 +6623,11 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     let later = host.time.now_secs() + 10;
     // The stream whose record is refused is skipped, logged, and nothing of it goes.
     assert_eq!(
-        super::retention::Prunable::run(&consumer, later, &|_| Err("down".to_owned()))
+        permguard_host::streams::Pass::run(&consumer, later, &|_| Err("down".to_owned()))
             .expect("the pass goes on"),
         Some(Vec::new())
     );
-    let pruned = super::retention::Prunable::run(&consumer, later, &|_| Ok(()))
+    let pruned = permguard_host::streams::Pass::run(&consumer, later, &|_| Ok(()))
         .expect("a pass")
         .expect("free");
     assert_eq!((pruned[0].through, pruned[0].batches), (8, 4));
@@ -6825,19 +6829,13 @@ fn a_pre_anchor_mark_is_anchored_and_the_journal_is_caught_up() {
 /// a run retains is corruption, and that run's pass fails alone.
 #[test]
 fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("prune-undated");
     let small = || {
         host.streams()
             .with_segment_bytes(256)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention_source(Arc::new(Source))
+            .with_retention(Arc::new(Kept(Some(1))), SHIPPED)
     };
     let (producer, run, batches) = shipped(&host, 6, 2);
     drop(producer);
@@ -6879,14 +6877,14 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     std::fs::write(run_dir.join("batches").join("3-4.jws"), &batches[1]).expect("the file");
     let consumer = small();
     let later = host.time.now_secs() + 10;
-    let pruned = super::retention::Prunable::run(&consumer, later, &|_| Ok(()))
+    let pruned = permguard_host::streams::Pass::run(&consumer, later, &|_| Ok(()))
         .expect("a pass")
         .expect("free");
     assert_eq!(pruned[0].through, 4, "the undated records went too");
 
     // A file straddling what the run retains: that run's pass fails, nothing else.
     std::fs::write(run_dir.join("batches").join("3-6.jws"), &batches[2]).expect("a straddle");
-    let pruned = super::retention::Prunable::run(&consumer, later, &|_| Ok(()))
+    let pruned = permguard_host::streams::Pass::run(&consumer, later, &|_| Ok(()))
         .expect("a pass")
         .expect("free");
     assert!(pruned.is_empty(), "{pruned:?}");
@@ -6935,18 +6933,12 @@ fn a_run_never_pruned_reads_without_a_gap() {
 /// anchor names for its range: the same envelope signed by another key of the ring is `gone`.
 #[test]
 fn a_replay_signed_by_another_key_is_gone() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let (host, wall, mono) = manual_host("replay-key");
     let consumer = host
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
     let (producer, run, batches) = shipped(&host, 4, 2);
     drop(producer);
     for body in &batches {
@@ -6975,9 +6967,12 @@ fn a_replay_signed_by_another_key_is_gone() {
     assert_eq!(answer.outcome, Outcome::Gone);
 }
 
-/// One garbage collection pass over `prunable` at `now`, every record accepted.
-fn gc_at(prunable: &dyn super::retention::Prunable, now: u64) -> Vec<super::retention::Pruned> {
-    prunable
+/// One garbage collection pass over `handle` at `now`, every record accepted.
+fn gc_at(
+    handle: &dyn permguard_host::streams::Pass,
+    now: u64,
+) -> Vec<permguard_host::streams::Passed> {
+    handle
         .run(now, &|_| Ok(()))
         .expect("a pass")
         .expect("no pass running")
@@ -6989,18 +6984,12 @@ fn gc_at(prunable: &dyn super::retention::Prunable, now: u64) -> Vec<super::rete
 #[test]
 fn the_operations_api_reads_what_the_engine_holds() {
     use permguard_host::api::streams::StreamReads as _;
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("reads");
     let consumer = Arc::new(
         host.streams()
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention_source(Arc::new(Source)),
+            .with_retention(Arc::new(Kept(Some(1))), SHIPPED),
     );
     let producer = Arc::new(small_sealer(&host, descriptor()));
     let run = acknowledged(&producer, &consumer, &host, 6);
@@ -7331,19 +7320,13 @@ fn a_frontier_read_writes_nothing_and_answers_a_forked_stream() {
 /// finding; keys of another ring are refused.
 #[test]
 fn an_altered_record_fails_the_offline_check() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("verify-offline");
     let consumer = host
         .streams()
         .with_segment_bytes(256)
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     for at in 6..8 {
@@ -7501,19 +7484,13 @@ fn a_copy_named_by_another_producer_is_a_finding_and_a_name_of_its_own_is_not() 
 /// anchor deleted.
 #[test]
 fn the_offline_check_finds_each_alteration() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("verify-tamper");
     let consumer = host
         .streams()
         .with_segment_bytes(1)
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
     // One frame a segment: each journal frame is its own file.
     let producer = host
         .streams()
@@ -7658,18 +7635,12 @@ fn the_offline_check_finds_each_alteration() {
 /// checked and reported beside it.
 #[test]
 fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("verify-views");
     let consumer = host
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     for at in 6..10 {
@@ -7840,18 +7811,12 @@ fn a_batch_signed_after_its_keys_compromise_fails_the_check() {
 /// consumer's records no batch signed.
 #[test]
 fn the_offline_check_refuses_well_signed_lies() {
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(1)
-        }
-    }
     let host = Host::new("verify-lies");
     let consumer = host
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     let keys = super::verify::Keys::from_document(
@@ -8269,12 +8234,6 @@ fn an_origins_batches_import_into_its_own_run_under_its_registered_keys() {
 fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
     use permguard_host::composition::{StreamConsumerReads as _, StreamFloor};
 
-    struct Source;
-    impl super::retention::RetentionSource for Source {
-        fn retention_seconds(&self, _: &str, _: &HostId) -> Option<u64> {
-            Some(0)
-        }
-    }
     struct Measured(std::sync::Mutex<Option<u64>>);
     impl StreamFloor for Measured {
         fn retention_safe(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
@@ -8290,7 +8249,7 @@ fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
         .streams()
         .register_consumer(SPACE, history.clone(), Text)
         .expect("registered")
-        .with_retention_source(Arc::new(Source));
+        .with_retention(Arc::new(Kept(Some(0))), SHIPPED);
     let producer = small_sealer(&host, history);
     acknowledged(&producer, &consumer, &host, 8);
     let floor = Arc::new(Measured(std::sync::Mutex::new(None)));

@@ -42,7 +42,7 @@ impl<C: RecordCodec> Consumer<C> {
 
     /// Who keeps what a listing could not name, for the log.
     fn keeper(&self) -> String {
-        super::super::retention::Prunable::name(self)
+        permguard_host::streams::Pass::name(self)
     }
 }
 

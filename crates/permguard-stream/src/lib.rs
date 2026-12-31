@@ -17,8 +17,7 @@
 //! computed against a moving end so an export never finishes. So it is written here, once, and
 //! both stores are read through it. The same argument then repeated for everything else two
 //! streams share and a third would rewrite: the canonical bytes a digest is taken over ([`jcs`]),
-//! the per-batch inclusion tree ([`merkle`]), the declaration of what streams a process serves
-//! ([`descriptor`]), where a stream keeps its data ([`layout`]), and which key signed which
+//! the per-batch inclusion tree ([`merkle`]), where a stream keeps its data ([`layout`]), and which key signed which
 //! stretch of it ([`signers`]). What stays *out* is everything that carries a domain — record
 //! digests, envelope types, retention rules — because two streams that shared a domain would be
 //! confusable by a verifier, and that is the one sharing this crate exists to prevent.
@@ -53,7 +52,6 @@
 #![deny(clippy::all, clippy::unwrap_used, clippy::expect_used)]
 
 pub mod cursor;
-pub mod descriptor;
 pub mod engine;
 pub mod frontier;
 pub mod layout;
@@ -62,7 +60,6 @@ pub mod signers;
 pub mod window;
 
 pub use cursor::{Cursor, CursorError, CursorKey, Position};
-pub use descriptor::{RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry};
 pub use frontier::Frontier;
 pub use name::{PositionError, StreamPosition, is_portable_name};
 pub use signers::{MAX_SIGNER_SPANS, SIGNERS_FILE, SignerError, SignerSpan, Signers};

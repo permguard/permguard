@@ -8,7 +8,7 @@
 //! | `evidence` | at or below `truncate_safe`                      | past its task's retention, after the anchor         |
 //! | `history`  | at or below `min(truncate_safe, retention_safe)` | the same, never below a registered floor            |
 //!
-//! Every producer and consumer handle is [`Prunable`]: `plan` says what a pass's first step would
+//! Every producer and consumer handle is [`Pass`]: `plan` says what a pass's first step would
 //! delete and changes nothing; `run` deletes in steps of at most [`MAX_PRUNE_BATCHES`] batch
 //! files per stream, each holding the stream's own lock for that stream alone, and takes another
 //! step while one deletes the whole bound, so a pass deletes everything due (BUG-0412). For each
@@ -18,11 +18,11 @@
 //! file, and a journal segment goes only when nothing it holds is still kept.
 //!
 //! [`Anchor`]: super::anchor::Anchor
+//! [`Pass`]: permguard_host::streams::Pass
 
-use permguard_core::identifier::HostId;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::StreamError;
+use permguard_host::streams::Passed;
 
 /// The most batch files one step of a pass deletes of one stream (owner decision of 2026-10-17).
 pub const MAX_PRUNE_BATCHES: usize = 1024;
@@ -46,36 +46,8 @@ thread_local! {
 
 /// Whether one step over a stream deleted as many batch files as a step may: then more may be
 /// due, and the pass takes another step (BUG-0412).
-pub(crate) fn filled_the_bound(step: &[Pruned]) -> bool {
-    step.iter().map(|pruned| pruned.batches).sum::<u64>() >= prune_bound() as u64
-}
-
-/// What one step deleted, or would delete, of one stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pruned {
-    /// The stream: plane, type, resource digest, producer and, for a consumer, run.
-    pub stream: String,
-    /// `producer` or `consumer`.
-    pub role: &'static str,
-    /// The run whose prefix goes; `None` for a stream with nothing to delete.
-    pub run: Option<[u8; 16]>,
-    /// The last sequence deleted, 0 with nothing to delete.
-    pub through: u64,
-    /// The batch files deleted.
-    pub batches: u64,
-}
-
-impl Pruned {
-    /// A stream with nothing to delete.
-    pub(crate) fn nothing(stream: String, role: &'static str) -> Self {
-        Self {
-            stream,
-            role,
-            run: None,
-            through: 0,
-            batches: 0,
-        }
-    }
+pub(crate) fn filled_the_bound(step: &[Passed]) -> bool {
+    step.iter().map(|passed| passed.batches).sum::<u64>() >= prune_bound() as u64
 }
 
 /// The floor a Plane registers for a `history` stream (owner decision of 2026-10-17): per
@@ -105,27 +77,6 @@ impl RetentionFloor for PlaneFloor {
     fn retention_safe(&self, resource: &str, run: &[u8; 16]) -> Option<u64> {
         self.0.retention_safe(resource, run)
     }
-}
-
-/// A consumer's retention at the job (WP-5.6b): the `retention_seconds` of the task that ships
-/// `resource` from `producer`; `None` when no task does, which keeps everything.
-pub trait RetentionSource: Send + Sync {
-    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64>;
-}
-
-/// The audit record a pass writes for each stream before it deletes anything.
-pub type Audit<'a> = &'a dyn Fn(&Pruned) -> Result<(), String>;
-
-/// A handle the garbage collection job runs.
-pub trait Prunable: Send + Sync {
-    /// The handle's name, `<role> <plane>/<type>` version.
-    fn name(&self) -> String;
-    /// What a pass at `now` would delete; deletes nothing and writes no anchor, mark or record.
-    /// Opening a stream to plan may still finish what a crash left, as any open does.
-    fn plan(&self, now: u64) -> Result<Vec<Pruned>, StreamError>;
-    /// One pass at `now`, in bounded steps, each audited through `audit` before it deletes;
-    /// `None` when another pass of this handle is running.
-    fn run(&self, now: u64, audit: Audit<'_>) -> Result<Option<Vec<Pruned>>, StreamError>;
 }
 
 /// What keeps a handle's passes from overlapping: held for one pass.

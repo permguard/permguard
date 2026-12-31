@@ -9,7 +9,7 @@
 //! <data root>/streams/<plane>/<stream type>/<role>/
 //! ```
 //!
-//! One name per (plane, type, role), which the [registry](crate::descriptor::StreamRegistry)
+//! One name per (plane, type, role), which the [registry](permguard_host::streams::StreamRegistry)
 //! checks at start so that no two declared streams collide. Nothing is written under it: the
 //! Host's stream engine keeps every stream in the space of its Plane,
 //! `spaces/<plane_id>/streams/<type>/<version>/`, versioned there (`req1-iam-community.md` Files
@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::descriptor::{Role, StreamIdentity};
+use permguard_host::streams::{Role, StreamIdentity};
 
 /// The root every declared stream's name is under: a name the registry checks, never written.
 pub fn streams_root(data_root: &Path) -> PathBuf {

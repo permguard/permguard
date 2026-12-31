@@ -35,11 +35,11 @@ pub fn host_keys_location(config: &Config) -> Option<String> {
 
 /// The document `GET /streams/v1` answers, and the planes' `GetStreams` carries as JSON text:
 /// every evidence stream a plane declares, enabled or not.
-pub fn streams_document(streams: &[permguard_stream::StreamDescriptor]) -> String {
+pub fn streams_document(streams: &[permguard_host::streams::StreamDescriptor]) -> String {
     serde_json::json!({
         "streams": streams
             .iter()
-            .map(permguard_stream::StreamDescriptor::public_view)
+            .map(permguard_host::streams::StreamDescriptor::public_view)
             .collect::<Vec<_>>(),
     })
     .to_string()
@@ -52,7 +52,7 @@ pub fn streams_document(streams: &[permguard_stream::StreamDescriptor]) -> Strin
 /// needs the second one — a disabled stream is listed with `enabled: false` rather than omitted.
 /// The directories stay out: discovery says what a plane serves, never how its volume is laid
 /// out.
-pub fn streams_route(streams: Vec<permguard_stream::StreamDescriptor>) -> Routes {
+pub fn streams_route(streams: Vec<permguard_host::streams::StreamDescriptor>) -> Routes {
     let document = streams_document(&streams);
 
     Routes::new().route(

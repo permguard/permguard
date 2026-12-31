@@ -2834,7 +2834,7 @@ impl Composition {
         // log and the event journal registered on it, their Planes' adoption WP-6.1 and WP-6.2's.
         // The memberships a consumer's retention reads, bound once they are open below.
         let retention_members = Arc::new(std::sync::OnceLock::new());
-        let mut prunables: Vec<Arc<dyn permguard_stream::engine::retention::Prunable>> = Vec::new();
+        let mut passes: Vec<Arc<dyn permguard_host::streams::Pass>> = Vec::new();
         // What the Operations API reads of the streams (WP-5.7a).
         let mut stream_reads: Option<Arc<dyn permguard_host::api::streams::StreamReads>> = None;
         // On a volume each stream lives in a space (Files on the volume; Host Space Capabilities,
@@ -2889,11 +2889,11 @@ impl Composition {
                     }
                 };
                 // What the garbage collection runs (WP-5.6b): every producer and consumer.
-                prunables = built.all.prunables();
+                passes = built.all.passes();
                 let mut reads = built.all.reads();
                 for (decisions, events) in built.consumers.values() {
-                    prunables.push(Arc::clone(decisions) as _);
-                    prunables.push(Arc::clone(events) as _);
+                    passes.push(Arc::clone(decisions) as _);
+                    passes.push(Arc::clone(events) as _);
                     reads = reads
                         .with(Arc::clone(decisions) as _)
                         .with(Arc::clone(events) as _);
@@ -4359,7 +4359,7 @@ impl Composition {
         tasks.spawn(
             "the streams' collection",
             crate::stream_gc::drive(
-                prunables,
+                passes,
                 Arc::clone(&audit_engine),
                 Arc::clone(&time),
                 jobs.clone(),
@@ -5623,15 +5623,11 @@ fn configured_consumers(
 ) {
     // Their consumers, what this Host ingests as a coordinator over `decisions.ship` and
     // `events.ship` (WP-5.3), kept as long as the task shipping them says (WP-5.6b).
-    let retention = |task| {
-        Arc::new(crate::stream_gc::ShipRetention {
-            members: Arc::clone(members),
-            task,
-        })
-    };
-    let decision_consumer = decision_consumer.with_retention_source(retention(
+    let memberships = || crate::stream_gc::Memberships(Arc::clone(members));
+    let decision_consumer = decision_consumer.with_retention(
+        Arc::new(memberships()),
         permguard_host::membership::record::TaskType::DecisionsShip,
-    ));
+    );
     // What the decision store accepts in clear, held over what a coordinator ingests exactly
     // as over the Control Plane's own ingest (`controlPlane.decisions.accept`).
     let decision_consumer = match ceiling {
@@ -5648,14 +5644,13 @@ fn configured_consumers(
     // The events' also keeps the origins this Host imports as long as its Data Plane's
     // windows read them (WP-6.2c2b1).
     let event_retention = Arc::new(crate::stream_gc::EventRetention {
-        ship: crate::stream_gc::ShipRetention {
-            members: Arc::clone(members),
-            task: permguard_host::membership::record::TaskType::EventsShip,
-        },
+        memberships: memberships(),
         consumer: std::sync::OnceLock::new(),
     });
-    let event_consumer = event_consumer.with_retention_source(Arc::clone(&event_retention)
-        as Arc<dyn permguard_stream::engine::retention::RetentionSource>);
+    let event_consumer = event_consumer.with_retention(
+        Arc::clone(&event_retention) as Arc<dyn permguard_host::streams::Retention>,
+        permguard_host::membership::record::TaskType::EventsShip,
+    );
     let decision_consumer = Arc::new(decision_consumer);
     let event_consumer = Arc::new(event_consumer);
     let _ = event_retention

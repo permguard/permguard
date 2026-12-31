@@ -967,7 +967,7 @@ sections:
       - crates/permguard-host/src/audit/tests.rs::every_trail_goes_to_the_audit_plane_the_record_names_by_whoever_wrote_it
   "1-architecture/6-architecture-server-host-streams.md#vocabulary":
     paths:
-      - crates/permguard-stream/src/descriptor.rs
+      - crates/permguard-host/src/streams/descriptor.rs
       - crates/permguard-stream/src/engine/mod.rs
       - crates/permguard-stream/src/engine/run.rs
       - crates/permguard-stream/src/frontier.rs
@@ -979,7 +979,7 @@ sections:
       - crates/permguard-stream/src/frontier.rs::a_merged_view_has_no_single_number_and_says_so
   "1-architecture/6-architecture-server-host-streams.md#registration":
     paths:
-      - crates/permguard-stream/src/descriptor.rs
+      - crates/permguard-host/src/streams/descriptor.rs
       - crates/permguard-stream/src/engine/mod.rs
       - crates/permguard-host/src/composition.rs
     tests:

@@ -558,7 +558,7 @@ pub struct Served {
     producers:
         std::collections::BTreeMap<String, Arc<dyn permguard_host::composition::StreamAppender>>,
     shipping: Vec<Arc<dyn permguard_host::composition::StreamShipping>>,
-    prunables: Vec<Arc<dyn retention::Prunable>>,
+    passes: Vec<Arc<dyn permguard_host::streams::Pass>>,
     inspected: Vec<Arc<dyn reads::Inspect>>,
     consumers: std::collections::BTreeMap<
         String,
@@ -583,8 +583,8 @@ impl Served {
     }
 
     /// The producers the garbage collection runs (WP-5.6b).
-    pub fn prunables(&self) -> Vec<Arc<dyn retention::Prunable>> {
-        self.prunables.clone()
+    pub fn passes(&self) -> Vec<Arc<dyn permguard_host::streams::Pass>> {
+        self.passes.clone()
     }
 
     /// These and `producer`, served as `name` (`<plane>/<type>`).
@@ -592,7 +592,7 @@ impl Served {
     where
         P: permguard_host::composition::StreamAppender
             + permguard_host::composition::StreamShipping
-            + retention::Prunable
+            + permguard_host::streams::Pass
             + reads::Inspect
             + 'static,
     {
@@ -600,8 +600,8 @@ impl Served {
             name.to_owned(),
             Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamAppender>,
         );
-        self.prunables
-            .push(Arc::clone(&producer) as Arc<dyn retention::Prunable>);
+        self.passes
+            .push(Arc::clone(&producer) as Arc<dyn permguard_host::streams::Pass>);
         self.inspected
             .push(Arc::clone(&producer) as Arc<dyn reads::Inspect>);
         self.shipping.push(producer);

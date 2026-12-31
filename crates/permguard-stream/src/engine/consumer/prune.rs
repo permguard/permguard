@@ -24,10 +24,11 @@ use permguard_host::listed::Listed;
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
 use super::super::producer::{RECORDS, Spans, decode_group};
-use super::super::retention::{Audit, Pruned, prune_bound};
+use super::super::retention::prune_bound;
 use super::super::{RecordCodec, Retention, StreamError, StreamKey};
 use super::store::RunFiles;
 use super::{ADMITTED, BATCHES, Consumer, ConsumerState, Held, SIGNERS, STATE, encode_admitted};
+use permguard_host::streams::{PassAudit, Passed};
 
 /// The name the job and the audit record give a consumer stream: plane, type, resource digest,
 /// producer and run.
@@ -170,14 +171,14 @@ impl<C: RecordCodec> Consumer<C> {
         key: &StreamKey,
         run: [u8; 16],
         now: u64,
-        audit: Option<Audit<'_>>,
-    ) -> Result<Pruned, StreamError> {
+        audit: Option<PassAudit<'_>>,
+    ) -> Result<Passed, StreamError> {
         let name = pruned_name(key, &run);
-        let nothing = || Pruned::nothing(name.clone(), "consumer");
+        let nothing = || Passed::nothing(name.clone(), "consumer");
         let retention = self
-            .source
+            .retention
             .as_ref()
-            .and_then(|source| source.retention_seconds(&key.resource, &key.producer_host_id));
+            .and_then(|(held, task)| held.seconds(*task, &key.resource, &key.producer_host_id));
         let pruned = self.with_held(key, run, false, |held| {
             let Some(retention) = retention else {
                 return Ok(nothing());
@@ -252,7 +253,7 @@ impl<C: RecordCodec> Consumer<C> {
             let Some(&(_, through, _)) = files.last() else {
                 return Ok(nothing());
             };
-            let pruned = Pruned {
+            let pruned = Passed {
                 stream: name.clone(),
                 role: "consumer",
                 run: Some(run),
@@ -281,8 +282,8 @@ impl<C: RecordCodec> Consumer<C> {
         key: &StreamKey,
         run: [u8; 16],
         files: &[(u64, u64, String)],
-        pruned: &Pruned,
-        audit: Audit<'_>,
+        pruned: &Passed,
+        audit: PassAudit<'_>,
     ) -> Result<(), StreamError> {
         let (component, producer) = Self::place_of(key);
         self.runs.release_reserve(&component, producer)?;
@@ -297,8 +298,8 @@ impl<C: RecordCodec> Consumer<C> {
         key: &StreamKey,
         run: [u8; 16],
         files: &[(u64, u64, String)],
-        pruned: &Pruned,
-        audit: Audit<'_>,
+        pruned: &Passed,
+        audit: PassAudit<'_>,
     ) -> Result<(), StreamError> {
         let retained_below = held.oldest_retained - 1;
         let anchor = held

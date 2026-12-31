@@ -42,7 +42,7 @@ pub struct DeclaredStreams {
     /// The Plane, as a refusal names it.
     pub description: &'static str,
     /// Every stream it declares under the configuration, enabled or not.
-    pub streams: Vec<permguard_stream::StreamDescriptor>,
+    pub streams: Vec<permguard_host::streams::StreamDescriptor>,
 }
 
 /// Registers every stream every selected Plane declares, once — a validation pass, by design: the
@@ -53,7 +53,7 @@ pub struct DeclaredStreams {
 /// outright. Nothing is written: the Host's stream engine keeps each stream in its Plane's space
 /// (`req1-iam-community.md` Files on the volume).
 pub fn register_streams(planes: Vec<DeclaredStreams>) -> Result<()> {
-    let mut registry = permguard_stream::StreamRegistry::new();
+    let mut registry = permguard_host::streams::StreamRegistry::new();
     for plane in planes {
         for descriptor in plane.streams {
             // A disabled stream is declared — discovery lists it as disabled — but it owns no

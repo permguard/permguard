@@ -27,7 +27,7 @@ use permguard_host_core::storage::write::{allocate, read_view, release, replace_
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
 use super::super::codec::{encode, uint};
-use super::super::retention::{Audit, Pruned, prune_bound};
+use super::super::retention::prune_bound;
 use super::super::run::RunStatement;
 use super::super::state::Base;
 use super::super::{RecordCodec, Retention, StreamError, record_digest};
@@ -37,6 +37,7 @@ use super::{
     Physical, Producer, RECORDS, RESERVE_BYTES, RESERVE_FILE, RUN_OPEN, TERMINAL, Writer,
     decode_group,
 };
+use permguard_host::streams::{PassAudit, Passed};
 
 const BATCHES: &str = "batches";
 
@@ -62,12 +63,12 @@ impl<C: RecordCodec> Producer<C> {
     pub(super) fn prune_stream(
         &self,
         physical: &Physical,
-        audit: Option<Audit<'_>>,
-    ) -> Result<Vec<Pruned>, StreamError> {
+        audit: Option<PassAudit<'_>>,
+    ) -> Result<Vec<Passed>, StreamError> {
         let name = Self::pruned_name(physical);
         // A producer that seals nothing has no batch to delete, nor a run acknowledged.
         let Ok(signer) = self.signer_ring() else {
-            let nothing = Pruned::nothing(name, "producer");
+            let nothing = Passed::nothing(name, "producer");
             if let Some(audit) = audit {
                 audit(&nothing).map_err(StreamError::Invalid)?;
             }
@@ -144,9 +145,9 @@ impl<C: RecordCodec> Producer<C> {
             budget -= files.len();
             planned.push(Planned { run: *run, files });
         }
-        let pruned: Vec<Pruned> = planned
+        let pruned: Vec<Passed> = planned
             .iter()
-            .map(|plan| Pruned {
+            .map(|plan| Passed {
                 stream: name.clone(),
                 role: "producer",
                 run: Some(plan.run),
@@ -156,13 +157,13 @@ impl<C: RecordCodec> Producer<C> {
             .collect();
         let Some(audit) = audit else {
             return Ok(if pruned.is_empty() {
-                vec![Pruned::nothing(name, "producer")]
+                vec![Passed::nothing(name, "producer")]
             } else {
                 pruned
             });
         };
         if planned.is_empty() {
-            let nothing = Pruned::nothing(name, "producer");
+            let nothing = Passed::nothing(name, "producer");
             audit(&nothing).map_err(StreamError::Invalid)?;
             // A pass stopped after its marks and before the journal: caught up now.
             self.drop_journal_prefix(&mut writer, &root)?;
@@ -188,8 +189,8 @@ impl<C: RecordCodec> Producer<C> {
         root: &permguard_host_core::storage::Dir,
         physical: &Physical,
         planned: &[Planned],
-        pruned: &[Pruned],
-        audit: Audit<'_>,
+        pruned: &[Passed],
+        audit: PassAudit<'_>,
     ) -> Result<(), StreamError> {
         let spans = spans_of(&writer.dir)?;
         for (plan, record) in planned.iter().zip(pruned) {

@@ -1381,7 +1381,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         Ok(self
             .retired_streams()
             .map_err(|error| error.to_string())?
-            .warn_and_go_on(&super::super::retention::Prunable::name(self)))
+            .warn_and_go_on(&permguard_host::streams::Pass::name(self)))
     }
 
     fn close(&self) -> Result<usize, String> {

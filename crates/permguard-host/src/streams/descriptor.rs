@@ -18,7 +18,7 @@
 //! carries, which is exactly the separation that lets a new stream type register without asking
 //! this crate to change.
 //!
-//! Every stream is named by the versioned layout ([`crate::layout`]): a collision between two
+//! Every stream is named by the stream engine's versioned layout: a collision between two
 //! declarations is refused outright, never tolerated (`req1-iam-community.md` A structural
 //! change, S-001: no directory of an earlier release is kept).
 

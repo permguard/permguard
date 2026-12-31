@@ -217,7 +217,10 @@ impl PlaneModule for DataPlaneModule {
     }
 
     /// What this plane requires before it binds anything.
-    fn streams(&self, config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
+    fn streams(
+        &self,
+        config: &permguard_core::Config,
+    ) -> Vec<permguard_host::streams::StreamDescriptor> {
         permguard_data_plane::plane::streams(config)
     }
 

@@ -160,7 +160,10 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// Declared rather than discovered, so the composition can refuse two streams claiming one
     /// directory at startup instead of letting the second writer find out. A plane that serves
     /// none declares none, which is the default.
-    fn streams(&self, config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
+    fn streams(
+        &self,
+        config: &permguard_core::Config,
+    ) -> Vec<permguard_host::streams::StreamDescriptor> {
         let _ = config;
 
         Vec::new()

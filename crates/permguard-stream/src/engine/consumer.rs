@@ -316,7 +316,11 @@ pub struct Consumer<C> {
     /// Whether a Plane registered its floor through the composition: what a retention that waits
     /// for one reads (WP-6.2c2b1).
     plane_floor: std::sync::atomic::AtomicBool,
-    source: Option<std::sync::Arc<dyn super::retention::RetentionSource>>,
+    /// What says how long the streams are kept, and the task that ships them.
+    retention: Option<(
+        std::sync::Arc<dyn permguard_host::streams::Retention>,
+        permguard_host::membership::record::TaskType,
+    )>,
     /// Keeps the garbage collection's passes from overlapping.
     lease: super::retention::Lease,
     /// The runs held open, by `(resource component, producer, run)`; the lock serializes
@@ -373,7 +377,7 @@ impl<C: RecordCodec> Consumer<C> {
             time,
             floor: std::sync::RwLock::new(None),
             plane_floor: std::sync::atomic::AtomicBool::new(false),
-            source: None,
+            retention: None,
             lease: super::retention::Lease::default(),
             held: Mutex::new(BTreeMap::new()),
             admission: None,
@@ -442,13 +446,14 @@ impl<C: RecordCodec> Consumer<C> {
         self.plane_floor.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// This consumer's streams deleted past the retention `source` answers (WP-5.6b): without
-    /// one, nothing is deleted.
-    pub fn with_retention_source(
+    /// This consumer's streams deleted past what `retention` answers of `task`, the one that
+    /// ships them (WP-5.6b): without one, nothing is deleted.
+    pub fn with_retention(
         mut self,
-        source: std::sync::Arc<dyn super::retention::RetentionSource>,
+        retention: std::sync::Arc<dyn permguard_host::streams::Retention>,
+        task: permguard_host::membership::record::TaskType,
     ) -> Self {
-        self.source = Some(source);
+        self.retention = Some((retention, task));
         self
     }
 
@@ -1194,7 +1199,7 @@ impl<C: RecordCodec> Consumer<C> {
     }
 }
 
-impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
+impl<C: RecordCodec> permguard_host::streams::Pass for Consumer<C> {
     fn name(&self) -> String {
         format!(
             "consumer {}/{} version {}",
@@ -1202,19 +1207,21 @@ impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
         )
     }
 
-    fn plan(&self, now: u64) -> Result<Vec<super::retention::Pruned>, StreamError> {
-        self.runs()?
-            .warn_and_go_on(&super::retention::Prunable::name(self))
+    fn plan(&self, now: u64) -> Result<Vec<permguard_host::streams::Passed>, String> {
+        self.runs()
+            .map_err(|error| error.to_string())?
+            .warn_and_go_on(&permguard_host::streams::Pass::name(self))
             .into_iter()
             .map(|(key, run)| self.prune_run(&key, run, now, None))
-            .collect()
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
     }
 
     fn run(
         &self,
         now: u64,
-        audit: super::retention::Audit<'_>,
-    ) -> Result<Option<Vec<super::retention::Pruned>>, StreamError> {
+        audit: permguard_host::streams::PassAudit<'_>,
+    ) -> Result<Option<Vec<permguard_host::streams::Passed>>, String> {
         let Some(_held) = self.lease.take() else {
             return Ok(None);
         };
@@ -1222,8 +1229,9 @@ impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
         // does a name that is no id, said and left as it is.
         let mut pruned = Vec::new();
         let runs = self
-            .runs()?
-            .warn_and_go_on(&super::retention::Prunable::name(self));
+            .runs()
+            .map_err(|error| error.to_string())?
+            .warn_and_go_on(&permguard_host::streams::Pass::name(self));
         for (key, run) in runs {
             // Step after bounded step, as a producer's, until one deletes less than the bound
             // (BUG-0412).

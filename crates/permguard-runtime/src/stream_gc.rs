@@ -15,8 +15,8 @@ use permguard_core::identifier::HostId;
 use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
 use permguard_host::audit::Engine;
 use permguard_host::membership::record::{Manifest, TaskType};
+use permguard_host::streams::{Pass, Passed, Retention};
 use permguard_host::time::TimeGuard;
-use permguard_stream::engine::retention::{Prunable, Pruned, RetentionSource};
 
 /// How often a pass runs; the first is at start.
 pub const PASS: Duration = Duration::from_secs(3600);
@@ -27,7 +27,7 @@ pub const JOB: &str = "streams/collection";
 pub const AUDIT_PRUNED: &str = "host.stream.pruned";
 
 /// The record of `pruned`, written into `engine`'s trail.
-pub fn record(engine: &Engine, pruned: &Pruned) -> Result<(), String> {
+pub fn record(engine: &Engine, pruned: &Passed) -> Result<(), String> {
     let run = pruned
         .run
         .map(|run| permguard_core::encoding::hex(&run))
@@ -51,21 +51,21 @@ pub fn record(engine: &Engine, pruned: &Pruned) -> Result<(), String> {
 
 /// One pass of every handle at `now`: what each deleted, in order; a handle that failed or found
 /// a pass of its own running is logged and skipped.
-pub fn pass(prunables: &[Arc<dyn Prunable>], engine: &Engine, now: u64) -> Vec<Pruned> {
+pub fn pass(handles: &[Arc<dyn Pass>], engine: &Engine, now: u64) -> Vec<Passed> {
     let mut deleted = Vec::new();
-    for prunable in prunables {
-        match prunable.run(now, &|pruned| record(engine, pruned)) {
+    for handle in handles {
+        match handle.run(now, &|pruned| record(engine, pruned)) {
             Ok(Some(pruned)) => deleted.extend(pruned),
             Ok(None) => tracing::warn!(
                 event.name = "host.stream.prune_skipped",
                 component = "host",
-                handle = %prunable.name(),
+                handle = %handle.name(),
                 "a pass of this handle is still running; it runs again within the hour"
             ),
             Err(error) => tracing::error!(
                 event.name = "host.stream.prune_failed",
                 component = "host",
-                handle = %prunable.name(),
+                handle = %handle.name(),
                 error = %error,
                 "a garbage collection pass failed; it runs again within the hour"
             ),
@@ -74,9 +74,9 @@ pub fn pass(prunables: &[Arc<dyn Prunable>], engine: &Engine, now: u64) -> Vec<P
     deleted
 }
 
-/// Runs a pass over `prunables` now and every [`PASS`], for as long as it is polled.
+/// Runs a pass over `handles` now and every [`PASS`], for as long as it is polled.
 pub async fn drive(
-    prunables: Vec<Arc<dyn Prunable>>,
+    handles: Vec<Arc<dyn Pass>>,
     engine: Arc<Engine>,
     time: Arc<TimeGuard>,
     jobs: permguard_host::jobs::Jobs,
@@ -85,8 +85,8 @@ pub async fn drive(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let (prunables, engine, now, jobs) = (
-            prunables.clone(),
+        let (handles, engine, now, jobs) = (
+            handles.clone(),
             Arc::clone(&engine),
             time.now_secs(),
             jobs.clone(),
@@ -95,7 +95,7 @@ pub async fn drive(
         match tokio::task::spawn_blocking(move || {
             let mut deleted = Vec::new();
             jobs.run(JOB, PASS, &mut || {
-                deleted = pass(&prunables, &engine, now);
+                deleted = pass(&handles, &engine, now);
                 true
             });
             deleted
@@ -123,78 +123,87 @@ pub async fn drive(
     }
 }
 
-/// A consumer's retention: the longest `retention_seconds` of the tasks of type `task` whose
-/// membership's member is the producer and whose selector holds the resource (WP-5.6b). The
-/// memberships are bound once the server opened them; before, and with no such task, nothing.
-pub struct ShipRetention {
-    pub members: Arc<OnceLock<permguard_host::membership::Sides>>,
-    pub task: TaskType,
+/// What the memberships of this Host say of the streams it receives (WP-5.6b): how long the tasks
+/// that ship one keep it, and whether one brings it. The memberships are bound once the server
+/// opened them; before, nothing is said, and nothing deleted.
+pub struct Memberships(pub Arc<OnceLock<permguard_host::membership::Sides>>);
+
+impl Memberships {
+    /// The manifests of the memberships `kept` holds true of.
+    fn manifests(
+        &self,
+        kept: impl Fn(&permguard_host::membership::Held) -> bool,
+    ) -> Option<Vec<Manifest>> {
+        Some(
+            self.0
+                .get()?
+                .memberships()
+                .into_iter()
+                .filter(|(_, held)| kept(held))
+                .filter_map(|(_, held)| held.manifest.map(|(manifest, ..)| manifest))
+                .collect(),
+        )
+    }
 }
 
-impl RetentionSource for ShipRetention {
-    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64> {
-        let members = self.members.get()?;
-        let manifests: Vec<Manifest> = members
-            .memberships()
-            .into_iter()
-            .filter_map(|(_, held)| held.manifest.map(|(manifest, ..)| manifest))
-            .collect();
-        retention_of(&manifests, self.task, resource, producer)
+impl Retention for Memberships {
+    fn seconds(&self, task: TaskType, resource: &str, producer: &HostId) -> Option<u64> {
+        retention_of(&self.manifests(|_| true)?, task, resource, producer)
+    }
+
+    fn receives(&self, task: TaskType, resource: &str) -> bool {
+        use permguard_host::membership::record::{Role, Status};
+
+        self.manifests(|held| held.role == Role::Member && held.status == Status::Active)
+            .is_some_and(|manifests| received(&manifests, task, resource))
     }
 }
 
 /// The retention of the event consumer (WP-6.2c2b1): what a ship task says of a run shipped to
 /// this Host; for an origin this Host imports over `events.import`, none of its own once the Data
 /// Plane registered its floor, so the windows it loaded bound those runs alone; before it does,
-/// and for any other run, what [`ShipRetention`] says.
+/// and for any other run, what the memberships say.
 pub struct EventRetention {
-    pub ship: ShipRetention,
+    pub memberships: Memberships,
     /// The event consumer, bound once it is built.
     pub consumer: OnceLock<
         std::sync::Weak<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
     >,
 }
 
-impl RetentionSource for EventRetention {
-    fn retention_seconds(&self, resource: &str, producer: &HostId) -> Option<u64> {
-        if let Some(seconds) = self.ship.retention_seconds(resource, producer) {
+impl Retention for EventRetention {
+    fn seconds(&self, task: TaskType, resource: &str, producer: &HostId) -> Option<u64> {
+        if let Some(seconds) = self.memberships.seconds(task, resource, producer) {
             return Some(seconds);
         }
         let consumer = self.consumer.get()?.upgrade()?;
-        if !consumer.plane_floor_registered() {
-            return None;
-        }
-        let members = self.ship.members.get()?;
-        let manifests: Vec<Manifest> = members
-            .memberships()
-            .into_iter()
-            .filter(|(_, held)| {
-                held.role == permguard_host::membership::record::Role::Member
-                    && held.status == permguard_host::membership::record::Status::Active
-            })
-            .filter_map(|(_, held)| held.manifest.map(|(manifest, ..)| manifest))
-            .collect();
-        imported(&manifests, resource).then_some(0)
+        (consumer.plane_floor_registered() && self.receives(TaskType::EventsImport, resource))
+            .then_some(0)
+    }
+
+    fn receives(&self, task: TaskType, resource: &str) -> bool {
+        self.memberships.receives(task, resource)
     }
 }
 
-/// Whether one of `manifests`, a member's, imports `resource` over `events.import`.
-pub fn imported(manifests: &[Manifest], resource: &str) -> bool {
+/// Whether one of `manifests`, a member's, brings `resource` by `task`.
+fn received(manifests: &[Manifest], task: TaskType, resource: &str) -> bool {
     let Ok(resource) = Resource::parse(resource) else {
         return false;
     };
     manifests.iter().any(|manifest| {
         manifest.selector.contains(&resource)
-            && manifest.tasks.iter().any(|task| {
-                task.task_type == TaskType::EventsImport && task.selector.contains(&resource)
-            })
+            && manifest
+                .tasks
+                .iter()
+                .any(|held| held.task_type == task && held.selector.contains(&resource))
     })
 }
 
 /// The longest `retention_seconds` among `manifests`' tasks of type `task` that ship `resource`
 /// from `producer`: the manifest's member is the producer, and both its selector and the task's
 /// hold the resource.
-pub fn retention_of(
+fn retention_of(
     manifests: &[Manifest],
     task: TaskType,
     resource: &str,
@@ -305,6 +314,9 @@ mod tests {
                 0,
             )],
         );
+        let imported = |manifests: &[Manifest], resource: &str| {
+            received(manifests, TaskType::EventsImport, resource)
+        };
         assert!(imported(std::slice::from_ref(&importing), resource));
         assert!(!imported(
             std::slice::from_ref(&importing),
@@ -335,14 +347,12 @@ mod tests {
     #[test]
     fn the_event_retention_waits_for_its_consumer_and_its_members() {
         let retention = EventRetention {
-            ship: ShipRetention {
-                members: Arc::new(OnceLock::new()),
-                task: TaskType::EventsShip,
-            },
+            memberships: Memberships(Arc::new(OnceLock::new())),
             consumer: OnceLock::new(),
         };
         assert_eq!(
-            retention.retention_seconds(
+            retention.seconds(
+                TaskType::EventsShip,
                 "plane/data/tenant/platform/profile/native/zone/z/ledger/l",
                 &PRODUCER
             ),
@@ -410,40 +420,39 @@ mod tests {
             None
         );
         // Before the memberships are bound, nothing.
-        let unbound = ShipRetention {
-            members: Arc::new(OnceLock::new()),
-            task: TaskType::DecisionsShip,
-        };
-        assert_eq!(unbound.retention_seconds(resource, &PRODUCER), None);
+        let unbound = Memberships(Arc::new(OnceLock::new()));
+        assert_eq!(
+            unbound.seconds(TaskType::DecisionsShip, resource, &PRODUCER),
+            None
+        );
+        assert!(!unbound.receives(TaskType::EventsImport, resource));
     }
 
-    struct Fixed(Result<Option<Vec<Pruned>>, ()>, &'static str);
+    struct Fixed(Result<Option<Vec<Passed>>, ()>, &'static str);
 
-    impl Prunable for Fixed {
+    impl Pass for Fixed {
         fn name(&self) -> String {
             self.1.to_owned()
         }
 
-        fn plan(&self, _: u64) -> Result<Vec<Pruned>, permguard_stream::engine::StreamError> {
+        fn plan(&self, _: u64) -> Result<Vec<Passed>, String> {
             Ok(Vec::new())
         }
 
         fn run(
             &self,
             _: u64,
-            audit: permguard_stream::engine::retention::Audit<'_>,
-        ) -> Result<Option<Vec<Pruned>>, permguard_stream::engine::StreamError> {
+            audit: permguard_host::streams::PassAudit<'_>,
+        ) -> Result<Option<Vec<Passed>>, String> {
             match &self.0 {
                 Ok(Some(pruned)) => {
                     for record in pruned {
-                        audit(record).map_err(permguard_stream::engine::StreamError::Invalid)?;
+                        audit(record)?;
                     }
                     Ok(Some(pruned.clone()))
                 }
                 Ok(None) => Ok(None),
-                Err(()) => Err(permguard_stream::engine::StreamError::Invalid(
-                    "down".to_owned(),
-                )),
+                Err(()) => Err("down".to_owned()),
             }
         }
     }
@@ -473,21 +482,21 @@ mod tests {
             None,
         )
         .expect("the engine opens");
-        let deleted = Pruned {
+        let deleted = Passed {
             stream: "data/decisions/abc/def".to_owned(),
             role: "producer",
             run: Some([3; 16]),
             through: 12,
             batches: 6,
         };
-        let nothing = Pruned {
+        let nothing = Passed {
             stream: "data/events/abc/def".to_owned(),
             role: "consumer",
             run: None,
             through: 0,
             batches: 0,
         };
-        let prunables: Vec<Arc<dyn Prunable>> = vec![
+        let handles: Vec<Arc<dyn Pass>> = vec![
             Arc::new(Fixed(Err(()), "failing")),
             Arc::new(Fixed(Ok(None), "busy")),
             Arc::new(Fixed(
@@ -495,7 +504,7 @@ mod tests {
                 "working",
             )),
         ];
-        assert_eq!(pass(&prunables, &engine, 1), vec![deleted, nothing]);
+        assert_eq!(pass(&handles, &engine, 1), vec![deleted, nothing]);
         let page = engine
             .read(
                 permguard_host::audit::Class::Security,

@@ -665,7 +665,7 @@ pub fn declaration(config: &Config) -> permguard_host::composition::Declaration 
 /// The evidence streams the Plane declares under `config`, enabled or not: what a Host registers
 /// before any of them serves. Those of the evidence this build carries.
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
-pub fn streams(config: &Config) -> Vec<permguard_stream::StreamDescriptor> {
+pub fn streams(config: &Config) -> Vec<permguard_host::streams::StreamDescriptor> {
     crate::plane::streams(config)
 }
 

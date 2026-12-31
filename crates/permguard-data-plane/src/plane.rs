@@ -13,7 +13,7 @@ pub fn declaration(config: &permguard_core::Config) -> permguard_host::compositi
 /// The evidence streams this plane serves under `config`, enabled or not: those of the evidence
 /// this build carries.
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
-pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
+pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::StreamDescriptor> {
     let mut streams = Vec::new();
 
     // Declared whether or not the deployment turned them on: "not here" and "here, turned
@@ -21,15 +21,17 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
     // streams own their directories. Both are produced on the Host's stream engine, in this
     // plane's space, and shipped by it; the registry names each by the versioned layout.
     let mut declare = |stream_type: &str, record_type: &str, enabled: bool| {
-        if let Ok(identity) = permguard_stream::StreamIdentity::new("data-plane", stream_type) {
+        if let Ok(identity) =
+            permguard_host::streams::StreamIdentity::new("data-plane", stream_type)
+        {
             let directory = permguard_stream::layout::stream_directory(
                 &config.data_directory(),
                 &identity,
-                permguard_stream::Role::Producer,
+                permguard_host::streams::Role::Producer,
             );
-            streams.push(permguard_stream::StreamDescriptor {
+            streams.push(permguard_host::streams::StreamDescriptor {
                 identity,
-                role: permguard_stream::Role::Producer,
+                role: permguard_host::streams::Role::Producer,
                 record_type: record_type.to_owned(),
                 directory,
                 enabled,

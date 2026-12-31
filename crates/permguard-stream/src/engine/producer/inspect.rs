@@ -186,7 +186,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
         // What an identity a reset retired left unshipped on this volume (BUG-0163).
         let retired = self
             .retired_streams()?
-            .warn_and_go_on(&super::super::retention::Prunable::name(self));
+            .warn_and_go_on(&permguard_host::streams::Pass::name(self));
         for retired in retired {
             resources.push(ResourceState {
                 resource: retired.resource,
@@ -206,7 +206,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
     }
 
     fn unnamed_producers(&self) -> Result<Vec<String>, StreamError> {
-        let keeper = super::super::retention::Prunable::name(self);
+        let keeper = permguard_host::streams::Pass::name(self);
         Ok(self
             .retired_streams()?
             .misnamed()

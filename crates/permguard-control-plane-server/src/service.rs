@@ -137,7 +137,10 @@ impl PlaneModule for ControlPlaneModule {
         services
     }
 
-    fn streams(&self, config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
+    fn streams(
+        &self,
+        config: &permguard_core::Config,
+    ) -> Vec<permguard_host::streams::StreamDescriptor> {
         permguard_control_plane::plane::streams(config)
     }
 
@@ -868,9 +871,9 @@ mod tests {
     #[test]
     fn test_the_discovery_documents_match_openapi_discovery() {
         use permguard_conformance::schema::Document;
+        use permguard_host::streams::{Role, StreamDescriptor, StreamIdentity};
         use permguard_server::plane::discovery::{PlaneLink, ServerConfiguration};
         use permguard_server::plane::{InterfaceLink, PlaneConfiguration};
-        use permguard_stream::{Role, StreamDescriptor, StreamIdentity};
 
         let doc = Document::load("discovery.json");
         let config = receiving("openapi-discovery");

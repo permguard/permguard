@@ -1923,7 +1923,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamAppender for Producer<C>
     }
 }
 
-impl<C: RecordCodec> super::retention::Prunable for Producer<C> {
+impl<C: RecordCodec> permguard_host::streams::Pass for Producer<C> {
     fn name(&self) -> String {
         format!(
             "producer {}/{} version {}",
@@ -1931,10 +1931,13 @@ impl<C: RecordCodec> super::retention::Prunable for Producer<C> {
         )
     }
 
-    fn plan(&self, _now: u64) -> Result<Vec<super::retention::Pruned>, StreamError> {
+    fn plan(&self, _now: u64) -> Result<Vec<permguard_host::streams::Passed>, String> {
         let mut planned = Vec::new();
-        for physical in self.every()? {
-            planned.extend(self.prune_stream(&physical, None)?);
+        for physical in self.every().map_err(|error| error.to_string())? {
+            planned.extend(
+                self.prune_stream(&physical, None)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         Ok(planned)
     }
@@ -1942,14 +1945,14 @@ impl<C: RecordCodec> super::retention::Prunable for Producer<C> {
     fn run(
         &self,
         _now: u64,
-        audit: super::retention::Audit<'_>,
-    ) -> Result<Option<Vec<super::retention::Pruned>>, StreamError> {
+        audit: permguard_host::streams::PassAudit<'_>,
+    ) -> Result<Option<Vec<permguard_host::streams::Passed>>, String> {
         let Some(_held) = self.lease.take() else {
             return Ok(None);
         };
         // One stream that fails does not stop the others, nor their records (after the review).
         let mut pruned = Vec::new();
-        for physical in self.every()? {
+        for physical in self.every().map_err(|error| error.to_string())? {
             // Step after bounded step, each under the stream's lock alone and audited, until one
             // deletes less than the bound: a pass keeps up with what the stream made since the
             // last, however many batches that was (BUG-0412).

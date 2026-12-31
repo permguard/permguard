@@ -968,7 +968,7 @@ pub fn services(composition: &Composition) -> Vec<Box<dyn permguard_core::PlaneT
 }
 
 /// The evidence streams this plane receives under `config`, enabled or not.
-pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
+pub fn streams(config: &permguard_core::Config) -> Vec<permguard_host::streams::StreamDescriptor> {
     let mut streams = Vec::new();
 
     // Declared whether or not the deployment turned them on: "not here" and "here, turned
@@ -987,15 +987,17 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
             events_served(config),
         ),
     ] {
-        if let Ok(identity) = permguard_stream::StreamIdentity::new("control-plane", stream_type) {
+        if let Ok(identity) =
+            permguard_host::streams::StreamIdentity::new("control-plane", stream_type)
+        {
             let directory = permguard_stream::layout::stream_directory(
                 &config.data_directory(),
                 &identity,
-                permguard_stream::Role::Consumer,
+                permguard_host::streams::Role::Consumer,
             );
-            streams.push(permguard_stream::StreamDescriptor {
+            streams.push(permguard_host::streams::StreamDescriptor {
                 identity,
-                role: permguard_stream::Role::Consumer,
+                role: permguard_host::streams::Role::Consumer,
                 record_type: record_type.to_owned(),
                 directory,
                 enabled,
