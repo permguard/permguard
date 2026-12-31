@@ -40,6 +40,8 @@ permguard-core = { path = "../../crates/permguard-core" }
 # A test's own credentials and the anchor they chain to, which every start needs, and the Data
 # Plane's space its mirrors live in (`test-support`).
 permguard-host = { path = "../../crates/permguard-host", features = ["test-support"] }
+# The authority those credentials chain to.
+permguard-host-core = { path = "../../crates/permguard-host-core", features = ["test-support"] }
 # The repository's examples as verified mirrors, read by the Data Plane's own test support. No
 # language is named here: the tests decide with what the profile selected, and no more.
 permguard-data-plane = { path = "../../crates/permguard-data-plane", default-features = false, features = ["local-ledger"] }
