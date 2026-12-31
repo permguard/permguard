@@ -81,9 +81,6 @@ permguard-control-plane-postgres-s3.workspace = true
 permguard-s3 = { workspace = true, features = ["test-support"] }
 # Decoding an offset token, to prove that editing one is refused.
 base64.workspace = true
-# The producer half, so the shipping contract is exercised end to end rather
-# than against a stub that agrees with itself.
-permguard-client = { workspace = true, features = ["http", "grpc", "catalog", "notp"] }
 # Transport parity, fault injection and the boundary registry, shared by every plane.
 permguard-conformance.workspace = true
 ring.workspace = true

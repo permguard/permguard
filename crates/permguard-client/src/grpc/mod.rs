@@ -23,7 +23,9 @@ use crate::v1 as proto;
 
 #[cfg(feature = "catalog")]
 mod catalog;
+#[cfg(feature = "control")]
 mod control;
+#[cfg(feature = "data")]
 mod data;
 #[cfg(feature = "notp")]
 mod notp;
@@ -34,7 +36,9 @@ pub(crate) mod values;
 
 #[cfg(feature = "catalog")]
 pub use catalog::GrpcAdmin;
+#[cfg(feature = "control")]
 pub use control::probe_control_plane;
+#[cfg(feature = "data")]
 pub use data::probe_data_plane;
 #[cfg(feature = "notp")]
 pub use notp::GrpcRemote;
@@ -46,6 +50,7 @@ pub use permguard_peer_client::grpc::{
 };
 
 /// What a plane says it is.
+#[cfg(any(feature = "control", feature = "data"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaneInfo {
     pub plane: String,
@@ -55,6 +60,7 @@ pub struct PlaneInfo {
 }
 
 /// How a plane says it is.
+#[cfg(any(feature = "control", feature = "data"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaneHealth {
     pub live: bool,
@@ -69,6 +75,7 @@ pub struct PlaneHealth {
 }
 
 /// One capability a plane serves without, and why.
+#[cfg(any(feature = "control", feature = "data"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Degraded {
     pub capability: String,
@@ -76,6 +83,7 @@ pub struct Degraded {
 }
 
 /// One RPC bounded by `within`: an endpoint that drops packets costs the deadline, not a hang.
+#[cfg(any(feature = "control", feature = "data"))]
 async fn in_time<T, F>(within: std::time::Duration, future: F) -> Result<T, tonic::Status>
 where
     F: std::future::Future<Output = Result<T, tonic::Status>>,

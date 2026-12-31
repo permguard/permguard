@@ -98,13 +98,14 @@ for selection in "" cedar rego dogwood local-ledger sync decision-evidence event
 done
 
 # The client library: nothing by default, a feature per surface and per transport. Every surface
-# over one transport alone, then each surface by itself over both; its tests run with them all.
-surfaces="catalog,notp,decisions,events,pdp,temporal,host,authority,documents"
+# over one transport alone, then each surface by itself over both, which it answers with its own
+# Plane's contract alone; its tests run with them all.
+surfaces="catalog,notp,decisions,events,pdp,temporal,host,authority"
 for selection in "" "http,${surfaces}" "grpc,${surfaces}"; do
     printf '==> permguard-client built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-client --no-default-features --features "${selection}"
 done
-for surface in catalog notp decisions events pdp temporal host authority documents audit inventory; do
+for surface in catalog notp decisions events pdp temporal host authority audit inventory; do
     printf '==> permguard-client, `%s` alone\n' "${surface}"
     cargo check --locked -p permguard-client --no-default-features --features "http,grpc,${surface}"
 done

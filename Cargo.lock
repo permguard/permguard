@@ -2765,16 +2765,13 @@ dependencies = [
  "permguard-notp",
  "permguard-objects",
  "permguard-peer-client",
- "permguard-tls",
  "prost-types",
  "rcgen",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "tokio",
  "tonic",
- "tracing",
  "zeroize",
 ]
 
@@ -2841,7 +2838,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "permguard-client",
  "permguard-conformance",
  "permguard-control-plane-postgres-s3",
  "permguard-core",

@@ -14,10 +14,14 @@
 //! the same JSON whichever transport carried it. The process registry is not here: it is REST on
 //! the Server Host listener by contract, and names each plane's `grpc_endpoint`, which is the URL a
 //! client speaking gRPC alone gives this module.
+//!
+//! A build reads the documents of the Planes whose surfaces it selects, and refuses another's by
+//! name, the same over both transports.
 
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+#[cfg(all(feature = "grpc", any(feature = "control", feature = "data")))]
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
@@ -33,15 +37,15 @@ use permguard_core::domains::interface;
 #[cfg(feature = "http")]
 use permguard_peer_client::rest::call;
 
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", feature = "audit"))]
 mod audit;
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", feature = "authority"))]
 mod authority;
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", feature = "control"))]
 mod control;
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", feature = "data"))]
 mod data;
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", feature = "inventory"))]
 mod inventory;
 
 /// Which plane a URL reaches: each answers on its own gRPC services.
@@ -76,6 +80,17 @@ impl Plane {
             Self::Authority => "authority-plane",
             Self::Audit => "audit-plane",
             Self::Inventory => "inventory-plane",
+        }
+    }
+
+    /// Whether this build has a surface of it.
+    const fn in_this_build(self) -> bool {
+        match self {
+            Self::Control => cfg!(feature = "control"),
+            Self::Data => cfg!(feature = "data"),
+            Self::Authority => cfg!(feature = "authority"),
+            Self::Audit => cfg!(feature = "audit"),
+            Self::Inventory => cfg!(feature = "inventory"),
         }
     }
 
@@ -169,17 +184,21 @@ pub trait Documents {
     fn interface(&self, interface: Interface) -> Result<Value, Failure>;
 }
 
-/// The documents of the `plane` at `url`: REST for `http`/`https`, gRPC for `grpc`/`grpcs`.
+/// The documents of the `plane` at `url`: REST for `http`/`https`, gRPC for `grpc`/`grpcs`. A Plane
+/// this build has no surface of is refused, whichever the transport.
 pub fn client(
     url: &str,
     plane: Plane,
     tls: &TlsOptions,
     narrator: Box<dyn crate::narrate::Narrator>,
 ) -> Result<Box<dyn Documents + Send + Sync>, String> {
+    if !plane.in_this_build() {
+        return Err(not_in_this_build(plane));
+    }
     let endpoint = Endpoint::parse(url).map_err(|error| error.to_string())?;
     if endpoint.is_grpc() {
         #[cfg(feature = "grpc")]
-        return Ok(over_grpc(plane, GrpcChannel::connect(url, tls, narrator)?));
+        return over_grpc(plane, GrpcChannel::connect(url, tls, narrator)?);
         #[cfg(not(feature = "grpc"))]
         return Err(permguard_peer_client::transport::no_grpc(url));
     }
@@ -202,16 +221,35 @@ pub fn client(
     return Err(permguard_peer_client::transport::no_http(url));
 }
 
+/// Why a Plane's documents are not read: this build has no surface of it.
+fn not_in_this_build(plane: Plane) -> String {
+    format!(
+        "this build reads no document of the {}: it was compiled with none of its surfaces",
+        plane.name()
+    )
+}
+
 /// Each Plane's own module, for its contract is its own.
 #[cfg(feature = "grpc")]
-fn over_grpc(plane: Plane, channel: GrpcChannel) -> Box<dyn Documents + Send + Sync> {
-    match plane {
+fn over_grpc(
+    plane: Plane,
+    channel: GrpcChannel,
+) -> Result<Box<dyn Documents + Send + Sync>, String> {
+    Ok(match plane {
+        #[cfg(feature = "control")]
         Plane::Control => Box::new(control::Published(channel)),
+        #[cfg(feature = "data")]
         Plane::Data => Box::new(data::Published(channel)),
+        #[cfg(feature = "authority")]
         Plane::Authority => Box::new(authority::Published(channel)),
+        #[cfg(feature = "audit")]
         Plane::Audit => Box::new(audit::Published(channel)),
+        #[cfg(feature = "inventory")]
         Plane::Inventory => Box::new(inventory::Published(channel)),
-    }
+        // Reached only by a build without one of the Planes above.
+        #[allow(unreachable_patterns)]
+        plane => return Err(not_in_this_build(plane)),
+    })
 }
 
 fn usage(detail: String) -> Failure {
@@ -367,7 +405,7 @@ fn health_document(
     Value::Object(document)
 }
 
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", any(feature = "control", feature = "data")))]
 /// The common header every interface document carries (WP-7.4a); the sunset only when deprecated.
 fn header(
     document: &mut Map<String, Value>,
@@ -386,7 +424,7 @@ fn header(
     }
 }
 
-#[cfg(feature = "grpc")]
+#[cfg(all(feature = "grpc", any(feature = "control", feature = "data")))]
 /// The ceilings by name, as the REST document's `limits` object.
 fn limits(limits: HashMap<String, u64>) -> Value {
     Value::Object(

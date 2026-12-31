@@ -181,7 +181,6 @@ const LANGUAGES: &[Held] = &[
 /// What the client is under every feature.
 const CLIENT: &[Held] = &[
     ("authority-contract", ""),
-    ("canonical", ""),
     ("client", ""),
     ("core", ""),
     ("host-core", ""),
@@ -195,10 +194,11 @@ const CLIENT: &[Held] = &[
 const TRANSPORTS: &[Held] = &[("peer-client", "grpc http resolve")];
 /// Every surface of the client, over both transports.
 const CLIENT_FULL: &[Held] = &[
+    ("canonical", ""),
     (
         "client",
-        "audit authority catalog decisions documents events full grpc host http inventory notp pdp \
-         temporal",
+        "audit authority catalog control data decisions events full grpc host http inventory notp \
+         pdp temporal",
     ),
     (
         "contracts",
@@ -210,11 +210,9 @@ const CLIENT_FULL: &[Held] = &[
     ("notp", ""),
     ("peer-client", "authority grpc http resolve"),
 ];
-/// What the client links whatever is asked of it, no transport chosen.
-const TRANSFER_UNTIL_03: &[Held] = &[("language-core", ""), ("mirror", ""), ("notp", "")];
-const HOST_UNTIL_03: &[Held] = &[("host", "")];
+/// The Host, whose records the Operations API's client reads as the Host writes them.
 const HOST_UNTIL_05: &[Held] = &[("host", "")];
-/// The contracts the `grpc` transport brings whatever surface is asked of it.
+/// The contract of the Plane a surface is of, over gRPC.
 const CONTROL_CONTRACT: &[Held] = &[("contracts", "control control-client")];
 const DATA_CONTRACT: &[Held] = &[("contracts", "data data-client")];
 
@@ -507,13 +505,13 @@ const BUILDS: &[Build] = &[
         package: "permguard-client",
         selected: Selected::Only(""),
         holds: &[CLIENT],
-        until: &[("WP-03", TRANSFER_UNTIL_03), ("WP-03", HOST_UNTIL_03)],
+        until: &[],
     },
     Build {
         package: "permguard-client",
         selected: Selected::Only("http"),
         holds: &[CLIENT, &[("client", "http"), ("peer-client", "http")]],
-        until: &[("WP-03", TRANSFER_UNTIL_03), ("WP-03", HOST_UNTIL_03)],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -526,12 +524,7 @@ const BUILDS: &[Build] = &[
                 ("peer-client", "grpc resolve"),
             ],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -540,13 +533,9 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             CONTROL_CONTRACT,
-            &[("client", "catalog grpc http")],
+            &[("client", "catalog control grpc http")],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -555,13 +544,13 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             CONTROL_CONTRACT,
-            &[("client", "grpc http notp"), ("mirror", ""), ("notp", "")],
+            &[
+                ("client", "control grpc http notp"),
+                ("mirror", ""),
+                ("notp", ""),
+            ],
         ],
-        until: &[
-            ("WP-03", &[("language-core", "")]),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -570,13 +559,9 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             CONTROL_CONTRACT,
-            &[("client", "decisions grpc http")],
+            &[("client", "control decisions grpc http")],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -585,13 +570,9 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             CONTROL_CONTRACT,
-            &[("client", "decisions events grpc http")],
+            &[("client", "control decisions events grpc http")],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     // The request is the languages' own type: it links no engine.
     Build {
@@ -601,13 +582,13 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             DATA_CONTRACT,
-            &[("client", "grpc http pdp"), ("language-core", "")],
+            &[
+                ("canonical", ""),
+                ("client", "data grpc http pdp"),
+                ("language-core", ""),
+            ],
         ],
-        until: &[
-            ("WP-03", &[("mirror", ""), ("notp", "")]),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -616,13 +597,13 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             DATA_CONTRACT,
-            &[("client", "grpc http temporal"), ("language-core", "")],
+            &[
+                ("canonical", ""),
+                ("client", "data grpc http temporal"),
+                ("language-core", ""),
+            ],
         ],
-        until: &[
-            ("WP-03", &[("mirror", ""), ("notp", "")]),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -636,12 +617,7 @@ const BUILDS: &[Build] = &[
                 ("peer-client", "authority"),
             ],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -649,14 +625,12 @@ const BUILDS: &[Build] = &[
         holds: &[
             CLIENT,
             TRANSPORTS,
-            &[("client", "audit grpc http"), ("contracts", "")],
+            &[
+                ("client", "audit grpc http"),
+                ("contracts", "audit audit-client"),
+            ],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     Build {
         package: "permguard-client",
@@ -664,14 +638,12 @@ const BUILDS: &[Build] = &[
         holds: &[
             CLIENT,
             TRANSPORTS,
-            &[("client", "grpc http inventory"), ("contracts", "")],
+            &[
+                ("client", "grpc http inventory"),
+                ("contracts", "inventory inventory-client"),
+            ],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
+        until: &[],
     },
     // The Operations API of a Host.
     Build {
@@ -681,35 +653,12 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             &[
+                ("canonical", ""),
                 ("client", "grpc host http"),
                 ("contracts", "host host-client"),
             ],
         ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-05", HOST_UNTIL_05),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
-    },
-    // Every Plane's published documents, by its own name.
-    Build {
-        package: "permguard-client",
-        selected: Selected::Only("http grpc documents"),
-        holds: &[
-            CLIENT,
-            TRANSPORTS,
-            CONTROL_CONTRACT,
-            DATA_CONTRACT,
-            &[
-                ("client", "documents grpc http"),
-                (
-                    "contracts",
-                    "audit audit-client authority authority-client inventory inventory-client",
-                ),
-            ],
-        ],
-        until: &[("WP-03", TRANSFER_UNTIL_03), ("WP-03", HOST_UNTIL_03)],
+        until: &[("WP-05", HOST_UNTIL_05)],
     },
     // Every surface, as the command line and Permguard Admin link it.
     Build {

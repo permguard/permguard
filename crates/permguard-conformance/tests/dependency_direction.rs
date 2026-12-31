@@ -629,6 +629,11 @@ fn a_build_links_only_the_engines_it_carries() {
 /// The features `package`'s own build resolves for each workspace package it links, by name: what
 /// `cargo tree` resolves when that package alone is built, as its release is.
 fn features_of(package: &str) -> BTreeMap<String, BTreeSet<String>> {
+    features_with(package, &[])
+}
+
+/// The same of `package` built with `selection`, the arguments that select its features.
+fn features_with(package: &str, selection: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let output = Command::new(cargo)
@@ -647,6 +652,7 @@ fn features_of(package: &str) -> BTreeMap<String, BTreeSet<String>> {
             "--format",
             "{p}|{f}",
         ])
+        .args(selection)
         .current_dir(&root)
         .output()
         .expect("cargo tree runs");
@@ -1545,7 +1551,7 @@ fn an_embedded_data_plane_links_only_the_languages_it_selects() {
 /// gRPC it links them, and the stubs of a server in neither case.
 #[test]
 fn a_client_links_only_the_transports_it_selects() {
-    const SURFACES: &str = "catalog,notp,decisions,events,pdp,temporal,host,authority,documents";
+    const SURFACES: &str = "catalog,notp,decisions,events,pdp,temporal,host,authority";
     // The peer channel's initiator dials out too, for its Host: it links the shared TLS policy, and
     // neither the listener side nor a server.
     let peer = carried_with("permguard-outbound", "peer");
@@ -1584,6 +1590,70 @@ fn a_client_links_only_the_transports_it_selects() {
     assert!(
         problems.is_empty(),
         "a client links the transports it selects:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
+/// A client of one Plane links no other's contract, no Host and no policy language (ISO-008): each
+/// surface alone, over both transports, brings the contract of its own Plane. The request of a
+/// decision is the languages' own type, whose crate links no engine, and the Host is read
+/// by `host` alone, until the memberships' records are in a crate of their own (WP-05).
+#[test]
+fn a_surface_of_the_client_links_the_contract_of_its_own_plane_alone() {
+    const REQUEST: &str = "permguard-language-core";
+    let mut problems = Vec::new();
+    for (surface, contracts, beside) in [
+        ("catalog", "control-client", &[][..]),
+        ("notp", "control-client", &["permguard-mirror"][..]),
+        ("decisions", "control-client", &[][..]),
+        ("events", "control-client", &[][..]),
+        ("pdp", "data-client", &[REQUEST][..]),
+        ("temporal", "data-client", &[REQUEST][..]),
+        ("authority", "authority-client", &[][..]),
+        ("audit", "audit-client", &[][..]),
+        ("inventory", "inventory-client", &[][..]),
+        ("host", "host-client", &["permguard-host"][..]),
+        // A transport alone brings no Plane's.
+        ("grpc", "", &[][..]),
+    ] {
+        let selected = format!("http,grpc,{surface}");
+        let linked = features_with(
+            "permguard-client",
+            &["--no-default-features", "--features", &selected],
+        );
+        let spoken: Vec<&str> = linked
+            .get("permguard-contracts")
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|feature| feature.ends_with("-client") || feature.ends_with("-server"))
+            .collect();
+        if spoken.join(" ") != contracts {
+            problems.push(format!(
+                "`{surface}` links the contracts `{}`, not `{contracts}`",
+                spoken.join(" ")
+            ));
+        }
+        let watched = NO_LANGUAGE.iter().copied().chain([
+            REQUEST,
+            "permguard-host",
+            "permguard-mirror",
+            "permguard-outbound",
+        ]);
+        for name in watched {
+            if linked.contains_key(name) != beside.contains(&name) {
+                let verb = if beside.contains(&name) {
+                    "does not link"
+                } else {
+                    "links"
+                };
+                problems.push(format!("`{surface}` {verb} {name}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "a client of one Plane links what that Plane's surface needs:\n  {}",
         problems.join("\n  ")
     );
 }

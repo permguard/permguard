@@ -29,12 +29,17 @@ fn plane_document(document: &str) -> Result<(), String> {
 /// The discovery document of whichever other Permguard plane answers here, when the control
 /// plane's is not served: the data plane's, then the Authority Plane's. Over REST every plane
 /// answers one path and names itself; over gRPC each answers under its own service, so the
-/// plane is found by asking each (BUG-0022).
+/// plane is found by asking each this build has the contract of (BUG-0022).
+#[cfg_attr(
+    not(any(feature = "data", feature = "authority")),
+    allow(unused_variables)
+)]
 fn other_plane_document(channel: &GrpcChannel) -> Option<String> {
+    #[cfg(feature = "data")]
     if let Ok(document) = super::data::discovery(channel) {
         return Some(document);
     }
-    #[cfg(any(feature = "authority", feature = "documents"))]
+    #[cfg(feature = "authority")]
     {
         use crate::authority_v1 as authority;
         if let Ok(answer) = channel.run(

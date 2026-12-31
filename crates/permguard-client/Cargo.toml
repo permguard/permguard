@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-client"
-description = "The client of a Permguard control plane: endpoints and trust material, both transports, the zone catalog and the NOTP verbs, and the verified local mirror — pull only. Consumed by the CLI and by the data plane, so the two speak the wire identically."
+description = "The client of Permguard: each surface of a server asked over REST or gRPC, a feature for each, and for the ledgers the verified local mirror, pull only. What the command line and Permguard Admin are built on; no server links it."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,8 +15,11 @@ publish = false
 # Nothing by default: a consumer selects the surfaces it calls and the transports it calls them
 # over (`11-refactoring/1-dependencies.md`). A surface is a facade with one answer over either
 # transport; a transport that is not compiled in refuses the URLs that name it, by name.
+#
+# A surface brings the contract of its own Plane and no other's (ISO-008), over gRPC alone: over REST
+# it links none. Its Plane's own documents come with it.
 [features]
-# Transports. `grpc` brings tonic and the generated client stubs, `http` the REST client.
+# Transports. `grpc` brings tonic and no contract, `http` the REST client.
 http = ["permguard-peer-client/http"]
 grpc = [
     "permguard-peer-client/grpc",
@@ -25,28 +28,31 @@ grpc = [
     "dep:permguard-contracts",
     "dep:tokio",
 ]
-# Surfaces.
-catalog = []
-notp = []
-decisions = []
+# The two Planes more than one surface is of, which each of theirs brings.
+control = ["permguard-contracts?/control-client"]
+data = ["permguard-contracts?/data-client"]
+# The Control Plane's surfaces: its zones and ledgers, the transfer of a ledger with the mirror it
+# fills, the decisions and the events its members shipped.
+catalog = ["control", "dep:permguard-host-core"]
+notp = ["control", "dep:permguard-mirror", "dep:permguard-notp", "dep:permguard-objects"]
+decisions = ["control"]
 events = ["decisions"]
-pdp = []
-temporal = []
-host = ["permguard-contracts?/host-client"]
+# The Data Plane's: a decision, and one against a history. The request is the languages' own type,
+# whose crate links no engine.
+pdp = ["data", "dep:permguard-language-core", "dep:permguard-objects"]
+temporal = ["data", "dep:permguard-language-core"]
+# The Authority Plane's.
 authority = ["permguard-peer-client/authority", "permguard-contracts?/authority-client"]
-# The Audit Plane's reads, over REST.
-audit = ["http"]
-documents = [
-    "permguard-contracts?/authority-client",
-    "permguard-contracts?/audit-client",
-    "permguard-contracts?/inventory-client",
-]
-# The Inventory Plane's reads, over REST.
-inventory = ["http"]
+# The Audit Plane's reads, over REST; its documents over either transport.
+audit = ["http", "permguard-contracts?/audit-client"]
+# The Inventory Plane's, the same.
+inventory = ["http", "permguard-contracts?/inventory-client"]
+# The Operations API of any Host, whose records are read as the Host writes them: the one surface
+# that links the Host, until the memberships' records are in a crate of their own (WP-05).
+host = ["dep:permguard-host", "dep:permguard-host-core", "permguard-contracts?/host-client"]
 # Every surface over both transports: what the command line and Permguard Admin link.
 full = [
     "http",
-    "audit",
     "grpc",
     "catalog",
     "notp",
@@ -54,42 +60,31 @@ full = [
     "events",
     "pdp",
     "temporal",
-    "host",
     "authority",
-    "documents",
+    "audit",
     "inventory",
+    "host",
 ]
 
 [dependencies]
-permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 # How a peer is reached, trusted and shown a credential, and the transports.
 permguard-peer-client.workspace = true
-permguard-host.workspace = true
-permguard-host-core.workspace = true
-# The verified local mirror the pull verbs fill.
-permguard-mirror.workspace = true
-# The request model, its attestation and the temporal wire types: the language contracts, which
-# link no engine, so a client compiles no policy language to send a request.
-permguard-language-core.workspace = true
-permguard-notp.workspace = true
-permguard-objects.workspace = true
+# The paths of the Authority Plane's documents, and how far a change went.
+permguard-authority-contract.workspace = true
+permguard-host = { workspace = true, optional = true }
+permguard-host-core = { workspace = true, optional = true }
+permguard-language-core = { workspace = true, optional = true }
+permguard-mirror = { workspace = true, optional = true }
+permguard-notp = { workspace = true, optional = true }
+permguard-objects = { workspace = true, optional = true }
 base64.workspace = true
-rustls.workspace = true
-# The algorithms and the material a peer session's connection is built on (`peer`), and the
-# signer of a key the Host's custody holds (`credentials`).
-permguard-tls.workspace = true
-# What a credential keeps while its replacement does not read, and the Workload API's renewal,
-# said in the log (`credentials`, `workload_api`).
-tracing.workspace = true
-serde = { workspace = true }
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, optional = true }
 tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"], optional = true }
-# The contracts the gRPC transport speaks, generated once for the workspace: the Control and Data
-# Plane's always, since the transport checks discovery against them; the Host's and the Authority
-# Plane's with their surfaces.
-permguard-contracts = { workspace = true, features = ["control-client", "data-client"], optional = true }
+# The contracts the gRPC transport speaks, generated once for the workspace.
+permguard-contracts = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
 
 [dev-dependencies]
