@@ -25,19 +25,13 @@ pub fn interval_for(max_staleness: Duration) -> Duration {
     (max_staleness / 2).clamp(FLOOR, CEILING)
 }
 
-/// The running pass; dropping it stops it.
-pub struct Importing(tokio::task::JoinHandle<()>);
-
-impl Drop for Importing {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Imports what this Host's import tasks have due now and every [`interval_for`] `max_staleness`,
-/// until the handle is dropped. A bound the pass cannot meet, below twice the [`FLOOR`], is said
+/// for as long as what this answers is polled. A bound the pass cannot meet, below twice the [`FLOOR`], is said
 /// once at start.
-pub fn drive(api: Arc<HostApi>, max_staleness: Duration) -> Importing {
+pub fn drive(
+    api: Arc<HostApi>,
+    max_staleness: Duration,
+) -> impl Future<Output = ()> + Send + 'static {
     let every = interval_for(max_staleness);
     if max_staleness < FLOOR * 2 {
         tracing::warn!(
@@ -49,7 +43,7 @@ pub fn drive(api: Arc<HostApi>, max_staleness: Duration) -> Importing {
              refused history_stale between passes; declare at least 4s"
         );
     }
-    Importing(tokio::spawn(async move {
+    async move {
         let mut interval = tokio::time::interval(every);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -64,7 +58,7 @@ pub fn drive(api: Arc<HostApi>, max_staleness: Duration) -> Importing {
                 );
             }
         }
-    }))
+    }
 }
 
 #[cfg(test)]

@@ -25,6 +25,7 @@
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
 //! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
+//! | [`tasks`]       | the owner of what a start leaves running, ended on every way out             |
 //! | [`witness`]     | the external witness a silent key change is checked against                   |
 //!
 //! Nothing here listens, connects or exports: each service takes the Host's handles it works on,
@@ -49,6 +50,7 @@ pub mod reporting;
 pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;
+pub mod tasks;
 pub mod time;
 pub mod witness;
 pub mod zone;

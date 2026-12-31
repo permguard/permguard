@@ -108,26 +108,14 @@ impl Observer for HostClockObserver {
     }
 }
 
-/// The periodic pass, stopped when this is dropped: every way out of a serve ends it, an error
-/// before the server runs included.
-pub struct Ticking(tokio::task::JoinHandle<()>);
-
-impl Drop for Ticking {
-    fn drop(&mut self) {
-        self.0.abort();
+/// Reads the guard every [`TICK`], for as long as it is polled.
+pub async fn tick(time: Arc<TimeGuard>) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        time.tick();
     }
-}
-
-/// Reads the guard every [`TICK`] until the handle is dropped.
-pub fn tick(time: Arc<TimeGuard>) -> Ticking {
-    Ticking(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(TICK);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            interval.tick().await;
-            time.tick();
-        }
-    }))
 }
 
 #[cfg(test)]

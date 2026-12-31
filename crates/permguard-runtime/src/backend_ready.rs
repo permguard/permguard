@@ -31,65 +31,54 @@ pub const BOUND: Duration = Duration::from_secs(10);
 /// The key and the degraded capability readiness is held under while the backend does not answer.
 pub const HOLD: &str = "storage_backend";
 
-/// The running check; dropped, it stops.
-pub struct Watching(tokio::task::JoinHandle<()>);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Asks `ready` now and every [`PASS`] until the handle is dropped, holding readiness on
-/// `health` and `outage` while it does not answer.
-pub fn watch(ready: Ready, health: permguard_core::Health, outage: Outage) -> Watching {
-    watch_every(ready, health, outage, PASS, BOUND)
+/// Asks `ready` now and every [`PASS`], for as long as it is polled, holding readiness on `health`
+/// and `outage` while it does not answer.
+pub async fn watch(ready: Ready, health: permguard_core::Health, outage: Outage) {
+    watch_every(ready, health, outage, PASS, BOUND).await;
 }
 
 /// [`watch`], a check every `pass`, unanswered past `bound`.
-fn watch_every(
+async fn watch_every(
     ready: Ready,
     health: permguard_core::Health,
     outage: Outage,
     pass: Duration,
     bound: Duration,
-) -> Watching {
-    Watching(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(pass);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // A check that outlived its bound runs on until the connection gives up: no other is
-        // started meanwhile, so the checks never pile up on a backend that does not answer.
-        let running = Arc::new(AtomicBool::new(false));
-        let mut held = false;
-        loop {
-            interval.tick().await;
-            if running.load(Ordering::SeqCst) {
-                judge(
-                    &health,
-                    &outage,
-                    &mut held,
-                    Err(format!(
-                        "the backend has not answered a check for over {bound:?}"
-                    )),
-                );
-                continue;
-            }
-            running.store(true, Ordering::SeqCst);
-            let (asking, done) = (Arc::clone(&ready), Arc::clone(&running));
-            let check = tokio::task::spawn_blocking(move || {
-                // Cleared however the check ends, a panic included: a check that cannot answer
-                // is retried at the next pass, never held running for ever.
-                let _done = Done(done);
-                asking()
-            });
-            let answer = match tokio::time::timeout(bound, check).await {
-                Ok(Ok(answer)) => answer,
-                Ok(Err(_)) => Err("the check did not run to its end".to_owned()),
-                Err(_) => Err(format!("the backend did not answer within {bound:?}")),
-            };
-            judge(&health, &outage, &mut held, answer);
+) {
+    let mut interval = tokio::time::interval(pass);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // A check that outlived its bound runs on until the connection gives up: no other is
+    // started meanwhile, so the checks never pile up on a backend that does not answer.
+    let running = Arc::new(AtomicBool::new(false));
+    let mut held = false;
+    loop {
+        interval.tick().await;
+        if running.load(Ordering::SeqCst) {
+            judge(
+                &health,
+                &outage,
+                &mut held,
+                Err(format!(
+                    "the backend has not answered a check for over {bound:?}"
+                )),
+            );
+            continue;
         }
-    }))
+        running.store(true, Ordering::SeqCst);
+        let (asking, done) = (Arc::clone(&ready), Arc::clone(&running));
+        let check = tokio::task::spawn_blocking(move || {
+            // Cleared however the check ends, a panic included: a check that cannot answer
+            // is retried at the next pass, never held running for ever.
+            let _done = Done(done);
+            asking()
+        });
+        let answer = match tokio::time::timeout(bound, check).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err("the check did not run to its end".to_owned()),
+            Err(_) => Err(format!("the backend did not answer within {bound:?}")),
+        };
+        judge(&health, &outage, &mut held, answer);
+    }
 }
 
 /// Clears the flag of a running check when the check ends.
@@ -176,7 +165,13 @@ mod tests {
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
         let outage = Outage::default();
-        let _watching = watch_every(ready, health.clone(), outage.clone(), TEST_PASS, TEST_BOUND);
+        let _watching = tokio::spawn(watch_every(
+            ready,
+            health.clone(),
+            outage.clone(),
+            TEST_PASS,
+            TEST_BOUND,
+        ));
         tokio::time::sleep(TEST_PASS * 5).await;
         assert!(!lifecycle.holds().contains_key(HOLD), "answering: not held");
         assert_eq!(outage.held(), None);
@@ -215,13 +210,13 @@ mod tests {
         });
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
-        let _watching = watch_every(
+        let _watching = tokio::spawn(watch_every(
             ready,
             health.clone(),
             Outage::default(),
             TEST_PASS,
             TEST_BOUND,
-        );
+        ));
         assert!(until_held(lifecycle, true).await, "unanswered: held");
         tokio::time::sleep(TEST_BOUND * 2).await;
         assert_eq!(started.load(Ordering::SeqCst), 1, "one check at a time");
@@ -247,13 +242,13 @@ mod tests {
         });
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
-        let _watching = watch_every(
+        let _watching = tokio::spawn(watch_every(
             ready,
             health.clone(),
             Outage::default(),
             TEST_PASS,
             TEST_BOUND,
-        );
+        ));
         assert!(until_held(lifecycle, true).await, "the panic: held");
         assert!(until_held(lifecycle, false).await, "asked again: released");
         assert!(asked.load(Ordering::SeqCst) >= 2);

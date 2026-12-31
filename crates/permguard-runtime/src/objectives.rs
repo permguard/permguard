@@ -363,15 +363,6 @@ pub fn shipping_margin(evidence_shipping_lag: Duration) -> Duration {
     within_margin(evidence_shipping_lag).max(SHIPPING_FLOOR)
 }
 
-/// The monitor, running until dropped.
-pub struct Monitoring(tokio::task::JoinHandle<()>);
-
-impl Drop for Monitoring {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// What a pass reads the measures from.
 pub struct Sources {
     pub health: permguard_core::Health,
@@ -398,8 +389,12 @@ pub struct Sources {
     pub audit_enforced: Option<Duration>,
 }
 
-/// Measures every [`PASS`] and holds or releases readiness by objective.
-pub fn drive(objectives: Objectives, sources: Sources) -> Monitoring {
+/// Measures every [`PASS`] and holds or releases readiness by objective, for as long as what this
+/// answers is polled.
+pub fn drive(
+    objectives: Objectives,
+    sources: Sources,
+) -> impl Future<Output = ()> + Send + 'static {
     let sources = Arc::new(sources);
     let stalls = Arc::new(Mutex::new(Stalls::default()));
     let bound = shipping_bound(objectives.evidence_shipping_lag);
@@ -420,7 +415,7 @@ pub fn drive(objectives: Objectives, sources: Sources) -> Monitoring {
             (SHIPPING_FLOOR.as_secs() * 5).div_ceil(4)
         );
     }
-    Monitoring(tokio::spawn(async move {
+    async move {
         let mut interval = tokio::time::interval(PASS);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stalled_before = false;
@@ -473,7 +468,7 @@ pub fn drive(objectives: Objectives, sources: Sources) -> Monitoring {
                 }
             }
         }
-    }))
+    }
 }
 
 /// The shipping watch's verdict applied: `degraded: shipping` while a stream is stalled past
@@ -1100,7 +1095,7 @@ mod tests {
             (!health.lifecycle().holds().is_empty(), degraded)
         };
         let watch = |shipped: &crate::audit_ship::Shipped, health: &permguard_core::Health| {
-            drive(
+            tokio::spawn(drive(
                 objectives(),
                 Sources {
                     health: health.clone(),
@@ -1114,7 +1109,7 @@ mod tests {
                     audit: Some(Arc::clone(&shipped.lag)),
                     audit_enforced: Some(Duration::from_secs(7_200)),
                 },
-            )
+            ))
         };
         let acknowledged = world.volume.root().join("host/shipped.cbor");
         let damage = || std::fs::write(&acknowledged, b"damaged").expect("written");
@@ -1131,7 +1126,7 @@ mod tests {
         std::fs::remove_file(&acknowledged).expect("removed");
         tokio::time::sleep(PASS).await;
         assert_eq!(lifecycle(&health), (false, false), "measured again");
-        drop(monitoring);
+        monitoring.abort();
 
         damage();
         let started = world.restarted();

@@ -72,52 +72,37 @@ pub fn for_volume(volume: &Volume, storage: &VolumeConfig) -> anyhow::Result<Quo
     Ok(quota)
 }
 
-/// The pass, stopped when this is dropped.
-pub struct Watching(tokio::task::JoinHandle<()>);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Judges `quota` now and every [`PASS`] until the handle is dropped.
-pub fn watch(
-    quota: Quota,
-    health: permguard_core::Health,
-    metrics: permguard_core::Metrics,
-) -> Watching {
-    Watching(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PASS);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut judged = Judged::default();
-        let mut pass: u64 = 0;
-        loop {
-            interval.tick().await;
-            let measuring = quota.clone();
-            let measure = pass.is_multiple_of(MEASURE_EVERY);
-            pass = pass.wrapping_add(1);
-            // A walk of the volume and a statvfs: off the async threads.
-            let Ok(usage) = tokio::task::spawn_blocking(move || {
-                if measure {
-                    measuring.remeasure()?;
-                }
-                measuring.usage()
-            })
-            .await
-            else {
-                continue;
-            };
-            match usage {
-                Ok(usage) => judge(&usage, &health, &metrics, &mut judged),
-                Err(error) => tracing::warn!(
-                    event.name = "host.storage_unmeasured",
-                    error = %error,
-                    "the volume's free space or usage could not be read; readiness is left as it was"
-                ),
+/// Judges `quota` now and every [`PASS`], for as long as it is polled.
+pub async fn watch(quota: Quota, health: permguard_core::Health, metrics: permguard_core::Metrics) {
+    let mut interval = tokio::time::interval(PASS);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut judged = Judged::default();
+    let mut pass: u64 = 0;
+    loop {
+        interval.tick().await;
+        let measuring = quota.clone();
+        let measure = pass.is_multiple_of(MEASURE_EVERY);
+        pass = pass.wrapping_add(1);
+        // A walk of the volume and a statvfs: off the async threads.
+        let Ok(usage) = tokio::task::spawn_blocking(move || {
+            if measure {
+                measuring.remeasure()?;
             }
+            measuring.usage()
+        })
+        .await
+        else {
+            continue;
+        };
+        match usage {
+            Ok(usage) => judge(&usage, &health, &metrics, &mut judged),
+            Err(error) => tracing::warn!(
+                event.name = "host.storage_unmeasured",
+                error = %error,
+                "the volume's free space or usage could not be read; readiness is left as it was"
+            ),
         }
-    }))
+    }
 }
 
 /// What the previous pass found, so a crossing is said once.

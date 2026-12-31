@@ -2225,16 +2225,18 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         .register_subscriptions()
         .expect("the subscriptions are kept");
     let rounds = Arc::new(permguard_std::metrics::Registry::new());
-    let _shipping = permguard_server::shipping::drive_observed(
-        Arc::clone(&member.api),
-        Duration::from_millis(50),
-        Some(permguard_server::shipping::Observing {
-            health: permguard_core::Health::new(),
-            metrics: permguard_core::Metrics::new(Arc::clone(&rounds) as _),
-            objective: None,
-        }),
-    )
-    .expect("the member ships");
+    let _shipping = tokio::spawn(
+        permguard_server::shipping::drive_observed(
+            Arc::clone(&member.api),
+            Duration::from_millis(50),
+            Some(permguard_server::shipping::Observing {
+                health: permguard_core::Health::new(),
+                metrics: permguard_core::Metrics::new(Arc::clone(&rounds) as _),
+                objective: None,
+            }),
+        )
+        .expect("the member ships"),
+    );
     // The rounds the shipper ran, by outcome: `ok` shipped and left nothing behind.
     let ran = |outcome: &str| -> f64 {
         permguard_core::metrics::Recorder::snapshot(rounds.as_ref())
@@ -2366,9 +2368,10 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         .api
         .register_subscriptions()
         .expect("the subscriptions are kept");
-    let _shipping =
+    let _shipping = tokio::spawn(
         permguard_server::shipping::drive(Arc::clone(&member.api), Duration::from_millis(50))
-            .expect("the member ships");
+            .expect("the member ships"),
+    );
     let append = |seq: u64| {
         producer
             .append(&resource, &decision_record(seq))

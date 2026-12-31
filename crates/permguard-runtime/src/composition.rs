@@ -40,6 +40,7 @@ use permguard_offline::custodian_for;
 use permguard_offline::keys::resolve_root;
 
 use crate::banner::Banner;
+use crate::tasks::Tasks;
 
 /// What a build does when it is asked to re-read what it can.
 pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
@@ -831,7 +832,7 @@ impl Composition {
     }
 
     /// Supplies how a request to reload is heard: called with the reload handler for exactly as
-    /// long as the server runs, its task aborted when the run ends.
+    /// long as the server runs, its task aborted on every way out of the start.
     pub fn with_hangup_listener<F>(mut self, listen: F) -> Self
     where
         F: Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync + 'static,
@@ -3166,13 +3167,14 @@ impl Composition {
 
         record_build(&self.identity, config, self.server.name());
 
+        // What runs beside the server from here on, ended on every way out of this start.
+        let mut tasks = Tasks::default();
         // Registered for exactly as long as the server runs. An app may serve more than once in a
         // process — a test certainly does — and a handler left behind by the previous run would be
         // a second listener for the same signal.
-        let hangup = match (&self.reload_handler, &self.hangup_listener) {
-            (Some(handler), Some(listen)) => Some(listen(Arc::clone(handler))),
-            _ => None,
-        };
+        if let (Some(handler), Some(listen)) = (&self.reload_handler, &self.hangup_listener) {
+            tasks.hold("the reload listener", listen(Arc::clone(handler)));
+        }
 
         let recorder = self.recorder(&audit, pseudonymizer.as_ref());
         let mut context = self
@@ -4067,13 +4069,16 @@ impl Composition {
             context.health().clone(),
             Some(recorder.clone()),
         )));
-        let _ticking = crate::time::tick(Arc::clone(&time));
+        tasks.spawn("the clock's pass", crate::time::tick(Arc::clone(&time)));
         // The Host's credential and its spaces', warned of near their end and recorded, then
         // recorded once expired.
-        let _attesting = crate::credential::watch(
-            self.credentials(config)?.metered(context.metrics().clone()),
-            recorder.clone(),
-            Arc::clone(&time),
+        tasks.spawn(
+            "the credentials' watch",
+            crate::credential::watch(
+                self.credentials(config)?.metered(context.metrics().clone()),
+                recorder.clone(),
+                Arc::clone(&time),
+            ),
         );
         // The Host's work at the Audit and Inventory Plane its platform record names, in this
         // process or on their Peer API: enrolled, its spaces' keys registered, its trails shipped
@@ -4276,13 +4281,16 @@ impl Composition {
         // Every trail checkpointed now and every `audit.checkpoint_interval` after, a trail with
         // nothing new with a silent checkpoint, and the ended days a stopped process left unsealed
         // sealed with it.
-        let _sweeping = crate::checkpoints::sweep(
-            Arc::clone(&audit_engine),
-            jobs.clone(),
-            config.audit_checkpoint_interval(),
+        tasks.spawn(
+            "the audit sweep",
+            crate::checkpoints::sweep(
+                Arc::clone(&audit_engine),
+                jobs.clone(),
+                config.audit_checkpoint_interval(),
+            ),
         );
         // Readiness held while a measured lag or headroom is past its objective's margin (TS-5).
-        let _objectives = crate::objectives::drive(
+        let monitoring = crate::objectives::drive(
             objectives.clone(),
             crate::objectives::Sources {
                 health: context.health().clone(),
@@ -4321,26 +4329,40 @@ impl Composition {
                     .then(|| config.audit_ship_max_lag()),
             },
         );
+        tasks.spawn("the objectives' watch", monitoring);
         // Readiness held while free space is at the emergency floor; the quota measured and reported.
         // A backend with no volume measures no free space of its own.
-        let _storage = host_quota.map(|quota| {
-            crate::storage_quota::watch(quota, context.health().clone(), context.metrics().clone())
-        });
+        if let Some(quota) = host_quota {
+            tasks.spawn(
+                "the volume's watch",
+                crate::storage_quota::watch(
+                    quota,
+                    context.health().clone(),
+                    context.metrics().clone(),
+                ),
+            );
+        }
         // On a shared backend, readiness held while the database or the bucket does not answer
         // (E28): no change is made then, and the work goes to an instance that can make it.
-        let _backend = shared.as_ref().map(|shared| {
-            crate::backend_ready::watch(
-                Arc::clone(&shared.ready),
-                context.health().clone(),
-                shared.outage.clone(),
-            )
-        });
+        if let Some(shared) = &shared {
+            tasks.spawn(
+                "the backend's watch",
+                crate::backend_ready::watch(
+                    Arc::clone(&shared.ready),
+                    context.health().clone(),
+                    shared.outage.clone(),
+                ),
+            );
+        }
         // The streams' garbage collection, at start and every hour, off the request path (WP-5.6b).
-        let _pruning = crate::stream_gc::drive(
-            prunables,
-            Arc::clone(&audit_engine),
-            Arc::clone(&time),
-            jobs.clone(),
+        tasks.spawn(
+            "the streams' collection",
+            crate::stream_gc::drive(
+                prunables,
+                Arc::clone(&audit_engine),
+                Arc::clone(&time),
+                jobs.clone(),
+            ),
         );
         // The Platform Plane's document, read into the platform record at once and every
         // `platform.refresh`, and the Authority Plane's key set and lists it names, fetched off
@@ -4377,8 +4399,12 @@ impl Composition {
             }),
         };
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
-        let _dormancy = (!coordinating_sides.is_empty())
-            .then(|| crate::dormancy::drive(coordinating_sides, jobs.clone()));
+        if !coordinating_sides.is_empty() {
+            tasks.spawn(
+                "the dormancy pass",
+                crate::dormancy::drive(coordinating_sides, jobs.clone()),
+            );
+        }
         // A Data Plane's space whose `dataPlane.control` now names another Control Plane drops
         // everything it kept of the cluster it left, before it serves, receives a zone key or
         // joins (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5): the join
@@ -4457,26 +4483,30 @@ impl Composition {
             _ => None,
         };
         let zone_keyrings = crate::zone::Keyrings::of(&sides);
-        let _receiving = serving.as_ref().map(|api| {
-            crate::zone::drive(
-                Arc::clone(api),
-                sides.clone(),
-                zone_keys.clone(),
-                zone_keyrings.clone(),
-                own_coordinator.clone(),
-            )
-        });
+        if let Some(api) = &serving {
+            tasks.spawn(
+                "the zone keys' pass",
+                crate::zone::drive(
+                    Arc::clone(api),
+                    sides.clone(),
+                    zone_keys.clone(),
+                    zone_keyrings.clone(),
+                    own_coordinator.clone(),
+                ),
+            );
+        }
         // Each Data Plane joins, at start, the Control Plane `dataPlane.control` names, inside the
         // grants there (Memberships, step 2), once its space registered there (SEC-002), and only
         // after it dropped what it kept of a cluster it left (step 5, above).
-        let _joining = match serving.as_ref() {
-            Some(api) => crate::join::drive(
+        if let Some(api) = &serving {
+            for joining in crate::join::drive(
                 Arc::clone(api),
                 context.health().clone(),
                 registering.as_ref().map(|_| registered_at_control),
-            )?,
-            None => None,
-        };
+            )? {
+                tasks.spawn("the join of a space", joining);
+            }
+        }
         // Streams an incomplete drain left are shipped again before the Host leaves Load
         // (WP-5.8, owner decision): one pass within the drain budget.
         if let Some(api) = serving.as_ref() {
@@ -4485,7 +4515,7 @@ impl Composition {
         // One shipper for the memberships' ship tasks and the local ones, woken by every durable
         // append (iteration 04, WP-31.3): what is decided reaches its Control Plane within the
         // linger, not at a pass.
-        let _shipping = serving.as_ref().and_then(|api| {
+        if let Some(shipping) = serving.as_ref().and_then(|api| {
             crate::shipping::drive_observed(
                 Arc::clone(api),
                 config.ship_linger(),
@@ -4495,19 +4525,26 @@ impl Composition {
                     objective: objectives.evidence_freshness,
                 }),
             )
-        });
+        }) {
+            tasks.spawn("the streams' shipper", shipping);
+        }
         drop(local_shipper);
         // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
         // the membership pass leaves the import to it (BUG-0130).
         let shared_bounded =
             config.events_pull_mode() == permguard_core::config::Consistency::SharedBounded;
-        let _importing = serving
-            .as_ref()
-            .filter(|_| shared_bounded)
-            .map(|api| crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()));
-        let _passing = serving
-            .as_ref()
-            .map(|api| crate::memberships::drive(Arc::clone(api), !shared_bounded));
+        if let Some(api) = &serving {
+            if shared_bounded {
+                tasks.spawn(
+                    "the history's import",
+                    crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()),
+                );
+            }
+            tasks.spawn(
+                "the memberships' pass",
+                crate::memberships::drive(Arc::clone(api), !shared_bounded),
+            );
+        }
         let mut host = permguard_host::composition::Host::builder()
             .audit(recorder)
             .authorization(authorization)
@@ -4695,7 +4732,6 @@ impl Composition {
         let host = host.build();
         // On a member its bootstrap principal is watched, whatever surface it reaches: every use
         // once joined is audited and reported, and the report cleared on a tick (WP-12.4).
-        let mut bootstrap_tick = None;
         if self.is_member(config) {
             match (context.authenticator(), bootstrap_principal) {
                 (Some(inner), Some(principal)) => {
@@ -4710,13 +4746,13 @@ impl Composition {
                     context = context.with_authenticator(
                         Arc::clone(&watch) as Arc<dyn permguard_core::authz::Authenticator>
                     );
-                    bootstrap_tick = Some(tokio::spawn(async move {
+                    tasks.spawn("the recovery principal's watch", async move {
                         let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
                         loop {
                             every.tick().await;
                             watch.expire();
                         }
-                    }));
+                    });
                 }
                 (_, None) if members_joined.memberships() == 0 => tracing::warn!(
                     event.name = "host.bootstrap_missing",
@@ -4802,9 +4838,10 @@ impl Composition {
         // A Host stops, too, when the first document it reads names no source of a credential it
         // holds (SEC-054): it refuses to start, saying why.
         let mut infrastructure_refused = infrastructure_refused;
+        let asked = std::sync::OnceLock::new();
         // The stop signal alone: the host marks itself not ready the moment it resolves, before
         // the close below waits on any other process, and bounds that close (req5 P2).
-        let shutdown = Box::pin(async move {
+        let shutdown = Box::pin(async {
             let refused = async {
                 // No credential is checked on this Host when nothing can send: it never stops so.
                 if infrastructure_refused
@@ -4819,6 +4856,7 @@ impl Composition {
                 () = shutdown => {}
                 () = refused => {}
             }
+            let _ = asked.set(tokio::time::Instant::now());
         }) as permguard_core::BoxFuture<'_, ()>;
         let closing = Box::pin(async move {
             if let Some(registering) = registering {
@@ -4826,6 +4864,13 @@ impl Composition {
             }
         }) as permguard_core::BoxFuture<'_, ()>;
         let outcome = self.server.run_closing(&context, shutdown, closing).await;
+        // A stop asked has one budget for all of it. A start that failed has used its own to
+        // release what it started: what is left of it here is the least a release is given.
+        let deadline = match asked.get() {
+            Some(asked) => *asked + config.shutdown_timeout(),
+            None => tokio::time::Instant::now() + permguard_core::config::MIN_SHUTDOWN_RELEASE,
+        };
+        let outcome = ended(outcome, tasks.finish(deadline).await);
         if let Some(reason) = platform
             .as_ref()
             .and_then(|platform| platform.stop_reason())
@@ -4834,15 +4879,29 @@ impl Composition {
             bail!("{reason}");
         }
 
-        if let Some(hangup) = hangup {
-            hangup.abort();
-        }
-        if let Some(tick) = bootstrap_tick {
-            tick.abort();
-        }
-
         outcome
     }
+}
+
+/// How a run that answered `outcome` ended, once `left`, the tasks still running at the end of its
+/// budget, are told: a stop that left one is incomplete, and a failure stays the failure it was.
+fn ended(outcome: Result<()>, left: Vec<&'static str>) -> Result<()> {
+    if left.is_empty() {
+        return outcome;
+    }
+    tracing::warn!(
+        event.name = "server.tasks_left",
+        component = "server",
+        tasks = %left.join("; "),
+        "what runs beside the server did not end within the shutdown budget"
+    );
+    outcome?;
+    Err(anyhow::Error::new(permguard_core::IncompleteDrain {
+        unfinished: left
+            .into_iter()
+            .map(|task| format!("{task}: still running when the shutdown budget ran out"))
+            .collect(),
+    }))
 }
 
 /// Records which build is running, as the first record of the stream.
@@ -6028,6 +6087,24 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// A task left running makes a clean stop incomplete, which exits 75, and names it; a failure
+    /// stays the one it was.
+    #[test]
+    fn iso_014_a_task_left_running_is_an_incomplete_stop() {
+        ended(Ok(()), Vec::new()).expect("nothing left");
+        let left = ended(Ok(()), vec!["the audit sweep"]).expect_err("one is left");
+        assert_eq!(
+            left.downcast_ref::<permguard_core::IncompleteDrain>(),
+            Some(&permguard_core::IncompleteDrain {
+                unfinished: vec![
+                    "the audit sweep: still running when the shutdown budget ran out".to_owned()
+                ],
+            })
+        );
+        let failed = ended(Err(anyhow::anyhow!("no port")), vec!["the audit sweep"]);
+        assert_eq!(failed.expect_err("it failed").to_string(), "no port");
+    }
 
     fn served(path: &str) -> ServedSpace {
         ServedSpace {

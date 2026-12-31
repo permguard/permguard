@@ -33,29 +33,18 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 /// follows: past it, the join is made all the same, and refused by name if nothing registered.
 const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
 
-/// The running joins; dropping it stops them with the server.
-pub struct Joining(Vec<tokio::task::JoinHandle<()>>);
-
-impl Drop for Joining {
-    fn drop(&mut self) {
-        for join in &self.0 {
-            join.abort();
-        }
-    }
-}
-
-/// Starts the join of every Data Plane space of this Host that follows a Control Plane; `None`
-/// when none does. A Host that cannot reach a coordinator at all, with no client to dial with, is
+/// The join of every Data Plane space of this Host that follows a Control Plane, each a task of its
+/// own; none when none does. A Host that cannot reach a coordinator at all, with no client to dial with, is
 /// refused at start rather than retried for ever. `registered`, when this Host runs the registering
 /// pass, carries the count of spaces it last registered at the Control Planes this Host follows.
 pub fn drive(
     api: Arc<HostApi>,
     health: Health,
     registered: Option<tokio::sync::watch::Receiver<usize>>,
-) -> anyhow::Result<Option<Joining>> {
+) -> anyhow::Result<Vec<impl Future<Output = ()> + Send + 'static>> {
     let following = api.following();
     if following.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if let Err(refusal) = api.can_join() {
         anyhow::bail!(
@@ -65,25 +54,23 @@ pub fn drive(
         );
     }
     let joined = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
-    Ok(Some(Joining(
-        following
-            .into_iter()
-            .map(|space| {
-                let (api, health, joined, registered) = (
-                    Arc::clone(&api),
-                    health.clone(),
-                    Arc::clone(&joined),
-                    registered.clone(),
-                );
-                tokio::spawn(async move {
-                    if let Some(registered) = registered {
-                        await_registration(registered, space).await;
-                    }
-                    join_for_ever(&api, space, &health, &joined).await;
-                })
-            })
-            .collect(),
-    )))
+    Ok(following
+        .into_iter()
+        .map(|space| {
+            let (api, health, joined, registered) = (
+                Arc::clone(&api),
+                health.clone(),
+                Arc::clone(&joined),
+                registered.clone(),
+            );
+            async move {
+                if let Some(registered) = registered {
+                    await_registration(registered, space).await;
+                }
+                join_for_ever(&api, space, &health, &joined).await;
+            }
+        })
+        .collect())
 }
 
 /// Waits, at most [`REGISTRATION_WAIT`], until the registering pass has registered at the Control

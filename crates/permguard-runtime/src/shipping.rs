@@ -303,20 +303,14 @@ pub async fn resume(api: &HostApi, budget: Duration) {
     }
 }
 
-/// The running shipper; dropping it stops it.
-pub struct Shipping(tokio::task::JoinHandle<()>);
-
-impl Drop for Shipping {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Runs this Host's shipper until the handle is dropped (iteration 04, WP-31.3): a round at once,
+/// This Host's shipper, for as long as it is polled (iteration 04, WP-31.3): a round at once,
 /// then one after each wake and `linger`, cut short when a batch's worth was appended; a round that
 /// left something behind goes again after a wait from 250 ms doubling to 5 s, or as soon as a
 /// task's bucket has a token. `None` when the Host ships nothing.
-pub fn drive(api: Arc<HostApi>, linger: Duration) -> Option<Shipping> {
+pub fn drive(
+    api: Arc<HostApi>,
+    linger: Duration,
+) -> Option<impl Future<Output = ()> + Send + 'static> {
     drive_observed(api, linger, None)
 }
 
@@ -326,7 +320,7 @@ pub fn drive_observed(
     api: Arc<HostApi>,
     linger: Duration,
     observing: Option<Observing>,
-) -> Option<Shipping> {
+) -> Option<impl Future<Output = ()> + Send + 'static> {
     if !api.ships_anything() {
         return None;
     }
@@ -355,7 +349,7 @@ pub fn drive_observed(
     // A drain the Operations API runs itself, a `control` replace's, waits on this runtime's timer
     // between its passes (iteration 05, decision C10).
     api.set_pause(Arc::new(|wait| Box::pin(tokio::time::sleep(wait))));
-    Some(Shipping(tokio::spawn(async move {
+    Some(async move {
         let mut again = Some(Duration::ZERO);
         let mut behind_wait = BEHIND_FIRST;
         let started = std::time::Instant::now();
@@ -432,7 +426,7 @@ pub fn drive_observed(
                 None
             };
         }
-    })))
+    })
 }
 
 /// `degraded: freshness` while the window's p99 passes the declared objective, logged once when it

@@ -26,15 +26,6 @@ pub const JOB: &str = "streams/collection";
 /// The audit action of a pass over one stream.
 pub const AUDIT_PRUNED: &str = "host.stream.pruned";
 
-/// The periodic passes, stopped when this is dropped.
-pub struct Pruning(tokio::task::JoinHandle<()>);
-
-impl Drop for Pruning {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// The record of `pruned`, written into `engine`'s trail.
 pub fn record(engine: &Engine, pruned: &Pruned) -> Result<(), String> {
     let run = pruned
@@ -83,55 +74,53 @@ pub fn pass(prunables: &[Arc<dyn Prunable>], engine: &Engine, now: u64) -> Vec<P
     deleted
 }
 
-/// Runs a pass over `prunables` now and every [`PASS`] until the handle is dropped.
-pub fn drive(
+/// Runs a pass over `prunables` now and every [`PASS`], for as long as it is polled.
+pub async fn drive(
     prunables: Vec<Arc<dyn Prunable>>,
     engine: Arc<Engine>,
     time: Arc<TimeGuard>,
     jobs: permguard_host::jobs::Jobs,
-) -> Pruning {
-    Pruning(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PASS);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            interval.tick().await;
-            let (prunables, engine, now, jobs) = (
-                prunables.clone(),
-                Arc::clone(&engine),
-                time.now_secs(),
-                jobs.clone(),
-            );
-            // One instance collects the streams an hour: the job's lease (WP-28.2).
-            match tokio::task::spawn_blocking(move || {
-                let mut deleted = Vec::new();
-                jobs.run(JOB, PASS, &mut || {
-                    deleted = pass(&prunables, &engine, now);
-                    true
-                });
-                deleted
-            })
-            .await
-            {
-                Ok(deleted) => {
-                    let batches: u64 = deleted.iter().map(|pruned| pruned.batches).sum();
-                    if batches > 0 {
-                        tracing::info!(
-                            event.name = "host.stream.pruned",
-                            component = "host",
-                            batches,
-                            "stream batches past retention deleted"
-                        );
-                    }
+) {
+    let mut interval = tokio::time::interval(PASS);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let (prunables, engine, now, jobs) = (
+            prunables.clone(),
+            Arc::clone(&engine),
+            time.now_secs(),
+            jobs.clone(),
+        );
+        // One instance collects the streams an hour: the job's lease (WP-28.2).
+        match tokio::task::spawn_blocking(move || {
+            let mut deleted = Vec::new();
+            jobs.run(JOB, PASS, &mut || {
+                deleted = pass(&prunables, &engine, now);
+                true
+            });
+            deleted
+        })
+        .await
+        {
+            Ok(deleted) => {
+                let batches: u64 = deleted.iter().map(|pruned| pruned.batches).sum();
+                if batches > 0 {
+                    tracing::info!(
+                        event.name = "host.stream.pruned",
+                        component = "host",
+                        batches,
+                        "stream batches past retention deleted"
+                    );
                 }
-                Err(error) => tracing::error!(
-                    event.name = "host.stream.prune_failed",
-                    component = "host",
-                    error = %error,
-                    "the garbage collection stopped; it runs again within the hour"
-                ),
             }
+            Err(error) => tracing::error!(
+                event.name = "host.stream.prune_failed",
+                component = "host",
+                error = %error,
+                "the garbage collection stopped; it runs again within the hour"
+            ),
         }
-    }))
+    }
 }
 
 /// A consumer's retention: the longest `retention_seconds` of the tasks of type `task` whose

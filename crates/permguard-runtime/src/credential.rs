@@ -183,38 +183,28 @@ impl Credentials {
     }
 }
 
-/// The periodic reading, stopped when this is dropped.
-pub struct Watching(tokio::task::JoinHandle<()>);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Reads `credentials` every [`EVERY`], recording what it finds through `recorder`.
-pub fn watch(credentials: Credentials, recorder: AuditRecorder, time: Arc<TimeGuard>) -> Watching {
-    Watching(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            interval.tick().await;
-            for (action, target) in credentials.check(time.now_secs()) {
-                if let Err(error) = recorder
-                    .record_on(action, Subject::System(HOST), &target)
-                    .await
-                {
-                    tracing::error!(
-                        event.name = "host.credential_unrecorded",
-                        component = HOST,
-                        action,
-                        error = %error,
-                        "a credential's standing could not be recorded"
-                    );
-                }
+/// Reads `credentials` every [`EVERY`], for as long as it is polled, recording what it finds through
+/// `recorder`.
+pub async fn watch(credentials: Credentials, recorder: AuditRecorder, time: Arc<TimeGuard>) {
+    let mut interval = tokio::time::interval(EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        for (action, target) in credentials.check(time.now_secs()) {
+            if let Err(error) = recorder
+                .record_on(action, Subject::System(HOST), &target)
+                .await
+            {
+                tracing::error!(
+                    event.name = "host.credential_unrecorded",
+                    component = HOST,
+                    action,
+                    error = %error,
+                    "a credential's standing could not be recorded"
+                );
             }
         }
-    }))
+    }
 }
 
 #[cfg(test)]

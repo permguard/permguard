@@ -290,3 +290,264 @@ async fn a_start_whose_configuration_drops_a_space_of_the_registry_stops_spaces_
         "the server host did not run again"
     );
 }
+
+/// Listens as a server does, on a signal of the test's own, and keeps each listening task's handle,
+/// so a test reads whether the start ended it.
+#[derive(Clone)]
+struct Hangups {
+    signal: tokio::sync::broadcast::Sender<()>,
+    listening: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+}
+
+impl Hangups {
+    fn new() -> Self {
+        Self {
+            signal: tokio::sync::broadcast::channel(8).0,
+            listening: Arc::default(),
+        }
+    }
+
+    /// `composition` hearing these hangups, each counted in `heard`.
+    fn heard_by(&self, composition: Composition, heard: &Arc<AtomicUsize>) -> Composition {
+        let (hangups, heard) = (self.clone(), Arc::clone(heard));
+        composition
+            .with_reload_handler(move || {
+                heard.fetch_add(1, Ordering::SeqCst);
+            })
+            .with_hangup_listener(move |handler| {
+                let mut signal = hangups.signal.subscribe();
+                let task = tokio::spawn(async move {
+                    while signal.recv().await.is_ok() {
+                        handler();
+                    }
+                });
+                hangups
+                    .listening
+                    .lock()
+                    .expect("the listening tasks")
+                    .push(task.abort_handle());
+                task
+            })
+    }
+
+    fn still_listening(&self) -> usize {
+        let listening = self.listening.lock().expect("the listening tasks");
+        listening.iter().filter(|task| !task.is_finished()).count()
+    }
+}
+
+/// Runs what is ready: a task aborted ends at its next turn.
+async fn settled() {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// ISO-014: a start that fails after its reload listener is installed takes it down, and the next
+/// start in the same process is the only one that hears a reload.
+#[tokio::test]
+async fn iso_014_a_start_that_fails_leaves_no_reload_listener() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let hangups = Hangups::new();
+    let (failed, retried) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (file, _) = fixture("fails-listening");
+
+    // No client reads the Platform Plane's document: refused once the listener is installed.
+    let refusing = hangups
+        .heard_by(composition(&runs), &failed)
+        .with_shutdown_signal(|| Box::pin(std::future::ready(())));
+    let refused = start(&refusing, &file, &[]).await.expect_err("no client");
+    assert!(format!("{refused:#}").contains("no client"), "{refused:#}");
+    settled().await;
+    let left = hangups.still_listening();
+
+    // The retry, asked to reload once while it serves.
+    let retry = {
+        let (signal, heard) = (hangups.signal.clone(), Arc::clone(&retried));
+        hangups
+            .heard_by(reading_nothing(composition(&runs)), &retried)
+            .with_shutdown_signal(move || {
+                let (signal, heard) = (signal.clone(), Arc::clone(&heard));
+                Box::pin(async move {
+                    signal.send(()).expect("somebody listens");
+                    while heard.load(Ordering::SeqCst) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    settled().await;
+                })
+            })
+    };
+    start(&retry, &file, &[]).await.expect("the retry serves");
+
+    assert_eq!(retried.load(Ordering::SeqCst), 1, "the retry reloaded once");
+    assert_eq!(
+        (left, failed.load(Ordering::SeqCst)),
+        (0, 0),
+        "(listeners the failed start left, reloads it still ran beside the retry)"
+    );
+}
+
+/// The Platform Plane's client of a build, here one whose first document names no source of a
+/// certificate, the kind of every credential of these Hosts: the platform asks the Host to stop
+/// (SEC-054).
+fn stopped_by_the_platform(composition: Composition) -> Composition {
+    composition.with_authority_refresh(|_, source, _| {
+        let named = permguard_host::platform::testing::record("https://localhost:8443")
+            .map_err(anyhow::Error::msg)?;
+        let spiffe_only = permguard_host::platform::document::sealed(
+            named.platform().clone(),
+            vec![permguard_core::platform::InfrastructureSource {
+                name: "acme-spire".to_owned(),
+                kind: permguard_core::platform::SourceKind::Spiffe,
+            }],
+            named.authority().clone(),
+            named.audit().clone(),
+            named.inventory().clone(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        source.platform.offer(spiffe_only);
+        Ok(Box::new(()) as Box<dyn std::any::Any + Send>)
+    })
+}
+
+/// ISO-014: a stop the platform asks for ends the reload listener, as any other stop does.
+#[tokio::test]
+async fn iso_014_a_stop_the_platform_asks_for_leaves_no_reload_listener() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let hangups = Hangups::new();
+    let (file, _) = fixture("platform-stops-listening");
+    let composition = hangups
+        .heard_by(
+            stopped_by_the_platform(composition(&runs)),
+            &Arc::new(AtomicUsize::new(0)),
+        )
+        .with_shutdown_signal(|| Box::pin(std::future::pending()));
+
+    let stopped = start(&composition, &file, &[])
+        .await
+        .expect_err("the platform asks for the stop");
+
+    assert!(format!("{stopped:#}").contains("acme-spire"), "{stopped:#}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the server host ran");
+    settled().await;
+    assert_eq!(hangups.still_listening(), 0, "reload listeners left");
+}
+
+/// A Data Plane that declares nothing, which makes the Host a member.
+fn with_data_plane(composition: Composition) -> Composition {
+    composition
+        .with_declared_settings(permguard_core::planes::settings::DATA_CREDENTIAL.settings())
+        .with_plane_declaration(|_| {
+            Some((
+                "data",
+                true,
+                permguard_host::composition::Declaration::new("data"),
+            ))
+        })
+}
+
+/// Writes the credential of the Data Plane of the Host `file` configures: its certificate and key.
+fn data_credential(file: &Path) -> (String, String) {
+    let dir = file.parent().expect("the fixture directory");
+    let (cert, key) = (dir.join("data.pem"), dir.join("data.key"));
+    permguard_host::credential::testing::write_credential(
+        &cert,
+        &key,
+        "permguard://cluster.local/global/local-region/platform/data-plane/default",
+    )
+    .expect("the Data Plane's credential");
+    (cert.display().to_string(), key.display().to_string())
+}
+
+/// Commits `volume` to a recovery principal, as `host grants bootstrap` leaves it.
+fn commit_bootstrap(volume: &Path) {
+    let fingerprint = "ab".repeat(32);
+    let principal = permguard_host::authz::store::bootstrap_principal(&fingerprint)
+        .expect("a principal")
+        .to_string();
+    // {1: principal, 2: fingerprint, 3: 10}, canonical CBOR.
+    let mut bytes = vec![0xa3];
+    for (key, text) in [(1, &principal), (2, &fingerprint)] {
+        let length = u8::try_from(text.len()).expect("a short text");
+        bytes.extend([key, 0x78, length]);
+        bytes.extend(text.as_bytes());
+    }
+    bytes.extend([3, 10]);
+    let authz = volume.join("host").join("authz");
+    std::fs::create_dir_all(&authz).expect("the directory");
+    std::fs::write(authz.join("bootstrap.cbor"), bytes).expect("the commitment");
+}
+
+/// The tasks of this runtime once what a start aborted has ended.
+async fn tasks_left() -> usize {
+    let runtime = tokio::runtime::Handle::current();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runtime.metrics().num_alive_tasks() > 0 && tokio::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    runtime.metrics().num_alive_tasks()
+}
+
+/// ISO-014: on a member with a recovery principal, whose use a timer watches, every way out of a
+/// start ends that timer: a stop asked of the process, one the platform asks for, and a Plane that
+/// does not register.
+#[tokio::test]
+async fn iso_014_no_way_out_of_a_start_leaves_the_bootstrap_timer() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (file, volume) = fixture("bootstrap-timer");
+    let (cert, key) = data_credential(&file);
+    let keys = permguard_core::planes::settings::DATA_CREDENTIAL;
+    let space = [(keys.cert, cert.as_str()), (keys.key, key.as_str())];
+    let at_once = || {
+        with_data_plane(composition(&runs))
+            .with_shutdown_signal(|| Box::pin(std::future::ready(())))
+    };
+    start(&reading_nothing(at_once()), &file, &space)
+        .await
+        .expect("the first start");
+    commit_bootstrap(&volume);
+
+    start(&reading_nothing(at_once()), &file, &space)
+        .await
+        .expect("a start with its recovery principal");
+    let after_a_stop = tasks_left().await;
+
+    let signs = |plane: &'static str| {
+        move |_: &permguard_core::Config| {
+            Some((
+                plane,
+                true,
+                permguard_host::composition::Declaration::new(plane)
+                    .signs::<permguard_host::composition::DecisionBatchV1>(),
+            ))
+        }
+    };
+    let colliding = reading_nothing(at_once())
+        .with_plane_declaration(signs("edge"))
+        .with_plane_declaration(signs("other"));
+    let refused = start(&colliding, &file, &space)
+        .await
+        .expect_err("two Planes declare one artifact");
+    assert!(
+        format!("{refused:#}").contains("registering the other plane"),
+        "{refused:#}"
+    );
+    let after_a_refusal = tasks_left().await - after_a_stop;
+
+    let stopped = start(
+        &with_data_plane(stopped_by_the_platform(composition(&runs)))
+            .with_shutdown_signal(|| Box::pin(std::future::pending())),
+        &file,
+        &space,
+    )
+    .await
+    .expect_err("the platform asks for the stop");
+    assert!(format!("{stopped:#}").contains("acme-spire"), "{stopped:#}");
+    let after_the_platform = tasks_left().await - after_a_refusal - after_a_stop;
+
+    assert_eq!(
+        (after_a_stop, after_a_refusal, after_the_platform),
+        (0, 0, 0),
+        "tasks left by (a stop, a Plane that did not register, a stop the platform asked for)"
+    );
+}
