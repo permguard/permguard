@@ -15,8 +15,6 @@
 //! it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-// The fixture is the catalog's: a build without it has nothing to read.
-#![cfg(feature = "catalog")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
