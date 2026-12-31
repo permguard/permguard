@@ -1,14 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The names one source or one migration holds, each with where it is.
+//! The names one source, one migration or one manifest holds, each with where it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::names::{
-    In, Name, TENANT_PLATFORM, holds, longest, names_in_text, spells, without_sql_comments, words,
+    In, Name, TENANT_PLATFORM, holds, longest, names_in_text, owns, spells, without_sql_comments,
+    words,
 };
 use crate::source_tokens::{is_punctuation, shipped, text_of};
 
@@ -42,6 +43,9 @@ impl std::fmt::Display for Hit {
         )
     }
 }
+
+/// The crate of the generated contracts, a module for each.
+const CONTRACTS: &str = "permguard_contracts";
 
 /// What a file is read with.
 pub(super) struct Reading<'a> {
@@ -78,10 +82,13 @@ pub(super) fn tokens_of(source: &str, text: &str) -> Result<TokenStream, Hit> {
 
 pub(super) fn scan_tokens(source: &str, tokens: TokenStream, reading: &Reading<'_>) -> Vec<Hit> {
     let held = constants(&tokens, reading.names, |_| true);
+    let mut imports = Imports::default();
+    imports.read(&tokens);
     let mut scanner = Scanner {
         source,
         reading,
         held: &held,
+        imports: &imports,
         found: Vec::new(),
     };
     scanner.walk(tokens, "<file>", false);
@@ -161,6 +168,75 @@ fn only_texts(value: Vec<TokenTree>, into: &mut Vec<String>) -> bool {
     })
 }
 
+/// The variants a source brings in by its `use` items, to name them without their type.
+#[derive(Debug, Default)]
+struct Imports {
+    /// The name each has there, with its own: `Side` of `use Plane::Control as Side`.
+    variants: BTreeMap<String, String>,
+    /// Whether it brings in those of a type whole, `use Plane::*`.
+    whole: bool,
+}
+
+impl Imports {
+    fn read(&mut self, tokens: &TokenStream) {
+        let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+        for (at, tree) in trees.iter().enumerate() {
+            if let TokenTree::Group(group) = tree {
+                self.read(&group.stream());
+            }
+            if let Some(item) = used(&trees, at)
+                && let Ok(item) = syn::parse2::<syn::ItemUse>(item.iter().cloned().collect())
+            {
+                self.bring(&item.tree, None);
+            }
+        }
+    }
+
+    /// Reads one tree of a `use`, `of` the last name of the path to it.
+    fn bring(&mut self, tree: &syn::UseTree, of: Option<&str>) {
+        let of_a_type = of.is_some_and(is_type);
+        let mut variant = |name: &syn::Ident, local: &syn::Ident| {
+            let name = name.to_string();
+            if of_a_type && (of.unwrap_or_default(), name.as_str()) != TENANT_PLATFORM {
+                // Its own name too, which is what the `use` of a renamed one says.
+                self.variants.insert(name.clone(), name.clone());
+                self.variants.insert(local.to_string(), name);
+            }
+        };
+        match tree {
+            syn::UseTree::Path(path) => self.bring(&path.tree, Some(&path.ident.to_string())),
+            syn::UseTree::Name(name) => variant(&name.ident, &name.ident),
+            syn::UseTree::Rename(rename) => variant(&rename.ident, &rename.rename),
+            syn::UseTree::Glob(_) => self.whole |= of_a_type,
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.bring(tree, of);
+                }
+            }
+        }
+    }
+}
+
+/// The `use` item that starts at `at`, its `;` included; `use<'a>` of a bound is none.
+fn used(trees: &[TokenTree], at: usize) -> Option<&[TokenTree]> {
+    if !matches!(trees.get(at), Some(TokenTree::Ident(keyword)) if keyword == "use")
+        || trees
+            .get(at + 1)
+            .is_some_and(|tree| is_punctuation(tree, '<'))
+    {
+        return None;
+    }
+    let end = trees[at..]
+        .iter()
+        .position(|tree| is_punctuation(tree, ';'))?;
+    trees.get(at..=at + end)
+}
+
+/// Whether `name` is written as a type's.
+fn is_type(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_uppercase())
+}
+
 /// The items whose name a hit is reported in.
 const ITEMS: &[&str] = &[
     "fn",
@@ -180,6 +256,8 @@ struct Scanner<'a> {
     reading: &'a Reading<'a>,
     /// The file's own constants that hold a name.
     held: &'a BTreeMap<String, BTreeSet<String>>,
+    /// The variants the file names without their type.
+    imports: &'a Imports,
     found: Vec<Hit>,
 }
 
@@ -249,6 +327,20 @@ impl Scanner<'_> {
                                     || matches!(before, TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket))
                         }
                     };
+                    // One that a `use` brings in stands alone: no path, no member, no type of one.
+                    let alone = !of_a_path(&trees[..at])
+                        && !of_a_path(trees.get(..at + 3).unwrap_or_default())
+                        && !before.is_some_and(|before| {
+                            is_punctuation(before, '.')
+                                || matches!(before, TokenTree::Ident(word) if word == "as")
+                        });
+                    let brought = if alone {
+                        self.imports.variants.get(&written)
+                    } else {
+                        None
+                    };
+                    let variant = variant || brought.is_some() || (alone && self.imports.whole);
+                    let named = brought.map_or(written.as_str(), String::as_str);
                     // The constant's own declaration is counted by its value.
                     let declares_constant = is_constant(&written)
                         && before.is_some_and(|tree| {
@@ -256,7 +348,10 @@ impl Scanner<'_> {
                         });
                     let line = identifier.span().start().line;
                     if !declares_constant || !self.held.contains_key(&written) {
-                        self.identifier(line, &current, &written, variant);
+                        self.identifier(line, &current, named, variant);
+                    }
+                    if written == CONTRACTS {
+                        self.contracts(line, &current, &trees[at + 1..]);
                     }
                 }
             }
@@ -284,13 +379,53 @@ impl Scanner<'_> {
                     In::Words => holds(&held, &name.words),
                     In::Spelled => spells(written, &name.text),
                     In::WholeIdentifier => written == name.text,
-                    In::Variant => variant && capital && held == [name.text.as_str()],
-                    In::WordsOfText | In::SpelledInText | In::WholeText => false,
+                    In::Variant => variant && capital && held == name.words,
+                    In::Owner => owns(&held, &name.words),
+                    In::WordsOfText
+                    | In::SpelledInText
+                    | In::WholeText
+                    | In::Contract
+                    | In::Route
+                    | In::Section => false,
                 })
                 .map(|name| name.called()),
         );
         for name in longest(found) {
             self.hit(line, item, name, written);
+        }
+    }
+
+    /// The modules of the generated contracts named by `rest`, what follows their crate's name.
+    fn contracts(&mut self, line: usize, item: &str, rest: &[TokenTree]) {
+        let modules: Vec<String> = match rest {
+            [first, second, TokenTree::Ident(module), ..]
+                if is_punctuation(first, ':') && is_punctuation(second, ':') =>
+            {
+                vec![module.to_string()]
+            }
+            [first, second, TokenTree::Group(group), ..]
+                if is_punctuation(first, ':') && is_punctuation(second, ':') =>
+            {
+                let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+                trees
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| {
+                        at.checked_sub(1)
+                            .and_then(|before| trees.get(before))
+                            .is_none_or(|before| is_punctuation(before, ','))
+                    })
+                    .map(|(_, tree)| tree.to_string())
+                    .collect()
+            }
+            _ => return,
+        };
+        for module in modules {
+            for name in self.reading.names {
+                if name.within == In::Contract && name.text.replace('-', "_") == module {
+                    self.hit(line, item, name.called(), &format!("{CONTRACTS}::{module}"));
+                }
+            }
         }
     }
 
@@ -305,13 +440,18 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether the tokens end with `::`.
+fn of_a_path(trees: &[TokenTree]) -> bool {
+    matches!(trees, [.., first, second] if is_punctuation(first, ':') && is_punctuation(second, ':'))
+}
+
 /// The type whose path the tokens end with, `Reach` of `Reach::`: a module's name is none.
 fn of_a_type(trees: &[TokenTree]) -> Option<String> {
     match trees {
         [.., TokenTree::Ident(of), first, second]
             if is_punctuation(first, ':') && is_punctuation(second, ':') =>
         {
-            Some(of.to_string()).filter(|of| of.starts_with(|c: char| c.is_uppercase()))
+            Some(of.to_string()).filter(|of| is_type(of))
         }
         _ => None,
     }
@@ -339,4 +479,44 @@ pub(super) fn scan_migration(source: &str, text: &str, names: &[&Name]) -> Vec<H
                 })
         })
         .collect()
+}
+
+/// The names of the features one manifest declares: a feature is named after a Plane when it is its
+/// kind, or starts with it.
+pub(super) fn scan_manifest(source: &str, text: &str, names: &[&Name]) -> Vec<Hit> {
+    let mut found = Vec::new();
+    let mut declares = false;
+    for (index, line) in text.lines().enumerate() {
+        if line.starts_with('[') {
+            declares = line.trim() == "[features]";
+            continue;
+        }
+        // An array may go on over the next lines, each of them indented.
+        let Some((feature, _)) = line.split_once('=').filter(|(feature, _)| {
+            declares && feature.starts_with(|c: char| c.is_alphanumeric() || c == '"')
+        }) else {
+            continue;
+        };
+        let feature = feature.trim().trim_matches('"');
+        let held = words(feature);
+        let mut of = names_in_text(feature, names);
+        of.extend(
+            names
+                .iter()
+                .filter(|name| {
+                    name.within == In::Owner
+                        && held.len() > name.words.len()
+                        && held.starts_with(&name.words)
+                })
+                .map(|name| name.called()),
+        );
+        found.extend(longest(of).into_iter().map(|name| Hit {
+            source: source.to_owned(),
+            line: index + 1,
+            item: "[features]".to_owned(),
+            name,
+            written: feature.to_owned(),
+        }));
+    }
+    found
 }

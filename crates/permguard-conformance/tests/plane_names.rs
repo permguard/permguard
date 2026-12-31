@@ -117,7 +117,7 @@ fn a_ring_a_task_a_section_a_table_and_a_metric_are_found() {
         fn task() { run(TaskType::PolicyMirror); run("zone.secrets"); }
         fn section(notp: NotpSection) { read("PERMGUARD_EVALUATION_QUEUE"); read("tenants"); }
         fn table() { query("SELECT head FROM permguard_ledger_refs WHERE zone = $1"); }
-        fn metric() { count("permguard_gc_sweeps_total"); }
+        fn metric() { count("permguard_gc_sweeps_total"); count("permguard_gc_rounds"); }
         fn evidence() { permguard_decisions::open(); }
     "#;
     assert_eq!(
@@ -133,9 +133,123 @@ fn a_ring_a_task_a_section_a_table_and_a_metric_are_found() {
             ("section", "evaluation queue"),
             ("section", "\"tenants\""),
             ("table", "permguard_ledger_refs"),
+            ("metric", "permguard_gc_sweeps_total"),
             ("metric", "permguard_gc"),
             ("evidence", "permguard_decisions"),
         ])
+    );
+}
+
+/// The names of the contracts are read from `contracts/openapi`: the documents of one Plane, and the
+/// routes it answers.
+#[test]
+fn a_contract_of_a_plane_and_its_routes_are_found() {
+    let source = r#"
+        fn embed() { include_str!("../../../contracts/openapi/catalog.json"); embed!("notp.json"); }
+        fn routes() {
+            get("/control/v1/zones"); get("/audit/v1/records"); get("/inventory/v1/hosts");
+            get("/catalog/v1/zones"); get("/access/v1/evaluation"); get("/decisions/v1/records");
+            get("https://host/events/v1alpha1/{zone}");
+        }
+        fn discovers() { get("/.well-known/permguard-platform"); }
+        fn hosts() { get("/host/v1/keys"); embed!("host.json"); get("/healthz"); say("/data/volume"); }
+    "#;
+    assert_eq!(
+        found(source),
+        pairs(&[
+            ("embed", "catalog.json"),
+            ("embed", "notp.json"),
+            ("routes", "/control/v…"),
+            ("routes", "/audit/v…"),
+            ("routes", "/inventory/v…"),
+            ("routes", "/catalog/v…"),
+            ("routes", "/access/v…"),
+            ("routes", "/decisions/v…"),
+            ("routes", "/events/v…"),
+            ("discovers", ".well-known/permguard-platform"),
+        ])
+    );
+}
+
+/// The metrics are read from where the Planes declare them, and one under a kind's own name is a
+/// Plane's before it is declared; so is a setting.
+#[test]
+fn a_metric_and_a_setting_of_a_plane_are_found() {
+    let source = r#"
+        fn declared() {
+            count("permguard_store_objects"); count("permguard_store_bytes");
+            count("permguard_audit_hosts"); count("permguard_audit_quarantine_bytes");
+            count("permguard_inventory_walk_seconds");
+        }
+        fn added() { count("permguard_control_rounds_total"); read("PERMGUARD_CONTROL_ROUNDS"); }
+        fn dotted() {
+            read("membership.lease_ttl"); read("tenants.fence_window"); read("evaluation.workers");
+            read("decisions.log_mode"); say("set `inventory.host_dead` to 5m");
+        }
+        fn of_the_host() { count("permguard_store"); read("host.id"); say("the tenants. Each"); }
+    "#;
+    assert_eq!(
+        found(source),
+        pairs(&[
+            ("declared", "permguard_store_objects"),
+            ("declared", "permguard_store_bytes"),
+            ("declared", "permguard_audit_hosts"),
+            ("declared", "permguard_audit_quarantine_bytes"),
+            ("declared", "permguard_inventory_walk_seconds"),
+            ("added", "permguard_control"),
+            ("added", "PERMGUARD_CONTROL"),
+            ("dotted", "membership.…"),
+            ("dotted", "tenants.…"),
+            ("dotted", "fence window"),
+            ("dotted", "evaluation.…"),
+            ("dotted", "decisions.…"),
+            ("dotted", "host dead"),
+        ])
+    );
+}
+
+#[test]
+fn what_a_plane_owns_and_its_generated_contract_are_found() {
+    let source = r#"
+        use permguard_contracts::control::v1 as wire;
+        use permguard_contracts::{audit, health, inventory::v1::Report};
+        fn owned(control_config: u8, settings: InventorySettings) -> ControlStore {}
+        fn others(dual_control_config: u8, audit: AuditSchema, record: PlatformStore, data_root: u8) {}
+    "#;
+    assert_eq!(
+        found(source),
+        pairs(&[
+            ("<file>", "contracts::control"),
+            ("<file>", "contracts::audit"),
+            ("<file>", "contracts::inventory"),
+            ("owned", "control_…"),
+            ("owned", "inventory_…"),
+            ("owned", "control_…"),
+        ])
+    );
+}
+
+#[test]
+fn a_variant_a_use_brings_in_is_found_where_it_stands_alone() {
+    assert_eq!(
+        found(
+            "use PlaneKind::{Control, Data as Mirrored};\n\
+             fn a(k: PlaneKind) { match k { Control => 1, Mirrored => 2, http::Control => 3 } }"
+        ),
+        pairs(&[
+            ("<file>", "::control"),
+            ("<file>", "::data"),
+            ("a", "::control"),
+            ("a", "::data"),
+        ])
+    );
+    assert_eq!(
+        found("fn a(k: PlaneKind) { use PlaneKind::*; match k { Inventory => 1, _ => 2 } }"),
+        pairs(&[("a", "::inventory")])
+    );
+    assert_eq!(
+        found("use syn::Data; use http::Control;\nfn a(d: Data, c: Control) {}"),
+        pairs(&[])
     );
 }
 
@@ -288,6 +402,39 @@ fn each_crate_is_read_by_its_scope() {
     );
 }
 
+/// A build script and a feature ship what they name as a source does.
+#[test]
+fn a_build_script_and_a_feature_of_a_shared_crate_are_read() {
+    let workspace = Workspace::new(
+        "plane-names-build",
+        &[
+            (
+                "permguard-host/Cargo.toml",
+                "[package]\ndescription = \"control\"\n\n[features]\ndefault = []\n\
+                 control = [\n    \"dep:permguard-core\",\n]\ncontrol-api = []\npkcs11 = []\n\n\
+                 [dependencies]\ndata = \"1\"\n",
+            ),
+            ("permguard-host/src/lib.rs", ""),
+            (
+                "permguard-host/build.rs",
+                "fn main() { compile(\"control-plane.proto\"); }",
+            ),
+            ("permguard-control-plane/Cargo.toml", ""),
+            ("permguard-control-plane/src/lib.rs", ""),
+            ("permguard-data-plane/Cargo.toml", ""),
+            ("permguard-data-plane/src/lib.rs", ""),
+        ],
+    );
+    assert_eq!(
+        workspace.found().expect("every crate has a scope"),
+        [
+            "crates/permguard-host/Cargo.toml:6 \"control\"",
+            "crates/permguard-host/Cargo.toml:9 control_…",
+            "crates/permguard-host/build.rs:1 control plane",
+        ]
+    );
+}
+
 #[test]
 fn a_crate_with_no_scope_is_refused() {
     let workspace = Workspace::new(
@@ -313,17 +460,24 @@ fn hit(item: &str, name: &str) -> Hit {
     }
 }
 
-fn kept(within: &[&str], names: &[&str]) -> Kept {
+fn counts(names: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    names
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect()
+}
+
+fn kept(within: &[&str], names: &[(&str, usize)]) -> Kept {
     Kept {
         source: "a.rs".to_owned(),
         within: within.iter().map(ToString::to_string).collect(),
-        names: names.iter().map(ToString::to_string).collect(),
+        names: counts(names),
         part: None,
         reason: "on purpose".to_owned(),
     }
 }
 
-fn closed(within: &[&str], names: &[&str]) -> Kept {
+fn closed(within: &[&str], names: &[(&str, usize)]) -> Kept {
     Kept {
         part: Some(Part::Ids),
         ..kept(within, names)
@@ -335,10 +489,7 @@ fn exception(until: &str, names: &[(&str, usize)]) -> Exception {
         source: "a.rs".to_owned(),
         within: Vec::new(),
         until: until.to_owned(),
-        names: names
-            .iter()
-            .map(|(name, count)| ((*name).to_owned(), *count))
-            .collect(),
+        names: counts(names),
     }
 }
 
@@ -363,12 +514,12 @@ fn the_lists_only_shrink() {
             },
         )
     };
-    let notp = || vec![kept(&[], &["notp"])];
+    let notp = || vec![kept(&[], &[("notp", 1)])];
 
     // What is kept in `a` leaves the two in `b` to count.
     assert_eq!(
         judged(
-            vec![closed(&["a"], &["data plane"])],
+            vec![closed(&["a"], &[("data plane", 1)])],
             notp(),
             vec![exception("WP-08", &[("data plane", 2)])]
         ),
@@ -411,24 +562,53 @@ fn the_lists_only_shrink() {
     );
     assert_eq!(
         judged(
-            vec![closed(&["a", "b", "d"], &["data plane", "audit plane"])],
+            vec![closed(
+                &["a", "b", "d"],
+                &[("data plane", 3), ("audit plane", 1)]
+            )],
             notp(),
             vec![]
         ),
         [
-            "closed: a.rs no longer holds audit plane: strike it",
             "closed: `d` of a.rs holds none of its names any more: strike it",
+            "closed: a.rs in `a`, `b`, `d` no longer holds audit plane: strike it",
         ]
     );
     assert_eq!(
         judged(
-            vec![kept(&[], &["data plane"])],
-            vec![closed(&[], &["notp"])],
+            vec![kept(&[], &[("data plane", 3)])],
+            vec![closed(&[], &[("notp", 1)])],
             vec![]
         ),
         [
             "closed: a.rs: an entry has a part of rule 2 in the closed list, and there alone",
             "other: a.rs: an entry has a part of rule 2 in the closed list, and there alone",
+        ]
+    );
+    // One more of what is kept is refused as one more of what is still to go, in both lists.
+    assert_eq!(
+        judged(
+            vec![closed(&[], &[("data plane", 2)])],
+            vec![kept(&["c"], &[("notp", 2)])],
+            vec![]
+        ),
+        [
+            "a.rs holds data plane 3 times, 2 kept as on purpose: a shared crate names no Plane",
+            "  a.rs:1 in `a`: data plane (`data plane`)",
+            "  a.rs:1 in `b`: data plane (`data plane`)",
+            "  a.rs:1 in `b`: data plane (`data plane`)",
+            "other: a.rs in `c` holds notp 1 times, not 2: write 1",
+        ]
+    );
+    assert_eq!(
+        judged(
+            vec![closed(&[], &[("data plane", 3)])],
+            notp(),
+            vec![exception("WP-08", &[("data plane", 3)])]
+        ),
+        [
+            "a.rs: data plane is counted by two entries: keep one",
+            "exceptions: a.rs no longer holds data plane: strike it",
         ]
     );
     // Two packages share the file: the one that names an item counts it.
@@ -478,7 +658,7 @@ fn a_name_added_or_removed_in_the_workspace_fails_the_check() {
                     .closed
                     .iter()
                     .chain(&lists.other)
-                    .any(|kept| kept.source == hit.source && kept.names.contains(name))
+                    .any(|kept| kept.source == hit.source && kept.names.contains_key(name))
         })
         .expect("the name is in its file");
 
@@ -494,4 +674,44 @@ fn a_name_added_or_removed_in_the_workspace_fails_the_check() {
     assert_eq!(judge(&hits, &lists), [""; 0]);
     hits.push(removed);
     assert!(!judge(&hits, &lists).is_empty());
+}
+
+/// A file that names Planes on purpose, or a word of one that means something else, takes no more of
+/// them than it has.
+#[test]
+fn a_name_added_to_a_file_the_lists_keep_fails_the_check() {
+    let root = root();
+    let lists = lists(&root).expect("plane_names.json reads");
+    let names = names(&root).expect("the names of the Planes");
+    for (source, added) in [
+        (
+            "crates/permguard-runtime/src/registering.rs",
+            "fn tables(kind: Kind) { if kind == Kind::ControlPlane { control_plane_tables() } }",
+        ),
+        (
+            "crates/permguard-core/src/codes.rs",
+            "fn more() { read(\"notp\") }",
+        ),
+        (
+            "crates/permguard-host-postgres/src/audit.rs",
+            "fn more() { query(\"SELECT 1 FROM permguard_audit_reports\") }",
+        ),
+    ] {
+        let kept = |kept: &Kept| kept.source == source;
+        assert!(
+            lists.closed.iter().chain(&lists.other).any(kept),
+            "{source} is in neither list"
+        );
+        let mut hits = workspace().hits.clone();
+        let more = scan(source, added, &names);
+        assert!(!more.is_empty(), "{added}");
+        hits.extend(more);
+        let problems = judge(&hits, &lists);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("kept as") && problem.starts_with(source)),
+            "{source}: {problems:?}"
+        );
+    }
 }

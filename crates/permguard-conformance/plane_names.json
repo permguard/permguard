@@ -1,403 +1,732 @@
 {
-  "note": "What `task check:planes` finds in the shared crates (`req5-plane-isolation.md` ISO-003). `closed` names Planes on purpose, in the four parts rule 2 keeps, and stays; `other` is a word that means something else there; `exceptions` is what is still to go: how many times a file, or the items of `within`, holds each name, and the package that removes it. A name none of them holds fails the check, and so does an entry that covers nothing, or a count that is no longer the one found.",
+  "note": "What `task check:planes` finds in the shared crates (`req5-plane-isolation.md` ISO-003). `closed` names Planes on purpose, in the four parts rule 2 keeps, and stays; `other` is a word that means something else there; `exceptions` is what is still to go, with the package that removes it. Every entry says how many times a file, or the items of `within`, holds each name: a name none of them holds fails the check, one more of a name that is known too, and so does a count that is no longer the one found.",
   "closed": [
     {
       "source": "crates/permguard-core/src/authz.rs",
-      "names": ["\"audit\"", "\"authority\"", "\"control\"", "\"data\"", "\"inventory\"", "\"platform\"", "::platform", "authority plane", "data plane", "decisions ship", "events import", "events ship", "plane/authority", "policy mirror", "zone secrets"],
+      "names": {
+        "\"audit\"": 3,
+        "\"authority\"": 7,
+        "\"control\"": 10,
+        "\"data\"": 9,
+        "\"inventory\"": 3,
+        "\"platform\"": 1,
+        "::platform": 3,
+        "authority plane": 8,
+        "authority_…": 1,
+        "data plane": 2,
+        "decisions ship": 5,
+        "events import": 5,
+        "events ship": 5,
+        "membership.…": 12,
+        "plane/authority": 1,
+        "policy mirror": 5,
+        "tenants.…": 5,
+        "zone secrets": 5
+      },
       "part": "authorization",
       "reason": "the authorization model, with its operations, its resources and the Plane each fits"
     },
     {
       "source": "crates/permguard-core/src/codes.rs",
-      "names": ["decision log", "notp", "response signing"],
+      "names": {
+        "decision log": 2,
+        "notp": 41,
+        "response signing": 2
+      },
       "part": "contracts",
       "reason": "the registered codes"
     },
     {
+      "source": "crates/permguard-core/src/config.rs",
+      "names": {
+        "PERMGUARD_PLATFORM": 21
+      },
+      "part": "platform",
+      "reason": "the platform record: how a Host reaches it and what it holds it by"
+    },
+    {
+      "source": "crates/permguard-core/src/config.rs",
+      "names": {
+        "PERMGUARD_INVENTORY": 5
+      },
+      "part": "platform",
+      "reason": "the reports every Host makes"
+    },
+    {
+      "source": "crates/permguard-core/src/config_file.rs",
+      "names": {
+        "PERMGUARD_PLATFORM": 8
+      },
+      "part": "platform",
+      "reason": "the platform record: how a Host reaches it and what it holds it by"
+    },
+    {
+      "source": "crates/permguard-core/src/config_file.rs",
+      "names": {
+        "PERMGUARD_INVENTORY": 2
+      },
+      "part": "platform",
+      "reason": "the reports every Host makes"
+    },
+    {
       "source": "crates/permguard-core/src/domains.rs",
-      "names": ["audit plane", "authority plane", "control plane", "data plane", "decision log", "dogwood", "inventory plane", "mirror", "notp"],
+      "names": {
+        "audit plane": 6,
+        "authority plane": 3,
+        "control plane": 3,
+        "data plane": 6,
+        "decision log": 3,
+        "decisions.…": 4,
+        "dogwood": 45,
+        "inventory plane": 3,
+        "mirror": 3,
+        "notp": 9
+      },
       "part": "contracts",
       "reason": "what is signed, the media types and the services, each spelled once"
     },
     {
+      "source": "crates/permguard-core/src/fence.rs",
+      "names": {
+        "tenants.…": 1
+      },
+      "part": "authorization",
+      "reason": "the operation a fence is set by"
+    },
+    {
       "source": "crates/permguard-core/src/identifier/reference.rs",
-      "names": ["audit plane", "authority plane", "control plane", "data plane", "inventory plane"],
+      "names": {
+        "audit plane": 1,
+        "authority plane": 1,
+        "control plane": 3,
+        "data plane": 2,
+        "inventory plane": 1
+      },
       "part": "ids",
       "reason": "the ids and their kinds"
     },
     {
       "source": "crates/permguard-core/src/planes/discovery.rs",
       "within": ["AUDIT", "AUTHORITY", "CONTROL", "DATA", "INVENTORY", "PLATFORM"],
-      "names": ["\"audit\"", "\"authority\"", "\"control\"", "\"data\"", "\"inventory\"", "\"platform\"", "audit plane", "authority plane", "control plane", "data plane", "inventory plane", "platform plane"],
+      "names": {
+        "\"audit\"": 1,
+        "\"authority\"": 1,
+        "\"control\"": 1,
+        "\"data\"": 1,
+        "\"inventory\"": 1,
+        "\"platform\"": 1,
+        "audit plane": 1,
+        "authority plane": 1,
+        "control plane": 1,
+        "data plane": 1,
+        "inventory plane": 1,
+        "platform plane": 1
+      },
       "part": "ids",
       "reason": "the ids and their kinds: the names a Plane is known by"
     },
     {
       "source": "crates/permguard-core/src/platform.rs",
+      "names": {
+        "PERMGUARD_PLATFORM": 2
+      },
+      "part": "platform",
+      "reason": "the platform record: how a Host reaches it and what it holds it by"
+    },
+    {
+      "source": "crates/permguard-core/src/platform.rs",
       "within": ["SETTING_INFRASTRUCTURE_SOURCES", "check_host", "new"],
-      "names": ["platform plane"],
+      "names": {
+        "platform plane": 3
+      },
       "part": "platform",
       "reason": "the platform record: what a Host states of it"
     },
     {
       "source": "crates/permguard-core/src/platform/record.rs",
-      "names": ["\"platform\"", "::authority", "::platform", "audit plane", "authority plane", "inventory plane", "platform plane"],
+      "names": {
+        "\"platform\"": 1,
+        "::authority": 3,
+        "::platform": 3,
+        "audit plane": 1,
+        "authority plane": 6,
+        "inventory plane": 1,
+        "platform plane": 3
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-decisions/src/stream.rs",
-      "names": ["data attest"],
+      "names": {
+        "data attest": 2
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-events/src/lib.rs",
-      "names": ["data plane"],
+      "names": {
+        "data plane": 1
+      },
       "part": "contracts",
       "reason": "the class a producer signs"
     },
     {
       "source": "crates/permguard-events/src/record.rs",
-      "names": ["data plane"],
+      "names": {
+        "data plane": 5
+      },
       "part": "contracts",
       "reason": "the class a producer signs"
     },
     {
       "source": "crates/permguard-events/src/stream.rs",
-      "names": ["data attest"],
+      "names": {
+        "data attest": 2
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-host-postgres-s3/src/import.rs",
       "within": ["host"],
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host-postgres-s3/src/import.rs",
       "within": ["host_state"],
-      "names": ["\"platform\""],
+      "names": {
+        "\"platform\"": 1
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-host-postgres-s3/src/import.rs",
       "within": ["host_state"],
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 1
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
+      "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
+      "names": {
+        "permguard_platform": 1
+      },
+      "part": "platform",
+      "reason": "the platform record: its table"
+    },
+    {
       "source": "crates/permguard-host-postgres/src/backups.rs",
-      "names": ["authority tokens"],
+      "names": {
+        "authority tokens": 2
+      },
       "part": "authorization",
       "reason": "the authorization model: the revocations a cut-off store still takes"
     },
     {
+      "source": "crates/permguard-host-postgres/src/host_state.rs",
+      "names": {
+        "permguard_platform": 3
+      },
+      "part": "platform",
+      "reason": "the platform record: its table"
+    },
+    {
       "source": "crates/permguard-host-postgres/src/mutations.rs",
-      "names": ["authority tokens"],
+      "names": {
+        "authority tokens": 1
+      },
       "part": "authorization",
       "reason": "the authorization model: the revocations a cut-off store still takes"
     },
     {
       "source": "crates/permguard-host/src/api/authority.rs",
-      "names": ["\"authority\"", "authority plane", "authority trust"],
+      "names": {
+        "\"authority\"": 3,
+        "authority plane": 5,
+        "authority trust": 12
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/api/peer_planes.rs",
-      "names": ["audit plane", "inventory plane"],
+      "names": {
+        "audit plane": 3,
+        "inventory plane": 2
+      },
       "part": "platform",
       "reason": "the shipping and the reports every Host makes: the kind each is sent to"
     },
     {
       "source": "crates/permguard-host/src/api/plans.rs",
-      "names": ["authority trust"],
+      "names": {
+        "authority trust": 3
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
+      "source": "crates/permguard-host/src/api/plans.rs",
+      "names": {
+        "membership.…": 4
+      },
+      "part": "authorization",
+      "reason": "the operation each plan needs"
+    },
+    {
       "source": "crates/permguard-host/src/audit/backlog.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 5
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/mod.rs",
       "within": ["AUDIT_AUTHORITY_TRUST_PLANNED"],
-      "names": ["authority trust"],
+      "names": {
+        "authority trust": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/audit/mod.rs",
       "within": ["HANDOVER_AUDIT_PLANE", "Inner", "REGISTRY", "assemble", "hand_over", "name_audit_plane", "over_with_queue"],
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 15
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/record.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 5
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/ship.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 54
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/store.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 1
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/verify.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 7
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/audit/witness.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 1
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/authz/access_tokens.rs",
-      "names": ["authority plane", "authority tokens"],
+      "names": {
+        "authority plane": 3,
+        "authority tokens": 3
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/authority.rs",
-      "names": ["authority plane", "authority trust"],
+      "names": {
+        "authority plane": 10,
+        "authority trust": 3
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/mapper.rs",
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/published.rs",
-      "names": ["authority plane", "authority tokens", "authority trust"],
+      "names": {
+        "authority plane": 12,
+        "authority tokens": 2,
+        "authority trust": 3
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/server.rs",
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/status_lists.rs",
-      "names": ["authority plane", "authority tokens"],
+      "names": {
+        "authority plane": 2,
+        "authority tokens": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/backend.rs",
       "within": ["offline_audit"],
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 1
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-host/src/composition.rs",
       "within": ["AUTHORITY_TOKENS", "AUTHORITY_TRUST", "CONTROL_ATTEST", "DATA_ATTEST", "FIRST_PARTY_RINGS", "RING", "TYPE"],
-      "names": ["authority tokens", "authority trust", "control attest", "data attest", "notp"],
+      "names": {
+        "authority tokens": 5,
+        "authority trust": 4,
+        "control attest": 5,
+        "data attest": 6,
+        "notp": 1
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-host/src/credential.rs",
       "within": ["own_identifier"],
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 2
+      },
       "part": "authorization",
       "reason": "the authorization model: the published Identity Sources"
     },
     {
       "source": "crates/permguard-host/src/inventory.rs",
-      "names": ["decisions", "inventory plane"],
+      "names": {
+        "decisions": 5,
+        "inventory plane": 6
+      },
       "part": "platform",
       "reason": "the reports every Host makes"
     },
     {
       "source": "crates/permguard-host/src/keys/ring.rs",
-      "names": ["authority tokens", "authority trust", "control attest", "data attest"],
+      "names": {
+        "authority tokens": 3,
+        "authority trust": 3,
+        "control attest": 3,
+        "data attest": 3
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-host/src/membership/registration/host.rs",
       "within": ["InProcess", "at_control_planes", "audit", "audit_link", "fmt", "inventory", "inventory_link", "publish_audit_link", "publish_inventory_link"],
-      "names": ["\"audit\"", "\"inventory\"", "audit plane", "control planes", "inventory plane"],
+      "names": {
+        "\"audit\"": 1,
+        "\"inventory\"": 1,
+        "audit plane": 4,
+        "control planes": 1,
+        "inventory plane": 4
+      },
       "part": "platform",
       "reason": "the registration every Host makes, at the shared Planes too"
     },
     {
       "source": "crates/permguard-host/src/membership/registration/revocations.rs",
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 2
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane, and its revocations"
     },
     {
       "source": "crates/permguard-host/src/operations/mutation.rs",
-      "names": ["authority tokens"],
+      "names": {
+        "authority tokens": 2
+      },
       "part": "authorization",
       "reason": "the authorization model: the revocations a cut-off store still takes"
     },
     {
       "source": "crates/permguard-host/src/operations/plan.rs",
-      "names": ["authority trust"],
+      "names": {
+        "membership.…": 2
+      },
+      "part": "authorization",
+      "reason": "an operation's name: what a plan of it needs"
+    },
+    {
+      "source": "crates/permguard-host/src/operations/plan.rs",
+      "names": {
+        "authority trust": 3
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-host/src/platform.rs",
-      "names": ["\"platform\"", "authority plane", "platform plane"],
+      "names": {
+        "\"platform\"": 6,
+        "authority plane": 1,
+        "platform plane": 11
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-host/src/platform/document.rs",
-      "names": ["\"audit\"", "\"inventory\"", "\"platform\"", "authority plane"],
+      "names": {
+        "\"audit\"": 1,
+        "\"inventory\"": 1,
+        "\"platform\"": 1,
+        ".well-known/permguard-platform": 1,
+        "/platform/v…": 1,
+        "authority plane": 4
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-host/src/platform/document.rs",
       "within": ["<file>", "publish"],
-      "names": ["platform plane"],
+      "names": {
+        "platform plane": 2
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-host/src/restore.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 22
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail: the seal a restore judges it by"
     },
     {
       "source": "crates/permguard-host/src/restore/reconcile.rs",
-      "names": ["audit plane", "audit planes"],
+      "names": {
+        "audit plane": 18,
+        "audit planes": 3
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail: the seal a restore judges it by"
     },
     {
       "source": "crates/permguard-host/src/rules.rs",
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 1
+      },
       "part": "authorization",
       "reason": "the authorization model"
     },
     {
       "source": "crates/permguard-host/src/spaces.rs",
       "within": ["runs_in_a_space"],
-      "names": ["audit plane", "authority plane", "control plane", "data plane", "inventory plane", "platform plane"],
+      "names": {
+        "audit plane": 1,
+        "authority plane": 1,
+        "control plane": 1,
+        "data plane": 1,
+        "inventory plane": 1,
+        "platform plane": 1
+      },
       "part": "ids",
       "reason": "the ids and their kinds: which kinds have a space"
     },
     {
       "source": "crates/permguard-mirror/src/pull.rs",
-      "names": ["control attest"],
+      "names": {
+        "control attest": 3
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-mirror/src/verify.rs",
-      "names": ["control attest"],
+      "names": {
+        "control attest": 8
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-objects/src/refstate.rs",
-      "names": ["notp"],
+      "names": {
+        "notp": 2
+      },
       "part": "contracts",
       "reason": "a signed type"
     },
     {
       "source": "crates/permguard-objects/src/statement.rs",
-      "names": ["notp"],
+      "names": {
+        "notp": 1
+      },
       "part": "contracts",
       "reason": "a signed type"
     },
     {
       "source": "crates/permguard-runtime/src/audit_ship.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 52,
+        "permguard_audit": 6
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-runtime/src/composition.rs",
       "within": ["authorization_for"],
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
       "source": "crates/permguard-runtime/src/composition.rs",
       "within": ["platform_record", "published"],
-      "names": ["platform plane"],
+      "names": {
+        "platform plane": 2
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
       "source": "crates/permguard-runtime/src/objectives.rs",
-      "names": ["audit plane"],
+      "names": {
+        "audit plane": 7
+      },
       "part": "platform",
       "reason": "the shipping of a Host's own audit trail"
     },
     {
       "source": "crates/permguard-runtime/src/registering.rs",
-      "names": ["audit plane", "control plane", "control planes", "inventory plane"],
+      "names": {
+        "audit plane": 10,
+        "control plane": 1,
+        "control planes": 3,
+        "inventory plane": 1
+      },
       "part": "platform",
       "reason": "the registration every Host makes, at the shared Planes too"
     },
     {
       "source": "crates/permguard-runtime/src/reporting.rs",
-      "names": ["inventory plane"],
+      "names": {
+        "inventory plane": 5,
+        "permguard_inventory": 1
+      },
       "part": "platform",
       "reason": "the reports every Host makes"
     },
     {
-      "source": "crates/permguard-server/src/host_api/http.rs",
-      "within": ["host_routes"],
-      "names": ["authority trust"],
+      "source": "crates/permguard-server/Cargo.toml",
+      "names": {
+        "authority_…": 1
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
+      "source": "crates/permguard-server/src/app.rs",
+      "names": {
+        "authority_…": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
+      "source": "crates/permguard-server/src/host_api/http.rs",
+      "within": ["host_routes"],
+      "names": {
+        "authority trust": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
+      "source": "crates/permguard-server/src/host_api/http.rs",
+      "within": ["list_plans"],
+      "names": {
+        "membership.…": 1
+      },
+      "part": "authorization",
+      "reason": "the operation each plan needs"
+    },
+    {
       "source": "crates/permguard-server/src/plane/in_process.rs",
-      "names": ["platform plane"],
+      "names": {
+        "platform plane": 1
+      },
       "part": "platform",
       "reason": "the platform record"
     },
     {
+      "source": "crates/permguard-server/src/plane/mod.rs",
+      "names": {
+        "authority_…": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
       "source": "crates/permguard-server/src/plane/revocations.rs",
-      "names": ["authority plane"],
+      "names": {
+        "authority plane": 8
+      },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane, and its revocations"
     },
     {
       "source": "crates/permguard-stream/src/engine/mod.rs",
-      "names": ["control attest", "data attest"],
+      "names": {
+        "control attest": 3,
+        "data attest": 3
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
       "source": "crates/permguard-sync/src/round.rs",
-      "names": ["control attest"],
+      "names": {
+        "control attest": 2
+      },
       "part": "ids",
       "reason": "a ring's name, which every Host reads in what another signed"
     }
@@ -405,122 +734,219 @@
   "other": [
     {
       "source": "crates/permguard-core/src/config.rs",
+      "names": {
+        "PERMGUARD_AUDIT": 45
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
+      "source": "crates/permguard-core/src/config.rs",
       "within": ["data_directory"],
-      "names": ["\"data\""],
+      "names": {
+        "\"data\"": 1
+      },
       "reason": "the directory of the volume's data"
     },
     {
+      "source": "crates/permguard-core/src/config_file.rs",
+      "names": {
+        "PERMGUARD_AUDIT": 22
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
+      "source": "crates/permguard-host-postgres-s3/src/backup.rs",
+      "names": {
+        "permguard_audit": 8
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
       "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
-      "names": ["\"authority\""],
+      "names": {
+        "permguard_audit": 10
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
+      "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
+      "names": {
+        "\"authority\"": 3
+      },
       "reason": "the column of the Host that delivered a key"
     },
     {
       "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
-      "names": ["\"inventory\""],
+      "names": {
+        "\"inventory\"": 1
+      },
       "reason": "the column of what a backup holds"
     },
     {
+      "source": "crates/permguard-host-postgres/migrations/db/0002_audit_cursor_roots.sql",
+      "names": {
+        "permguard_audit": 1
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
+      "source": "crates/permguard-host-postgres/src/audit.rs",
+      "names": {
+        "permguard_audit": 30
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
       "source": "crates/permguard-host-postgres/src/audit_cursors.rs",
-      "names": ["\"audit\""],
+      "names": {
+        "\"audit\"": 1,
+        "permguard_audit": 3
+      },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
       "source": "crates/permguard-host/src/audit/mod.rs",
       "within": ["CAPABILITY", "DIRECTORY", "QUERY_CURSORS", "count_loss", "cursors_from_root", "hand_over", "mark_drops"],
-      "names": ["\"audit\""],
+      "names": {
+        "\"audit\"": 7
+      },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
       "source": "crates/permguard-host/src/authz/held/files.rs",
-      "names": ["\"authority\""],
+      "names": {
+        "\"authority\"": 2
+      },
       "reason": "the directory of what a Host holds of its authority"
     },
     {
       "source": "crates/permguard-host/src/composition.rs",
       "within": ["fmt"],
-      "names": ["\"audit\"", "\"tenants\""],
+      "names": {
+        "\"audit\"": 1,
+        "\"tenants\"": 1
+      },
       "reason": "a member of the type printed"
     },
     {
       "source": "crates/permguard-host/src/operations/mutation.rs",
-      "names": ["::audit"],
+      "names": {
+        "::audit": 4
+      },
       "reason": "a mutation halted by the audit, the Host's own"
     },
     {
       "source": "crates/permguard-host/src/secrets/mod.rs",
       "within": ["fmt"],
-      "names": ["\"authority\""],
+      "names": {
+        "\"authority\"": 1
+      },
       "reason": "the authority of a secret, a Host"
     },
     {
       "source": "crates/permguard-host/src/spaces.rs",
-      "names": ["\"data\""],
+      "names": {
+        "\"data\"": 6
+      },
       "reason": "the directory of a space's data, and no Data Plane"
     },
     {
       "source": "crates/permguard-host/src/spaces/tenants.rs",
-      "names": ["\"tenants\""],
+      "names": {
+        "\"tenants\"": 3
+      },
       "reason": "the directory the tenants' trees are in"
     },
     {
       "source": "crates/permguard-languages/src/conformance.rs",
-      "names": ["data plane"],
+      "names": {
+        "data plane": 11
+      },
       "reason": "the path of the test that proves a cell of the matrix"
     },
     {
       "source": "crates/permguard-languages/src/worker.rs",
-      "names": ["\"data\""],
+      "names": {
+        "\"data\"": 6
+      },
       "reason": "a member of a policy's input"
     },
     {
       "source": "crates/permguard-mirror/src/layout.rs",
-      "names": ["\"tenants\""],
+      "names": {
+        "\"tenants\"": 3
+      },
       "reason": "the directory the tenants' trees are in"
     },
     {
       "source": "crates/permguard-mirror/src/state.rs",
       "within": ["decode"],
-      "names": ["\"authority\""],
+      "names": {
+        "\"authority\"": 1
+      },
       "reason": "the authority a mirror's head is signed by, a Host"
     },
     {
       "source": "crates/permguard-offline/src/custody/transit.rs",
-      "names": ["\"data\""],
+      "names": {
+        "\"data\"": 1
+      },
       "reason": "a member of what the KMS answers"
     },
     {
       "source": "crates/permguard-server/src/app/cli.rs",
-      "names": ["::audit"],
+      "names": {
+        "::audit": 1
+      },
       "reason": "the command over the Host's own trail"
     },
     {
       "source": "crates/permguard-server/src/command.rs",
-      "names": ["::audit"],
+      "names": {
+        "::audit": 1
+      },
       "reason": "the command over the Host's own trail"
     },
     {
+      "source": "crates/permguard-std/Cargo.toml",
+      "names": {
+        "\"audit\"": 1
+      },
+      "reason": "the Host's own audit trail, and no Audit Plane"
+    },
+    {
       "source": "crates/permguard-std/src/audit.rs",
-      "names": ["\"audit\""],
+      "names": {
+        "\"audit\"": 2
+      },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
       "source": "crates/permguard-std/src/lib.rs",
-      "names": ["\"audit\""],
+      "names": {
+        "\"audit\"": 1
+      },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
       "source": "crates/permguard-stream/src/engine/consumer/store.rs",
-      "names": ["\"tenants\""],
+      "names": {
+        "\"tenants\"": 4
+      },
       "reason": "the directory the tenants' trees are in"
     },
     {
       "source": "crates/permguard-transport/src/drain.rs",
-      "names": ["::data"],
+      "names": {
+        "::data": 1
+      },
       "reason": "the type of what a body carries"
     },
     {
       "source": "crates/permguard-transport/src/surface.rs",
-      "names": ["::data"],
+      "names": {
+        "::data": 1
+      },
       "reason": "the type of what a body carries"
     }
   ],
@@ -579,8 +1005,10 @@
         "control attest": 6,
         "control plane": 8,
         "control planes": 4,
+        "control_…": 9,
         "data attest": 8,
         "data plane": 6,
+        "data_…": 10,
         "decisions": 30,
         "decisions ship": 2,
         "events import": 2,
@@ -600,10 +1028,10 @@
       "source": "crates/permguard-runtime/src/objectives.rs",
       "until": "WP-04",
       "names": {
-        "mirror": 7,
-        "permguard_decisions": 1,
+        "mirror": 6,
+        "permguard_decisions_spool_bytes": 1,
         "permguard_stream": 1,
-        "permguard_sync": 1
+        "permguard_sync_mirror_age_seconds": 1
       }
     },
     {
@@ -633,6 +1061,14 @@
       }
     },
     {
+      "source": "crates/permguard-server/src/app.rs",
+      "until": "WP-04",
+      "names": {
+        "control_…": 2,
+        "data_…": 2
+      }
+    },
+    {
       "source": "crates/permguard-server/src/app/cli.rs",
       "until": "WP-04",
       "names": {
@@ -644,7 +1080,16 @@
       "source": "crates/permguard-server/src/plane/admission.rs",
       "until": "WP-04",
       "names": {
-        "notp": 2
+        "audit.json": 2,
+        "authority.json": 2,
+        "catalog.json": 2,
+        "evidence-decisions.json": 2,
+        "evidence-events-v1alpha1.json": 2,
+        "inventory.json": 2,
+        "notp.json": 2,
+        "pdp-native-v1.json": 2,
+        "pdp-temporal-v1alpha1.json": 2,
+        "platform.json": 2
       }
     },
     {
@@ -658,10 +1103,16 @@
       "source": "crates/permguard-server/src/plane/mod.rs",
       "until": "WP-04",
       "names": {
+        "/control-plane/v…": 3,
+        "/data-plane/v…": 2,
+        "/decisions/v…": 2,
+        "/events/v…": 2,
         "audit plane": 1,
         "authority plane": 1,
-        "control plane": 5,
-        "data plane": 4,
+        "control plane": 2,
+        "control_…": 3,
+        "data plane": 2,
+        "data_…": 3,
         "decision log": 1,
         "inventory plane": 1
       }
@@ -679,6 +1130,7 @@
       "names": {
         "\"data\"": 1,
         "data plane": 1,
+        "membership.…": 2,
         "plane/data": 1
       }
     },
@@ -691,8 +1143,10 @@
         "authority planes": 1,
         "control attest": 1,
         "control plane": 4,
+        "control_…": 2,
         "data plane": 1,
         "events ship": 1,
+        "membership.…": 9,
         "mirror": 43,
         "policy mirror": 2
       }
@@ -701,7 +1155,8 @@
       "source": "crates/permguard-host/src/api/members/control.rs",
       "until": "WP-05",
       "names": {
-        "control plane": 3
+        "control plane": 3,
+        "membership.…": 2
       }
     },
     {
@@ -710,6 +1165,7 @@
       "names": {
         "\"control\"": 1,
         "\"data\"": 1,
+        "membership.…": 4,
         "zone secrets": 1
       }
     },
@@ -882,6 +1338,13 @@
       }
     },
     {
+      "source": "crates/permguard-runtime/src/imports.rs",
+      "until": "WP-05",
+      "names": {
+        "events.…": 1
+      }
+    },
+    {
       "source": "crates/permguard-runtime/src/join.rs",
       "until": "WP-05",
       "names": {
@@ -894,6 +1357,20 @@
       "until": "WP-05",
       "names": {
         "permguard_stream": 4
+      }
+    },
+    {
+      "source": "crates/permguard-server/src/host_api/grpc/members.rs",
+      "until": "WP-05",
+      "names": {
+        "control_…": 2
+      }
+    },
+    {
+      "source": "crates/permguard-server/src/host_api/http.rs",
+      "until": "WP-05",
+      "names": {
+        "membership.…": 4
       }
     },
     {
@@ -966,6 +1443,13 @@
       }
     },
     {
+      "source": "crates/permguard-core/src/assurance.rs",
+      "until": "WP-07",
+      "names": {
+        "decisions.…": 2
+      }
+    },
+    {
       "source": "crates/permguard-core/src/config.rs",
       "until": "WP-07",
       "names": {
@@ -974,8 +1458,10 @@
         "PERMGUARD_AUDIT_QUARANTINE": 12,
         "PERMGUARD_AUTHORITY": 3,
         "PERMGUARD_AUTHZ": 28,
-        "PERMGUARD_CONTROL": 11,
-        "PERMGUARD_DATA": 15,
+        "PERMGUARD_CONTROL": 8,
+        "PERMGUARD_CONTROL_PLANE": 3,
+        "PERMGUARD_DATA": 12,
+        "PERMGUARD_DATA_PLANE": 3,
         "PERMGUARD_DECISIONS": 50,
         "PERMGUARD_EVALUATION": 8,
         "PERMGUARD_EVENTS": 76,
@@ -992,20 +1478,25 @@
         "PERMGUARD_STREAM": 13,
         "PERMGUARD_TENANTS": 4,
         "audit plane": 1,
+        "audit quarantine": 29,
         "authority tokens": 4,
         "control attest": 3,
-        "control plane": 10,
+        "control plane": 7,
+        "control_…": 7,
         "data attest": 3,
-        "data plane": 8,
+        "data plane": 5,
+        "data_…": 8,
         "decision log": 8,
         "decisions": 25,
         "decisions ship": 1,
+        "decisions.…": 2,
         "dogwood": 7,
         "evaluation concurrency": 16,
         "evaluation queue": 13,
         "events import": 1,
+        "events.…": 1,
         "fence ack": 12,
-        "host dead after": 27,
+        "host dead": 17,
         "mirror": 30,
         "mirrors": 101,
         "notp": 68,
@@ -1042,7 +1533,7 @@
         "data plane": 1,
         "experimental section": 2,
         "fence ack": 2,
-        "host dead after": 10,
+        "host dead": 6,
         "inventory plane": 2,
         "membership section": 2,
         "mirror": 1,
@@ -1076,6 +1567,7 @@
         "data plane": 1,
         "mirror": 17,
         "mirrors": 5,
+        "mirrors.…": 1,
         "policy mirror": 1
       }
     },
@@ -1100,22 +1592,28 @@
         "\"events\"": 2,
         "\"inventory\"": 3,
         "\"platform\"": 2,
+        "PERMGUARD_AUDIT": 4,
         "PERMGUARD_AUDIT_PLANE": 3,
         "PERMGUARD_AUTHORITY": 61,
         "PERMGUARD_CONTROL": 45,
         "PERMGUARD_DATA": 53,
         "PERMGUARD_INVENTORY_PLANE": 3,
         "PERMGUARD_MIRRORS": 1,
+        "PERMGUARD_PLATFORM_PLANE": 1,
         "audit plane": 2,
         "authority plane": 7,
         "authority tokens": 1,
+        "authority_…": 2,
         "control plane": 16,
+        "control_…": 7,
         "data plane": 17,
+        "data_…": 2,
         "decisions": 27,
         "inventory plane": 1,
         "mirror": 7,
         "mirrors": 25,
-        "platform plane": 6,
+        "mirrors.…": 1,
+        "platform plane": 5,
         "policy mirror": 1
       }
     },
@@ -1239,7 +1737,8 @@
         "plane/audit": 1,
         "plane/authority": 34,
         "plane/control": 42,
-        "plane/data": 11
+        "plane/data": 11,
+        "tenants.…": 5
       }
     },
     {
@@ -1290,8 +1789,11 @@
         "PERMGUARD_INVENTORY_PLANE": 2,
         "audit plane": 8,
         "authority plane": 8,
+        "authority_…": 2,
         "control plane": 8,
+        "control_…": 2,
         "data plane": 7,
+        "data_…": 2,
         "inventory plane": 8,
         "platform plane": 8
       }
@@ -1301,6 +1803,7 @@
       "until": "WP-08",
       "names": {
         "\"control\"": 7,
+        "audit quarantine": 3,
         "plane/audit": 3,
         "plane/control": 1
       }
@@ -1329,6 +1832,29 @@
       }
     },
     {
+      "source": "crates/permguard-language-core/src/input.rs",
+      "until": "WP-08",
+      "names": {
+        "/temporal/v…": 1
+      }
+    },
+    {
+      "source": "crates/permguard-language-core/src/request.rs",
+      "until": "WP-08",
+      "names": {
+        ".well-known/permguard-pdp-v1-configuration": 1,
+        "/access/v…": 2
+      }
+    },
+    {
+      "source": "crates/permguard-language-core/src/temporal.rs",
+      "until": "WP-08",
+      "names": {
+        ".well-known/permguard-pdp-temporal-v1alpha1-configuration": 1,
+        "/temporal/v…": 1
+      }
+    },
+    {
       "source": "crates/permguard-mirror/src/block.rs",
       "until": "WP-08",
       "names": {
@@ -1349,8 +1875,11 @@
         "PERMGUARD_KEYS_TOKENS": 2,
         "authority tokens": 6,
         "authority trust": 2,
+        "authority_…": 3,
         "control attest": 3,
-        "data attest": 3
+        "control_…": 2,
+        "data attest": 3,
+        "data_…": 2
       }
     },
     {
@@ -1360,10 +1889,13 @@
         "authority plane": 1,
         "authority tokens": 5,
         "authority trust": 4,
+        "authority_…": 2,
         "control attest": 4,
         "control plane": 1,
+        "control_…": 3,
         "data attest": 4,
-        "data plane": 1
+        "data plane": 1,
+        "data_…": 3
       }
     },
     {
@@ -1439,7 +1971,8 @@
       "until": "WP-08",
       "names": {
         "data plane": 2,
-        "fence ack": 1
+        "fence ack": 1,
+        "tenants.…": 1
       }
     },
     {

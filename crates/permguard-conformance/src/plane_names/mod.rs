@@ -3,39 +3,63 @@
 
 //! The shared crates name no Plane (`req5-plane-isolation.md` Rules, 2; ISO-003).
 //!
-//! Every crate of the workspace has one [`Scope`]. This check reads the sources and the migrations
-//! of the shared ones and of the capabilities, outside test code and comments, and finds the
-//! [`Name`]s of a Plane in them:
+//! Every crate of the workspace has one [`Scope`]. This check reads the sources, the `build.rs`, the
+//! features and the migrations of the shared ones and of the capabilities, outside test code and
+//! comments, and finds the [`Name`]s of a Plane in them:
 //!
-//! | What a Plane is named by | Seen as                                                                                                |
-//! | ------------------------ | ------------------------------------------------------------------------------------------------------ |
-//! | its kind                 | `control plane` in an identifier or a text, however joined; the text `"control"`; the variant `Control` |
-//! | its ring or its task     | `control.attest`, `policy.mirror`, `CONTROL_ATTEST`, `PolicyMirror`                                     |
-//! | its section              | the text `"notp"`, `PERMGUARD_NOTP_…`, `NotpSection`, `notp`                                            |
-//! | its table or its metric  | `permguard_ledger_refs`, `permguard_evaluation_…` in a text or a migration                              |
+//! | What a Plane is named by | Seen as                                                                                                                 |
+//! | ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+//! | its kind                 | `control plane` in an identifier or a text, however joined; the text `"control"`; the variant `Control`, imported too   |
+//! | what it owns             | `ControlStore`, `inventory_settings`: its kind and one of `OWNED`, in an identifier; a feature that starts with it      |
+//! | its ring or its task     | `control.attest`, `policy.mirror`, `CONTROL_ATTEST`, `PolicyMirror`                                                     |
+//! | its section              | the text `"notp"`, `PERMGUARD_NOTP_…`, `PERMGUARD_CONTROL_…`, `membership.lease_ttl`, `NotpSection`, `notp`             |
+//! | its table or its metric  | `permguard_ledger_refs`, `permguard_evaluation_…`, `permguard_control_…` in a text or a migration                       |
+//! | its contract             | `permguard_contracts::control`, the text `catalog.json`, the route `/catalog/v1/…`, its `.well-known` document          |
 //!
 //! An identifier and a text are read as the words they are written with, so `DataPlane`,
 //! `data_plane`, `DATA_PLANE`, `"data-plane"` and `"the Data Plane"` are one name, and `metadata
 //! planes` is not. A constant that holds a name is that name wherever it is used: `SETTING_LOG_MODE`
-//! holds `PERMGUARD_DECISIONS_LOG_MODE`, and moving the constant away leaves nothing behind. The
-//! kinds and the tables are read from the Planes' own packages and migrations, so a Plane or a
-//! table added is looked for without being listed here.
+//! holds `PERMGUARD_DECISIONS_LOG_MODE`, and moving the constant away leaves nothing behind.
+//!
+//! What can be read from the Planes is, so that what is added is looked for without being listed:
+//! the kinds from their packages, the tables from their migrations, the metrics from where they and
+//! the capabilities declare them, the documents and the routes from `contracts/openapi`, whose
+//! operations say the Plane that serves each. The rings, the tasks, the sections and the families of
+//! the metrics are listed, `NAMES` in `names.rs`, beside `OWNED`.
 //!
 //! What is found is in one of the three lists of `plane_names.json`, or the check fails:
 //!
-//! | List         | Holds                                                                                              |
-//! | ------------ | -------------------------------------------------------------------------------------------------- |
-//! | `closed`     | what names Planes on purpose, in the four parts rule 2 keeps: it stays                              |
-//! | `other`      | a word of a Plane that means something else there: `"audit"`, the Host's own trail                  |
-//! | `exceptions` | today's distance from the rule: how many of each name a file holds, and the package that removes it |
+//! | List         | Holds                                                                              |
+//! | ------------ | ---------------------------------------------------------------------------------- |
+//! | `closed`     | what names Planes on purpose, in the four parts rule 2 keeps: it stays             |
+//! | `other`      | a word of a Plane that means something else there: `"audit"`, the Host's own trail |
+//! | `exceptions` | today's distance from the rule, with the package that removes it                   |
 //!
-//! An exception is a count, so a name added beside one that is known is refused, and one removed
-//! makes the number stale: the list only shrinks. An entry that covers nothing fails the check in
-//! every list.
+//! Every entry is a count of each name, so one added beside those known is refused in all three
+//! lists, and one removed makes the number stale. The Host's own metrics and settings that carry a
+//! kind's word, `permguard_audit_…`, are counted like the rest: a new one raises its number.
 //!
-//! What it does not see: a Plane named by nothing of the above, as the word `membership` in the
-//! Host, which is the packages' own to remove and `tests/build_graphs.rs`'s to hold; and a name put
-//! together at run time. `task check:planes` runs this check.
+//! What it does not see, and why:
+//!
+//! - The words `membership`, `catalog` and `stream` in an identifier (`MembershipError`,
+//!   `catalog_factory`), and `decisions` or `events` inside a longer one. The Host holds what the
+//!   first two name on more than a thousand lines, until the packages that give each a crate, whose
+//!   builds `tests/build_graphs.rs` reads.
+//! - A kind's word alone in an identifier (`control`, `data`), or before a word that is not in
+//!   `OWNED` (`data_root`, `authority_host_id`, `is_control`): each has other meanings, and more of
+//!   them than of the Plane's.
+//! - `audit` and `platform` before a word of `OWNED`: `AuditSchema` and `PlatformStore` are the
+//!   Host's trail and its record. `audit_plane_store` is seen.
+//! - A dotted name under a kind's word, `authority.identities.created`: the operations and the
+//!   audit's actions have that form too. The registry that holds them is seen by its resources,
+//!   `plane/authority`.
+//! - The route `/streams/v1`, whose document says it is every surface's.
+//! - A module of the contracts reached by another name, `use permguard_contracts as wire`, and a name
+//!   put together at run time or by a macro.
+//! - An optional dependency on a Plane's crate: `tests/crate_layers.rs` refuses the edge.
+//! - `permguard-client`, divided by Plane inside: `tests/build_graphs.rs` holds each of its features.
+//!
+//! `task check:planes` runs this check.
 
 mod lists;
 mod names;
@@ -48,7 +72,7 @@ pub use lists::{Exception, Kept, Lists, Part, judge, lists};
 use names::Of;
 pub use names::{Name, names};
 pub use scan::{Hit, scan};
-use scan::{Reading, constants, scan_migration, scan_tokens, tokens_of};
+use scan::{Reading, constants, scan_manifest, scan_migration, scan_tokens, tokens_of};
 
 use crate::planes::{packages, plane_of};
 use crate::source_tokens::{test_files, under};
@@ -144,7 +168,7 @@ pub struct Report {
 pub fn find(root: &Path) -> Result<Report, String> {
     let names = names(root)?;
     let mut sources = Vec::new();
-    let mut migrated = Vec::new();
+    let mut others = Vec::new();
     for package in packages(root)? {
         let of = match scope_of(&package) {
             Some(Scope::Shared) => None,
@@ -154,14 +178,22 @@ pub fn find(root: &Path) -> Result<Report, String> {
                 return Err(format!("{package} has no scope: give it one in SCOPES"));
             }
         };
-        for path in crate::durability::sources_of(root, &package) {
+        let folder = root.join("crates").join(&package);
+        let build = Some(folder.join("build.rs")).filter(|path| path.is_file());
+        for path in crate::durability::sources_of(root, &package)
+            .into_iter()
+            .chain(build)
+        {
             let text = read(&path)?;
             sources.push((path, text, of));
         }
         for path in migrations(root, &package) {
             let text = read(&path)?;
-            migrated.push((path, text, of));
+            others.push((path, text, of));
         }
+        let manifest = folder.join("Cargo.toml");
+        let text = read(&manifest)?;
+        others.push((manifest, text, of));
     }
     let tests = test_files(
         sources
@@ -170,7 +202,7 @@ pub fn find(root: &Path) -> Result<Report, String> {
     );
     sources.retain(|(path, _, _): &(PathBuf, String, Option<Of>)| !under(&tests, path));
     let mut report = Report {
-        files: sources.len() + migrated.len(),
+        files: sources.len() + others.len(),
         hits: Vec::new(),
     };
     let mut read_as = Vec::new();
@@ -202,10 +234,18 @@ pub fn find(root: &Path) -> Result<Report, String> {
                 .hits
                 .extend(scan_tokens(source, tokens.clone(), &reading));
         }
-        for (path, text, _) in migrated.iter().filter(|(_, _, of)| *of == scope) {
+        for (path, text, _) in others.iter().filter(|(_, _, of)| *of == scope) {
+            let read = if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+            {
+                scan_manifest
+            } else {
+                scan_migration
+            };
             report
                 .hits
-                .extend(scan_migration(&relative(root, path), text, &looked_for));
+                .extend(read(&relative(root, path), text, &looked_for));
         }
     }
     report.hits.sort();

@@ -224,7 +224,7 @@ tasks:
       - cargo test -p permguard-conformance --test identifiers --locked
 
   check:planes:
-    desc: Check that no shared crate names a Plane, its kind, section, task, table or metric; `crates/permguard-conformance/plane_names.json` lists what is kept on purpose, and what a package is to remove.
+    desc: Check that no shared crate names a Plane, its kind, section, task, table, metric or contract; `crates/permguard-conformance/plane_names.json` counts what is kept on purpose, and what a package is to remove.
     cmds:
       - cargo test -p permguard-conformance --test plane_names --locked
 

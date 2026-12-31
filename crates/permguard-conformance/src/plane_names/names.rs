@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{migrations, read};
+use super::{Scope, migrations, read, relative, scope_of};
 use crate::planes::{packages, plane_of};
 
 /// Where a name is looked for, and how it is compared.
@@ -24,8 +24,16 @@ pub(super) enum In {
     WholeText,
     /// The whole of an identifier.
     WholeIdentifier,
-    /// A variant: the identifier after `::`, or one an `enum` declares.
+    /// A variant: the identifier after `::`, one an `enum` declares, or one a `use` brings in.
     Variant,
+    /// An identifier that starts with it and goes on with one of [`OWNED`]: `control_config`.
+    Owner,
+    /// A module of the generated contracts: `permguard_contracts::control`.
+    Contract,
+    /// A text that holds it as the first part of a route: `/catalog/v1/…`.
+    Route,
+    /// A text that holds it as the first part of a dotted setting: `membership.lease_ttl`.
+    Section,
 }
 
 /// Whose a name is.
@@ -63,12 +71,59 @@ impl Name {
         match self.within {
             In::WholeText => format!("\"{}\"", self.text),
             In::Variant => format!("::{}", self.text),
+            In::Owner => format!("{}_…", self.text),
+            In::Contract => format!("contracts::{}", self.text),
+            In::Route => format!("/{}/v…", self.text),
+            In::Section => format!("{}.…", self.text),
             _ => self.text.clone(),
         }
     }
 }
 
-/// The names beside the kinds and the tables of the Planes' own migrations.
+/// What a Plane has of its own, as an identifier says it after the Plane's kind: `ControlStore`,
+/// `inventory_settings`. A kind before another word is mostly that word's: `data_root`,
+/// `audit_trail`, `is_control`.
+const OWNED: &[&str] = &[
+    "api",
+    "backend",
+    "client",
+    "config",
+    "configuration",
+    "credential",
+    "endpoint",
+    "handler",
+    "keys",
+    "listener",
+    "metrics",
+    "module",
+    "routes",
+    "schema",
+    "section",
+    "server",
+    "service",
+    "settings",
+    "signing",
+    "space",
+    "state",
+    "storage",
+    "store",
+    "tables",
+    "url",
+];
+
+/// The kinds whose word the Host uses for what is its own, its audit trail and its platform record:
+/// `AuditSchema` and `PlatformStore` are not of the Planes, so what follows the word tells nothing.
+const OF_THE_HOST: &[&str] = &["audit", "platform"];
+
+/// The words before a kind's that make another name of it.
+const NO_KIND: &[(&str, &str)] = &[
+    ("access", "control"),
+    ("cache", "control"),
+    // An operation two people approve.
+    ("dual", "control"),
+];
+
+/// The names no source of a Plane says: what is read from them is in [`names`].
 const NAMES: &[(Of, In, &[&str])] = &[
     // The rings. `AuthorityTrust` is how a Host trusts the Authority Plane, and no ring.
     (Of::Plane, In::Words, &["control attest", "data attest"]),
@@ -95,15 +150,10 @@ const NAMES: &[(Of, In, &[&str])] = &[
         In::Spelled,
         &[
             "PERMGUARD_AUDIT_HOST_DEAD",
-            "PERMGUARD_AUDIT_PLANE",
             "PERMGUARD_AUDIT_QUARANTINE",
-            "PERMGUARD_AUTHORITY",
             "PERMGUARD_AUTHZ",
-            "PERMGUARD_CONTROL",
-            "PERMGUARD_DATA",
             "PERMGUARD_EVALUATION",
             "PERMGUARD_INVENTORY_HOST_DEAD",
-            "PERMGUARD_INVENTORY_PLANE",
             "PERMGUARD_MEMBERSHIP",
             "PERMGUARD_SECRETS_COORDINATOR",
             "PERMGUARD_SECRETS_ZONE",
@@ -129,10 +179,12 @@ const NAMES: &[(Of, In, &[&str])] = &[
         Of::Plane,
         In::Words,
         &[
+            "audit quarantine",
             "evaluation concurrency",
             "evaluation queue",
             "fence ack",
-            "host dead after",
+            "fence window",
+            "host dead",
             "membership section",
             "quarantine host quota",
             "tenants section",
@@ -162,6 +214,16 @@ const NAMES: &[(Of, In, &[&str])] = &[
         In::WholeText,
         &["decisions", "events", "experimental"],
     ),
+    (
+        Of::Plane,
+        In::Section,
+        &["evaluation", "membership", "tenants"],
+    ),
+    (
+        Of::Capability,
+        In::Section,
+        &["decisions", "events", "experimental", "mirrors"],
+    ),
     // The tables no Plane's own migration creates.
     (
         Of::Plane,
@@ -174,12 +236,12 @@ const NAMES: &[(Of, In, &[&str])] = &[
         ],
     ),
     (Of::Capability, In::SpelledInText, &["permguard_stream"]),
-    // The metrics, and the crates of the evidence, which a shared one does not link.
+    // The families of the metrics, so that one added is found too, and the crates of the evidence,
+    // which a shared one does not link.
     (
         Of::Plane,
         In::SpelledInText,
         &[
-            "permguard_authority",
             "permguard_authz",
             "permguard_catalog",
             "permguard_evaluation",
@@ -207,41 +269,137 @@ const NAMES: &[(Of, In, &[&str])] = &[
 /// The variant that is no Plane: the reserved tenant `platform` of the authorization model.
 pub(super) const TENANT_PLATFORM: (&str, &str) = ("Tenant", "Platform");
 
-/// Every name looked for: those of [`NAMES`], the kind of each Plane that has a package under
-/// `root`, and the tables of its migrations.
+/// Every name looked for: those of `NAMES`, and what the Planes under `root` say of themselves:
+/// the kind of each, the tables of their migrations, the metrics they and the capabilities declare,
+/// and the documents and the routes of the contracts they serve.
 pub fn names(root: &Path) -> Result<Vec<Name>, String> {
     let mut names: Vec<Name> = NAMES
         .iter()
         .flat_map(|(of, within, texts)| texts.iter().map(|text| Name::new(text, *of, *within)))
         .collect();
     let mut kinds = BTreeSet::new();
-    let mut tables = BTreeSet::new();
     for package in packages(root)? {
-        let Some(kind) = plane_of(&package) else {
+        let of = if let Some(kind) = plane_of(&package) {
+            kinds.insert(kind.to_owned());
+            Of::Plane
+        } else if scope_of(&package) == Some(Scope::Capability) {
+            Of::Capability
+        } else {
             continue;
         };
-        kinds.insert(kind.to_owned());
+        let mut own = metrics_of(root, &package)?;
         for migration in migrations(root, &package) {
-            tables.extend(tables_of(&read(&migration)?));
+            own.extend(tables_of(&read(&migration)?));
+        }
+        names.extend(
+            own.iter()
+                .map(|name| Name::new(name, of, In::SpelledInText)),
+        );
+    }
+    names.extend(contract_names(root, &kinds)?);
+    for kind in kinds {
+        let upper = kind.to_uppercase().replace('-', "_");
+        for (text, within) in [
+            (format!("{kind} plane"), In::Words),
+            (format!("{kind} planes"), In::Words),
+            (format!("plane/{kind}"), In::SpelledInText),
+            (format!("PERMGUARD_{upper}"), In::Spelled),
+            (format!("PERMGUARD_{upper}_PLANE"), In::Spelled),
+            (
+                format!("permguard_{}", upper.to_lowercase()),
+                In::SpelledInText,
+            ),
+            (kind.clone(), In::WholeText),
+            (kind.clone(), In::Variant),
+            (kind.clone(), In::Contract),
+            (kind.clone(), In::Route),
+        ] {
+            names.push(Name::new(&text, Of::Plane, within));
+        }
+        if !OF_THE_HOST.contains(&kind.as_str()) {
+            names.push(Name::new(&kind, Of::Plane, In::Owner));
         }
     }
-    for kind in kinds {
-        names.push(Name::new(&format!("{kind} plane"), Of::Plane, In::Words));
-        names.push(Name::new(&format!("{kind} planes"), Of::Plane, In::Words));
-        names.push(Name::new(
-            &format!("plane/{kind}"),
-            Of::Plane,
-            In::SpelledInText,
-        ));
-        names.push(Name::new(&kind, Of::Plane, In::WholeText));
-        names.push(Name::new(&kind, Of::Plane, In::Variant));
-    }
-    names.extend(
-        tables
-            .iter()
-            .map(|table| Name::new(table, Of::Plane, In::SpelledInText)),
-    );
     Ok(names)
+}
+
+/// The metrics `package` declares.
+fn metrics_of(root: &Path, package: &str) -> Result<BTreeSet<String>, String> {
+    let mut metrics = BTreeSet::new();
+    for path in crate::durability::sources_of(root, package) {
+        let text = read(&path)?;
+        if text.contains("Metric::") {
+            let scanned =
+                crate::metrics::scan(&relative(root, &path), vec![package.to_owned()], &text);
+            if let Some(unparsed) = scanned.unparsed {
+                return Err(unparsed);
+            }
+            metrics.extend(scanned.declared.into_iter().map(|metric| metric.name));
+        }
+    }
+    Ok(metrics)
+}
+
+/// What the contracts of `contracts/openapi` name of the Planes of `kinds`: the documents whose
+/// every operation is one's (`x-permguard-endpoint`), and the first part of each route that is.
+fn contract_names(root: &Path, kinds: &BTreeSet<String>) -> Result<Vec<Name>, String> {
+    let folder = root.join("contracts/openapi");
+    let mut names = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return Ok(Vec::new());
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let source = relative(root, &path);
+        let document: serde_json::Value =
+            serde_json::from_str(&read(&path)?).map_err(|e| format!("{source}: {e}"))?;
+        let routes: Vec<(&String, bool)> = document["paths"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(route, operations)| {
+                let mut planes = operations
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|operations| operations.values())
+                    .filter_map(|operation| operation.get("x-permguard-endpoint"))
+                    .map(|endpoint| endpoint["plane"].as_str().unwrap_or_default())
+                    .peekable();
+                let named = planes.peek().is_some();
+                (route, named && planes.all(|plane| kinds.contains(plane)))
+            })
+            .collect();
+        for (route, _) in routes.iter().filter(|(_, of_a_plane)| *of_a_plane) {
+            let mut parts = route.trim_start_matches('/').split('/');
+            match (parts.next(), parts.next()) {
+                (Some(".well-known"), Some(document)) => {
+                    names.insert((format!(".well-known/{document}"), false));
+                }
+                (Some(first), Some(version)) if is_version(version) => {
+                    names.insert((first.to_owned(), true));
+                }
+                _ => return Err(format!("{source}: `{route}` is no versioned route")),
+            }
+        }
+        if !routes.is_empty() && routes.iter().all(|(_, of_a_plane)| *of_a_plane) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            names.insert((name.into_owned(), false));
+        }
+    }
+    Ok(names
+        .into_iter()
+        // A kind's own route is looked for already.
+        .filter(|(text, _)| !kinds.contains(text))
+        .map(|(text, route)| {
+            let within = if route { In::Route } else { In::SpelledInText };
+            Name::new(&text, Of::Plane, within)
+        })
+        .collect())
+}
+
+/// Whether a part of a route is a version: `v1`, `v1alpha1`.
+fn is_version(part: &str) -> bool {
+    part.strip_prefix('v')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The tables a migration creates.
@@ -322,10 +480,48 @@ pub(super) fn names_in_text(text: &str, names: &[&Name]) -> BTreeSet<String> {
             In::Words | In::WordsOfText => holds(&held, &name.words),
             In::Spelled | In::SpelledInText => spells(text, &name.text),
             In::WholeText => text == name.text,
-            In::WholeIdentifier | In::Variant => false,
+            In::Route => routes(text, &name.text),
+            In::Section => sets(text, &name.text),
+            In::WholeIdentifier | In::Variant | In::Owner | In::Contract => false,
         })
         .map(|name| name.called())
         .collect()
+}
+
+/// Whether `text` holds a versioned route that starts with `name`: `/catalog/v1/zones` with
+/// `catalog`.
+fn routes(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        text[..at].ends_with('/')
+            && text[at + name.len()..]
+                .strip_prefix('/')
+                .is_some_and(is_version)
+    })
+}
+
+/// Whether `text` holds a dotted setting of the section `name`: `membership.lease_ttl`.
+fn sets(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let joined = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+        !text[..at].ends_with(joined)
+            && text[at + name.len()..]
+                .strip_prefix('.')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+    })
+}
+
+/// Whether the words of an identifier say something a Plane of `kind` owns.
+pub(super) fn owns(words: &[String], kind: &[String]) -> bool {
+    words
+        .windows(kind.len() + 1)
+        .enumerate()
+        .any(|(at, window)| {
+            let another = at
+                .checked_sub(1)
+                .and_then(|before| words.get(before))
+                .is_some_and(|before| NO_KIND.contains(&(before.as_str(), window[0].as_str())));
+            window.starts_with(kind) && !another && OWNED.contains(&window[kind.len()].as_str())
+        })
 }
 
 /// The names one identifier or one text is counted under: `mirrors` is not one of its own in
