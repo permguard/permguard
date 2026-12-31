@@ -23,6 +23,7 @@ is cut.
   Before, such a route was served, and only its own handler decided who may ask it.
   Every route of the shipped Planes, of the Operations API and of the Peer API is stated, so nothing changes for them.
   A Plane written outside this repository hands in its OpenAPI documents with `PlaneModule::contracts`, and builds its routes with `permguard_server::plane::Routes`.
+  What it answers before it is ready beside its health, version and discovery, its public keys say, it names with `PlaneModule::open_routes`.
   Otherwise its start fails with `the <plane> serves what no contract states, so nothing says who may ask it: GET /<path>`.
 
 ### Fixed

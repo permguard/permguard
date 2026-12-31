@@ -25,7 +25,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use tracing::{info, warn};
 
-use permguard_authority_contract::paths;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, Metrics, PlaneContext, PlaneTask, ProductIdentity,
     ServerContext, Service, TlsSettings, ready,
@@ -47,6 +46,7 @@ pub use permguard_offline::factories;
 pub mod health;
 pub mod in_process;
 pub mod listeners;
+mod open;
 pub mod revocations;
 pub mod routes;
 pub mod settings;
@@ -57,6 +57,7 @@ pub use discovery::{
     plane_keys_route, server_configuration_document, streams_document, streams_route,
 };
 pub use factories::build_settings;
+pub use open::{OpenRoute, OpenRoutes};
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
 /// What the Control and the Data Plane read from their sections beyond flat settings: their
 /// modules apply them through [`PlaneModule::structured`].
@@ -118,11 +119,17 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// Builds this plane's gRPC routes, from the plane's own view of the Host.
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes;
 
-    /// The OpenAPI documents that state this plane's routes, beside the ones the server carries:
-    /// under each operation, `x-permguard-endpoint` says which plane serves it, the credential it
+    /// The OpenAPI documents that state this plane's routes, beside the server's own: under each operation, `x-permguard-endpoint` says which plane serves it, the credential it
     /// takes, and the operation and the resource a token must hold to ask it ([`admission`]). A
     /// route no document states stops the plane's start. None by default.
     fn contracts(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// The routes this plane answers in every phase, before it is ready too, beside its health,
+    /// version and discovery: its public keys, and the gRPC service that says who it is. None by
+    /// default.
+    fn open_routes(&self) -> Vec<OpenRoute> {
         Vec::new()
     }
 
@@ -582,13 +589,7 @@ impl PlaneService {
                 || Arc::new(permguard_host::composition::Authorization::closed()),
                 |registration| registration.authorization(),
             );
-        let stated = admission::Stated::read(
-            module.id(),
-            admission::CONTRACTS
-                .iter()
-                .map(|(_, text)| *text)
-                .chain(module.contracts()),
-        )?;
+        let stated = admission::Stated::of(module.as_ref())?;
         let surfaces = endpoints
             .into_iter()
             .map(|endpoint| {
@@ -622,7 +623,7 @@ impl PlaneService {
         let lifecycle = context.health().lifecycle().clone();
         lifecycle.initialize(key);
         for (configured, protocol, router, tls, terminated_upstream) in surfaces {
-            let router = gated(router, lifecycle.clone(), key);
+            let router = gated(router, lifecycle.clone(), key, stated.always().clone());
             let surface = self
                 .start_surface(
                     context,
@@ -1127,12 +1128,8 @@ pub(crate) fn shared_port(http: Routes, grpc: Routes) -> Routes {
 }
 
 /// Answers `plane_not_ready` on every domain route of `plane` while it is not Ready or Serving
-/// (P2: no partial serving). Health, version, discovery and the public keys stay open in every
-/// phase, because they are how a client finds out when to come back.
-///
-/// Answers `plane_not_ready` on every domain route of `plane` while it is not Ready or Serving
-/// (P2: no partial serving). Health, version, discovery and the public keys stay open in every
-/// phase, because they are how a client finds out when to come back.
+/// (P2: no partial serving). Those of `open` stay open in every phase, health, version, discovery
+/// and the public keys, because they are how a client finds out when to come back.
 ///
 /// A plane the lifecycle does not list is in Bootstrap, where nothing is answered: a composition
 /// that mounts a plane without declaring it to the Host gets a closed plane, not an open one.
@@ -1143,6 +1140,7 @@ fn gated(
     router: Router,
     lifecycle: permguard_core::lifecycle::Lifecycle,
     plane: &'static str,
+    open: OpenRoutes,
 ) -> Router {
     // A Plane that serves nothing over a transport hands in a router with no route: there is no
     // route to close, and a layer over none is refused by the router itself.
@@ -1155,9 +1153,10 @@ fn gated(
                 .phase(plane)
                 .unwrap_or(permguard_core::lifecycle::Phase::Bootstrap);
             let lifecycle = lifecycle.clone();
+            let open = open.clone();
             async move {
                 let grpc = is_grpc(request.headers());
-                if !phase.accepts_work() && !always_open(request.uri().path(), grpc) {
+                if !phase.accepts_work() && !open.answers(request.uri().path(), grpc) {
                     // A Plane a `dr` restore left awaiting `restore reconcile` says so.
                     let code = if lifecycle
                         .awaiting(plane)
@@ -1183,83 +1182,6 @@ fn is_grpc(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/grpc"))
-}
-
-/// Whether `served` is a gRPC service answered whole in every phase: it answers nobody in
-/// particular, and states nothing in a contract.
-fn open_service(served: &routes::Served) -> bool {
-    matches!(served, routes::Served::Service(name) if always_open(&format!("/{name}/"), true))
-}
-
-/// The routes answered in every phase: health, version, discovery and the public keys. On gRPC,
-/// the planes' own services whole, and the named discovery and key methods of the others: a
-/// method is open by its service and its name together, never by its name alone.
-fn always_open(path: &str, grpc: bool) -> bool {
-    use permguard_core::domains::grpc as services;
-
-    if grpc {
-        let Some((service, method)) = path.trim_start_matches('/').split_once('/') else {
-            return false;
-        };
-        return service == services::CONTROL_PLANE
-            || service == services::DATA_PLANE
-            || service == services::AUTHORITY_PLANE
-            || service == services::AUDIT_PLANE
-            || service == services::INVENTORY_PLANE
-            || service == services::HEALTH
-            || matches!(
-                (service, method),
-                (
-                    services::AUTHORITY_TOKEN_SERVICE,
-                    "GetMetadata" | "GetKeys" | "ListStatusLists" | "GetStatusList"
-                ) | (services::AUTHORITY_IDENTITY_SOURCE_SERVICE, "GetPublished")
-            )
-            || matches!(
-                (service, method),
-                (services::GIT_LIKE_STORE, "GetKeyRing" | "GetRingStatement")
-                    | (services::EVENT_LOG, "GetSigners" | "GetEventConfiguration")
-                    | (services::DECISION_LOG, "GetSigners")
-                    | (services::POLICY_DECISION_POINT, "GetConfiguration")
-                    | (
-                        services::TEMPORAL_POLICY_DECISION_POINT,
-                        "GetTemporalConfiguration"
-                    )
-            );
-    }
-
-    // The exact templates, `*` one segment: a suffix would let a ledger or an event named `keys`
-    // or `signers` past the gate (WP-13.1).
-    const OPEN: &[&str] = &[
-        "/control-plane/v1/keys",
-        "/control-plane/v1/ring-statement",
-        "/data-plane/v1/keys",
-        "/server-host/v1/keys",
-        "/decisions/v1/streams/*/*/signers",
-        "/events/v1alpha1/zones/*/ledgers/*/signers",
-    ];
-    let matches = |template: &str| {
-        let mut held = path.split('/');
-        let mut wanted = template.split('/');
-        loop {
-            match (held.next(), wanted.next()) {
-                (None, None) => return true,
-                (Some(segment), Some("*")) if !segment.is_empty() => {}
-                (Some(segment), Some(literal)) if segment == literal => {}
-                _ => return false,
-            }
-        }
-    };
-    // The Authority Plane's runtime documents, by the contract's routes: each status list is one
-    // segment under their index.
-    let authority = [paths::KEYS, paths::IDENTITY_SOURCES, paths::STATUS_LISTS].contains(&path)
-        || path
-            .strip_prefix(paths::STATUS_LISTS)
-            .and_then(|list| list.strip_prefix('/'))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'));
-    matches!(path, "/" | "/health" | "/version" | "/streams/v1")
-        || path.starts_with("/.well-known/")
-        || authority
-        || OPEN.iter().any(|template| matches(template))
 }
 
 /// What a Plane restored for disaster recovery waits for, and the code its domain routes answer
@@ -1463,85 +1385,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn what_a_client_needs_to_come_back_is_open_in_every_phase() {
-        for path in [
-            "/",
-            "/health",
-            "/version",
-            "/.well-known/server-configuration",
-            "/data-plane/v1/keys",
-            "/decisions/v1/streams/p/i/signers",
-            "/authority/v1/keys",
-            "/authority/v1/identity-sources",
-            "/authority/v1/status-lists",
-            "/authority/v1/status-lists/l0",
-        ] {
-            assert!(always_open(path, false), "{path}");
-        }
-        for path in [
-            "/catalog/v1/zones",
-            "/decisions/v1/batches",
-            "/v1/decide",
-            "/authority/v1/token",
-            "/authority/v1/tenants/platform/identities",
-            // A domain route whose last segment happens to read `keys` or `signers`.
-            "/catalog/v1/zones/keys",
-            "/events/v1alpha1/zones/z/ledgers/l/records/signers",
-            "/decisions/v1/streams/p/signers",
-            // The Data Plane keeps no journal of its own, and serves no signers of one (S-001).
-            "/temporal/v1alpha1/zones/z/ledgers/l/signers",
-        ] {
-            assert!(!always_open(path, false), "{path}");
-        }
-        for path in [
-            "/server-host/v1/keys",
-            "/control-plane/v1/ring-statement",
-            "/events/v1alpha1/zones/z/ledgers/l/signers",
-        ] {
-            assert!(always_open(path, false), "{path}");
-        }
-        assert!(always_open("/permguard.data.v1.DataPlane/GetHealth", true));
-        assert!(always_open(
-            "/permguard.control.v1.ControlPlane/GetServerConfiguration",
-            true
-        ));
-        for document in [
-            "/permguard.audit.v1.AuditPlane/GetServerConfiguration",
-            "/permguard.inventory.v1.InventoryPlane/GetServerConfiguration",
-        ] {
-            assert!(always_open(document, true), "{document}");
-        }
-        for open in [
-            "/permguard.control.v1.GitLikeStore/GetKeyRing",
-            "/permguard.control.v1.GitLikeStore/GetRingStatement",
-            "/permguard.control.v1.EventLog/GetSigners",
-            "/permguard.control.v1.EventLog/GetEventConfiguration",
-            "/permguard.control.v1.DecisionLog/GetSigners",
-            "/permguard.data.v1.PolicyDecisionPoint/GetConfiguration",
-            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetTemporalConfiguration",
-            "/grpc.health.v1.Health/Check",
-            "/permguard.authority.v1.TokenService/GetKeys",
-            "/permguard.authority.v1.TokenService/GetStatusList",
-            "/permguard.authority.v1.IdentitySourceService/GetPublished",
-        ] {
-            assert!(always_open(open, true), "{open}");
-        }
-        for closed in [
-            "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
-            "/permguard.control.v1.ZoneCatalog/GetKeyRing",
-            "/permguard.control.v1.DecisionLog/GetConfiguration",
-            "/permguard.control.v1.GitLikeStore/GetRef",
-            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
-            "/permguard.authority.v1.TokenService/IssueToken",
-            "/permguard.authority.v1.IdentityService/ListIdentities",
-            "/permguard.authority.v1.IdentitySourceService/ListIdentitySources",
-            "/malformed",
-        ] {
-            assert!(!always_open(closed, true), "{closed}");
-        }
-    }
-
     fn plane_in(phase: Phase) -> Lifecycle {
         let lifecycle = Lifecycle::new();
         lifecycle.enter("data", Kind::Plane, true, phase);
@@ -1559,6 +1402,7 @@ mod tests {
                 ),
             lifecycle.clone(),
             "data",
+            OpenRoutes::of_the_host(),
         )
     }
 

@@ -16,9 +16,11 @@ use permguard_authority_plane::authority::Authority;
 use permguard_authority_plane::discovery;
 use permguard_authority_plane::plane::{self as domain, Composition};
 use permguard_authority_plane::ports::Backends;
+use permguard_core::domains::grpc;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_host::composition::Declaration;
 use permguard_server::PlaneModule;
+use permguard_server::plane::OpenRoute;
 use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
 /// What every answer about this plane is built from.
@@ -238,6 +240,27 @@ impl PlaneModule for AuthorityPlaneModule {
                 pool: store_pool(context),
                 composition: Arc::clone(&self.composition),
             }))
+    }
+
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![include_str!("../../../contracts/openapi/authority.json")]
+    }
+
+    /// The runtime documents a Host verifying tokens reads, the published Identity Sources and
+    /// each status list among them.
+    fn open_routes(&self) -> Vec<OpenRoute> {
+        vec![
+            OpenRoute::Path(paths::KEYS),
+            OpenRoute::Path(paths::IDENTITY_SOURCES),
+            OpenRoute::Path(paths::STATUS_LISTS),
+            OpenRoute::Path(paths::STATUS_LIST),
+            OpenRoute::Service(grpc::AUTHORITY_PLANE),
+            OpenRoute::Method(grpc::AUTHORITY_TOKEN_SERVICE, "GetMetadata"),
+            OpenRoute::Method(grpc::AUTHORITY_TOKEN_SERVICE, "GetKeys"),
+            OpenRoute::Method(grpc::AUTHORITY_TOKEN_SERVICE, "ListStatusLists"),
+            OpenRoute::Method(grpc::AUTHORITY_TOKEN_SERVICE, "GetStatusList"),
+            OpenRoute::Method(grpc::AUTHORITY_IDENTITY_SOURCE_SERVICE, "GetPublished"),
+        ]
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {

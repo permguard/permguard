@@ -15,6 +15,8 @@ pub const KEYS: &str = "/authority/v1/keys";
 pub const IDENTITY_SOURCES: &str = "/authority/v1/identity-sources";
 /// The index of the status lists; each list is under it, by its id.
 pub const STATUS_LISTS: &str = "/authority/v1/status-lists";
+/// One status list, by its id, as the contract writes its path.
+pub const STATUS_LIST: &str = "/authority/v1/status-lists/{id}";
 /// The Hosts revoked and the keys denied, as the coordinating Planes read them.
 pub const REVOCATIONS: &str = "/authority/v1/revocations";
 /// Where a Host is revoked.

@@ -596,13 +596,8 @@ fn serve_with(
             .http_routes(&context)
             .merge(module.grpc_routes(&context)),
         module.description(),
-        &permguard_server::plane::admission::Stated::read(
-            "authority",
-            permguard_server::plane::admission::CONTRACTS
-                .iter()
-                .map(|(_, text)| *text),
-        )
-        .expect("the contracts read"),
+        &permguard_server::plane::admission::Stated::of(module.as_ref())
+            .expect("the contracts read"),
         Arc::new(Authorization::closed()),
     )
     .expect("every route is stated")

@@ -242,6 +242,10 @@ impl PlaneModule for PlatformPlaneModule {
             .with_state(served)
     }
 
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![include_str!("../../../contracts/openapi/platform.json")]
+    }
+
     /// No gRPC service: in Community the Platform Plane answers `GET` only.
     fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes {
         Routes::new()

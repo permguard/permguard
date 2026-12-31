@@ -4,9 +4,10 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
 
+use permguard_core::domains::grpc;
 use permguard_core::{PlaneContext, PlaneHealth};
-use permguard_server::plane::PlaneModule;
 use permguard_server::plane::routes::{GrpcServices, Routes, get};
+use permguard_server::plane::{OpenRoute, PlaneModule};
 
 use crate::api::PlaneApi;
 use crate::authz;
@@ -234,6 +235,25 @@ impl PlaneModule for DataPlaneModule {
         // keys there (Memberships, step 3).
         services.push(Box::new(permguard_server::plane::following::Follow));
         services
+    }
+
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![
+            include_str!("../../../contracts/openapi/pdp-native-v1.json"),
+            include_str!("../../../contracts/openapi/pdp-temporal-v1alpha1.json"),
+        ]
+    }
+
+    fn open_routes(&self) -> Vec<OpenRoute> {
+        vec![
+            OpenRoute::Path("/data-plane/v1/keys"),
+            OpenRoute::Service(grpc::DATA_PLANE),
+            OpenRoute::Method(grpc::POLICY_DECISION_POINT, "GetConfiguration"),
+            OpenRoute::Method(
+                grpc::TEMPORAL_POLICY_DECISION_POINT,
+                "GetTemporalConfiguration",
+            ),
+        ]
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {

@@ -4,8 +4,9 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
 
+use permguard_core::domains::grpc;
 use permguard_core::{PlaneContext, PlaneHealth};
-use permguard_server::plane::PlaneModule;
+use permguard_server::plane::{OpenRoute, PlaneModule};
 
 use crate::{COMPONENT, PLANE};
 use permguard_control_plane::plane::events_served;
@@ -207,6 +208,32 @@ impl PlaneModule for ControlPlaneModule {
             self.composition.event_facade(context).is_some(),
             self.composition.decision_facade(context).is_some(),
         ))
+    }
+
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![
+            include_str!("../../../contracts/openapi/catalog.json"),
+            include_str!("../../../contracts/openapi/notp.json"),
+            include_str!("../../../contracts/openapi/evidence-decisions.json"),
+            include_str!("../../../contracts/openapi/evidence-events-v1alpha1.json"),
+        ]
+    }
+
+    /// The public keys and the ring statement a mirror pins, and the signers of each stream, by
+    /// their contracts' templates.
+    fn open_routes(&self) -> Vec<OpenRoute> {
+        vec![
+            OpenRoute::Path("/control-plane/v1/keys"),
+            OpenRoute::Path("/control-plane/v1/ring-statement"),
+            OpenRoute::Path("/decisions/v1/streams/{pdp}/{instance}/signers"),
+            OpenRoute::Path("/events/v1alpha1/zones/{zone}/ledgers/{ledger}/signers"),
+            OpenRoute::Service(grpc::CONTROL_PLANE),
+            OpenRoute::Method(grpc::GIT_LIKE_STORE, "GetKeyRing"),
+            OpenRoute::Method(grpc::GIT_LIKE_STORE, "GetRingStatement"),
+            OpenRoute::Method(grpc::EVENT_LOG, "GetSigners"),
+            OpenRoute::Method(grpc::EVENT_LOG, "GetEventConfiguration"),
+            OpenRoute::Method(grpc::DECISION_LOG, "GetSigners"),
+        ]
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {

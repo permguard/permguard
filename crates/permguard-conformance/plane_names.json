@@ -1194,22 +1194,6 @@
       }
     },
     {
-      "source": "crates/permguard-server/src/plane/admission.rs",
-      "until": "WP-04",
-      "names": {
-        "audit.json": 2,
-        "authority.json": 2,
-        "catalog.json": 2,
-        "evidence-decisions.json": 2,
-        "evidence-events-v1alpha1.json": 2,
-        "inventory.json": 2,
-        "notp.json": 2,
-        "pdp-native-v1.json": 2,
-        "pdp-temporal-v1alpha1.json": 2,
-        "platform.json": 2
-      }
-    },
-    {
       "source": "crates/permguard-server/src/plane/discovery.rs",
       "until": "WP-04",
       "names": {
@@ -1220,18 +1204,10 @@
       "source": "crates/permguard-server/src/plane/mod.rs",
       "until": "WP-04",
       "names": {
-        "/control-plane/v…": 3,
-        "/data-plane/v…": 2,
-        "/decisions/v…": 2,
-        "/events/v…": 2,
-        "audit plane": 1,
-        "authority plane": 1,
-        "control plane": 2,
+        "control plane": 1,
         "control_…": 3,
-        "data plane": 2,
-        "data_…": 3,
-        "decision log": 1,
-        "inventory plane": 1
+        "data plane": 1,
+        "data_…": 3
       }
     },
     {

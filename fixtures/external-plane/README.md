@@ -42,6 +42,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 3. Write the business routes in `src/routes.rs`, and a `PlaneTask` for each piece of background work.
    State each route in the OpenAPI document `PlaneModule::contracts` hands in: its `x-permguard-endpoint` names the Plane, the credential it takes, the operation and the resource.
    A route or a gRPC service no document states stops the Plane's start, and the refusal names it.
+   Name the routes a client reads before the Plane is ready, its public keys say, in `PlaneModule::open_routes`: every other one answers `plane_not_ready` until then.
 4. Declare in `PlaneModule::declaration` what the Plane signs, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
 5. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.

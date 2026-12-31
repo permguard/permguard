@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 
 use permguard_authority_contract::management::{EVERY_TENANT, IdentitySourceAnswer};
 use permguard_authority_contract::paths::{
-    IDENTITY_SOURCES, KEYS, REVOCATIONS, REVOKED_HOSTS, REVOKED_KEYS, STATUS_LISTS, TOKEN,
+    IDENTITY_SOURCES, KEYS, REVOCATIONS, REVOKED_HOSTS, REVOKED_KEYS, STATUS_LIST, STATUS_LISTS,
+    TOKEN,
 };
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
@@ -88,7 +89,7 @@ pub(crate) fn routes(served: Served) -> Routes {
         .route(KEYS, get(keys))
         .route(IDENTITY_SOURCES, get(identity_sources))
         .route(STATUS_LISTS, get(status_lists))
-        .route(&format!("{STATUS_LISTS}/{{id}}"), get(status_list))
+        .route(STATUS_LIST, get(status_list))
         .route(TOKENS_PATH, get(list_tokens))
         .route(&format!("{TOKENS_PATH}/{{jti}}"), post(token_action))
         .route(

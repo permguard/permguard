@@ -12,14 +12,15 @@ use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
 
 use permguard_core::PlaneContext;
+use permguard_core::domains::grpc;
 use permguard_core::planes::discovery::{PlaneName, grpc_planes, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_host::composition::Declaration;
 use permguard_inventory_plane::plane::{self as domain, Composition};
 use permguard_inventory_plane::{COMPONENT, Inventory, PLANE};
 use permguard_server::PlaneModule;
-use permguard_server::plane::PlaneSection;
 use permguard_server::plane::routes::{GrpcServices, Routes, get};
+use permguard_server::plane::{OpenRoute, PlaneSection};
 
 /// What the documents of this Plane are built from.
 pub(crate) struct PlaneInfo {
@@ -211,6 +212,14 @@ impl PlaneModule for InventoryPlaneModule {
                 .route("/.well-known/server-configuration", get(configuration))
                 .with_state(plane),
         )
+    }
+
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![include_str!("../../../contracts/openapi/inventory.json")]
+    }
+
+    fn open_routes(&self) -> Vec<OpenRoute> {
+        vec![OpenRoute::Service(grpc::INVENTORY_PLANE)]
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {

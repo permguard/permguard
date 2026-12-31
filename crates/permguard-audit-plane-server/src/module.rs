@@ -13,12 +13,13 @@ use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
 
 use permguard_audit_plane::{AuditPlane, COMPONENT, Composition, PLANE, Upkeep};
+use permguard_core::domains::grpc;
 use permguard_core::planes::discovery::{PlaneName, grpc_planes, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_server::PlaneModule;
-use permguard_server::plane::PlaneSection;
 use permguard_server::plane::routes::{GrpcServices, Routes, get};
+use permguard_server::plane::{OpenRoute, PlaneSection};
 
 /// What every answer about this Plane is built from.
 pub(crate) struct Info {
@@ -252,6 +253,14 @@ impl PlaneModule for AuditPlaneModule {
                 disclosure: context.config().error_detail(),
                 pool: store_pool(context),
             }))
+    }
+
+    fn contracts(&self) -> Vec<&'static str> {
+        vec![include_str!("../../../contracts/openapi/audit.json")]
+    }
+
+    fn open_routes(&self) -> Vec<OpenRoute> {
+        vec![OpenRoute::Service(grpc::AUDIT_PLANE)]
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes {
