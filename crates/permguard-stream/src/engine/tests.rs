@@ -3185,6 +3185,56 @@ fn a_span_a_crash_lost_is_appended_for_the_key_that_signed_its_batch() {
     open_batch(&second, &[jwk]);
 }
 
+/// A last batch a crash left without its span, signed by a key the ring does not hold: 0.4.4 sealed
+/// the batches of every Data Plane of a Host under the first one's keys, and each has its own since
+/// iteration 6. The stream goes on: it is sealed, measured and shipped, the batch kept as it was,
+/// and no span claims a key nobody can state.
+#[test]
+fn a_batch_without_its_span_by_a_key_the_ring_never_held_stops_nothing() {
+    let host = Host::new("foreign-span");
+    let producer = host.sealer();
+    producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    let (run, first, last, bytes) = sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    let dir = host.producer_dir(&ledger(1));
+    drop(producer);
+    // The crash: the span never written. Then the Plane's own ring, which never held that key.
+    std::fs::remove_file(dir.join("signers.cbor")).expect("removed");
+    let own = host.ring(permguard_host_core::rings::in_space(
+        PlaneId::from_bytes([0x02; 16]),
+        DATA_ATTEST,
+    ));
+    let reopened = host
+        .producer()
+        .with_signer(Arc::clone(&own))
+        .expect("the descriptor's ring");
+    reopened.append(&ledger(1), &"b".to_owned()).expect("b");
+    let bounds = PressureBounds {
+        max_bytes: 1024 * 1024,
+        max_age_secs: 3600,
+    };
+    assert_eq!(
+        reopened.pressure(&ledger(1), bounds).expect("measured"),
+        None
+    );
+    let (sealed_run, next, ..) = sealed(reopened.seal(&ledger(1), 10).expect("sealed"));
+    assert_eq!((sealed_run, next), (run, 2), "the run goes on");
+    let kept = dir
+        .join("batches")
+        .join(hex(&run))
+        .join(format!("{first}-{last}.jws"));
+    assert_eq!(std::fs::read(kept).expect("the batch"), bytes);
+    let spans = reopened.spans(&ledger(1)).expect("spans");
+    assert_eq!(spans.signing(&run, 1), None, "no key is claimed for it");
+    let span = spans.signing(&run, 2).expect("the span of the next");
+    assert!(
+        own.statement()
+            .expect("a statement")
+            .keys
+            .iter()
+            .any(|key| key.kid == span.kid)
+    );
+}
+
 /// WP-5.2, after the review: a batch stops before its records would pass the file's bound, one
 /// record at least, and the next batch goes on from there.
 #[test]

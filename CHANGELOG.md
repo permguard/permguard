@@ -81,6 +81,9 @@ is cut.
 
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
+- **A batch sealed by a key its Plane's key set never held stops nothing after it.**
+  A Host of several Data Planes that crashed on 0.4.4 between a batch and the record of its signer would, once upgraded, have sealed nothing more of that stream: the start went on, and a decision log that must record refused every decision.
+  The batch stays as it is, no signer is recorded for it, and `host.stream.signer_unknown` says so in the Host's log.
 - **A restore takes a volume on which a Plane that runs in no space keeps data.**
   Before, `spaces/<nil>` was read as no space's directory, and the restore was refused.
   A restore for disaster recovery still refuses, before it changes anything, a volume that holds producer runs of such a Plane: `permguard restore` does not know that Plane and cannot roll them over.

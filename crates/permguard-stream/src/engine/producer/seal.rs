@@ -13,8 +13,8 @@
 //! The batch files are the authority on what is sealed: a run's sealed watermark is the last
 //! sequence its contiguous files cover, and STATE's `signed_seq` follows them. A batch is
 //! published first, its signer span after it, STATE last; a crash between them leaves a batch
-//! the next seal counts as sealed, its span appended then, and it is never signed again. A span
-//! is only ever appended. A key the ring activated seals at once, its span naming the sequence it
+//! the next seal counts as sealed, its span appended then, and it is never signed again; no span
+//! is written for a key the ring never held. A span is only ever appended. A key the ring activated seals at once, its span naming the sequence it
 //! seals from: the coordinator verifies each batch under the keys the member's registrations
 //! registered (`req1-iam-community.md` Key registration).
 
@@ -310,17 +310,18 @@ fn span_jwk(text: &str, kid: &str) -> Result<Jwk, StreamError> {
 }
 
 /// The JWK of `kid` in `signer`, whatever its state: a span names a key that may have left the
-/// published set since it signed (after the review).
-fn known(signer: &Ring, kid: &str) -> Result<Jwk, StreamError> {
+/// published set since it signed (after the review). `None` when the ring never held it.
+fn known(signer: &Ring, kid: &str) -> Result<Option<Jwk>, StreamError> {
     let view = signer
         .view()
         .map_err(|error| StreamError::Sign(error.to_string()))?;
-    let key = view
-        .keys
+    view.keys
         .iter()
         .find(|key| key.kid == kid)
-        .ok_or_else(|| StreamError::Sign(format!("the ring holds no key `{kid}`")))?;
-    serde_json::from_str(&key.jwk).map_err(|error| StreamError::Sign(error.to_string()))
+        .map(|key| {
+            serde_json::from_str(&key.jwk).map_err(|error| StreamError::Sign(error.to_string()))
+        })
+        .transpose()
 }
 
 /// The active key of `signer` and the ring epoch, read together (after the review).
@@ -618,13 +619,27 @@ impl Physical {
                     .signing(&run.statement.run_id, *first)
                     .is_none_or(|span| span.kid != kid)
                 {
-                    Self::append_span(
-                        &writer.dir,
-                        &mut spans,
-                        run.statement.run_id,
-                        *first,
-                        &known(signer, &kid)?,
-                    )?;
+                    match known(signer, &kid)? {
+                        Some(jwk) => Self::append_span(
+                            &writer.dir,
+                            &mut spans,
+                            run.statement.run_id,
+                            *first,
+                            &jwk,
+                        )?,
+                        // Sealed under a ring that was not this Plane's own, by a build before
+                        // iteration 6 on a Host of several Planes of one kind: its key is stated
+                        // nowhere here, so no span claims it, and the records after it are sealed.
+                        None => tracing::warn!(
+                            event.name = "host.stream.signer_unknown",
+                            component = "host",
+                            run = %hex(&run.statement.run_id),
+                            first_seq = *first,
+                            kid = %kid,
+                            "a batch is sealed by a key this Plane's ring never held: its signer \
+                             is not recorded, and the records after it are sealed under the ring"
+                        ),
+                    }
                 }
             }
             let sealed = match batches.last() {
