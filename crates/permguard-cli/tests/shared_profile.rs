@@ -18,7 +18,7 @@ use permguard_core::identifier::HostId;
 use permguard_host::holds::{self, Deadline, HoldError, NewHold};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::MutationError;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::holds::PostgresHolds;
 use permguard_host_postgres::testing::{engine, scratch_for, server};
 use permguard_host_postgres_s3::streams::PostgresRuns;

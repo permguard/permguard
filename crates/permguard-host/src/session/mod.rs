@@ -49,12 +49,12 @@ use permguard_core::tls::ServerTrust;
 use crate::audit::Engine;
 use crate::composition::RegistrationSlot;
 use crate::first_contact::SigningCredential;
-use crate::identity::Verified;
 use crate::keys::registry::Registry;
 use crate::membership::registration::keys::CredentialKey;
 use crate::time::TimeGuard;
+use permguard_host_core::published::{Presentation, Verified};
 
-use record::{EXPORTER_BYTES, Open, Operation, Presentation, Proved, VERSION};
+use record::{EXPORTER_BYTES, Open, Operation, Proved, VERSION};
 
 /// The audit action of an established session.
 pub const AUDIT_ESTABLISHED: &str = "host.session.established";
@@ -300,7 +300,7 @@ pub struct CoordinatingSpace {
     /// The Control Plane's identifier.
     pub identifier: PermguardId,
     /// Its space: whose `control.attest` set the proof presents.
-    pub plane_id: crate::spaces::PlaneId,
+    pub plane_id: permguard_host_core::ids::PlaneId,
     /// Its registrations, filled by the Plane once it opened them.
     pub registrations: Arc<RegistrationSlot>,
     /// Its side of the memberships.
@@ -708,9 +708,11 @@ impl Responder {
             .ok_or_else(|| Refusal::unavailable("no Host identity is served on this process"))?;
         let presentation =
             crate::api::identity::presentation_of(identity).map_err(Refusal::unavailable)?;
-        let statement =
-            crate::api::identity::ring_statement_of(&self.keys, crate::keys::ring::HOST_OPERATIONS)
-                .map_err(Refusal::unavailable)?;
+        let statement = crate::api::identity::ring_statement_of(
+            &self.keys,
+            permguard_host_core::rings::HOST_OPERATIONS,
+        )
+        .map_err(Refusal::unavailable)?;
         let proof = self
             .space
             .credential
@@ -718,7 +720,10 @@ impl Responder {
             .map_err(|error| Refusal::unavailable(format!("the first-contact proof: {error}")))?;
         let attest = crate::api::identity::ring_statement_of(
             &self.keys,
-            crate::keys::ring::in_space(self.space.plane_id, crate::keys::ring::CONTROL_ATTEST),
+            permguard_host_core::rings::in_space(
+                self.space.plane_id,
+                permguard_host_core::rings::CONTROL_ATTEST,
+            ),
         )
         .map_err(Refusal::unavailable)?;
         Proved {
@@ -827,7 +832,7 @@ pub fn check_proved(
     }
     let presentation =
         Presentation::decode(&proved.presentation).map_err(|error| Refusal::session(error.0))?;
-    let peer = crate::identity::verify_published(
+    let peer = permguard_host_core::published::verify_published(
         &presentation.document,
         &presentation.successions,
         &presentation.first_public_key,
@@ -839,15 +844,18 @@ pub fn check_proved(
         ));
     }
     let statement = |bytes: &[u8], kind: &str| {
-        let statement = crate::membership::record::RingStatement::decode(bytes)
+        let statement = permguard_host_core::statement::RingStatement::decode(bytes)
             .map_err(|error| Refusal::session(error.0))?;
         crate::membership::verified_ring(&statement, &peer, kind)
             .map_err(|error| Refusal::session(format!("the coordinator's `{kind}`: {error}")))?;
         Ok::<_, Refusal>(statement)
     };
     let rings = ProvedRings {
-        operations: statement(&proved.statement, crate::keys::ring::HOST_OPERATIONS)?,
-        attest: statement(&proved.attest, crate::keys::ring::CONTROL_ATTEST)?,
+        operations: statement(
+            &proved.statement,
+            permguard_host_core::rings::HOST_OPERATIONS,
+        )?,
+        attest: statement(&proved.attest, permguard_host_core::rings::CONTROL_ATTEST)?,
     };
     Ok((peer, rings))
 }
@@ -858,10 +866,10 @@ pub fn check_proved(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvedRings {
     /// `host.operations`: what signs manifests, leases and zone keys.
-    pub operations: crate::membership::record::RingStatement,
+    pub operations: permguard_host_core::statement::RingStatement,
     /// The Control Plane space's `control.attest`: what signs head statements and import
     /// checkpoints.
-    pub attest: crate::membership::record::RingStatement,
+    pub attest: permguard_host_core::statement::RingStatement,
 }
 
 #[cfg(test)]

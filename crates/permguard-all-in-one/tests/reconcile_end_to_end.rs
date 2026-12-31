@@ -49,7 +49,7 @@ use permguard_core::identifier::{HostId, Kind};
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
 use permguard_host::restore::reconcile::Finding;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 #[path = "support/identities.rs"]
 mod identities;
@@ -877,7 +877,7 @@ fn restore_dr(volume: &Path, snapshot: &Path) {
             std::fs::copy(&from, &to).expect("copied back");
         }
     }
-    let boot = permguard_host::identity::record::Boot::decode(
+    let boot = permguard_host_core::records::Boot::decode(
         &std::fs::read(volume.join("host/identity/BOOT")).expect("a start recorded"),
     )
     .expect("a BOOT");
@@ -1536,7 +1536,7 @@ fn sec_027_a_restored_host_started_before_reconcile_is_still_reconciled_end_to_e
         "the last number shipped"
     );
     let own = marker
-        .settled(permguard_host::spaces::PlaneId::HOST)
+        .settled(permguard_host_core::ids::PlaneId::HOST)
         .expect("the Host's own space settled");
     assert_eq!(own.settlement.as_str(), "reconciled", "{said}");
 
@@ -2394,7 +2394,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     }
 
     // The copy restored `dr`, the claim raised, then reconciled against the Audit Plane that runs.
-    let boot = permguard_host::identity::record::Boot::decode(
+    let boot = permguard_host_core::records::Boot::decode(
         &std::fs::read(copy_dir.join("host/identity/BOOT")).expect("a start recorded"),
     )
     .expect("a BOOT");

@@ -32,8 +32,8 @@ use permguard_host::membership::registration::testing::{
     TestHost, coordinator_on, coordinator_with, registrar_on,
 };
 use permguard_host::platform::HeldPlatform;
-use permguard_host::spaces::PlaneId;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::Dir;
 
 use crate::hosts::HostStore;

@@ -291,7 +291,7 @@ impl App {
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
-                permguard_host::spaces::PlaneId,
+                permguard_host_core::ids::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -308,7 +308,7 @@ impl App {
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
-                permguard_host::spaces::PlaneId,
+                permguard_host_core::ids::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync

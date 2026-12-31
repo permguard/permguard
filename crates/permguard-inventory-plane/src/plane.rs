@@ -20,7 +20,7 @@ use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_host::composition::{Declaration, Registration};
 use permguard_host::credential::{self, INVENTORY_PLANE};
 use permguard_host::platform::HeldPlatform;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 use crate::hosts::HostStore;
 use crate::hosts::files::FileHosts;

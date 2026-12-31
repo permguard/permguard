@@ -212,7 +212,7 @@ pub fn custodian_for(
     witnesses: &permguard_host::secrets::Witnesses,
 ) -> Result<Arc<permguard_host::keys::custody::Custodian>> {
     use permguard_core::config::KeyCustody;
-    use permguard_host::keys::ring::{
+    use permguard_host_core::rings::{
         AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY,
         HOST_OPERATIONS,
     };
@@ -270,7 +270,7 @@ pub fn custodian_for(
             custodies
                 .iter()
                 // A space's set by its kind: `<plane_id>.authority.tokens` is kept as `authority.tokens` is.
-                .find(|(held, _)| permguard_host::keys::ring::of_kind(ring, held))
+                .find(|(held, _)| permguard_host_core::rings::of_kind(ring, held))
                 // A ring this list does not name takes the Host's custody, never plaintext.
                 .map_or(host_custody, |(_, custody)| *custody)
         },
@@ -424,7 +424,7 @@ pub fn rings(
     held: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
     use permguard_core::identifier::Kind;
-    use permguard_host::keys::ring::{
+    use permguard_host_core::rings::{
         AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
     };
     // A space's set the configuration does not enable, opened as its Plane opens it.

@@ -29,7 +29,7 @@ use permguard_core::platform::{
 };
 use permguard_objects::cbor::Value;
 
-use crate::identity::record::{Labelled, encode, uint};
+use permguard_host_core::records::{Labelled, encode, uint};
 use permguard_host_core::storage::{format, write};
 
 pub mod document;
@@ -106,7 +106,7 @@ fn encode_record(record: &PlatformRecord) -> Result<Vec<u8>, String> {
 /// Reads a record `encode_record` wrote, refusing another version, a label it does not know, and a
 /// document that is no platform record.
 fn decode(bytes: &[u8]) -> Result<PlatformRecord, String> {
-    let corrupt = |error: crate::identity::record::RecordError| error.to_string();
+    let corrupt = |error: permguard_host_core::records::RecordError| error.to_string();
     let mut map = Labelled::read(bytes, "the platform record").map_err(corrupt)?;
     let version = map.uint(1).map_err(corrupt)?;
     if version != VERSION {

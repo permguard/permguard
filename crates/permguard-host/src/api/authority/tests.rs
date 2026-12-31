@@ -8,8 +8,8 @@ use std::sync::Arc;
 use super::*;
 use crate::api::plans::ApprovePlan;
 use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratch};
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::CONTROL_ATTEST;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 const SECOND: &str =
     "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/second";
@@ -220,7 +220,7 @@ async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_se
     use crate::restore::host::{REVOKED, TRUSTED};
 
     let (api, _, trail) = facade("security-seq-host", false);
-    let host = crate::spaces::PlaneId::HOST.to_string();
+    let host = permguard_host_core::ids::PlaneId::HOST.to_string();
 
     let planned = api
         .plan_authority_trust(&admin(), plan(FIRST, "p1"))

@@ -281,7 +281,7 @@ async fn world_of(tag: &str) -> World {
         // The keys the origin's space registered at the coordinator: its `data.attest` set's.
         served.keys = o
             .host
-            .statement(crate::keys::ring::DATA_ATTEST)
+            .statement(permguard_host_core::rings::DATA_ATTEST)
             .keys
             .iter()
             .filter_map(|text| crate::membership::public_of(text))

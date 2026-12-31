@@ -336,7 +336,7 @@ async fn a_run_that_fails_is_refused_and_a_plan_and_a_run_are_audited() {
     let trail = Arc::new(Recording::default());
     let (api, _, volume) = reopen_with(
         &scratch("gc-audit"),
-        vec![crate::keys::ring::HOST_OPERATIONS],
+        vec![permguard_host_core::rings::HOST_OPERATIONS],
         Arc::clone(&trail),
     );
     grant(SWEEPER, "plane/control/*");

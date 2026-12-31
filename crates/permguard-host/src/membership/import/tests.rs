@@ -3,11 +3,12 @@
 
 #![allow(clippy::expect_used)]
 
-use super::super::record::RingStatement;
 use super::super::tests::Host;
 use super::*;
 use crate::composition::Payload as _;
-use crate::keys::ring::{HOST_OPERATIONS, Ring};
+use crate::keys::ring::Ring;
+use permguard_host_core::rings::HOST_OPERATIONS;
+use permguard_host_core::statement::RingStatement;
 
 fn checkpoint() -> Checkpoint {
     Checkpoint {
@@ -57,14 +58,15 @@ fn data_key(n: u8) -> Vec<u8> {
 fn ring<'a>(host: &'a Host, id: &str) -> &'a Ring {
     host.rings
         .iter()
-        .find(|ring| ring.id() == id || crate::keys::ring::of_kind(ring.id(), id))
+        .find(|ring| ring.id() == id || permguard_host_core::rings::of_kind(ring.id(), id))
         .expect("the ring")
 }
 
 /// `statement` as a member holds it once its session verified it: its set, epoch and keys.
 fn verified(statement: &RingStatement) -> crate::composition::VerifiedRing {
     let payload = Sign1::decode(&statement.binding).expect("a binding");
-    let binding = crate::keys::record::Binding::decode(payload.payload_unverified()).expect("read");
+    let binding = permguard_host_core::statement::Binding::decode(payload.payload_unverified())
+        .expect("read");
     crate::composition::VerifiedRing {
         epoch: statement.epoch,
         key_set_digest: binding.key_set_digest,

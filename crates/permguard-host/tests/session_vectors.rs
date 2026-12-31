@@ -8,7 +8,8 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_host::session::record::{Open, Operation, Presentation, Proved, VERSION};
+use permguard_host::session::record::{Open, Operation, Proved, VERSION};
+use permguard_host_core::published::Presentation;
 use serde_json::Value;
 
 fn vectors() -> Value {

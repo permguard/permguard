@@ -83,7 +83,7 @@ impl RingId {
 /// Capabilities, Today and target: a signature names the space and the key set).
 pub fn ring_name(space: Option<&crate::spaces::Space>, ring: RingId) -> &'static str {
     match space.filter(|_| !ring.is_host()) {
-        Some(space) => crate::keys::ring::in_space(space.plane_id(), ring.as_str()),
+        Some(space) => permguard_host_core::rings::in_space(space.plane_id(), ring.as_str()),
         None => ring.as_str(),
     }
 }
@@ -602,8 +602,8 @@ pub struct Host {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
-    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
-    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
+    space_streams: BTreeMap<permguard_host_core::ids::PlaneId, Arc<dyn StreamEngine>>,
+    rings: BTreeMap<(Option<permguard_host_core::ids::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
@@ -615,7 +615,7 @@ pub struct Host {
         permguard_host_core::storage::journal::Options,
     )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
-    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
+    space_members: BTreeMap<permguard_host_core::ids::PlaneId, SpaceMembers>,
     claimed: std::sync::Mutex<Claims>,
 }
 
@@ -685,8 +685,8 @@ pub struct HostBuilder {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
-    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
-    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
+    space_streams: BTreeMap<permguard_host_core::ids::PlaneId, Arc<dyn StreamEngine>>,
+    rings: BTreeMap<(Option<permguard_host_core::ids::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
@@ -698,7 +698,7 @@ pub struct HostBuilder {
         permguard_host_core::storage::journal::Options,
     )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
-    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
+    space_members: BTreeMap<permguard_host_core::ids::PlaneId, SpaceMembers>,
 }
 
 impl HostBuilder {
@@ -740,7 +740,7 @@ impl HostBuilder {
     /// run beside it, so two Planes never share keys or signatures.
     pub fn space_ring(
         mut self,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
         ring: RingId,
         keys: Arc<dyn KeyManager>,
     ) -> Self {
@@ -802,7 +802,7 @@ impl HostBuilder {
     /// runs in that space reaches them, whatever Planes of its kind run beside it.
     pub fn space_streams(
         mut self,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
         streams: Arc<dyn StreamEngine>,
     ) -> Self {
         self.space_streams.insert(plane_id, streams);
@@ -872,7 +872,7 @@ impl HostBuilder {
     /// Host's, whatever Planes of its kind run beside it.
     pub fn space_members(
         mut self,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
         members: SpaceMembers,
     ) -> Self {
         self.space_members.insert(plane_id, members);
@@ -1652,7 +1652,7 @@ pub trait Presenter: Send + Sync {
     fn presentation(&self) -> Result<Vec<u8>, String>;
 
     /// The statement of the ring named `ring`, as
-    /// [`crate::membership::record::RingStatement::encode`] writes it: its published keys and the
+    /// [`permguard_host_core::statement::RingStatement::encode`] writes it: its published keys and the
     /// identity-signed binding of their set at its epoch.
     fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String>;
 }
@@ -1796,7 +1796,7 @@ impl ServingMembers for crate::api::HostApi {
 /// Plane and two Control Planes each serve their own members.
 pub struct SpaceSide {
     pub api: Arc<crate::api::HostApi>,
-    pub space: crate::spaces::PlaneId,
+    pub space: permguard_host_core::ids::PlaneId,
 }
 
 impl MirrorTasks for SpaceSide {
@@ -2889,7 +2889,7 @@ pub struct MutationHandle {
     /// The space whose copy of the domain this handle applies, when the Plane runs in one: its
     /// operations are journalled and recovered under the domain's name in that space, so two
     /// Planes of one kind never recover each other's (Host Space Capabilities, Mutations and jobs).
-    space: Option<crate::spaces::PlaneId>,
+    space: Option<permguard_host_core::ids::PlaneId>,
     /// The subsystem whose gate every operation of this handle holds while it applies.
     subsystem: Option<crate::operations::mutation::Subsystem>,
     /// The `security_seq` of the Plane's space, when its Host keeps one.
@@ -3142,7 +3142,7 @@ impl crate::operations::mutation::Domain for InSpace<'_> {
 
     fn observe(
         &self,
-        operation_id: &crate::operations::journal::OperationId,
+        operation_id: &permguard_host_core::ids::OperationId,
         target: Option<&str>,
     ) -> Result<Option<crate::operations::mutation::Observed>, String> {
         self.domain.observe(operation_id, target)
@@ -3843,7 +3843,10 @@ pub trait MemberKeys: Send + Sync {
 
     /// The Host identity the Host `host_id` enrolled here with: what its own key sets verify
     /// under. Refused for a Host not enrolled here, or revoked.
-    fn identity(&self, host_id: &HostId) -> Result<crate::identity::Verified, String>;
+    fn identity(
+        &self,
+        host_id: &HostId,
+    ) -> Result<permguard_host_core::published::Verified, String>;
 
     /// Every public key of `purpose` [`MemberKeys::check`] accepts of the space `plane_id`: what
     /// a coordinator signs into an import checkpoint for the origin it names.
@@ -3862,7 +3865,10 @@ impl MemberKeys for RegistrationSlot {
             .map_err(|refusal| refusal.reason)
     }
 
-    fn identity(&self, host_id: &HostId) -> Result<crate::identity::Verified, String> {
+    fn identity(
+        &self,
+        host_id: &HostId,
+    ) -> Result<permguard_host_core::published::Verified, String> {
         let registrations = self
             .get()
             .ok_or("the space serves no registrations yet: no member Host is known")?;
@@ -4713,7 +4719,7 @@ mod tests {
             }
             fn observe(
                 &self,
-                _: &crate::operations::journal::OperationId,
+                _: &permguard_host_core::ids::OperationId,
                 _: Option<&str>,
             ) -> Result<Option<Observed>, String> {
                 Ok(None)
@@ -5156,7 +5162,7 @@ mod tests {
     /// A space of the Plane attested as `identifier`, its plane id all `byte`.
     fn space_of(byte: u8, identifier: &str) -> crate::spaces::Space {
         crate::spaces::Space::new(
-            crate::spaces::PlaneId::from_bytes([byte; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([byte; 16]),
             permguard_core::identifier::PermguardId::parse(identifier).expect("an identifier"),
         )
         .expect("a Plane's space")
@@ -5591,7 +5597,7 @@ mod tests {
 
         fn observe(
             &self,
-            _operation_id: &crate::operations::journal::OperationId,
+            _operation_id: &permguard_host_core::ids::OperationId,
             _target: Option<&str>,
         ) -> Result<Option<crate::operations::mutation::Observed>, String> {
             Ok(None)

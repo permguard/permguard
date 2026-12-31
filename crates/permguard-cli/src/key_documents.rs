@@ -17,7 +17,7 @@ use crate::failure::Failure;
 pub type KeyDocument = permguard_stream::engine::verify::Keys;
 
 /// The ring the decision and event batches are signed under.
-const RING: &str = permguard_host::keys::ring::DATA_ATTEST;
+const RING: &str = permguard_host_core::rings::DATA_ATTEST;
 
 /// Reads every file of `paths`, relative to `-w`, into one key document; nothing when none.
 pub fn read(globals: &Globals, paths: &[String]) -> Result<Option<KeyDocument>, Failure> {

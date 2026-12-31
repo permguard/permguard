@@ -39,12 +39,15 @@ use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
-use super::record::{Binding, Entry, KeyView, Kind, MAX_REASON_BYTES, State, View};
-use super::{KeyError as ProviderError, KeyProvider, PublicKey};
-use crate::identity::record::RecordError;
-use crate::operations::journal::OperationId;
+use super::record::{Entry, KeyView, Kind, MAX_REASON_BYTES, State, View};
+use super::{KeyError as ProviderError, KeyProvider};
 use crate::operations::mutation::{Applying, Domain, Observed};
 use crate::time::TimeGuard;
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::keys::PublicKey;
+use permguard_host_core::records::RecordError;
+use permguard_host_core::rings::{HOST_IDENTITY, has_keys};
+use permguard_host_core::statement::{Binding, verify_binding};
 
 pub mod files;
 pub mod store;
@@ -52,17 +55,19 @@ pub mod store;
 pub mod suite;
 
 /// The names a test gives the sets of the spaces it composes, one space per kind, as
-/// [`in_space`] writes them: what a test opens, signs with and verifies by.
+/// [`permguard_host_core::rings::in_space`] writes them: what a test opens, signs with and verifies by.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     /// The test's Control Plane space.
-    pub const CONTROL_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
-        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01,
-    ]);
+    pub const CONTROL_SPACE: permguard_host_core::ids::PlaneId =
+        permguard_host_core::ids::PlaneId::from_bytes([
+            0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01,
+        ]);
     /// The test's Data Plane space.
-    pub const DATA_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
-        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
-    ]);
+    pub const DATA_SPACE: permguard_host_core::ids::PlaneId =
+        permguard_host_core::ids::PlaneId::from_bytes([
+            0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
+        ]);
     /// The `attest` set of [`CONTROL_SPACE`].
     pub const CONTROL_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000001.control.attest";
     /// The `attest` set of [`DATA_SPACE`].
@@ -99,100 +104,6 @@ pub use files::{
     journal_entries,
 };
 
-/// The Host identity's ring: a view of the identity's keys, with no store of its own.
-pub const HOST_IDENTITY: &str = "host.identity";
-/// The Host's operations ring.
-pub const HOST_OPERATIONS: &str = "host.operations";
-/// The key set of a Control Plane's space, by its kind: what the Control Plane's artifacts and the
-/// configuration name. The ring of one space is [`in_space`]'s name, `<plane_id>.control.attest`.
-pub const CONTROL_ATTEST: &str = "control.attest";
-/// The key set of a Data Plane's space, by its kind.
-pub const DATA_ATTEST: &str = "data.attest";
-/// The key set of the Authority Plane's space that signs access tokens and status list tokens, by
-/// its kind.
-pub const AUTHORITY_TOKENS: &str = "authority.tokens";
-/// The key set of the Authority Plane's space that signs the Identity Sources it publishes, never a
-/// token, by its kind.
-pub const AUTHORITY_TRUST: &str = "authority.trust";
-/// The kinds of key set this build registers: the Host's own two, and the sets a Plane's space
-/// holds (`req1-iam-community.md` Keys).
-pub const REGISTERED: &[&str] = &[
-    HOST_IDENTITY,
-    HOST_OPERATIONS,
-    CONTROL_ATTEST,
-    DATA_ATTEST,
-    AUTHORITY_TOKENS,
-    AUTHORITY_TRUST,
-];
-/// The kinds of key set a Plane's space holds, each in a space of its own.
-pub const SPACE_SETS: &[&str] = &[
-    CONTROL_ATTEST,
-    DATA_ATTEST,
-    AUTHORITY_TOKENS,
-    AUTHORITY_TRUST,
-];
-
-/// The set a ring's kind or name names: what follows its last dot, `attest` for `control.attest`
-/// and for `<plane_id>.control.attest`.
-pub fn set_of(ring: &str) -> &str {
-    ring.rsplit_once('.').map_or(ring, |(_, set)| set)
-}
-
-/// The space a ring's name names: the plane id before its kind, for a Plane's space; `None` for
-/// the Host's own rings, named by their kind.
-pub fn space_of(ring: &str) -> Option<crate::spaces::PlaneId> {
-    let (space, _) = ring.split_once('.')?;
-    crate::spaces::PlaneId::parse(space)
-}
-
-/// The kind a ring's name names: what follows its plane id for a Plane's space's set, the name
-/// itself for the Host's own rings.
-pub fn kind_of(ring: &str) -> &str {
-    match space_of(ring) {
-        Some(_) => ring.split_once('.').map_or(ring, |(_, kind)| kind),
-        None => ring,
-    }
-}
-
-/// The name of the ring of `kind` in the space `plane_id`: `<plane_id>.<kind>`, so every signature
-/// names the space and the key set it was made with (`req1-iam-community.md` Host Space
-/// Capabilities, Today and target). Made once per process and kept for its life, as the kinds'
-/// names it stands beside are.
-pub fn in_space(plane_id: crate::spaces::PlaneId, kind: &str) -> &'static str {
-    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let wanted = format!("{plane_id}.{kind}");
-    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(held) = names.get(wanted.as_str()) {
-        return held;
-    }
-    let made: &'static str = Box::leak(wanted.into_boxed_str());
-    names.insert(made);
-    made
-}
-
-/// Whether `ring` names a ring with keys of its own: the Host's operations ring by its kind, or a
-/// set of a Plane's space by its plane id and kind. The Host identity's is a view, and no kind of a
-/// space's set names a ring.
-pub fn has_keys(ring: &str) -> bool {
-    ring == HOST_OPERATIONS
-        || (space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
-            && SPACE_SETS.contains(&kind_of(ring)))
-}
-
-/// Whether the ring named `ring` holds a set of `kind`: the Host's own ring by its kind, a Plane's
-/// space's set by its plane id and kind. What a verifier of another Host's ring asks, the space read
-/// from the statement its Host identity binds, never from the kind.
-pub fn of_kind(ring: &str, kind: &str) -> bool {
-    if !SPACE_SETS.contains(&kind) {
-        return ring == kind;
-    }
-    space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
-        && kind_of(ring) == kind
-}
-
-/// The most bytes a ring binding's envelope takes: its payload's bound, the protected header and
-/// the signature. Checked before the envelope is parsed.
-pub const MAX_BINDING_ENVELOPE_BYTES: usize = super::record::MAX_BINDING_BYTES + 512;
 /// How long a ring binding is valid (owner decision of 2026-10-08).
 pub const BINDING_LIFETIME: Duration = Duration::from_secs(30 * 86_400);
 /// How long before its end a binding is issued again.
@@ -427,61 +338,6 @@ pub fn continuity(
         _ if bound => Continuity::Accept,
         _ => Continuity::Unbound,
     }
-}
-
-/// Verifies a ring binding under the identity key `(suite, public_key)` of `host_id`, for `ring`
-/// at `now`, and answers what it binds: a binding for another Host or ring, outside its validity
-/// or under another key is refused.
-pub fn verify_binding(
-    envelope: &[u8],
-    identity_suite: Suite,
-    identity_public_key: &[u8],
-    host_id: &HostId,
-    ring: &str,
-    now: u64,
-) -> Result<Binding, String> {
-    let binding = attested_binding(envelope, identity_suite, identity_public_key, host_id, ring)?;
-    if now < binding.not_before || now >= binding.not_after {
-        return Err("the binding is outside its validity".to_owned());
-    }
-    Ok(binding)
-}
-
-/// What a ring binding attests, signed by the identity key `(suite, public_key)` of `host_id` for
-/// `ring`, whenever it was valid: what tells a key set the Host's identity once bound, read after
-/// the binding's validity, as `restore reconcile` reads the keys an operator kept apart. A
-/// binding for another Host or ring, or under another key, is refused.
-pub fn attested_binding(
-    envelope: &[u8],
-    identity_suite: Suite,
-    identity_public_key: &[u8],
-    host_id: &HostId,
-    ring: &str,
-) -> Result<Binding, String> {
-    if envelope.len() > MAX_BINDING_ENVELOPE_BYTES {
-        return Err(format!(
-            "a ring binding envelope takes at most {MAX_BINDING_ENVELOPE_BYTES} bytes"
-        ));
-    }
-    let sign1 = Sign1::decode(envelope).map_err(|error| error.to_string())?;
-    let payload = sign1
-        .verify(
-            identity_suite,
-            identity_public_key,
-            permguard_core::domains::protected::HOST_RING_BINDING,
-        )
-        .map_err(|error| error.to_string())?;
-    let binding = Binding::decode(payload).map_err(|error| error.to_string())?;
-    if binding.host_id != *host_id {
-        return Err("the binding names another Host".to_owned());
-    }
-    if binding.ring != ring {
-        return Err(format!(
-            "the binding names `{}`, not `{ring}`",
-            binding.ring
-        ));
-    }
-    Ok(binding)
 }
 
 /// A ring's public statement: what `GET /host/v1/keys/{ring}` serves.

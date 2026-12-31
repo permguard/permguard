@@ -14,8 +14,8 @@ use permguard_core::authz::{Resource, Selector, operations};
 use permguard_host::authz::{Authorization, PublicGrant};
 use permguard_host::membership::registration::testing::registrar_on;
 use permguard_host::platform::HeldPlatform;
-use permguard_host::spaces::PlaneId;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
 use permguard_inventory_plane::hosts::HostStore;
 use permguard_inventory_plane::{Inventory, Liveness, SELECTOR_PLANE};
 

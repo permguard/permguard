@@ -24,12 +24,12 @@ use serde::{Deserialize, Serialize};
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::{ErrorClass, codes};
 
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Begin, Failure, MutationError, Outcome};
 use crate::operations::plan::{
     self, Approval, IDENTITY_RESET, KEYS_REVOKE, MEMBERSHIP_REVOKE, PlanReceipt, PlanSigner,
 };
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 use super::replay::{
     self, Plan, PlanApproval, Replay, ReplayError, TokenEntry, Unapproved, mint_id,

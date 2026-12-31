@@ -28,7 +28,7 @@ use permguard_core::identifier::{HostId, ZoneId};
 use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::identity::record::{Labelled, RecordError, encode, uint};
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The contract version this module speaks.
 pub const VERSION: u64 = 1;

@@ -8,7 +8,7 @@
 
 use permguard_core::domains::protected;
 use permguard_core::identifier::{HostId, Uuid};
-use permguard_host::identity::record::{
+use permguard_host_core::records::{
     self, Boot, Document, Init, Succession, succession_digest, witness,
 };
 use permguard_objects::cose::Sign1;
@@ -69,7 +69,7 @@ fn the_identity_records_are_the_bytes_the_independent_generator_computed() {
         "the UUIDv7"
     );
     assert_eq!(host_id.hyphenated(), text(&v["uuid"]));
-    assert_eq!(record::subject(&host_id), text(&v["subject"]));
+    assert_eq!(records::subject(&host_id), text(&v["subject"]));
     let first = key(&v["epoch_1"]);
     let second = key(&v["epoch_2"]);
     assert_eq!(
@@ -103,7 +103,7 @@ fn the_identity_records_are_the_bytes_the_independent_generator_computed() {
         to_epoch: 2,
         fingerprint: text(&v["epoch_2"]["fingerprint"]),
         public_key: second.public_key().to_vec(),
-        previous: record::zero_digest(),
+        previous: records::zero_digest(),
         at: 1_800_000_100,
     };
     let payload = succession.encode().expect("encodes");

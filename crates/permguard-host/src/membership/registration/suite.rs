@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use super::host::{AtCoordinator, Registered, RegisteredStore, SpaceRegistered};
 use super::registrar::{EnrolledHost, RegistrationStore, Registry};
-use crate::spaces::PlaneId;
 use permguard_core::identifier::{HostId, PermguardId};
+use permguard_host_core::ids::PlaneId;
 
 const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
 const OTHER: PlaneId = PlaneId::from_bytes([0x52; 16]);

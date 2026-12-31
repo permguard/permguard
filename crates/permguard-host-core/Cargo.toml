@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-host-core"
-description = "What the Host shares with a program that runs none: the storage library its files are written through. No Host, no Plane, no network."
+description = "What the Host shares with a program that runs none: the storage library its files are written through, and the published identity and key rings a Host is verified by. No Host, no Plane, no network."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,13 +21,16 @@ crash-points = []
 
 [dependencies]
 permguard-core.workspace = true
-# The canonical CBOR of the volume's own records (`storage::layout`, `storage::sequence`).
+# The canonical CBOR of the records and the envelopes they are signed in, and the suites they are
+# signed with (`records`, `published`, `statement`, `storage`).
 permguard-objects.workspace = true
 # The volume its owner's alone on Windows, by a protected access list (BUG-0324).
 permguard-owner-only.workspace = true
-# The OS CSPRNG, for the volume identity (`storage::volume`).
+# The OS CSPRNG, for the ids (`ids`, `storage::volume`).
 ring.workspace = true
 sha2.workspace = true
+# The keys of a ring, RFC 7517 JSON (`statement`).
+serde_json.workspace = true
 # A torn tail cut while a file is opened, said in the log (`storage::sequence`).
 tracing.workspace = true
 

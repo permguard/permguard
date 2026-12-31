@@ -410,7 +410,7 @@ mod tests {
         let fences = Fences::testing(root.join("fences"), Arc::new(Authorization::closed()), None);
         // The tenant's directories in the Plane's space, and another tenant's beside them.
         let space = permguard_host::spaces::Space::new(
-            permguard_host::spaces::PlaneId::from_bytes([1; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([1; 16]),
             permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/control-plane/billing",
             )

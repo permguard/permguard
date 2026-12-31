@@ -27,8 +27,8 @@ use std::sync::{Arc, Barrier};
 use permguard_core::{ErrorClass, Refusal, codes};
 
 use super::{Plan, PlanApproval, ReplayError, ReplayStore, Unapproved};
-use crate::operations::journal::OperationId;
 use crate::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 
 const NOW: u64 = 1_800_000_000;
 

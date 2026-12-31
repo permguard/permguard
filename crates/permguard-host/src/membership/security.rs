@@ -334,11 +334,11 @@ pub mod testing {
     use permguard_core::audit::{AuditEvent, Fact};
     use permguard_core::security::SecuritySeq;
 
-    use crate::operations::journal::OperationId;
     use crate::operations::mutation::{
         AppliedBytes, Applying, Begin, Declined, Domain, Ended, Engine, Recovered, Stopped,
         Subsystem,
     };
+    use permguard_host_core::ids::OperationId;
 
     /// `inner`, its membership records kept, each with its number.
     pub struct Recording {
@@ -421,7 +421,7 @@ pub mod testing {
         fn security_seq(
             &self,
             applying: &Applying<'_>,
-            space: &crate::spaces::PlaneId,
+            space: &permguard_host_core::ids::PlaneId,
         ) -> Result<Option<SecuritySeq>, String> {
             self.inner.security_seq(applying, space)
         }

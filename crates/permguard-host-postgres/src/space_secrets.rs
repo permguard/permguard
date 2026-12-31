@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_host::secrets::sealed::{Sealed, Sealer};
 use permguard_host::secrets::{KeyVersion, SecretsError, SpaceSecrets, ZonePurpose, ZoneTuple};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::crypto::kdf::KEY_LEN;
 
 use permguard_postgres::database::{Database, Failure, Unit};

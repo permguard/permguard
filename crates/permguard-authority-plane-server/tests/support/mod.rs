@@ -35,8 +35,8 @@ use permguard_conformance::authority_plane::wire::{Request, Wire};
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{PermguardId, Tenant, TenantType};
 use permguard_core::{ProductIdentity, brand, build};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 use permguard_server::plane::{PlaneServer, addresses_for_plane, build_settings};
 
 /// What one backend holds: its items by key, its revision, each tenant's, and the revision each

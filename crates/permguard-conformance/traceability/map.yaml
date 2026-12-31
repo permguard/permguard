@@ -278,14 +278,16 @@ sections:
   "1-architecture/2-architecture-server-host-identity.md#identity-objects":
     paths:
       - crates/permguard-host/src/identity/mod.rs
-      - crates/permguard-host/src/identity/record.rs
+      - crates/permguard-host-core/src/records.rs
+      - crates/permguard-host-core/src/published.rs
+      - crates/permguard-host-core/src/statement.rs
       - crates/permguard-host/src/keys/ring.rs
     tests:
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id
       - crates/permguard-host/src/identity/tests.rs::a_copied_volume_is_the_same_host_with_a_new_boot_id
       - crates/permguard-host/src/identity/tests.rs::the_identity_key_signs_bindings_and_enrollments_and_nothing_else
       - crates/permguard-host/src/identity/tests.rs::a_rotation_extends_a_chain_that_verifies_from_the_first_fingerprint
-      - crates/permguard-host/tests/identity_vectors.rs::the_identity_records_are_the_bytes_the_independent_generator_computed
+      - crates/permguard-host-core/tests/identity_vectors.rs::the_identity_records_are_the_bytes_the_independent_generator_computed
       - crates/permguard-host/src/identity/reset/tests.rs::a_reset_retires_the_identity_keeps_its_public_evidence_and_provisions_another
   "1-architecture/2-architecture-server-host-identity.md#provisioning-and-recovery":
     paths:
@@ -314,6 +316,7 @@ sections:
     paths:
       - crates/permguard-host/src/keys/ring.rs
       - crates/permguard-host/src/membership/mod.rs
+      - crates/permguard-host-core/src/statement.rs
       - crates/permguard-host/src/session/mod.rs
     tests:
       - crates/permguard-host/src/keys/ring/tests.rs::every_epoch_is_bound_by_the_identity_and_the_binding_verifies_only_as_itself
@@ -337,7 +340,7 @@ sections:
   "1-architecture/2-architecture-server-host-identity.md#files-on-disk":
     paths:
       - crates/permguard-host/src/identity/mod.rs
-      - crates/permguard-host/src/identity/record.rs
+      - crates/permguard-host-core/src/records.rs
       - crates/permguard-host/src/keys/custody.rs
     tests:
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id

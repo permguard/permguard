@@ -163,7 +163,7 @@ pub fn config(working: &std::path::Path, extra: &[(&str, &str)]) -> Config {
 /// The Data Plane's space in the Host the application composes: a plane id of the suite's own.
 pub fn space() -> permguard_host::spaces::Space {
     permguard_host::spaces::Space::new(
-        permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0xd0; 16]),
         permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/data-plane/embedded",
         )

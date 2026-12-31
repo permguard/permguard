@@ -24,50 +24,12 @@ use std::fmt;
 use permguard_core::api::{ApiError, ErrorClass};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::security::SecuritySeq;
+use permguard_host_core::ids::OperationId;
 use permguard_objects::cbor::{self, Value};
 
 /// The most bytes one entry takes: the largest stored answer a Host mutation returns is a grant
 /// of a few kilobytes.
 pub const MAX_ENTRY_BYTES: usize = 256 * 1024;
-
-/// One operation's identity: 16 bytes from the OS random source, written as 32 hex characters.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct OperationId([u8; 16]);
-
-impl OperationId {
-    /// From its bytes.
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    /// The bytes.
-    pub fn as_bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
-
-    /// A fresh identity, or `None` when the OS random source refuses.
-    pub fn mint() -> Option<Self> {
-        use ring::rand::SecureRandom as _;
-        let mut bytes = [0u8; 16];
-        ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
-        Some(Self(bytes))
-    }
-}
-
-impl fmt::Display for OperationId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for OperationId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "OperationId({self})")
-    }
-}
 
 /// Who began an operation: an authenticated principal, or the Host itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,7 +212,7 @@ impl Entry {
         match self {
             Self::Intent(intent) => {
                 put(1, text("intent"));
-                put(2, Value::Bytes(intent.operation_id.0.to_vec()));
+                put(2, Value::Bytes(intent.operation_id.as_bytes().to_vec()));
                 put(3, uint(intent.at)?);
                 put(4, text(&intent.domain));
                 put(5, text(&intent.operation));
@@ -270,7 +232,7 @@ impl Entry {
             }
             Self::Commit(commit) => {
                 put(1, text("commit"));
-                put(2, Value::Bytes(commit.operation_id.0.to_vec()));
+                put(2, Value::Bytes(commit.operation_id.as_bytes().to_vec()));
                 put(3, uint(commit.at)?);
                 put(4, uint(commit.revision)?);
                 if let Some(target) = &commit.target {
@@ -287,13 +249,13 @@ impl Entry {
                 reason,
             } => {
                 put(1, text("failed"));
-                put(2, Value::Bytes(operation_id.0.to_vec()));
+                put(2, Value::Bytes(operation_id.as_bytes().to_vec()));
                 put(3, uint(*at)?);
                 put(4, text(reason));
             }
             Self::Projected { operation_id, at } => {
                 put(1, text("projected"));
-                put(2, Value::Bytes(operation_id.0.to_vec()));
+                put(2, Value::Bytes(operation_id.as_bytes().to_vec()));
                 put(3, uint(*at)?);
             }
             Self::Numbered {
@@ -303,7 +265,7 @@ impl Entry {
                 number,
             } => {
                 put(1, text("numbered"));
-                put(2, Value::Bytes(operation_id.0.to_vec()));
+                put(2, Value::Bytes(operation_id.as_bytes().to_vec()));
                 put(3, uint(*at)?);
                 put(4, Value::Bytes(space.to_vec()));
                 put(5, uint(number.epoch())?);
@@ -546,14 +508,14 @@ impl Labelled {
             Value::Bytes(bytes) => bytes
                 .as_slice()
                 .try_into()
-                .map(OperationId)
+                .map(OperationId::from_bytes)
                 .map_err(|_| JournalError(format!("label {label} is 16 bytes"))),
             _ => Err(JournalError(format!("label {label} is bytes"))),
         }
     }
 
     fn space(&mut self, label: i64) -> Result<[u8; 16], JournalError> {
-        self.operation_id(label).map(|id| id.0)
+        self.operation_id(label).map(|id| *id.as_bytes())
     }
 
     fn security_seq(&mut self, epoch: i64, number: i64) -> Result<SecuritySeq, JournalError> {
@@ -577,7 +539,7 @@ mod tests {
     use super::*;
 
     fn id(byte: u8) -> OperationId {
-        OperationId([byte; 16])
+        OperationId::from_bytes([byte; 16])
     }
 
     #[test]

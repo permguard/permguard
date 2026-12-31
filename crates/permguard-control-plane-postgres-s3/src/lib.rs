@@ -23,7 +23,7 @@ use permguard_control_plane::decisions::cursorkey::postgres::{PostgresCursorRoot
 use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStores};
 use permguard_core::identifier::{Kind, Tenant, ZoneId};
 use permguard_host::backend::{Outage, SharedCatalogs};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
 
 pub use archives::PostgresArchives;

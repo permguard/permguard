@@ -31,6 +31,8 @@ permguard-core.workspace = true
 permguard-objects.workspace = true
 # The typed signer a Plane holds and the membership's task types. A runtime's, never the model's.
 permguard-host = { workspace = true, optional = true }
+# The name of the ring a batch is signed with. A runtime's too.
+permguard-host-core = { workspace = true, optional = true }
 # The Host stream engine, for the half that is a runtime and not the model: the registration names
 # the engine's descriptor and codec.
 permguard-stream = { workspace = true, optional = true }
@@ -45,7 +47,7 @@ permguard-evaluator = { workspace = true, optional = true }
 # The record's answer from an evaluator's: the one mapping a Data Plane records with.
 evaluator = ["dep:permguard-evaluator"]
 # The decision log as the Host's stream engine registers it: its name, descriptor and codec.
-stream = ["dep:permguard-host", "dep:permguard-stream"]
+stream = ["dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
 
 [dev-dependencies]
 # A real key ring, so signing and verification are exercised end to end rather

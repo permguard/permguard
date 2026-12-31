@@ -52,7 +52,7 @@ pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
         )),
         identity_slots: Arc::new(permguard_host_postgres::slots::PostgresSlots::new(
             database.clone(),
-            permguard_host::keys::ring::HOST_IDENTITY,
+            permguard_host_core::rings::HOST_IDENTITY,
         )),
         rings: Arc::new(PostgresRings::new(database.clone())),
         members: {
@@ -245,7 +245,7 @@ pub fn audit(
         Arc::new(trails(connected)),
         Arc::new(permguard_host_postgres::ring::PostgresRing::new(
             connected.database.clone(),
-            permguard_host::keys::ring::HOST_OPERATIONS,
+            permguard_host_core::rings::HOST_OPERATIONS,
         )),
     )
 }

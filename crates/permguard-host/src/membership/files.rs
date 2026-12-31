@@ -34,7 +34,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::store::{Change, Doc, Listed, Listing, MemberStore};
 use super::{MembershipError, Sides, Store, record};
-use crate::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::dir::TEMP_PREFIX;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{read_view, replace_view};

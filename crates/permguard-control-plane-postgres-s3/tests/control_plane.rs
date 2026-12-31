@@ -23,8 +23,8 @@ use permguard_host_postgres::testing::{Cases, server};
 use permguard_s3::testing::scratch;
 
 /// The Control Plane's space the stores of these tests are of.
-const SPACE: permguard_host::spaces::PlaneId =
-    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+const SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]);
 
 /// Where the bucket keeps the zone `zone` of the tenant `platform` of [`SPACE`].
 fn zone_objects(zone: ZoneId) -> String {
@@ -668,7 +668,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
     };
     let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
-    let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
+    let elsewhere = permguard_host_core::ids::PlaneId::from_bytes([0x6d; 16]);
     let other = Tenant::parse("2000000000000009").expect("a tenant");
     let zone = ZoneId::from_bytes([0xa1; 16]);
     let blob = permguard_objects::object::Blob {
@@ -799,7 +799,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
 /// Host, as its registry names them.
 fn deletion_space(plane_id: [u8; 16], identifier: &str) -> permguard_host::spaces::Space {
     permguard_host::spaces::Space::new(
-        permguard_host::spaces::PlaneId::from_bytes(plane_id),
+        permguard_host_core::ids::PlaneId::from_bytes(plane_id),
         permguard_core::identifier::PermguardId::parse(identifier).expect("an identifier"),
     )
     .expect("a space")

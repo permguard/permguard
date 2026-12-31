@@ -27,7 +27,7 @@ use permguard_core::{ErrorClass, codes};
 use crate::audit::Class;
 use crate::audit::checkpoint::Anchor;
 use crate::audit::query::{self, CheckpointFile, Gap, Page, QueryError};
-use crate::keys::ring::HOST_OPERATIONS;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 use super::keys::RingView;
 use super::{HostApi, Refusal};

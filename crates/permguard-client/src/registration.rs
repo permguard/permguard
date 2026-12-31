@@ -36,7 +36,7 @@ use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
 use permguard_host::membership::registration::host::{Coordinator, Registrant};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use serde::Deserialize;
 
 use crate::credentials::CertificateCredential;

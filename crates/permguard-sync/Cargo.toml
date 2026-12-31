@@ -18,6 +18,8 @@ anyhow.workspace = true
 permguard-core.workspace = true
 # The tasks, their sessions, the membership and the holds a round reads.
 permguard-host.workspace = true
+# The ids a Host mints and the records it signs, read by name.
+permguard-host-core.workspace = true
 # The verified mirror a round fills.
 permguard-mirror.workspace = true
 permguard-notp.workspace = true
@@ -30,8 +32,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
-# The storage library, for the volumes the tests lay out and damage.
-permguard-host-core.workspace = true
 ring.workspace = true
 # `start_paused` lets a round's waits be tested without waiting.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

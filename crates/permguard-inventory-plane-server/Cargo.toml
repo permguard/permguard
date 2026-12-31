@@ -64,6 +64,8 @@ tracing.workspace = true
 [dev-dependencies]
 # The store pool's slow-store proof and a registrar on a test's volume.
 permguard-host = { workspace = true, features = ["test-support"] }
+# The ids and the names of the rings the tests compose a Host with.
+permguard-host-core.workspace = true
 # The messages of the contract written as JSON, to compare a gRPC answer with the REST one whole.
 permguard-contracts = { workspace = true, features = ["serde"] }
 # A router asked in process, its answer read whole.

@@ -341,10 +341,10 @@ impl SigningCredential {
         presentation: &[u8],
         statement: &[u8],
     ) -> Result<String, String> {
-        use crate::session::record::Presentation;
+        use permguard_host_core::published::Presentation;
         let presented = Presentation::decode(presentation)
             .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
-        let identity = crate::identity::verify_published(
+        let identity = permguard_host_core::published::verify_published(
             &presented.document,
             &presented.successions,
             &presented.first_public_key,

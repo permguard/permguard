@@ -147,13 +147,14 @@ fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
     // operations set, and its Control Plane space's `control.attest`.
     assert_eq!(
         rings.operations,
-        c.host.statement(crate::keys::ring::HOST_OPERATIONS)
+        c.host
+            .statement(permguard_host_core::rings::HOST_OPERATIONS)
     );
     assert_eq!(
         rings.attest,
-        c.host.statement(crate::keys::ring::in_space(
+        c.host.statement(permguard_host_core::rings::in_space(
             c.coordinating().plane_id,
-            crate::keys::ring::CONTROL_ATTEST
+            permguard_host_core::rings::CONTROL_ATTEST
         ))
     );
     let session = proving.session().expect("served");
@@ -535,7 +536,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     let id = active(&c, &m, None).await;
     // A second Data Plane on the member's Host: its own identifier, plane id and credential.
     let second = crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes([0x26; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/data-plane/second",
         )

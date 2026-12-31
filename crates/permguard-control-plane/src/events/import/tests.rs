@@ -42,12 +42,15 @@ impl permguard_host::composition::MemberKeys for Registered {
             .ok_or_else(|| "not registered".to_owned())
     }
 
-    fn identity(&self, _host_id: &HostId) -> Result<permguard_host::identity::Verified, String> {
+    fn identity(
+        &self,
+        _host_id: &HostId,
+    ) -> Result<permguard_host_core::published::Verified, String> {
         Err("no Host enrolled".to_owned())
     }
 
     fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
-        assert_eq!(purpose, permguard_host::keys::ring::DATA_ATTEST);
+        assert_eq!(purpose, permguard_host_core::rings::DATA_ATTEST);
         Ok(if *plane_id == A_SPACE {
             vec![A_KEY.to_vec()]
         } else {

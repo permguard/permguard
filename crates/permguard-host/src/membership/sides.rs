@@ -22,7 +22,8 @@ use std::sync::Arc;
 use permguard_core::identifier::{Kind, PermguardId};
 
 use super::{Held, Store};
-use crate::spaces::{PlaneId, Space};
+use crate::spaces::Space;
+use permguard_host_core::ids::PlaneId;
 
 /// Whether a space of `kind` keeps a side of memberships.
 pub fn keeps_a_side(kind: Kind) -> bool {
@@ -142,7 +143,8 @@ impl crate::authz::bootstrap::Joined for Sides {
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::expect_used)]
 pub mod testing {
-    use crate::spaces::{PlaneId, Space};
+    use crate::spaces::Space;
+    use permguard_host_core::ids::PlaneId;
 
     /// The plane id of the space a test keeps its memberships in.
     pub const SPACE: PlaneId = PlaneId::from_bytes([0x24; 16]);

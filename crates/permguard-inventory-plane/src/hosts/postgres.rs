@@ -10,7 +10,7 @@ use permguard_core::Refusal;
 use permguard_core::identifier::HostId;
 use permguard_host::inventory::Ack;
 use permguard_host::listed::Listed;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure};
 
 use super::{Change, HostStore, Kept, StoreError};

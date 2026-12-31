@@ -393,7 +393,7 @@ fn verify_streams(
                 .with_context(|| format!("reading the run keys in {}", path.display()))?;
             permguard_stream::engine::verify::Keys::from_document(
                 &text,
-                permguard_host::keys::ring::HOST_OPERATIONS,
+                permguard_host_core::rings::HOST_OPERATIONS,
             )
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("reading the run keys in {}", path.display()))?

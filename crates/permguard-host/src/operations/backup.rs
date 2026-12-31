@@ -73,11 +73,13 @@ use permguard_core::keys::{Jwk, Sign as _};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::cose::Sign1;
 
-use super::journal::{Initiator, OperationId};
+use super::journal::Initiator;
 use super::mutation::{
     Applied, BARRIER_DOMAIN, Begin, Domain, Failure, Mutations, Observed, Outcome,
 };
-use crate::keys::ring::{HOST_OPERATIONS, Ring};
+use crate::keys::ring::Ring;
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::{Dir, StorageError, format, sequence, write};
 
@@ -2150,7 +2152,7 @@ mod tests {
     #[test]
     fn the_inventory_binds_each_spaces_zone_roots_and_delivered_keys() {
         use crate::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose, files};
-        use crate::spaces::PlaneId;
+        use permguard_host_core::ids::PlaneId;
         let root = scratch("zone-secrets");
         let volume = permguard_host_core::storage::volume::Volume::claim(
             &root,

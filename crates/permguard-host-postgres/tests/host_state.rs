@@ -20,7 +20,8 @@ use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::platform::PlatformStore;
 use permguard_host::restore::{Awaiting, Marker, Mode, RestoreStore};
-use permguard_host::spaces::{self, Mismatch, OpenError, PlaneId, SpaceStore};
+use permguard_host::spaces::{self, Mismatch, OpenError, SpaceStore};
+use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::host_state::{
     HOST_LEASE, SharedPlatform, SharedRestore, SharedSpaces,
 };

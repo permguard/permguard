@@ -39,7 +39,8 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 use sha2::{Digest as _, Sha256};
 
-use crate::keys::ring::{HOST_OPERATIONS, Ring};
+use crate::keys::ring::Ring;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 use super::record::{Labelled, RecordError, genesis, id16, uint};
 
@@ -465,7 +466,7 @@ impl Keys {
                 .map_err(|error| format!("a key of the document does not read: {error}"))?;
             attested.add(&jwk)?;
             let (key_suite, bytes) = &attested.keys[&jwk.kid];
-            let thumbprint = crate::keys::thumbprint_of(&crate::keys::PublicKey {
+            let thumbprint = crate::keys::thumbprint_of(&permguard_host_core::keys::PublicKey {
                 suite: *key_suite,
                 bytes: bytes.clone(),
             })
@@ -496,7 +497,7 @@ impl Keys {
             .filter_map(|text| B64.decode(text).ok())
             .any(|envelope| {
                 identity.iter().any(|(identity_suite, public)| {
-                    crate::keys::ring::attested_binding(
+                    permguard_host_core::statement::attested_binding(
                         &envelope,
                         *identity_suite,
                         public,

@@ -240,7 +240,7 @@ impl Plane {
             store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                 database.clone(),
                 bucket,
-                permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+                permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
             )
             .ledger(permguard_core::identifier::Tenant::Platform, ZONE, LEDGER),
             mutations: MutationHandle::over(

@@ -235,7 +235,7 @@ pub fn provisioner(
         let stored = identity::stored_public(permguard_host_core::storage::Dir::open(&keys)?);
         custodian
             .provider(
-                permguard_host::keys::ring::HOST_IDENTITY,
+                permguard_host_core::rings::HOST_IDENTITY,
                 *host_id,
                 Arc::new(permguard_host::keys::slots::files::FileSlots::new(
                     permguard_host_core::storage::Dir::open(&keys)?,

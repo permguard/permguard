@@ -27,7 +27,8 @@ use crate::membership::registration::record::{
 };
 use crate::membership::registration::registrar::Registered;
 use crate::membership::registration::testing::Countersigning;
-use crate::spaces::{PlaneId, Space};
+use crate::spaces::Space;
+use permguard_host_core::ids::PlaneId;
 
 /// The Authority Plane every test token names as its issuer.
 pub const ISSUER: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";

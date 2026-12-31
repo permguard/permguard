@@ -18,8 +18,9 @@ use permguard_core::{BuildSettings, KeyManager as _, ProductIdentity};
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
-use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::time::TimeGuard;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::{App, Cli, DefaultServerHost};
 use permguard_std::audit::RecordingAuditSink;
@@ -110,7 +111,7 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     let producer = Streams::open(&volume, &identity, operations, Arc::clone(&time))
         .expect("the engine opens")
         .register_producer(
-            permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]),
             permguard_decisions::stream::descriptor(),
             Text,
         )
@@ -131,7 +132,7 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     while let Sealing::Sealed { .. } = producer.seal(&ledger, 2).expect("sealed") {}
     let streams = root
         .join("spaces")
-        .join(permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]).to_string())
+        .join(permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]).to_string())
         .join("streams")
         .join("decisions")
         .join("1")

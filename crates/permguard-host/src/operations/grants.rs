@@ -8,9 +8,10 @@
 //! | ------------------ | ----------- | --------------------------- |
 //! | `grants.bootstrap` | `bootstrap` | `host.bootstrap.committed`  |
 
-use super::journal::{Initiator, OperationId};
+use super::journal::Initiator;
 use super::mutation::{Applied, Begin, Domain, Engine, Failure, MutationError, Observed, Outcome};
 use crate::authz::{AuthzError, Bootstrap, BootstrapStore};
+use permguard_host_core::ids::OperationId;
 
 /// The domain name intents carry.
 pub const DOMAIN: &str = "grants";

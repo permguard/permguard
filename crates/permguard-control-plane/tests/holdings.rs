@@ -150,7 +150,7 @@ fn sec_042_a_control_planes_holdings_by_tenant_on_postgresql_and_s3() {
         &[permguard_control_plane::database::SCHEMA],
     );
     let database = (*scratch.database).clone();
-    let space = permguard_host::spaces::PlaneId::from_bytes([0x5d; 16]);
+    let space = permguard_host_core::ids::PlaneId::from_bytes([0x5d; 16]);
     holdings_follow_the_catalog_and_the_ledgers(
         Arc::new(
             permguard_control_plane::catalog::postgres::PostgresCatalog::new(

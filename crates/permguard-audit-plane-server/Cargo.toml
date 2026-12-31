@@ -46,6 +46,7 @@ permguard-audit-plane.workspace = true
 permguard-contracts = { workspace = true, features = ["audit-server"] }
 permguard-core.workspace = true
 permguard-host.workspace = true
+permguard-host-core.workspace = true
 # The `postgresql-s3` backend of the binary's Host, and this Plane's stores on it.
 permguard-audit-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-host-postgres-s3 = { workspace = true, optional = true }

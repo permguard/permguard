@@ -8,9 +8,10 @@
 
 use permguard_core::domains::protected;
 use permguard_core::identifier::HostId;
-use permguard_host::keys::PublicKey;
-use permguard_host::keys::record::{Binding, Entry, KeyView, Kind, State, View};
-use permguard_host::keys::ring::{BINDING_LIFETIME, jwk_of, verify_binding};
+use permguard_host::keys::record::{Entry, KeyView, Kind, State, View};
+use permguard_host::keys::ring::{BINDING_LIFETIME, jwk_of};
+use permguard_host_core::keys::PublicKey;
+use permguard_host_core::statement::{Binding, verify_binding};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::{SigningKey, Suite};
 use permguard_objects::crypto::thumbprint::{self, KeySet};

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use permguard_core::identifier::Tenant;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 
 use super::{IssuedToken, ListView, Spending, TokenDraft, TokenError, TokenStore};
 

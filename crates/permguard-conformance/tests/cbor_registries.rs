@@ -648,7 +648,7 @@ fn authority_samples() -> Vec<Sample> {
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_core::identifier::Tenant;
-    use permguard_host::operations::journal::OperationId;
+    use permguard_host_core::ids::OperationId;
 
     let detail = AuthorizationDetail {
         actions: ["decision.evaluate".to_owned()].into_iter().collect(),
@@ -1014,7 +1014,7 @@ fn restore_samples() -> Vec<Sample> {
     use permguard_core::security::SecuritySeq;
     use permguard_host::restore::reconcile::{Judged, Known};
     use permguard_host::restore::{Awaiting, Marker, Mode, Settled, Settlement};
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::PlaneId;
 
     let shown = |seq: u64, record: &[u8]| Judged {
         place: (seq, Digest::compute(record)),
@@ -1172,13 +1172,13 @@ fn restore_samples() -> Vec<Sample> {
 }
 
 fn identity_samples() -> Vec<Sample> {
-    use permguard_host::identity::record::{Boot, Document, Init, Succession, zero_digest};
+    use permguard_host_core::records::{Boot, Document, Init, Succession, zero_digest};
     use permguard_objects::crypto::suite::Suite;
 
     let host_id = HOST_ID;
     let first = Document {
         host_id,
-        subject: permguard_host::identity::record::subject(&host_id),
+        subject: permguard_host_core::records::subject(&host_id),
         epoch: 1,
         suite: Suite::Ed25519Sha256V1,
         public_key: vec![7; 32],
@@ -1351,7 +1351,7 @@ fn keys_bundle_samples() -> Vec<Sample> {
             Item::Peer {
                 manifest: vec![0x84],
                 presentation: vec![0xA0],
-                coordinator: vec![permguard_host::membership::record::RingStatement {
+                coordinator: vec![permguard_host_core::statement::RingStatement {
                     ring: "host.operations".to_owned(),
                     epoch: 1,
                     suite: permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
@@ -1439,10 +1439,11 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_host::membership::record::{
         Action, Admits, Approval, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry,
         Grant, Joined, Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest,
-        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, RingStatement, SpaceRef,
-        Status, Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes,
-        result_bytes, result_digest,
+        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, SpaceRef, Status, Task,
+        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
+        result_digest,
     };
+    use permguard_host_core::statement::RingStatement;
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
 
@@ -2322,7 +2323,8 @@ fn membership_samples() -> Vec<Sample> {
 }
 
 fn keys_samples() -> Vec<Sample> {
-    use permguard_host::keys::record::{Binding, Entry, KeyView, Kind, State, View};
+    use permguard_host::keys::record::{Entry, KeyView, Kind, State, View};
+    use permguard_host_core::statement::Binding;
     use permguard_objects::crypto::suite::Suite;
 
     let kid = "data.attest:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk";
@@ -2773,7 +2775,8 @@ fn stream_samples() -> Vec<Sample> {
 
 fn session_samples() -> Vec<Sample> {
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_host::session::record::{Open, Operation, Presentation, Proved, VERSION};
+    use permguard_host::session::record::{Open, Operation, Proved, VERSION};
+    use permguard_host_core::published::Presentation;
 
     let challenge = permguard_host::first_contact::challenge().expect("a challenge");
     let open = Open {
@@ -2832,8 +2835,9 @@ fn session_samples() -> Vec<Sample> {
 
 fn mutation_samples() -> Vec<Sample> {
     use permguard_host::operations::journal::{
-        Commit, Entry, Initiator, Intent, OperationId, RequestKey, decode_snapshot, encode_snapshot,
+        Commit, Entry, Initiator, Intent, RequestKey, decode_snapshot, encode_snapshot,
     };
+    use permguard_host_core::ids::OperationId;
 
     let id = OperationId::from_bytes(*ZONE_ID.as_bytes());
     let intent = Entry::Intent(Intent {

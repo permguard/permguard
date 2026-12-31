@@ -442,7 +442,7 @@
       "reason": "the reports every Host makes"
     },
     {
-      "source": "crates/permguard-host/src/keys/ring.rs",
+      "source": "crates/permguard-host-core/src/rings.rs",
       "names": {
         "authority tokens": 3,
         "authority trust": 3,

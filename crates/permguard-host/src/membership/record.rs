@@ -49,21 +49,19 @@ use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Selector;
 use permguard_core::domains::digest;
 use permguard_core::identifier::{HostId, PermguardId, PermguardIdPrefix, Uuid};
+use permguard_host_core::statement::{self, RingStatement};
 use permguard_objects::cbor::Value;
-use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
-use crate::identity::record::{Labelled, RecordError, encode, uint};
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The most bytes one record takes: a manifest with its tasks, a journal entry with its ring
 /// statements.
-pub const MAX_RECORD_BYTES: usize = 256 * 1024;
+pub const MAX_RECORD_BYTES: usize = statement::MAX_RECORD_BYTES;
 /// The most tasks one membership grants.
 pub const MAX_TASKS: usize = 32;
 /// The most ring statements one record carries.
 pub const MAX_RINGS: usize = 16;
-/// The most keys one ring statement carries.
-pub const MAX_KEYS: usize = 64;
 /// The longest task id, resource type, assurance requirement or principal.
 pub const MAX_NAME_BYTES: usize = 128;
 /// The longest reason an operator gives for an approval.
@@ -836,47 +834,6 @@ impl MemberRecord {
             name: "dp-test".to_owned(),
             groups: Vec::new(),
         }
-    }
-}
-
-/// A key set as a Host presents it: its keys and the binding of their set to its identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RingStatement {
-    pub ring: String,
-    pub epoch: u64,
-    pub suite: Suite,
-    /// The RFC 7517 JSON of each published key.
-    pub keys: Vec<String>,
-    pub binding: Vec<u8>,
-}
-
-impl RingStatement {
-    pub(crate) fn value(&self) -> Result<Value, RecordError> {
-        Ok(Value::Map(vec![
-            (Value::Int(1), Value::Text(self.ring.clone())),
-            (Value::Int(2), uint(self.epoch)?),
-            (Value::Int(3), Value::Text(self.suite.name().to_owned())),
-            (Value::Int(4), names(&self.keys)),
-            (Value::Int(5), Value::Bytes(self.binding.clone())),
-        ]))
-    }
-
-    pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a ring statement")?;
-        let statement = Self {
-            ring: map.text(1)?,
-            epoch: map.uint(2)?,
-            suite: map.suite(3)?,
-            keys: map.texts(4)?,
-            binding: map.bytes(5)?,
-        };
-        map.finish()?;
-        if statement.keys.is_empty() || statement.keys.len() > MAX_KEYS {
-            return Err(RecordError(format!(
-                "a ring statement carries 1 to {MAX_KEYS} keys"
-            )));
-        }
-        Ok(statement)
     }
 }
 
@@ -3013,22 +2970,5 @@ impl ReplayEntry {
         };
         map.finish()?;
         Ok(entry)
-    }
-}
-
-impl RingStatement {
-    /// The statement's bytes, as a session's proof, a shipped batch or a journal entry carries it.
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let Value::Map(pairs) = self.value()? else {
-            return Err(RecordError("a ring statement is a map".to_owned()));
-        };
-        encode(pairs)
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        bounded(bytes, "a ring statement")?;
-        let value = permguard_objects::cbor::decode_canonical(bytes)
-            .map_err(|error| RecordError(format!("a ring statement: {error}")))?;
-        Self::read(value)
     }
 }

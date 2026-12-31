@@ -7,21 +7,18 @@
 //! | ---------------------- | -------------------------------------------------------------------------------------------------- |
 //! | `journal.cborseq` item | {1 seq, 2 kind, 3 kid, 4 epoch, 5 at, 6? operation_id, 7? reason, 8? jwk, 9? compromised_at}       |
 //! | `ring.cbor`            | {1 ring, 2 suite, 3 epoch, 4 key_set_digest, 5 keys [{1 kid, 2 state, 3 jwk, 4 prepublished_at, 5? activated_at, 6? retired_at, 7? revoked_at}]} |
-//! | ring binding payload   | {1 host_id, 2 ring, 3 epoch, 4 key_set_digest, 5 suite, 6 not_before, 7 not_after}, COSE_Sign1 `permguard.host.ring-binding.v1` by the identity key |
 //!
 //! `jwk` is the RFC 7517 JSON of the public key as it is published, written on `prepublished`
-//! only; `reason` and `compromised_at` on `revoked` only. Every map is closed and canonical.
+//! only; `reason` and `compromised_at` on `revoked` only. Every map is closed and canonical. The
+//! binding of a ring's published set is [`permguard_host_core::statement::Binding`].
 
-use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 
-use crate::identity::record::{Labelled, RecordError, encode, uint};
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The most bytes one journal entry takes.
 pub const MAX_ENTRY_BYTES: usize = 16 * 1024;
-/// The most bytes a ring binding's payload takes: a peer presents it (WP-11).
-pub const MAX_BINDING_BYTES: usize = 4096;
 /// The longest revocation reason.
 pub const MAX_REASON_BYTES: usize = 256;
 
@@ -300,60 +297,6 @@ impl View {
     }
 }
 
-/// The payload of a ring binding: the identity key vouches for one published set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Binding {
-    pub host_id: HostId,
-    pub ring: String,
-    pub epoch: u64,
-    pub key_set_digest: [u8; 32],
-    pub suite: Suite,
-    pub not_before: u64,
-    pub not_after: u64,
-}
-
-impl Binding {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (
-                Value::Int(1),
-                Value::Bytes(self.host_id.as_bytes().to_vec()),
-            ),
-            (Value::Int(2), Value::Text(self.ring.clone())),
-            (Value::Int(3), uint(self.epoch)?),
-            (Value::Int(4), Value::Bytes(self.key_set_digest.to_vec())),
-            (Value::Int(5), Value::Text(self.suite.name().to_owned())),
-            (Value::Int(6), uint(self.not_before)?),
-            (Value::Int(7), uint(self.not_after)?),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        if bytes.len() > MAX_BINDING_BYTES {
-            return Err(RecordError(format!(
-                "a ring binding takes at most {MAX_BINDING_BYTES} bytes"
-            )));
-        }
-        let mut map = Labelled::read(bytes, "a ring binding")?;
-        let binding = Self {
-            host_id: HostId::from_bytes(map.id(1)?),
-            ring: map.text(2)?,
-            epoch: map.uint(3)?,
-            key_set_digest: map.fixed(4)?,
-            suite: map.suite(5)?,
-            not_before: map.uint(6)?,
-            not_after: map.uint(7)?,
-        };
-        map.finish()?;
-        if binding.not_after <= binding.not_before {
-            return Err(RecordError(
-                "a ring binding ends after it begins".to_owned(),
-            ));
-        }
-        Ok(binding)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -463,24 +406,5 @@ mod tests {
             View::decode(&view.encode().expect("encodes")).expect("decodes"),
             view
         );
-
-        let binding = Binding {
-            host_id: HostId::from_bytes([1; 16]),
-            ring: "data.attest".to_owned(),
-            epoch: 3,
-            key_set_digest: [9; 32],
-            suite: Suite::Ed25519Sha256V1,
-            not_before: 10,
-            not_after: 20,
-        };
-        assert_eq!(
-            Binding::decode(&binding.encode().expect("encodes")).expect("decodes"),
-            binding
-        );
-        let backwards = Binding {
-            not_after: 10,
-            ..binding
-        };
-        assert!(Binding::decode(&backwards.encode().expect("encodes")).is_err());
     }
 }

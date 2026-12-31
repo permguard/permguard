@@ -216,7 +216,7 @@ fn one_workload_api_per_space_serves_its_three_readers() {
     // The three readers, built as the Host builds them.
     let handshake =
         permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
-            space: Some(permguard_host::spaces::PlaneId::from_bytes([1; 16])),
+            space: Some(permguard_host_core::ids::PlaneId::from_bytes([1; 16])),
             identifier: PermguardId::parse(BILLING).expect("an identifier"),
             source: Source::Svid {
                 socket: socket.clone(),
@@ -309,7 +309,7 @@ fn a_dns_name_gained_at_rotation_is_served_at_once() {
     let (socket, made, _) = serve(vec![Call::Pushed(pushed)]);
     let handshake =
         permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
-            space: Some(permguard_host::spaces::PlaneId::from_bytes([2; 16])),
+            space: Some(permguard_host_core::ids::PlaneId::from_bytes([2; 16])),
             identifier: PermguardId::parse(BILLING).expect("an identifier"),
             source: Source::Svid {
                 socket,

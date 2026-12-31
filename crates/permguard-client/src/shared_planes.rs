@@ -30,7 +30,7 @@ use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory;
 use permguard_host::membership::registration::host::{Coordinator, SharedPeers};
 use permguard_host::session::Refusal;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use serde::Deserialize;
 
 use crate::endpoint::Endpoint;
@@ -106,7 +106,7 @@ fn deliver_now(
 }
 
 fn encoded(
-    bytes: Result<Vec<u8>, permguard_host::identity::record::RecordError>,
+    bytes: Result<Vec<u8>, permguard_host_core::records::RecordError>,
 ) -> Result<String, Refusal> {
     bytes
         .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))

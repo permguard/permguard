@@ -1,6 +1,6 @@
 {
   "artifact": "Membership session messages, version 2 (req1-iam-community.md Memberships, Transport, Who the server is): the member's open and the coordinator's proved, carried as PeerChannel frames on a mutual TLS 1.3 connection whose stream is authenticated by the access token of the space it acts for, and the Host identity's presentation the proved frame carries",
-  "authority": "req1-iam-community.md (Memberships; Key registration; Who the server is; Workspace remotes, first contact); crates/permguard-host/src/session/record.rs and crates/permguard-host/src/first_contact.rs",
+  "authority": "req1-iam-community.md (Memberships; Key registration; Who the server is; Workspace remotes, first contact); crates/permguard-host/src/session/record.rs, crates/permguard-host-core/src/published.rs (presentation) and crates/permguard-host/src/first_contact.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "presentation": {

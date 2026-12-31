@@ -1009,7 +1009,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     )
     .expect("the ring");
     ring.maintain().expect("its first key");
-    let ring = RingKey(Arc::new(ring), permguard_host::keys::ring::DATA_ATTEST);
+    let ring = RingKey(Arc::new(ring), permguard_host_core::rings::DATA_ATTEST);
     let pem = |label: &str, der: &[u8]| {
         format!(
             "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",

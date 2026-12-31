@@ -111,7 +111,7 @@ fn day_key(plane_id: &[u8; 16], class: &str, digest: &str, day: &str) -> String 
     } else {
         format!(
             "{}/audit/trails/{class}/{digest}/{day}",
-            permguard_host::spaces::PlaneId::from_bytes(*plane_id)
+            permguard_host_core::ids::PlaneId::from_bytes(*plane_id)
         )
     }
 }
@@ -524,7 +524,7 @@ impl Trails for PostgresTrails {
             self.database.under_scope(
                 &format!(
                     "audit-trail/{}/{}/{}",
-                    permguard_host::spaces::PlaneId::from_bytes(plane),
+                    permguard_host_core::ids::PlaneId::from_bytes(plane),
                     store.class,
                     store.digest
                 ),

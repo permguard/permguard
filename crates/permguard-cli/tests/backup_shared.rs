@@ -236,7 +236,7 @@ fn backend_of(path: &std::path::Path) -> permguard_host::backend::Shared {
 /// opened, `host.operations` given its first key, the spaces of `identifiers` registered.
 fn start(path: &std::path::Path, identifiers: &[&str]) -> Opened {
     use permguard_host::identity::{self, Home};
-    use permguard_host::keys::ring::HOST_IDENTITY;
+    use permguard_host_core::rings::HOST_IDENTITY;
 
     let config = config_of(path);
     let shared = backend_of(path);

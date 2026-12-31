@@ -258,7 +258,7 @@ mod tests {
         .expect("claimed");
         let engine: Arc<dyn Engine> =
             Arc::new(Mutations::open_offline(&volume, "test").expect("the engine opens"));
-        let space = permguard_host::spaces::PlaneId::from_bytes([4; 16]);
+        let space = permguard_host_core::ids::PlaneId::from_bytes([4; 16]);
         let counter = Counter(SecurityCounter::new(Arc::clone(&engine), space));
         let mut taken = Vec::new();
         for _ in 0..2 {

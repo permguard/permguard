@@ -38,7 +38,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use sha2::{Digest as _, Sha256};
 
 use permguard_core::authz::Resource;
-use permguard_host::membership::record::RingStatement;
+use permguard_host_core::statement::RingStatement;
 use permguard_objects::cbor::Value;
 
 use super::batch::{GENESIS_HEAD, KeyView, SealedBatch, digest_string};
@@ -778,7 +778,7 @@ impl<C: RecordCodec> Consumer<C> {
             return unverifiable();
         };
         let stream = stream_name(&key, &run);
-        if !permguard_host::keys::ring::of_kind(&statement.ring, self.descriptor.ring) {
+        if !permguard_host_core::rings::of_kind(&statement.ring, self.descriptor.ring) {
             return unverifiable();
         }
         let Some(jwk) = statement

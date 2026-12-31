@@ -477,13 +477,13 @@ fn serve_with(
     // The Authority Plane's sets, in its space.
     let space = authority_space(&volume);
     let (ring, trust_ring) = (
-        open(permguard_host::keys::ring::in_space(
+        open(permguard_host_core::rings::in_space(
             space.plane_id(),
-            permguard_host::keys::ring::AUTHORITY_TOKENS,
+            permguard_host_core::rings::AUTHORITY_TOKENS,
         )),
-        open(permguard_host::keys::ring::in_space(
+        open(permguard_host_core::rings::in_space(
             space.plane_id(),
-            permguard_host::keys::ring::AUTHORITY_TRUST,
+            permguard_host_core::rings::AUTHORITY_TRUST,
         )),
     );
     let presenter = Arc::new(permguard_host::keys::registry::Registry::new(

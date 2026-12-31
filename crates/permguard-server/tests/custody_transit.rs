@@ -631,7 +631,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
     // the authority completes it, so the signature verified under the certificate's key.
     let served =
         permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
-            space: Some(permguard_host::spaces::PlaneId::from_bytes([1; 16])),
+            space: Some(permguard_host_core::ids::PlaneId::from_bytes([1; 16])),
             identifier: permguard_core::identifier::PermguardId::parse(identifier)
                 .expect("an identifier"),
             source: Source::Files {

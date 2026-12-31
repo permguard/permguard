@@ -42,7 +42,7 @@ use permguard_host::membership::registration::registrar::{
     RegistrationStore as _, Registry, space_key,
 };
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 const PREFIX: &str = "permguard://cluster.local/global/local-region/platform";
 const AUTHORITY_PLANE: &str =

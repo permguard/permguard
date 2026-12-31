@@ -84,7 +84,7 @@ impl Registers {
         identifier: PermguardId,
         credential: Option<SigningCredential>,
         rings: &dyn Fn(
-            Option<permguard_host::spaces::PlaneId>,
+            Option<permguard_host_core::ids::PlaneId>,
             permguard_host::composition::RingId,
         ) -> Option<Arc<Ring>>,
     ) -> Option<Self> {

@@ -741,10 +741,10 @@
       "fuzz": "text_tokens"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/spaces.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/ids.rs",
       "item": "PlaneId::parse",
-      "entry": "permguard_host::spaces::PlaneId::parse",
+      "entry": "permguard_host_core::ids::PlaneId::parse",
       "max_input_bytes": 36,
       "limit": "exactly 36 bytes, checked before a digit is read, as `Uuid::parse`, which it calls: a flag, a directory's name, or the end of a key's or a record's name",
       "enforced_at_decoder": true,
@@ -831,12 +831,12 @@
       "fuzz": "platform_document"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/session/record.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/published.rs",
       "item": "Presentation::decode",
-      "entry": "permguard_host::session::record::Presentation::decode",
+      "entry": "permguard_host_core::published::Presentation::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the coordinator Host identity's presentation a `proved` frame carries, inside the gRPC decoding ceiling",
+      "limit": "`published::MAX_PRESENTATION_BYTES`, checked by the decoder before it parses: the coordinator Host identity's presentation a `proved` frame carries, inside the gRPC decoding ceiling",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
@@ -881,32 +881,32 @@
       "fuzz": "peer_session"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/identity/record.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/records.rs",
       "item": "Document::decode",
-      "entry": "permguard_host::identity::record::Document::decode",
+      "entry": "permguard_host_core::records::Document::decode",
       "max_input_bytes": 524288,
       "limit": "a peer's identity document payload inside its presentation frame (`session::record::MAX_FRAME_BYTES`), read before its signature only for the suite, then verified; the Host's own `identity.cose` too",
       "enforced_at_decoder": false,
       "fuzz": "peer_session"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/identity/record.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/records.rs",
       "item": "Succession::decode",
-      "entry": "permguard_host::identity::record::Succession::decode",
+      "entry": "permguard_host_core::records::Succession::decode",
       "max_input_bytes": 524288,
-      "limit": "a peer's succession record inside its presentation frame (`session::record::MAX_FRAME_BYTES`, at most `identity::MAX_SUCCESSIONS` records), verified under the previous epoch's key before it is read",
+      "limit": "a peer's succession record inside its presentation frame (`session::record::MAX_FRAME_BYTES`, at most `published::MAX_SUCCESSIONS` records), verified under the previous epoch's key before it is read",
       "enforced_at_decoder": false,
       "fuzz": "peer_session"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/keys/record.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/statement.rs",
       "item": "Binding::decode",
-      "entry": "permguard_host::keys::record::Binding::decode",
+      "entry": "permguard_host_core::statement::Binding::decode",
       "max_input_bytes": 4096,
-      "limit": "`keys::record::MAX_BINDING_BYTES`, checked by the decoder before it parses: the payload of a ring binding a peer presents (WP-3.1, read by peers from WP-11), and the Host's own `binding.cose`",
+      "limit": "`statement::MAX_BINDING_BYTES`, checked by the decoder before it parses: the payload of a ring binding a peer presents (WP-3.1, read by peers from WP-11), and the Host's own `binding.cose`",
       "enforced_at_decoder": true,
       "fuzz": "ring_binding"
     },
@@ -916,7 +916,7 @@
       "item": "Item::decode",
       "entry": "permguard_host::keys::bundle::Item::decode",
       "max_input_bytes": 524288,
-      "limit": "`keys::bundle::MAX_ITEM_BYTES`, checked by the decoder before it parses: one item of a verification bundle a verifier reads offline (WP-3.4); the identity's carries at most `identity::MAX_SUCCESSIONS` records",
+      "limit": "`keys::bundle::MAX_ITEM_BYTES`, checked by the decoder before it parses: one item of a verification bundle a verifier reads offline (WP-3.4); the identity's carries at most `published::MAX_SUCCESSIONS` records",
       "enforced_at_decoder": true,
       "fuzz": "key_bundle"
     },
@@ -1161,12 +1161,12 @@
       "fuzz": "membership"
     },
     {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
+      "crate": "permguard-host-core",
+      "source": "crates/permguard-host-core/src/statement.rs",
       "item": "RingStatement::decode",
-      "entry": "permguard_host::membership::record::RingStatement::decode",
+      "entry": "permguard_host_core::statement::RingStatement::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a statement a session's proof, a shipped batch or a journal entry carries",
+      "limit": "`statement::MAX_RECORD_BYTES`, checked by the decoder before it parses: a statement a session's proof, a shipped batch or a journal entry carries",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -1906,7 +1906,7 @@
       "item": "Enrollment::decode",
       "entry": "permguard_host::membership::registration::record::Enrollment::decode",
       "max_input_bytes": 524288,
-      "limit": "`registration::record::MAX_ENROLLMENT_BYTES` (512 KiB), checked by the decoder before it parses, and at most `identity::MAX_SUCCESSIONS` successions: a Host's enrollment at a coordinator (WP-21)",
+      "limit": "`registration::record::MAX_ENROLLMENT_BYTES` (512 KiB), checked by the decoder before it parses, and at most `published::MAX_SUCCESSIONS` successions: a Host's enrollment at a coordinator (WP-21)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -2093,7 +2093,7 @@
       "reason": "one entry of the security-mutation journal on the Host's own volume (WP-3.6), `host/audit/mutations/`: canonical CBOR this process or an earlier one appended, closed labels per kind, at most 256 KiB, checked before it parses"
     },
     {
-      "source": "crates/permguard-host/src/operations/journal.rs",
+      "source": "crates/permguard-host-core/src/ids.rs",
       "item": "OperationId::from_bytes",
       "reason": "sixteen bytes already in memory, drawn by this process or decoded by `Entry::decode` or a grant record, which are the boundary"
     },
@@ -2113,17 +2113,17 @@
       "reason": "reads the space registry through a `SpaceStore` at start: on a volume `Spaces::decode` of `host/spaces.cbor`, which is the boundary"
     },
     {
-      "source": "crates/permguard-host/src/spaces.rs",
+      "source": "crates/permguard-host-core/src/ids.rs",
       "item": "PlaneId::from_bytes",
       "reason": "sixteen bytes already in memory, minted by this process or decoded by `Spaces::decode` or a journal entry, which are the boundary"
     },
     {
-      "source": "crates/permguard-host/src/identity/record.rs",
+      "source": "crates/permguard-host-core/src/records.rs",
       "item": "Init::decode",
       "reason": "`host/identity/INIT` on the Host's own volume (WP-2.2): four labels this process published once"
     },
     {
-      "source": "crates/permguard-host/src/identity/record.rs",
+      "source": "crates/permguard-host-core/src/records.rs",
       "item": "Boot::decode",
       "reason": "`host/identity/BOOT` on the Host's own volume (WP-2.2): two labels this process wrote"
     },

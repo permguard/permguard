@@ -23,7 +23,7 @@
 
 use permguard_core::Refusal;
 use permguard_core::identifier::{HostId, Tenant};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure, Row, ToSql, Unit};
 
 use super::{

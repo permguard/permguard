@@ -9,6 +9,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::time::ManualClock;
 
 use super::*;
+use crate::identity;
 use crate::keys::ring::Policy;
 use crate::keys::ring::testing::DATA_ATTEST;
 use crate::time::{ManualMonotonic, TimeGuard};
@@ -373,7 +374,7 @@ fn a_frontier_reads_back_and_refuses_what_no_host_writes() {
     unsorted.rings.reverse();
     refused(unsorted);
     let mut identity_ring = frontier.clone();
-    identity_ring.rings[0].ring = crate::keys::ring::HOST_IDENTITY.to_owned();
+    identity_ring.rings[0].ring = permguard_host_core::rings::HOST_IDENTITY.to_owned();
     refused(identity_ring);
     let mut zero = frontier.clone();
     zero.rings[1].seq = 0;
@@ -449,7 +450,7 @@ fn every_item_reads_back_and_refuses_a_foreign_member() {
         Item::Peer {
             manifest: vec![6],
             presentation: vec![7],
-            coordinator: vec![crate::membership::record::RingStatement {
+            coordinator: vec![permguard_host_core::statement::RingStatement {
                 ring: HOST_OPERATIONS.to_owned(),
                 epoch: 1,
                 suite: Suite::Ed25519Sha256V1,

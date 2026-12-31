@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use super::host::{Registered, RegisteredStore};
 use super::registrar::{RegistrationStore, Registry};
-use crate::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::{Dir, format, write};
 
 /// The registrations on a backend that is not a volume: what the composition hands a Plane

@@ -1535,7 +1535,7 @@ fn host_security_records(volume: &Path) -> Vec<permguard_host::audit::record::Au
 /// opened, left an identity with no provisioning record, and no later start wrote it.
 #[tokio::test]
 async fn test_an_identity_without_its_provisioning_record_has_it_written_at_the_next_start() {
-    use permguard_host::identity::record::Init;
+    use permguard_host_core::records::Init;
 
     let path = config_file("identity-unrecorded", SERVABLE);
     let volume = volume_of(&path);
@@ -1574,7 +1574,7 @@ async fn test_an_identity_without_its_provisioning_record_has_it_written_at_the_
 
 #[tokio::test]
 async fn test_a_development_volume_provisions_its_identity_at_the_first_start_and_keeps_it() {
-    use permguard_host::identity::record::Init;
+    use permguard_host_core::records::Init;
 
     let path = config_file("identity-development", SERVABLE);
     let volume = volume_of(&path);
@@ -1589,7 +1589,7 @@ async fn test_a_development_volume_provisions_its_identity_at_the_first_start_an
     let init = fs::read(volume.join("host/identity/INIT")).expect("INIT written");
     let host_id = Init::decode(&init).expect("reads").host_id;
     let boot = |volume: &Path| {
-        permguard_host::identity::record::Boot::decode(
+        permguard_host_core::records::Boot::decode(
             &fs::read(volume.join("host/identity/BOOT")).expect("BOOT written"),
         )
         .expect("reads")
@@ -1630,7 +1630,7 @@ async fn test_a_development_volume_provisions_its_identity_at_the_first_start_an
 /// provisioned at the start, and a witness written before witnesses named their Host.
 #[tokio::test]
 async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_unchanged() {
-    use permguard_host::identity::record::Init;
+    use permguard_host_core::records::Init;
 
     let path = config_file(
         "identity-reset-start",

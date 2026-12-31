@@ -19,7 +19,7 @@ use permguard_core::KeyManager as _;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_host::identity::{self, Identity, Suite};
-use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::membership::record::{EnrollRequest, Limits, Role, Status, Task, TaskType};
 use permguard_host::membership::{
     self, Capabilities, Coordinator, Enrolling, Offered, REANCHOR_EPOCHS, Store,
@@ -27,6 +27,7 @@ use permguard_host::membership::{
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::restore::{Marker, Mode, RestoreStore as _};
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::members::PostgresMembers;
 use permguard_host_postgres::testing::{scratch, server};
@@ -249,13 +250,13 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
         (membership::GRANT, membership::AUDIT_GRANTED),
         |applying| store.record_grant(applying, &grant, now),
     );
-    let verified = identity::verify_published(
+    let verified = permguard_host_core::published::verify_published(
         &m.identity.document(),
         &m.identity.successions(),
         m.identity.first_public_key(),
     )
     .expect("verifies");
-    let presentation = permguard_host::session::record::Presentation {
+    let presentation = permguard_host_core::published::Presentation {
         document: m.identity.document(),
         successions: m.identity.successions(),
         first_public_key: m.identity.first_public_key().to_vec(),
@@ -442,8 +443,8 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
 
     // The snapshot: the side's journal as it stood, in another space of the database, and the
     // records numbered up to it.
-    const SNAPSHOT: permguard_host::spaces::PlaneId =
-        permguard_host::spaces::PlaneId::from_bytes([0x5A; 16]);
+    const SNAPSHOT: permguard_host_core::ids::PlaneId =
+        permguard_host_core::ids::PlaneId::from_bytes([0x5A; 16]);
     let snapshot = PostgresMembers::new(database.clone(), SNAPSHOT);
     use permguard_host::membership::store::MemberStore as _;
     let kept = PostgresMembers::new(

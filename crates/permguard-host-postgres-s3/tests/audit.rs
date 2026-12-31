@@ -22,9 +22,10 @@ use permguard_host::audit::lag::ShipLag;
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{Trails, export};
 use permguard_host::audit::{Class, Engine, HOST, Stamp, ship, trail, verify};
-use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::session::Refusal;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::Dir;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::testing::{scratch, server};
@@ -350,7 +351,7 @@ fn a_space_s_trails_are_kept_and_settled_under_its_plane_id() {
             .collect::<Vec<_>>(),
         [format!(
             "{}/audit/trails/security/{digest}/{}",
-            permguard_host::spaces::PlaneId::from_bytes(space),
+            permguard_host_core::ids::PlaneId::from_bytes(space),
             days[0]
         )]
     );
@@ -510,7 +511,7 @@ fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
         assert!(
             key.starts_with(&format!(
                 "{}/audit/trails/security/{digest}/",
-                permguard_host::spaces::PlaneId::from_bytes(space)
+                permguard_host_core::ids::PlaneId::from_bytes(space)
             )),
             "{key}"
         );

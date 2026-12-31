@@ -76,7 +76,7 @@ pub struct HeldFence {
 pub fn boot() -> &'static str {
     static BOOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BOOT.get_or_init(|| {
-        permguard_host::operations::journal::OperationId::mint()
+        permguard_host_core::ids::OperationId::mint()
             .map(|id| id.to_string())
             .unwrap_or_else(|| {
                 format!(

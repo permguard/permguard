@@ -26,8 +26,8 @@
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::{PermguardId, Tenant, Uuid};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
+use permguard_host_core::ids::OperationId;
 use permguard_objects::status_list::StatusList;
 
 use crate::identity_sources::Subject;

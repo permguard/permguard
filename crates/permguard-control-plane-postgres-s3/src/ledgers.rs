@@ -46,7 +46,7 @@ use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_host::operations::mutation::Applying;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_notp::ExpectedRef;
 use permguard_objects::digest::Digest;
 use permguard_objects::grammar;

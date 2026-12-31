@@ -575,7 +575,7 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
     }
 
     // A space's secrets, by tenant: a zone root and a delivered key, sealed there for this Host.
-    let space = permguard_host::spaces::PlaneId::from_bytes([0xc1; 16]);
+    let space = permguard_host_core::ids::PlaneId::from_bytes([0xc1; 16]);
     let secrets = FileSpaceSecrets::open(&volume, space).expect("opens");
     let tenant = permguard_core::identifier::Tenant::Platform;
     let tuple = ZoneTuple {

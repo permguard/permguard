@@ -46,7 +46,7 @@ pub fn key_set_digest_of(jwks: &[u8], epoch: u64) -> Result<Digest, String> {
 /// `<plane_id>.control.attest:<its RFC 7638 thumbprint>`, the set of one Control Plane's space, all of one
 /// suite and one space, as the Host digests a ring.
 fn key_set_digest(ring: &JwkSet, epoch: u64) -> Result<Digest, String> {
-    use permguard_host::keys::ring::{CONTROL_ATTEST, of_kind};
+    use permguard_host_core::rings::{CONTROL_ATTEST, of_kind};
     use permguard_objects::crypto::thumbprint::{KeySet, jwk_thumbprint_of, split_kid};
     let mut named: Option<String> = None;
     let mut suite = None;
@@ -269,9 +269,8 @@ pub fn verify_anchor(
     pin: Option<&str>,
     now: u64,
 ) -> Result<Anchor, String> {
-    use permguard_host::identity::verify_published;
-    use permguard_host::membership::record::RingStatement;
-    use permguard_host::session::record::Presentation;
+    use permguard_host_core::published::{Presentation, verify_published};
+    use permguard_host_core::statement::RingStatement;
 
     let presented = Presentation::decode(presentation)
         .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
@@ -290,19 +289,20 @@ pub fn verify_anchor(
         ));
     }
 
-    const RING: &str = permguard_host::keys::ring::CONTROL_ATTEST;
+    const RING: &str = permguard_host_core::rings::CONTROL_ATTEST;
     let statement = RingStatement::decode(statement)
         .map_err(|error| format!("the ring statement does not parse: {error}"))?;
     // The set of a Control Plane's space: the space read from the statement the Host identity
     // binds, never from the kind.
-    if !permguard_host::keys::ring::of_kind(&statement.ring, RING) {
+    if !permguard_host_core::rings::of_kind(&statement.ring, RING) {
         return Err(format!(
             "the ring statement is of `{}`, not `{RING}`",
             statement.ring
         ));
     }
-    let binding = permguard_host::membership::verify_statement(&statement, &verified, Some(now))
-        .map_err(|error| format!("the ring statement does not verify: {error}"))?;
+    let binding =
+        permguard_host_core::statement::verify_statement(&statement, &verified, Some(now))
+            .map_err(|error| format!("the ring statement does not verify: {error}"))?;
 
     let keys = statement
         .keys

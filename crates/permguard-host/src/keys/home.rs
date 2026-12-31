@@ -51,7 +51,7 @@ pub struct VolumeHome<'a> {
 impl Home for VolumeHome<'_> {
     fn stores(&self, ring: &'static str) -> std::result::Result<Stores, OpenError> {
         // A Plane's space keeps its sets where they are made, with no layout to declare.
-        if super::ring::space_of(ring).is_none() {
+        if permguard_host_core::rings::space_of(ring).is_none() {
             lay_out(self.volume, ring, self.time.now_secs())
                 .map_err(|error: StorageError| OpenError::Layout(Box::new(error)))?;
         }

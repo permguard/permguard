@@ -30,8 +30,8 @@ use permguard_authority_contract::published::RuleForm;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::Uuid;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 use permguard_objects::status_list::ENTRIES;
 
 use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status, test_id};

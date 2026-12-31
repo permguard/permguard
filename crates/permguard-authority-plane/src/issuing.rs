@@ -15,7 +15,7 @@
 
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure};
 
 /// The row every issue and every change of what `/token` issues meet on.

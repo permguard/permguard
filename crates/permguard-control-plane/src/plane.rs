@@ -63,7 +63,7 @@ pub struct ZoneStores {
 /// The zone stores of a backend that is not a volume (iteration 03, WP-28.1), made for the
 /// Control Plane's space they are of: every row and object they keep names its plane id.
 pub struct SharedZoneStores(
-    pub Box<dyn Fn(permguard_host::spaces::PlaneId) -> ZoneStores + Send + Sync>,
+    pub Box<dyn Fn(permguard_host_core::ids::PlaneId) -> ZoneStores + Send + Sync>,
 );
 
 /// The zone stores the composition handed over for this plane's space; `None` on a volume, or
@@ -542,7 +542,7 @@ fn decisions_startup_check(config: &permguard_core::Config) -> anyhow::Result<()
 pub type SharedCursorRoots = Box<
     dyn Fn(
             std::sync::Arc<permguard_host::secrets::sealed::Sealer>,
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
             &str,
         ) -> std::sync::Arc<dyn crate::decisions::cursorkey::CursorRoots>
         + Send
@@ -570,7 +570,7 @@ fn shared_evidence(
 ) -> Option<(
     std::sync::Arc<SharedEvidence>,
     std::sync::Arc<permguard_host::secrets::sealed::Sealer>,
-    permguard_host::spaces::PlaneId,
+    permguard_host_core::ids::PlaneId,
 )> {
     Some((
         context.extension::<SharedEvidence>()?,
@@ -580,7 +580,7 @@ fn shared_evidence(
 }
 
 /// The plane id of this plane's space, as the Host's registry holds it.
-fn space_of(context: &PlaneContext<'_>) -> Option<permguard_host::spaces::PlaneId> {
+fn space_of(context: &PlaneContext<'_>) -> Option<permguard_host_core::ids::PlaneId> {
     crate::handles::registration(context)?
         .space()
         .map(permguard_host::spaces::Space::plane_id)

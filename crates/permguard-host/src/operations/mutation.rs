@@ -61,11 +61,11 @@ use permguard_core::security::SecuritySeq;
 use permguard_core::server::Health;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 
-use super::journal::{Commit, Entry, Initiator, Intent, MAX_ENTRY_BYTES, OperationId, RequestKey};
+use super::journal::{Commit, Entry, Initiator, Intent, MAX_ENTRY_BYTES, RequestKey};
 use crate::time::TimeGuard;
-use permguard_host_core::storage::crash;
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::volume::Volume;
-use permguard_host_core::storage::{Dir, StorageError, sequence, write};
+use permguard_host_core::storage::{Dir, StorageError, crash, sequence, write};
 
 /// The directory below `host/audit/`.
 pub const DIRECTORY: &str = "mutations";
@@ -552,7 +552,7 @@ pub trait Engine: Send + Sync {
     fn security_seq(
         &self,
         _applying: &Applying<'_>,
-        _space: &crate::spaces::PlaneId,
+        _space: &permguard_host_core::ids::PlaneId,
     ) -> Result<Option<SecuritySeq>, String> {
         Ok(None)
     }
@@ -564,7 +564,7 @@ pub trait Engine: Send + Sync {
     fn continue_security_seq(
         &self,
         _applying: &Applying<'_>,
-        _space: &crate::spaces::PlaneId,
+        _space: &permguard_host_core::ids::PlaneId,
         _watermark: SecuritySeq,
     ) -> Result<(), String> {
         Err("this engine keeps no security_seq".to_owned())
@@ -1196,7 +1196,7 @@ impl Engine for Mutations {
     fn security_seq(
         &self,
         applying: &Applying<'_>,
-        space: &crate::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
     ) -> Result<Option<SecuritySeq>, String> {
         Mutations::security_seq(self, applying.operation_id(), space).map(Some)
     }
@@ -1204,7 +1204,7 @@ impl Engine for Mutations {
     fn continue_security_seq(
         &self,
         applying: &Applying<'_>,
-        space: &crate::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
         watermark: SecuritySeq,
     ) -> Result<(), String> {
         Mutations::continue_security_seq(self, applying.operation_id(), space, watermark)
@@ -1978,8 +1978,8 @@ impl Mutations {
                     && schema.facts.iter().any(|(fact, _)| *fact == "plane_id")
             })
         });
-        let space =
-            numbered.map(|(space, _)| crate::spaces::PlaneId::from_bytes(space).to_string());
+        let space = numbered
+            .map(|(space, _)| permguard_host_core::ids::PlaneId::from_bytes(space).to_string());
         let facts: Vec<(&str, permguard_core::audit::Fact<'_>)> = match (&space, numbered) {
             (Some(space), Some((_, number))) => vec![
                 ("plane_id", permguard_core::audit::Fact::Text(space)),
@@ -2061,7 +2061,10 @@ impl Mutations {
 
     /// The last number of `space`'s `security_seq` a committed operation took: what a copy of the
     /// space onto another backend continues from.
-    pub fn last_security_seq(&self, space: &crate::spaces::PlaneId) -> Option<SecuritySeq> {
+    pub fn last_security_seq(
+        &self,
+        space: &permguard_host_core::ids::PlaneId,
+    ) -> Option<SecuritySeq> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2081,7 +2084,7 @@ impl Mutations {
     pub fn security_seq(
         &self,
         operation_id: OperationId,
-        space: &crate::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
     ) -> Result<SecuritySeq, String> {
         let space = *space.as_bytes();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2147,7 +2150,7 @@ impl Mutations {
     pub fn continue_security_seq(
         &self,
         operation_id: OperationId,
-        space: &crate::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
         watermark: SecuritySeq,
     ) -> Result<(), String> {
         let space = *space.as_bytes();

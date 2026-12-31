@@ -36,8 +36,8 @@ use std::sync::Arc;
 
 use permguard_authority_contract::permissions::Permission;
 use permguard_core::identifier::{PermguardId, Tenant};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 
 use crate::identities::{Identity, IdentityRef};
 use crate::identity_sources::{IdentitySource, IdentitySourceKind, SourceRef};

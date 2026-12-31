@@ -2366,7 +2366,7 @@ impl Inner {
             (None, None) => {
                 return Err(refused(format!(
                     "names the space {}, which the Host does not run",
-                    crate::spaces::PlaneId::from_bytes(space)
+                    permguard_host_core::ids::PlaneId::from_bytes(space)
                 )));
             }
         };
@@ -2463,7 +2463,7 @@ impl Inner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
             key: self.signer.get().map(|signer| record::RecordKey {
-                purpose: crate::keys::ring::HOST_OPERATIONS.to_owned(),
+                purpose: permguard_host_core::rings::HOST_OPERATIONS.to_owned(),
                 epoch: signer.key_set_epoch(),
             }),
         };

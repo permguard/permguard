@@ -8,9 +8,11 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use permguard_host::identity::record::{Document, Succession};
-use permguard_host::identity::{Suite, verify_published};
-use permguard_host::session::record::{Open, Presentation, Proved};
+use permguard_host_core::records::{Document, Succession};
+use permguard_host::identity::Suite;
+use permguard_host_core::published::verify_published;
+use permguard_host::session::record::{Open, Proved};
+use permguard_host_core::published::Presentation;
 use permguard_objects::cose::Sign1;
 
 fuzz_target!(|data: &[u8]| {

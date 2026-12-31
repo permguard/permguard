@@ -35,8 +35,8 @@
 use std::collections::BTreeMap;
 
 use permguard_core::identifier::Tenant;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
+use permguard_host_core::ids::OperationId;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

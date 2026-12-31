@@ -1161,7 +1161,7 @@ mod tests {
             }
             fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
                 assert!(
-                    permguard_host::keys::ring::of_kind(ring, CONTROL_ATTEST.as_str()),
+                    permguard_host_core::rings::of_kind(ring, CONTROL_ATTEST.as_str()),
                     "the Plane presents its own space's set"
                 );
                 Ok(self.statement.clone())
@@ -1181,7 +1181,7 @@ mod tests {
         };
         // The Control Plane runs in a space of its own, whose set it presents.
         let space = permguard_host::spaces::Space::new(
-            permguard_host::spaces::PlaneId::from_bytes([0x11; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([0x11; 16]),
             permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/control-plane/local",
             )
@@ -1373,9 +1373,9 @@ mod tests {
             assert_eq!(claims.challenge, challenge);
             assert_eq!(claims.identifier, BILLING);
             assert_eq!(claims.key_ring, first_contact::ring_digest(&statement));
-            let presented = permguard_host::session::record::Presentation::decode(&presented)
+            let presented = permguard_host_core::published::Presentation::decode(&presented)
                 .expect("a presentation");
-            let identity = permguard_host::identity::verify_published(
+            let identity = permguard_host_core::published::verify_published(
                 &presented.document,
                 &presented.successions,
                 &presented.first_public_key,

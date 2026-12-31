@@ -156,7 +156,7 @@ fn listening(config: &permguard_core::Config) -> bool {
 /// root, which names the concrete stores, and which serves them only at this build's layout
 /// ([`crate::layout`]).
 pub type OpenSpace = Box<
-    dyn Fn(permguard_host::spaces::PlaneId) -> Result<SpaceStores, crate::layout::Unserved>
+    dyn Fn(permguard_host_core::ids::PlaneId) -> Result<SpaceStores, crate::layout::Unserved>
         + Send
         + Sync,
 >;

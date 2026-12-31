@@ -25,7 +25,7 @@
 
 use permguard_core::identifier::HostId;
 use permguard_host::listed::Listed;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::StorageError;
 use permguard_host_core::storage::journal::Frame;
 use permguard_postgres::{Database, Hold, Row, ToSql};

@@ -918,7 +918,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
 #[test]
 fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgresql() {
     use permguard_core::identifier::Tenant;
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::PlaneId;
 
     use crate::identities::local::LocalDirectory;
     use crate::ports::{IdentitiesChange, IdentityDirectory as _};

@@ -20,7 +20,8 @@ permguard-core.workspace = true
 permguard-objects.workspace = true
 # The typed signer a Plane holds and the membership's task types. A runtime's, never the model's.
 permguard-host = { workspace = true, optional = true }
-# The storage library: every rename and flush of the temporal index goes through it (WP-1.11).
+# The storage library: every rename and flush of the temporal index goes through it (WP-1.11). For
+# the registration, the name of the ring a batch is signed with.
 permguard-host-core = { workspace = true, optional = true }
 # The Host stream engine, for the half that is a runtime and not the model: the registration names
 # the engine's descriptor and codec.
@@ -40,7 +41,7 @@ ring.workspace = true
 # entries and its index.
 storage = ["dep:permguard-host-core"]
 # The event log as the Host's stream engine registers it: its name, descriptor and codec.
-stream = ["dep:permguard-host", "dep:permguard-stream"]
+stream = ["dep:permguard-host", "dep:permguard-host-core", "dep:permguard-stream"]
 
 [dev-dependencies]
 # Only to prove the domains stay separate: the test digests one value under both domains and

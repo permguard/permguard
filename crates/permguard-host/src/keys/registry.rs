@@ -21,14 +21,13 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
 use super::ring::store::RingStore;
-use super::ring::{
-    Binder, HOST_IDENTITY, Policy, Recorder, Ring, RingError, Rings, Statement, jwk_of,
-};
+use super::ring::{Binder, Policy, Recorder, Ring, RingError, Rings, Statement, jwk_of};
 use super::slots::SlotStore;
 use crate::identity::Identity;
-use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Domain, Observed};
 use crate::time::TimeGuard;
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::rings::HOST_IDENTITY;
 
 /// Why a ring could not be opened.
 #[derive(Debug)]

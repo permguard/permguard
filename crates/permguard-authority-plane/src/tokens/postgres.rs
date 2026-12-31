@@ -33,9 +33,8 @@ use permguard_authority_contract::status::BITS;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::identifier::{PermguardId, Tenant, Uuid};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::{OperationId, PlaneId};
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 

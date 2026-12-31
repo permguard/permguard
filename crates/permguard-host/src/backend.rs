@@ -58,13 +58,14 @@ pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
 
 /// A space's side of its memberships on a backend, made for that space: every row it keeps names
 /// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
-pub type Members = Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
+pub type Members =
+    Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
 
 /// The catalogs of a backend, each made for the Control Plane's space it is of: every row it keeps
 /// names that space's plane id. A handle the Control Plane adds to the backend, and what a Host that
 /// serves none of them goes without.
 pub struct SharedCatalogs(
-    pub Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn Catalog> + Send + Sync>,
+    pub Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn Catalog> + Send + Sync>,
 );
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
@@ -77,8 +78,9 @@ pub type Backups = Box<dyn Fn(Arc<dyn Engine>) -> Arc<dyn BackupStore> + Send + 
 /// A space's secrets on a backend, sealed by what seals the Host's secrets and made for that
 /// space: every row names its plane id and tenant (`req1-iam-community.md` Tenants on the volume,
 /// Every backend). Made once the identity is open, since the seal binds its `host_id`.
-pub type Secrets =
-    Box<dyn Fn(Arc<Sealer>, crate::spaces::PlaneId) -> Arc<dyn SpaceSecrets> + Send + Sync>;
+pub type Secrets = Box<
+    dyn Fn(Arc<Sealer>, permguard_host_core::ids::PlaneId) -> Arc<dyn SpaceSecrets> + Send + Sync,
+>;
 
 /// The root the cursors of the Host's audit queries are issued under, sealed by what seals the
 /// Host's secrets: one root every instance reads, minted once, so a cursor one instance issued
@@ -210,7 +212,10 @@ impl Shared {
     /// The catalog of zones and ledgers the Control Plane of the space `space` serves. Refused when
     /// the build composed no Control Plane into the backend: its space is never served without the
     /// catalog the backend holds for it.
-    pub fn catalog(&self, space: crate::spaces::PlaneId) -> Result<Arc<dyn Catalog>, String> {
+    pub fn catalog(
+        &self,
+        space: permguard_host_core::ids::PlaneId,
+    ) -> Result<Arc<dyn Catalog>, String> {
         let catalogs = self.handle::<SharedCatalogs>().ok_or_else(|| {
             format!(
                 "the `{}` backend of this build keeps no Control Plane's stores, and the space \

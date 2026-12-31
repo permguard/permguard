@@ -189,7 +189,7 @@ type SpaceRingFactory = Box<
     dyn Fn(
             &Config,
             &permguard_host::keys::registry::Opener<'_>,
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
         ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
         + Send
         + Sync,
@@ -450,7 +450,7 @@ impl Composition {
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
-                permguard_host::spaces::PlaneId,
+                permguard_host_core::ids::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -467,7 +467,7 @@ impl Composition {
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
-                permguard_host::spaces::PlaneId,
+                permguard_host_core::ids::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -529,7 +529,7 @@ impl Composition {
         spaces: Option<&std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>>,
     ) -> Result<
         Vec<(
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )>,
@@ -548,7 +548,7 @@ impl Composition {
                 .map(|(_, space)| space.plane_id());
             for plane_id in held_in {
                 for ring in declaration.own_rings() {
-                    let name = permguard_host::keys::ring::in_space(plane_id, ring.as_str());
+                    let name = permguard_host_core::rings::in_space(plane_id, ring.as_str());
                     let ring_of_space = opener
                         .open(
                             name,
@@ -1024,7 +1024,7 @@ impl Composition {
         &self,
         config: &Config,
         rings: &permguard_host::keys::registry::Opener<'_>,
-        space: permguard_host::spaces::PlaneId,
+        space: permguard_host_core::ids::PlaneId,
     ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
         match &self.control_signing_keys_factory {
             Some(factory) => factory(config, rings, space),
@@ -1037,7 +1037,7 @@ impl Composition {
         &self,
         config: &Config,
         rings: &permguard_host::keys::registry::Opener<'_>,
-        space: permguard_host::spaces::PlaneId,
+        space: permguard_host_core::ids::PlaneId,
     ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
         match &self.data_signing_keys_factory {
             Some(factory) => factory(config, rings, space),
@@ -1166,7 +1166,7 @@ impl Composition {
         permguard_host::keys::custody::Prepared,
     )> {
         use permguard_host::identity::{self, Identity, IdentityError};
-        use permguard_host::keys::ring::HOST_IDENTITY;
+        use permguard_host_core::rings::HOST_IDENTITY;
 
         let (_, keys) = identity::directories(volume).with_context(|| {
             format!(
@@ -1336,8 +1336,8 @@ impl Composition {
     fn stream_engine(
         &self,
         volume: &permguard_host_core::storage::volume::Volume,
-        producing: &[permguard_host::spaces::PlaneId],
-        consuming: &[permguard_host::spaces::PlaneId],
+        producing: &[permguard_host_core::ids::PlaneId],
+        consuming: &[permguard_host_core::ids::PlaneId],
         identity: &permguard_host::identity::Identity,
         operations: &Arc<permguard_host::keys::ring::Ring>,
         data_attest: Option<&Arc<permguard_host::keys::ring::Ring>>,
@@ -2560,11 +2560,11 @@ impl Composition {
             for slot in slots {
                 permguard_host::keys::ring::Recorder::record(
                     audit_engine.as_ref(),
-                    permguard_host::keys::ring::HOST_IDENTITY,
+                    permguard_host_core::rings::HOST_IDENTITY,
                     &permguard_host::keys::record::Entry {
                         seq: 0,
                         kind,
-                        kid: format!("{}:epoch-{slot}", permguard_host::keys::ring::HOST_IDENTITY),
+                        kid: format!("{}:epoch-{slot}", permguard_host_core::rings::HOST_IDENTITY),
                         epoch: host_identity.epoch(),
                         at: time.now_secs(),
                         operation_id: None,
@@ -2724,7 +2724,7 @@ impl Composition {
         // `spaces/<plane_id>/keys/<set>`, named `<plane_id>.<kind>` and bound by the identity naming
         // the space, so two Planes, even of one kind, never share keys or signatures.
         let mut space_rings: Vec<(
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )> = Vec::new();
@@ -2840,7 +2840,7 @@ impl Composition {
         // Streams: each space its own): the producers in each Data Plane's, the consumers in each
         // Control Plane's, which receives the runs, and in each Data Plane's, which keeps the
         // history it imports; a Host running neither keeps no stream.
-        let of_kind = |kind| -> Vec<permguard_host::spaces::PlaneId> {
+        let of_kind = |kind| -> Vec<permguard_host_core::ids::PlaneId> {
             placed
                 .iter()
                 .filter(|placed| placed.space.kind() == kind)
@@ -3017,7 +3017,7 @@ impl Composition {
         // keeps there the zone root it mints per tenant, a Data Plane's the zone keys its Control
         // Plane delivered to it.
         let space_secrets: std::collections::BTreeMap<
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
             Arc<dyn permguard_host::secrets::SpaceSecrets>,
         > = {
             let sealer = match &shared {
@@ -3059,7 +3059,7 @@ impl Composition {
             .parse()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let coordinators: std::collections::BTreeMap<
-            permguard_host::spaces::PlaneId,
+            permguard_host_core::ids::PlaneId,
             permguard_host::secrets::Coordinator,
         > = sides
             .coordinating()
@@ -4146,7 +4146,7 @@ impl Composition {
                     }
                 };
             // A space registers its own sets, the Host its operations ring.
-            let ring = |space: Option<permguard_host::spaces::PlaneId>,
+            let ring = |space: Option<permguard_host_core::ids::PlaneId>,
                         id: permguard_host::composition::RingId| {
                 match space {
                     Some(space) => space_rings
@@ -4206,7 +4206,7 @@ impl Composition {
                                 awaiting.filter(|plane_id| marker.awaits(*plane_id))
                             })
                             .map(|plane_id| {
-                                if plane_id == permguard_host::spaces::PlaneId::HOST {
+                                if plane_id == permguard_host_core::ids::PlaneId::HOST {
                                     permguard_host::audit::ship::Shipper::Host
                                 } else {
                                     permguard_host::audit::ship::Shipper::Space(
@@ -4589,7 +4589,7 @@ impl Composition {
         for (plane_id, ring, keys) in space_rings {
             let keys: Arc<dyn KeyManager> = keys;
             context = context.with_maintained_ring(
-                permguard_host::keys::ring::in_space(plane_id, ring.as_str()),
+                permguard_host_core::rings::in_space(plane_id, ring.as_str()),
                 Arc::clone(&keys),
             );
             host = host.space_ring(plane_id, ring, keys);
@@ -5407,7 +5407,7 @@ fn custody_checked(
     use permguard_core::assurance::Relaxation;
     use permguard_core::config::KeyCustody;
 
-    let config = match custodian.custody_of(permguard_host::keys::ring::HOST_IDENTITY) {
+    let config = match custodian.custody_of(permguard_host_core::rings::HOST_IDENTITY) {
         KeyCustody::Development => config
             .clone()
             .with_host_relaxation(Relaxation::CustodyPlaintext),
@@ -5440,7 +5440,7 @@ fn host_identity_shared(
     permguard_host::keys::custody::Prepared,
 )> {
     use permguard_host::identity::{self, Home, Identity, IdentityError};
-    use permguard_host::keys::ring::HOST_IDENTITY;
+    use permguard_host_core::rings::HOST_IDENTITY;
 
     // A reset a crash interrupted is completed offline before the Host starts.
     if identity::reset::marked_in(shared.identity.as_ref())
@@ -5609,7 +5609,7 @@ fn configured_consumers(
 /// consumes them. No producer: a Data Plane, the only producer, keeps its state on files (E6).
 fn shared_stream_parts(
     shared: &permguard_host::backend::Shared,
-    consuming: &[permguard_host::spaces::PlaneId],
+    consuming: &[permguard_host_core::ids::PlaneId],
     time: &Arc<permguard_host::time::TimeGuard>,
     members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
@@ -5656,18 +5656,18 @@ struct HostStreams {
     all: permguard_stream::engine::Served,
     /// Each space's producers and consumers.
     spaces: std::collections::BTreeMap<
-        permguard_host::spaces::PlaneId,
+        permguard_host_core::ids::PlaneId,
         permguard_stream::engine::Served,
     >,
     /// Each consuming space's consumers.
-    consumers: std::collections::BTreeMap<permguard_host::spaces::PlaneId, Consumers>,
+    consumers: std::collections::BTreeMap<permguard_host_core::ids::PlaneId, Consumers>,
 }
 
 impl HostStreams {
     /// Serves `decisions` and `events` as the consumers of `space`.
     fn consume(
         &mut self,
-        space: permguard_host::spaces::PlaneId,
+        space: permguard_host_core::ids::PlaneId,
         decisions: Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
         events: Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
     ) {

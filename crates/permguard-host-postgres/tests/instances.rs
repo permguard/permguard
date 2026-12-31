@@ -501,9 +501,9 @@ fn a_revoked_key_stops_signing_on_every_instance_within_the_bound_on_postgresql(
 fn one_identity_is_every_instances_and_never_goes_back_on_postgresql() {
     use permguard_host::identity::{Home, Identity, IdentityError};
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::HOST_IDENTITY;
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::MutationError;
+    use permguard_host_core::rings::HOST_IDENTITY;
     use permguard_host_postgres::slots::PostgresSlots;
     use permguard_objects::crypto::suite::Suite;
 
@@ -618,7 +618,7 @@ fn one_identity_is_every_instances_and_never_goes_back_on_postgresql() {
 fn instances_that_provision_together_make_one_identity_on_postgresql() {
     use permguard_host::identity::{Home, Identity, IdentityError};
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::HOST_IDENTITY;
+    use permguard_host_core::rings::HOST_IDENTITY;
     use permguard_host_postgres::slots::PostgresSlots;
     use permguard_objects::crypto::suite::Suite;
 

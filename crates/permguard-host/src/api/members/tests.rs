@@ -5,12 +5,12 @@
 
 use super::*;
 use crate::api::testing::{actor, admin, reopen, scratch};
-use crate::identity::verify_published;
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::membership::Enrolling;
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{Host, decisions};
 use crate::operations::mutation::Applying;
+use permguard_host_core::published::verify_published;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 fn json_of(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("serializes")
@@ -3271,7 +3271,7 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     let root = scratch("members-by-space");
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let billing_space = crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes([0x25; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x25; 16]),
         permguard_core::identifier::PermguardId::parse(BILLING).expect("an identifier"),
     )
     .expect("a space");
@@ -3517,7 +3517,7 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
     let side = |store: &Arc<crate::membership::Store>, plane: u8| {
         Arc::new(MembershipService {
             space: crate::spaces::Space::new(
-                crate::spaces::PlaneId::from_bytes([plane; 16]),
+                permguard_host_core::ids::PlaneId::from_bytes([plane; 16]),
                 data.space.identifier().clone(),
             )
             .expect("a space"),
@@ -3535,14 +3535,14 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
     api.memberships = vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)];
     assert_eq!(
         api.holding(&id).expect("held").space.plane_id(),
-        crate::spaces::PlaneId::from_bytes([0x61; 16])
+        permguard_host_core::ids::PlaneId::from_bytes([0x61; 16])
     );
     assert_eq!(
         api.holding_as_member(&id)
             .expect("followed")
             .space
             .plane_id(),
-        crate::spaces::PlaneId::from_bytes([0x62; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x62; 16]),
         "the member's side, never the coordinator's"
     );
     drop(volume);

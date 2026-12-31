@@ -23,7 +23,7 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use super::access_tokens::{TokenAuthenticator, Trust};
 use super::authority::AuthorityTrust;
 use super::published;
-use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
+use permguard_host_core::rings::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
@@ -102,13 +102,13 @@ impl TestIdentity {
 
     /// The Host's presentation: its document at epoch 1, no succession.
     pub fn presentation(&self) -> Vec<u8> {
-        let public = crate::keys::PublicKey {
+        let public = permguard_host_core::keys::PublicKey {
             suite: Suite::Ed25519Sha256V1,
             bytes: self.pair.public_key().as_ref().to_vec(),
         };
-        let document = crate::identity::record::Document {
+        let document = permguard_host_core::records::Document {
             host_id: self.host_id,
-            subject: crate::identity::record::subject(&self.host_id),
+            subject: permguard_host_core::records::subject(&self.host_id),
             epoch: 1,
             suite: Suite::Ed25519Sha256V1,
             public_key: public.bytes.clone(),
@@ -118,7 +118,7 @@ impl TestIdentity {
             revision: 1,
             issued_at: permguard_core::time::unix_now(),
         };
-        crate::session::record::Presentation {
+        permguard_host_core::published::Presentation {
             document: self.sign(
                 permguard_core::domains::protected::HOST_IDENTITY,
                 document.encode().expect("encoded"),
@@ -135,7 +135,7 @@ impl TestIdentity {
         let thumbprints: Vec<String> = keys.iter().map(|pair| thumbprint_of(pair)).collect();
         let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
         let now = permguard_core::time::unix_now();
-        let binding = crate::keys::record::Binding {
+        let binding = permguard_host_core::statement::Binding {
             host_id: self.host_id,
             ring: ring.to_owned(),
             epoch,
@@ -146,7 +146,7 @@ impl TestIdentity {
             not_before: now.saturating_sub(60),
             not_after: now + 30 * 86_400,
         };
-        crate::membership::record::RingStatement {
+        permguard_host_core::statement::RingStatement {
             ring: ring.to_owned(),
             epoch,
             suite: Suite::Ed25519Sha256V1,
@@ -250,18 +250,19 @@ pub fn identity_source(id: &str, prefix: &str) -> PublishedIdentitySource {
 }
 
 /// The space a test's Authority Plane runs in: its key sets are named under it.
-pub const AUTHORITY_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
-    0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x04,
-]);
+pub const AUTHORITY_SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x04,
+    ]);
 
 /// The name of the test Authority Plane's `tokens` set, in [`AUTHORITY_SPACE`].
 pub fn tokens_ring() -> &'static str {
-    crate::keys::ring::in_space(AUTHORITY_SPACE, AUTHORITY_TOKENS)
+    permguard_host_core::rings::in_space(AUTHORITY_SPACE, AUTHORITY_TOKENS)
 }
 
 /// The name of the test Authority Plane's `trust` set, in [`AUTHORITY_SPACE`].
 pub fn trust_ring() -> &'static str {
-    crate::keys::ring::in_space(AUTHORITY_SPACE, AUTHORITY_TRUST)
+    permguard_host_core::rings::in_space(AUTHORITY_SPACE, AUTHORITY_TRUST)
 }
 
 /// The Authority Plane's two key sets, `tokens` and `trust` of its space [`AUTHORITY_SPACE`],

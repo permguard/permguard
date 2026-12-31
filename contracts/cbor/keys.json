@@ -1,6 +1,6 @@
 {
   "artifact": "Key ring journal entry, the materialized ring view and the ring binding payload; the binding is a COSE_Sign1 of the profile in crates/permguard-objects/src/cose.rs by the Host identity key, content type permguard.host.ring-binding.v1, its kid the identity epoch in decimal ASCII",
-  "authority": "1-architecture/4-architecture-server-host-keys.md#lifecycle and #files-on-disk, 1-architecture/2-architecture-server-host-identity.md (ring binding members), owner decisions of 2026-10-08 (labels, types, cardinalities); crates/permguard-host/src/keys/record.rs",
+  "authority": "1-architecture/4-architecture-server-host-keys.md#lifecycle and #files-on-disk, 1-architecture/2-architecture-server-host-identity.md (ring binding members), owner decisions of 2026-10-08 (labels, types, cardinalities); crates/permguard-host/src/keys/record.rs and crates/permguard-host-core/src/statement.rs (ring binding)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "journal_entry": {

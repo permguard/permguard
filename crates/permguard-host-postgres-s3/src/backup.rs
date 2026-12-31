@@ -41,10 +41,11 @@ use permguard_host::operations::backup::{
     self, BackupStore, Consistency, Ended, Entry, Listed, Prepared, Refused, Signing,
     SnapshotManifest, Verdict,
 };
-use permguard_host::operations::journal::{Initiator, OperationId};
+use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{
     Applied, Begin, Engine, Failure, MutationError, Outcome,
 };
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::crash::point;
 use permguard_postgres as pg;
 

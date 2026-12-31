@@ -44,7 +44,7 @@ use permguard_host::membership::registration::host::Registered;
 use permguard_host::membership::registration::record::Generation;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// The batches a pass sent, by outcome: `ok`, `refused`.
 pub const BATCHES: Metric = Metric::counter(
@@ -888,7 +888,8 @@ pub(crate) mod tests {
     ) -> Shipped {
         use permguard_core::KeyManager as _;
         use permguard_host::audit::ship::{ShippedStore, VolumeShipped};
-        use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+        use permguard_host::keys::ring::{Policy, Ring};
+        use permguard_host_core::rings::HOST_OPERATIONS;
 
         let years = std::time::Duration::from_secs(3650 * 86_400);
         let engine = Engine::open(

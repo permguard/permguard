@@ -894,8 +894,9 @@ fn operations_ring_rotating(
     time: Arc<TimeGuard>,
     days: u64,
 ) -> Arc<crate::keys::ring::Ring> {
-    use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+    use crate::keys::ring::{Policy, Ring};
     use permguard_core::KeyManager as _;
+    use permguard_host_core::rings::HOST_OPERATIONS;
     let ring = Arc::new(
         Ring::open(
             volume,
@@ -916,7 +917,7 @@ fn operations_ring_rotating(
 
 /// The keys `keys export` prints for the volume's `host.operations` ring.
 fn keys_of(volume: &Volume) -> checkpoint::Keys {
-    let dir = crate::keys::ring::directory(volume, crate::keys::ring::HOST_OPERATIONS)
+    let dir = crate::keys::ring::directory(volume, permguard_host_core::rings::HOST_OPERATIONS)
         .expect("the ring directory");
     let document = crate::keys::ring::export(dir.path()).expect("exported");
     checkpoint::Keys::from_document(&document).expect("the keys read")
@@ -1744,8 +1745,9 @@ impl checkpoint::CheckpointSigner for Refusing {
 /// the sweep seals what was recorded meanwhile.
 #[test]
 fn a_ring_without_its_first_key_is_awaited_not_failed() {
-    use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+    use crate::keys::ring::{Policy, Ring};
     use permguard_core::KeyManager as _;
+    use permguard_host_core::rings::HOST_OPERATIONS;
     let root = scratch("first-key");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let (_, time) = guard();
@@ -1827,7 +1829,7 @@ fn a_checkpoint_by_a_revoked_key_stands_only_where_a_later_one_covers_it() {
     let first = operations_ring(&volume, Arc::clone(&time));
     let second = operations_ring(&other, time);
     let document = |volume: &Volume| -> serde_json::Value {
-        let dir = crate::keys::ring::directory(volume, crate::keys::ring::HOST_OPERATIONS)
+        let dir = crate::keys::ring::directory(volume, permguard_host_core::rings::HOST_OPERATIONS)
             .expect("the ring directory");
         serde_json::from_str(&crate::keys::ring::export(dir.path()).expect("exported"))
             .expect("json")
@@ -2240,10 +2242,10 @@ fn the_volume_keys_include_the_rings_an_identity_reset_retired() {
         .join("old-host");
     std::fs::create_dir_all(&retired).expect("retired");
     std::fs::rename(
-        keys.path().join(crate::keys::ring::set_of(
-            crate::keys::ring::HOST_OPERATIONS,
+        keys.path().join(permguard_host_core::rings::set_of(
+            permguard_host_core::rings::HOST_OPERATIONS,
         )),
-        retired.join(crate::keys::ring::HOST_OPERATIONS),
+        retired.join(permguard_host_core::rings::HOST_OPERATIONS),
     )
     .expect("moved");
     let (engine, _ring) = sealing(&volume, Arc::clone(&time));
@@ -3599,7 +3601,7 @@ mod shipping {
         let digest = trail::resource_digest(ZONE_ONE);
         let audit_dir = f.volume.root().join(format!(
             "spaces/{}/audit/trails/security/{digest}/META.cbor",
-            crate::spaces::PlaneId::from_bytes(f.space)
+            permguard_host_core::ids::PlaneId::from_bytes(f.space)
         ));
         let meta = std::fs::read(&audit_dir).expect("its META.cbor");
         std::fs::write(&audit_dir, b"damaged").expect("damaged");
@@ -4065,7 +4067,7 @@ mod shipping {
             stamp().host_id,
         );
         for space in [billing, payments] {
-            let plane_id = crate::spaces::PlaneId::from_bytes(space).to_string();
+            let plane_id = permguard_host_core::ids::PlaneId::from_bytes(space).to_string();
             for resource in [ZONE_ONE, ZONE_TWO] {
                 let facts = [
                     ("plane_id", Fact::Text(plane_id.as_str())),
@@ -4089,7 +4091,7 @@ mod shipping {
         std::fs::write(
             root.join(format!(
                 "spaces/{}/audit/trails/security/{}/META.cbor",
-                crate::spaces::PlaneId::from_bytes(billing),
+                permguard_host_core::ids::PlaneId::from_bytes(billing),
                 trail::resource_digest(ZONE_ONE)
             )),
             b"damaged",
@@ -4189,7 +4191,7 @@ mod shipping {
         for (space, resource) in [(authority, AUTHORITY), (audit_plane, AUDIT)] {
             let meta = root.join(format!(
                 "spaces/{}/audit/trails/security/{}/META.cbor",
-                crate::spaces::PlaneId::from_bytes(space),
+                permguard_host_core::ids::PlaneId::from_bytes(space),
                 trail::resource_digest(resource)
             ));
             std::fs::write(meta, b"damaged").expect("damaged");
@@ -4261,7 +4263,7 @@ mod shipping {
         let day = f
             .root
             .join("spaces")
-            .join(crate::spaces::PlaneId::from_bytes(f.space).to_string())
+            .join(permguard_host_core::ids::PlaneId::from_bytes(f.space).to_string())
             .join("audit/trails/security")
             .join(resource_digest(ZONE))
             .join(day_name(guard().1.now_secs()));
@@ -4511,7 +4513,7 @@ mod shipping {
             Some("permguard://cluster.local/global/local-region/platform/audit-plane/default")
         );
         let key = shipped.key.expect("the sealing key");
-        assert_eq!(key.purpose, crate::keys::ring::HOST_OPERATIONS);
+        assert_eq!(key.purpose, permguard_host_core::rings::HOST_OPERATIONS);
         let sealed = checkpoint::read_unverified(&batch.seals[0]).expect("a seal");
         assert!(key.epoch <= sealed.key_set_epoch, "{key:?} {sealed:?}");
         let dir = f
@@ -4539,7 +4541,7 @@ mod shipping {
 
         /// A security mutation of the space numbered `(epoch, number)`, in the trail of `resource`.
         fn mutation(f: &Fixture, resource: &str, epoch: u64, number: u64) {
-            let space = crate::spaces::PlaneId::from_bytes(f.space).to_string();
+            let space = permguard_host_core::ids::PlaneId::from_bytes(f.space).to_string();
             let facts = [
                 ("plane_id", Fact::Text(&space)),
                 ("security_epoch", Fact::Uint(epoch)),
@@ -4588,8 +4590,8 @@ mod shipping {
                 .collect()
         }
 
-        fn space(f: &Fixture) -> crate::spaces::PlaneId {
-            crate::spaces::PlaneId::from_bytes(f.space)
+        fn space(f: &Fixture) -> permguard_host_core::ids::PlaneId {
+            permguard_host_core::ids::PlaneId::from_bytes(f.space)
         }
 
         /// What reconcile answers of the space of `f`, the snapshot's own trails read from what `f`
@@ -5077,7 +5079,7 @@ mod shipping {
             std::fs::write(dir.path().join(trail::META), b"\xff").expect("damaged");
             let known = |space| reconcile::known_trails(&f.engine, space, &Shipped::default());
             assert!(known(space(&f)).is_err());
-            assert!(known(crate::spaces::PlaneId::HOST).is_ok());
+            assert!(known(permguard_host_core::ids::PlaneId::HOST).is_ok());
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
@@ -6212,9 +6214,9 @@ fn a_space_rings_transition_is_recorded_whole() {
         .iter()
         .find(|schema| schema.action == crate::keys::ring::AUDIT_TRANSITION)
         .expect("the transition's schema");
-    let ring = crate::keys::ring::in_space(
-        crate::spaces::PlaneId::from_bytes([0x01; 16]),
-        crate::keys::ring::AUTHORITY_TRUST,
+    let ring = permguard_host_core::rings::in_space(
+        permguard_host_core::ids::PlaneId::from_bytes([0x01; 16]),
+        permguard_host_core::rings::AUTHORITY_TRUST,
     );
     let facts = facts_of(
         schema,

@@ -24,8 +24,9 @@ use permguard_host::keys::FileKeyProvider;
 use permguard_host::membership::member::Target;
 use permguard_host::membership::registration::control::ControlRegistrations;
 use permguard_host::session::Context;
-use permguard_host::spaces::{PlaneId, Space};
+use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::Surface;
@@ -348,8 +349,8 @@ pub async fn side_with(
     let signing = open_ring(ring);
     let mut rings = vec![Arc::clone(&signing)];
     // `host.operations` signs the plan receipts of either side (WP-3.9) and seals the trails.
-    if ring != permguard_host::keys::ring::HOST_OPERATIONS {
-        rings.push(open_ring(permguard_host::keys::ring::HOST_OPERATIONS));
+    if ring != permguard_host_core::rings::HOST_OPERATIONS {
+        rings.push(open_ring(permguard_host_core::rings::HOST_OPERATIONS));
     }
     // The Control Plane space's `control.attest`, which every session's proof presents.
     if ring != permguard_host::keys::ring::testing::CONTROL_ATTEST {
@@ -365,7 +366,7 @@ pub async fn side_with(
     };
     let operations = rings
         .iter()
-        .find(|held| held.id() == permguard_host::keys::ring::HOST_OPERATIONS)
+        .find(|held| held.id() == permguard_host_core::rings::HOST_OPERATIONS)
         .cloned()
         .expect("the operations ring");
     // The decision log on the Host's stream engine, as the server registers it (WP-5.8).
@@ -385,7 +386,7 @@ pub async fn side_with(
             )
             .expect("the producer");
         // The member seals under its `data.attest`; a coordinator produces nothing here.
-        let producer = if permguard_host::keys::ring::of_kind(
+        let producer = if permguard_host_core::rings::of_kind(
             signing.id(),
             permguard_host::composition::DATA_ATTEST.as_str(),
         ) {
@@ -406,7 +407,7 @@ pub async fn side_with(
     });
     if let Some(operations) = rings
         .iter()
-        .find(|held| held.id() == permguard_host::keys::ring::HOST_OPERATIONS)
+        .find(|held| held.id() == permguard_host_core::rings::HOST_OPERATIONS)
     {
         audit
             .seal_with(Arc::clone(operations)

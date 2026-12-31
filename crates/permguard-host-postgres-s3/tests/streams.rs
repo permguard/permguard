@@ -53,8 +53,8 @@ fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
 }
 
 /// The Control Plane's space the runs of these tests are of.
-const SPACE: permguard_host::spaces::PlaneId =
-    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+const SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]);
 
 /// SEC-023, SEC-042, Tenants on the volume (Every backend): a consumer's runs name their space
 /// and their tenant in every row, and their files are under `<plane_id>/tenants/<tenant>/`. The
@@ -70,7 +70,7 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
+    let elsewhere = permguard_host_core::ids::PlaneId::from_bytes([0x6d; 16]);
     let ours = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
     let theirs = PostgresRuns::new(database.clone(), bucket.clone(), elsewhere, "decisions/1");
     let (producer, run) = (HostId::from_bytes([0xb2; 16]), "c3".repeat(16));

@@ -32,7 +32,7 @@ use permguard_core::catalog::{
     ReplayedZone, Selector, Tombstone, Write, WriteFence, validate_name,
 };
 use permguard_core::identifier::{LedgerId, Tenant, Uuid, ZoneId};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::Row;
 
 use permguard_postgres::{Database, DbError, Failure, Unit};

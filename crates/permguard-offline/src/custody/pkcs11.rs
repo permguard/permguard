@@ -29,7 +29,8 @@ use zeroize::Zeroizing;
 use permguard_host::identity::Suite;
 use permguard_host::keys::custody::{Dek, Remote, Wrap, WrapError};
 use permguard_host::keys::slots::{Kind, SlotStore};
-use permguard_host::keys::{Custody, KeyError, KeyProvider, PublicKey};
+use permguard_host::keys::{Custody, KeyError, KeyProvider};
+use permguard_host_core::keys::PublicKey;
 
 /// The wrapping algorithm a PKCS#11 KEK writes.
 pub const WRAP_PKCS11: &str = permguard_core::domains::format::PKCS11_KEK_WRAP_V1;
@@ -169,7 +170,7 @@ impl HsmKeys {
             .strip_prefix(self.ring)
             .and_then(|rest| rest.strip_prefix(':'))
             .ok_or_else(refused)?;
-        let named = if self.ring == permguard_host::keys::ring::HOST_IDENTITY {
+        let named = if self.ring == permguard_host_core::rings::HOST_IDENTITY {
             permguard_host::keys::is_thumbprint(thumbprint)
         } else {
             thumbprint == slot

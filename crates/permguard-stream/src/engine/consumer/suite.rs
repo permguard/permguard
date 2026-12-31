@@ -354,7 +354,7 @@ fn consumer_over(runs: Arc<dyn Runs>) -> (Consumer<Bytes>, Descriptor) {
         max_batch_records: 100,
         retention: Retention::Evidence,
         subscription_required: true,
-        ring: permguard_host::keys::ring::DATA_ATTEST,
+        ring: permguard_host_core::rings::DATA_ATTEST,
         task: None,
     };
     let consumer = Consumer::new(

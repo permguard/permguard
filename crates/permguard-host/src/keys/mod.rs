@@ -26,9 +26,9 @@ pub mod slots;
 use std::fmt;
 use std::sync::Arc;
 
+use permguard_host_core::keys::PublicKey;
 use permguard_objects::crypto::suite::{SigningKey, Suite};
 use permguard_objects::crypto::thumbprint;
-use permguard_objects::digest::Digest;
 
 pub use permguard_objects::crypto::thumbprint::is_thumbprint;
 
@@ -45,21 +45,6 @@ pub enum Custody {
     Hsm,
     /// Non-exportable keys in a remote KMS (WP-3.2).
     Kms,
-}
-
-/// A public key and its suite.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicKey {
-    pub suite: Suite,
-    pub bytes: Vec<u8>,
-}
-
-impl PublicKey {
-    /// `sha256:` over the canonical public key, the suite's raw encoding: the value an operator
-    /// pins out of band.
-    pub fn fingerprint(&self) -> String {
-        Digest::compute(&self.bytes).to_string()
-    }
 }
 
 /// Why a provider refused.

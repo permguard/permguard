@@ -200,7 +200,7 @@ impl IdentityDirectory for Pausing {
 
     fn operation(
         &self,
-        operation_id: &permguard_host::operations::journal::OperationId,
+        operation_id: &permguard_host_core::ids::OperationId,
     ) -> Result<Option<(u64, String)>, BackendError> {
         self.inner.operation(operation_id)
     }
@@ -636,7 +636,7 @@ fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
         // The space's `security_seq`: the Host's row, raised by the engine in each operation.
         security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
             engine as Arc<dyn permguard_host::operations::mutation::Engine>,
-            permguard_host::spaces::PlaneId::from_bytes([4; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([4; 16]),
         )),
         tokens,
         identities,

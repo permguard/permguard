@@ -312,8 +312,8 @@ mod tests {
     use permguard_host::blocking::{Blocking, Store as Pool};
     use permguard_host::membership::registration::testing::registrar_on;
     use permguard_host::platform::HeldPlatform;
-    use permguard_host::spaces::PlaneId;
     use permguard_host::time::TimeGuard;
+    use permguard_host_core::ids::PlaneId;
     use tower::ServiceExt as _;
 
     use super::{HOSTS_PATH, Served, routes};

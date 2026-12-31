@@ -31,8 +31,8 @@ use super::{
     Decide, PER_PRINCIPAL, Plan, PlanApproval, ReplayError, ReplayStore, Stored, Unapproved,
     WINDOW, kept,
 };
-use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Observed};
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::StorageError;
 use permguard_host_core::storage::dir::Dir;
 use permguard_host_core::storage::journal::{Journal, Options, Recovery};

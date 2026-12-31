@@ -41,7 +41,7 @@ pub const SHIP_OVERHEAD_BYTES: usize = 4096;
 /// one record ships. It is conservative: smaller records ship under a smaller bound, which the
 /// task cannot promise.
 ///
-/// [`MAX_KEYS`]: super::record::MAX_KEYS
+/// [`MAX_KEYS`]: permguard_host_core::statement::MAX_KEYS
 pub fn ship_floor(task: super::record::TaskType) -> Option<u64> {
     use super::record::TaskType;
     let record = match task {
@@ -62,7 +62,7 @@ pub fn ship_floor(task: super::record::TaskType) -> Option<u64> {
 /// `data.attest` ring at the highest epoch a record carries, [`MAX_KEYS`] keys of whichever suite
 /// spells the longest, and a binding envelope at its bound.
 ///
-/// [`MAX_KEYS`]: super::record::MAX_KEYS
+/// [`MAX_KEYS`]: permguard_host_core::statement::MAX_KEYS
 fn largest_statement_bytes() -> u64 {
     use base64::Engine as _;
     use permguard_objects::crypto::suite::Suite;
@@ -70,25 +70,25 @@ fn largest_statement_bytes() -> u64 {
     // A thumbprint is a SHA-256 digest, base64url: every kid of the ring is this long.
     let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 32]);
     // A space's set is named by its plane id: the longest name a ring of a space takes.
-    let ring = crate::keys::ring::in_space(
-        crate::spaces::PlaneId::from_bytes([0xff; 16]),
-        crate::keys::ring::DATA_ATTEST,
+    let ring = permguard_host_core::rings::in_space(
+        permguard_host_core::ids::PlaneId::from_bytes([0xff; 16]),
+        permguard_host_core::rings::DATA_ATTEST,
     );
     let kid = permguard_objects::crypto::thumbprint::kid(ring, &thumbprint);
     Suite::ALL
         .into_iter()
         .filter_map(|suite| {
-            let public = crate::keys::PublicKey {
+            let public = permguard_host_core::keys::PublicKey {
                 suite,
                 bytes: vec![0xff; suite.public_key_len()],
             };
             let jwk = serde_json::to_string(&crate::keys::ring::jwk_of(&kid, &public)).ok()?;
-            let statement = super::record::RingStatement {
+            let statement = permguard_host_core::statement::RingStatement {
                 ring: ring.to_owned(),
                 epoch: super::record::MAX_BOUND,
                 suite,
-                keys: vec![jwk; super::record::MAX_KEYS],
-                binding: vec![0xff; crate::keys::ring::MAX_BINDING_ENVELOPE_BYTES],
+                keys: vec![jwk; permguard_host_core::statement::MAX_KEYS],
+                binding: vec![0xff; permguard_host_core::statement::MAX_BINDING_ENVELOPE_BYTES],
             };
             statement.encode().ok().map(|bytes| bytes.len() as u64)
         })

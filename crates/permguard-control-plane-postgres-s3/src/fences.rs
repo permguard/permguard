@@ -30,7 +30,7 @@ use permguard_control_plane::fences::{
 };
 use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::{HostId, Tenant};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure, Unit};
 
 /// The fences of one Control Plane's space in one database.

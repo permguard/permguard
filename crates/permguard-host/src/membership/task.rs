@@ -41,13 +41,13 @@ use super::watch::{Hub, LeaseFence, Watch};
 use super::{
     APPRAISE, AUDIT_APPRAISED, AUDIT_SUSPENDED, DOMAIN, Held, MembershipError, Offered, SUSPEND,
 };
-use crate::identity::Verified;
-use crate::identity::record::subject;
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, Outcome};
 use crate::session::record::EXPORTER_BYTES;
 use crate::session::{Refusal, Session, TaskRefusal, TaskSession, Watching};
+use permguard_host_core::published::Verified;
+use permguard_host_core::records::subject;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// A lease was issued (`security`).
 pub const AUDIT_LEASE_ISSUED: &str = "host.membership.lease_issued";
@@ -129,7 +129,7 @@ pub trait SessionStore: Send + Sync {
 /// a coordinating space, made for its plane id, every instance's.
 #[derive(Clone)]
 pub struct SharedSessions(
-    pub Arc<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn SessionStore> + Send + Sync>,
+    pub Arc<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn SessionStore> + Send + Sync>,
 );
 
 /// Why a session was not opened.

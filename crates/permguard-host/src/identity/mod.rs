@@ -16,7 +16,6 @@
 //! successions, proof transcripts and ring bindings.
 
 pub mod files;
-pub mod record;
 pub mod reset;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
@@ -31,11 +30,13 @@ use permguard_objects::cose::Sign1;
 pub use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
-use crate::keys::{Custody, KeyError, KeyProvider, PublicKey};
-use crate::operations::journal::OperationId;
+use crate::keys::{Custody, KeyError, KeyProvider};
 use crate::operations::mutation::{Applying, Domain, Observed};
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::keys::PublicKey;
 
-use record::{Boot, Document, Init, RecordError, Succession};
+use permguard_host_core::published::{PublishedError, check_kid};
+use permguard_host_core::records::{self, Boot, Document, Init, RecordError, Succession};
 use store::IdentityStore;
 
 pub use files::{
@@ -300,9 +301,9 @@ pub fn provisioned_in(
     let Some(bytes) = store.init()? else {
         return Ok(None);
     };
-    let init = record::Init::decode(&bytes)?;
+    let init = records::Init::decode(&bytes)?;
     Ok(Some(Provisioned {
-        witness: record::witness(&bytes, home, &init.fingerprint),
+        witness: records::witness(&bytes, home, &init.fingerprint),
         host_id: init.host_id,
         suite: store
             .document()?
@@ -330,150 +331,6 @@ pub fn stored_public_in(
 fn suite_of_document(bytes: &[u8]) -> Result<Suite, IdentityError> {
     let envelope = Sign1::decode(bytes).map_err(|error| corrupt(error.to_string()))?;
     Ok(Document::decode(envelope.payload_unverified())?.suite)
-}
-
-/// The most succession records a published identity may carry: a bound on the work a peer's
-/// presentation costs (WP-2.3), far above any real rotation history.
-pub const MAX_SUCCESSIONS: usize = 1024;
-
-/// A Host identity as another Host published it, verified (WP-2.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verified {
-    pub host_id: HostId,
-    pub epoch: u64,
-    pub suite: Suite,
-    /// The current epoch's public key.
-    pub public_key: Vec<u8>,
-    /// The fingerprint of every epoch's key, epoch 1 first.
-    pub fingerprints: Vec<String>,
-    /// Every epoch's public key, epoch 1 first: what verifies a record an earlier key signed.
-    pub public_keys: Vec<Vec<u8>>,
-    pub document: Document,
-}
-
-impl Verified {
-    /// The fingerprint of the epoch-1 key: what a pin names.
-    pub fn first_fingerprint(&self) -> &str {
-        self.fingerprints.first().map_or("", String::as_str)
-    }
-
-    /// The fingerprint of the current key.
-    pub fn fingerprint(&self) -> &str {
-        self.fingerprints.last().map_or("", String::as_str)
-    }
-}
-
-/// Why an identity another Host published does not verify: its chain, its document, or what they
-/// name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishedError(pub String);
-
-impl std::fmt::Display for PublishedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the Host identity does not verify: {}", self.0)
-    }
-}
-
-impl std::error::Error for PublishedError {}
-
-impl From<RecordError> for PublishedError {
-    fn from(error: RecordError) -> Self {
-        Self(error.0)
-    }
-}
-
-fn unproven(detail: impl std::fmt::Display) -> PublishedError {
-    PublishedError(detail.to_string())
-}
-
-/// Verifies an identity another Host published: its epoch-1 public key, its succession records
-/// in order and its current document, as `GET /host/v1/identity` answers them. The chain is
-/// walked from the epoch-1 key, every record verified under the key of the epoch before; the
-/// document under the last. Nothing of the document is trusted before its signature: the suite
-/// it names is checked against the first key's length and pins every verification. The caller
-/// matches [`Verified::first_fingerprint`] to the pin it holds; without that match the result is
-/// descriptive, never authority.
-pub fn verify_published(
-    document: &[u8],
-    successions: &[Vec<u8>],
-    first_public_key: &[u8],
-) -> Result<Verified, PublishedError> {
-    if successions.len() > MAX_SUCCESSIONS {
-        return Err(unproven(
-            "more succession records than any identity carries",
-        ));
-    }
-    let sign1 = Sign1::decode(document).map_err(unproven)?;
-    let claimed = Document::decode(sign1.payload_unverified())?;
-    let suite = claimed.suite;
-    if first_public_key.len() != suite.public_key_len() {
-        return Err(unproven(
-            "the epoch-1 public key is not a key of the document's suite",
-        ));
-    }
-    let mut key = PublicKey {
-        suite,
-        bytes: first_public_key.to_vec(),
-    };
-    let mut fingerprints = vec![key.fingerprint()];
-    let mut public_keys = vec![key.bytes.clone()];
-    let mut epoch = 1;
-    let mut last = None;
-    for bytes in successions {
-        let envelope = Sign1::decode(bytes).map_err(unproven)?;
-        check_kid(&envelope, epoch)?;
-        let payload = envelope
-            .verify(suite, &key.bytes, protected::HOST_SUCCESSION)
-            .map_err(|error| unproven(format!("succession to epoch {}: {error}", epoch + 1)))?;
-        let record = Succession::decode(payload)?;
-        let next = PublicKey {
-            suite,
-            bytes: record.public_key.clone(),
-        };
-        if record.host_id != claimed.host_id
-            || record.from_epoch != epoch
-            || record.to_epoch != epoch + 1
-            || record.previous != last.clone().unwrap_or_else(record::zero_digest)
-            || record.fingerprint != next.fingerprint()
-            || next.bytes.len() != suite.public_key_len()
-        {
-            return Err(unproven(format!(
-                "the succession to epoch {} does not continue the chain",
-                epoch + 1
-            )));
-        }
-        last = Some(record::succession_digest(bytes));
-        fingerprints.push(next.fingerprint());
-        public_keys.push(next.bytes.clone());
-        key = next;
-        epoch += 1;
-    }
-    check_kid(&sign1, epoch)?;
-    let payload = sign1
-        .verify(suite, &key.bytes, protected::HOST_IDENTITY)
-        .map_err(|error| unproven(format!("the identity document: {error}")))?;
-    let verified = Document::decode(payload)?;
-    if verified.epoch != epoch
-        || !verified.host_id.uuid().is_v7()
-        || verified.subject != record::subject(&verified.host_id)
-        || verified.public_key != key.bytes
-        || verified.fingerprint != key.fingerprint()
-        || verified.last_succession != last
-        || verified.suite != suite
-    {
-        return Err(unproven(
-            "the document does not name the key and chain it was published with",
-        ));
-    }
-    Ok(Verified {
-        host_id: verified.host_id,
-        epoch,
-        suite,
-        public_key: key.bytes,
-        fingerprints,
-        public_keys,
-        document: verified,
-    })
 }
 
 impl Identity {
@@ -556,7 +413,7 @@ impl Identity {
             .map_err(|error| corrupt(format!("the new key fails its self-test: {error:?}")))?;
         let document = Document {
             host_id,
-            subject: record::subject(&host_id),
+            subject: records::subject(&host_id),
             epoch: 1,
             suite,
             public_key: public.bytes.clone(),
@@ -648,7 +505,7 @@ impl Identity {
             if record.host_id != init.host_id
                 || record.from_epoch != epoch
                 || record.to_epoch != epoch + 1
-                || record.previous != last.clone().unwrap_or_else(record::zero_digest)
+                || record.previous != last.clone().unwrap_or_else(records::zero_digest)
                 || record.fingerprint != next.fingerprint()
             {
                 return Err(corrupt(format!(
@@ -666,7 +523,7 @@ impl Identity {
                 }
                 None => store.publish_public(record.to_epoch, &record.public_key)?,
             }
-            last = Some(record::succession_digest(&bytes));
+            last = Some(records::succession_digest(&bytes));
             successions.push(bytes);
             previous_key = Some(std::mem::replace(&mut key, next));
             epoch += 1;
@@ -718,7 +575,7 @@ impl Identity {
             )));
         };
         if document.host_id != init.host_id
-            || document.subject != record::subject(&init.host_id)
+            || document.subject != records::subject(&init.host_id)
             || document.public_key != key.bytes
             || document.fingerprint != key.fingerprint()
             || document.last_succession != last
@@ -792,7 +649,7 @@ impl Identity {
     }
 
     pub fn subject(&self) -> String {
-        record::subject(&self.init.host_id)
+        records::subject(&self.init.host_id)
     }
 
     pub fn boot_id(&self) -> [u8; 16] {
@@ -924,7 +781,7 @@ impl Identity {
 
     /// The external witness of this identity.
     pub fn witness(&self) -> String {
-        record::witness(&self.init_bytes, &self.volume_id, &self.init.fingerprint)
+        records::witness(&self.init_bytes, &self.volume_id, &self.init.fingerprint)
     }
 
     /// How the identity key is kept.
@@ -1041,7 +898,7 @@ impl Identity {
             to_epoch: next,
             fingerprint: public.fingerprint(),
             public_key: public.bytes.clone(),
-            previous: current.last.clone().unwrap_or_else(record::zero_digest),
+            previous: current.last.clone().unwrap_or_else(records::zero_digest),
             at: now,
         };
         let succession = sign(
@@ -1055,7 +912,7 @@ impl Identity {
         // From here the rotation is durable whatever follows: the next open completes it. A
         // failure is uncertain, never a refusal.
         let indeterminate = |error: IdentityError| IdentityError::Indeterminate(error.to_string());
-        let last = record::succession_digest(&succession);
+        let last = records::succession_digest(&succession);
         let document = Document {
             epoch: next,
             public_key: public.bytes.clone(),
@@ -1211,7 +1068,7 @@ impl Identity {
             if record.host_id != self.init.host_id
                 || record.from_epoch != epoch
                 || record.to_epoch != epoch + 1
-                || record.previous != last.clone().unwrap_or_else(record::zero_digest)
+                || record.previous != last.clone().unwrap_or_else(records::zero_digest)
                 || record.fingerprint != next.fingerprint()
             {
                 return Err(corrupt(format!(
@@ -1226,7 +1083,7 @@ impl Identity {
                     record.to_epoch
                 )));
             }
-            last = Some(record::succession_digest(&bytes));
+            last = Some(records::succession_digest(&bytes));
             successions.push(bytes);
             key = next;
             epoch += 1;
@@ -1239,7 +1096,7 @@ impl Identity {
                 .map_err(|error| corrupt(format!("the identity document: {error}")))?,
         )?;
         if document.host_id != self.init.host_id
-            || document.subject != record::subject(&self.init.host_id)
+            || document.subject != records::subject(&self.init.host_id)
             || document.epoch != epoch
             || document.public_key != key.bytes
             || document.fingerprint != key.fingerprint()
@@ -1285,7 +1142,7 @@ pub(crate) fn numbered(
     applying: &crate::operations::mutation::Applying<'_>,
 ) -> Result<(), crate::operations::mutation::Failure<IdentityError>> {
     mutations
-        .security_seq(applying, &crate::spaces::PlaneId::HOST)
+        .security_seq(applying, &permguard_host_core::ids::PlaneId::HOST)
         .map(|_| ())
         .map_err(|why| {
             crate::operations::mutation::Failure::Refused(IdentityError::Unavailable(why.into()))
@@ -1375,16 +1232,6 @@ impl Domain for Identities<'_> {
 }
 
 /// The `kid` of an identity envelope is its signing epoch, in decimal.
-fn check_kid(envelope: &Sign1, epoch: u64) -> Result<(), PublishedError> {
-    let header = envelope.header().map_err(unproven)?;
-    if header.kid != epoch.to_string().into_bytes() {
-        return Err(unproven(format!(
-            "an envelope signed at epoch {epoch} names another kid"
-        )));
-    }
-    Ok(())
-}
-
 fn sign(
     provider: &dyn KeyProvider,
     epoch: u64,

@@ -292,7 +292,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
         let tenant = Tenant::parse("2000000000000077").expect("a tenant");
         let space = permguard_host::spaces::Space::new(
-            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/dp-01",
             )

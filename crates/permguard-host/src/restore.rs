@@ -65,12 +65,13 @@ use permguard_core::codes::iam::RESTORE_NOT_RECONCILED as NOT_RECONCILED;
 use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
 use permguard_core::security::SecuritySeq;
 
-use crate::identity::record::Boot;
-use crate::operations::journal::{Initiator, OperationId};
+use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
     Applied, Applying, Begin, Domain, Engine, Failure, MutationError, Observed,
 };
-use crate::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
+use crate::spaces::{Space, SpaceStore as _, Spaces, VolumeSpaces};
+use permguard_host_core::ids::{OperationId, PlaneId};
+use permguard_host_core::records::Boot;
 use permguard_host_core::storage::verify::Finding;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::{StorageError, format, write};
@@ -342,8 +343,8 @@ impl Spent {
     /// Reads the canonical bytes, closed: labels 1 to 9, this version.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         const WHAT: &str = "a spent restore receipt";
-        let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
-        let mut map = crate::identity::record::Labelled::read(bytes, WHAT).map_err(corrupt)?;
+        let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
+        let mut map = permguard_host_core::records::Labelled::read(bytes, WHAT).map_err(corrupt)?;
         let version = map.uint(1).map_err(corrupt)?;
         if version != VERSION as u64 {
             return Err(format!(
@@ -731,10 +732,10 @@ fn found_labels(found: Option<&reconcile::Found>) -> Vec<(Value, Value)> {
 
 /// Reads what [`found_labels`] writes.
 fn found_of(
-    map: &mut crate::identity::record::Labelled,
+    map: &mut permguard_host_core::records::Labelled,
     what: &str,
 ) -> Result<Option<reconcile::Found>, String> {
-    let corrupt = |error: crate::identity::record::RecordError| format!("{what}: {error}");
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{what}: {error}");
     let (finding, why) = (
         map.optional_text(8).map_err(corrupt)?,
         map.optional_text(9).map_err(corrupt)?,
@@ -753,8 +754,9 @@ fn found_of(
 /// One plan of a marker's plans array.
 fn plan_of(value: Value) -> Result<RiskPlan, String> {
     const WHAT: &str = "a plan to accept a space's risk";
-    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
-    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
+    let mut map =
+        permguard_host_core::records::Labelled::from_value(value, WHAT).map_err(corrupt)?;
     let plan_id = map.id(1).map_err(corrupt)?;
     let plane_id = PlaneId::from_bytes(map.id(2).map_err(corrupt)?);
     let epoch = map.uint(3).map_err(corrupt)?;
@@ -784,8 +786,9 @@ fn plan_of(value: Value) -> Result<RiskPlan, String> {
 /// One space of a marker's settled array.
 fn settled_of(value: Value) -> Result<Settled, String> {
     const WHAT: &str = "a space reconcile settled";
-    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
-    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
+    let mut map =
+        permguard_host_core::records::Labelled::from_value(value, WHAT).map_err(corrupt)?;
     let plane_id = PlaneId::from_bytes(map.id(1).map_err(corrupt)?);
     let state = map.text(2).map_err(corrupt)?;
     let epoch = map.uint(3).map_err(corrupt)?;
@@ -844,14 +847,14 @@ fn audit_plane_of(text: String, what: &str) -> Result<String, String> {
 /// Reads the array of what [`judged_value`] writes: not empty, each trail once, in name order.
 fn judged_of(trails: Vec<Value>) -> Result<BTreeMap<String, reconcile::Judged>, String> {
     const WHAT: &str = "a trail reconcile judged";
-    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
     let mut judged = BTreeMap::new();
     if trails.is_empty() {
         return Err(format!("{WHAT}: none, in an array"));
     }
     for value in trails {
         let mut map =
-            crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+            permguard_host_core::records::Labelled::from_value(value, WHAT).map_err(corrupt)?;
         let trail = map.text(1).map_err(corrupt)?;
         let seq = map.uint(2).map_err(corrupt)?;
         let record = map.fixed::<32>(3).map_err(corrupt)?;
@@ -897,8 +900,9 @@ fn known_value(known: &reconcile::Known) -> Result<Value, String> {
 /// Reads what [`known_value`] writes.
 fn known_of(value: Value) -> Result<reconcile::Known, String> {
     const WHAT: &str = "a trail of a space awaiting reconcile";
-    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
-    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
+    let mut map =
+        permguard_host_core::records::Labelled::from_value(value, WHAT).map_err(corrupt)?;
     let mut digest = |label| {
         let held = map.optional_fixed::<32>(label).map_err(corrupt)?;
         Ok::<_, String>(held.map(permguard_objects::digest::Digest::from_raw))
@@ -943,8 +947,9 @@ fn known_of(value: Value) -> Result<reconcile::Known, String> {
 /// for a space that took none.
 fn awaiting_of(value: Value) -> Result<Awaiting, String> {
     const WHAT: &str = "a space awaiting reconcile";
-    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
-    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let corrupt = |error: permguard_host_core::records::RecordError| format!("{WHAT}: {error}");
+    let mut map =
+        permguard_host_core::records::Labelled::from_value(value, WHAT).map_err(corrupt)?;
     let plane_id = PlaneId::from_bytes(map.id(1).map_err(corrupt)?);
     let epoch = map.uint(2).map_err(corrupt)?;
     let number = map.uint(3).map_err(corrupt)?;

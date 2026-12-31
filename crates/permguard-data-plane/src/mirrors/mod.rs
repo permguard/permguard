@@ -1063,7 +1063,8 @@ mod tests {
     #[test]
     fn sec_039_a_replica_removes_every_directory_of_a_deleted_tenant_and_keeps_anothers() {
         use permguard_core::identifier::Tenant;
-        use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+        use permguard_host::keys::ring::{Policy, Ring};
+        use permguard_host_core::rings::HOST_OPERATIONS;
         use permguard_sync::fenced::Cleanup as _;
 
         let root = std::env::temp_dir().join(format!(
@@ -1112,7 +1113,7 @@ mod tests {
         );
         permguard_core::KeyManager::maintain(operations.as_ref()).expect("maintained");
         let space = permguard_host::spaces::Space::new(
-            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([2; 16]),
             permguard_core::identifier::PermguardId::parse(
                 "permguard://cluster.local/global/local-region/platform/data-plane/dp-01",
             )

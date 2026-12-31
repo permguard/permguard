@@ -77,7 +77,7 @@ fn the_decision_and_event_streams_are_registered_as_the_contract_states() {
         );
         assert_eq!(
             held.ring,
-            permguard_host::keys::ring::DATA_ATTEST,
+            permguard_host_core::rings::DATA_ATTEST,
             "{name}: ring"
         );
         assert!(held.subscription_required, "{name}: subscription");

@@ -593,7 +593,7 @@ impl AuditPlane {
                     .open_session(
                         &Session {
                             host_id: heartbeat.host_id,
-                            space: *permguard_host::spaces::PlaneId::HOST.as_bytes(),
+                            space: *permguard_host_core::ids::PlaneId::HOST.as_bytes(),
                             boot_id: heartbeat.boot_id,
                             expires_at: call.expires_at,
                         },
@@ -661,7 +661,7 @@ impl AuditPlane {
                     host_id: batch.host_id,
                     space: batch
                         .plane_id
-                        .unwrap_or(*permguard_host::spaces::PlaneId::HOST.as_bytes()),
+                        .unwrap_or(*permguard_host_core::ids::PlaneId::HOST.as_bytes()),
                     boot_id: boot,
                     expires_at: call.expires_at,
                 },
@@ -968,7 +968,7 @@ pub struct AuditStores {
 
 /// What opens a space's store on the shared backend, by its plane id.
 pub type OpenSpace =
-    Box<dyn Fn(permguard_host::spaces::PlaneId) -> Result<Arc<dyn Store>, String> + Send + Sync>;
+    Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Result<Arc<dyn Store>, String> + Send + Sync>;
 
 /// The facade, composed once from the Host's handles and shared by whatever serves it: `None`
 /// when the Plane is dormant or could not compose, as the log says why.

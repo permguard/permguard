@@ -14,9 +14,10 @@ use permguard_objects::crypto::suite::Suite;
 use super::{Mutation, REVOKED, State, TRUSTED, apply, register, take};
 use crate::authz::held::files::FileHeld;
 use crate::keys::record::State as KeyState;
-use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring, RingError};
+use crate::keys::ring::{Policy, Ring, RingError};
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Mutations};
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 
 const IDENTITY: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -24,7 +25,7 @@ const IDENTITY: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0
 /// The facts a record of `mutation` carries but its place, as `restore reconcile` hands them to a
 /// decoder (`restore::reconcile::replay_bytes`).
 fn replayed(mutation: &Mutation) -> Vec<u8> {
-    let host = crate::spaces::PlaneId::HOST.to_string();
+    let host = permguard_host_core::ids::PlaneId::HOST.to_string();
     let (_, facts) = mutation.event(
         permguard_core::Subject::System("test"),
         &host,
@@ -266,7 +267,8 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
 /// Host holds it no longer; a record naming no space, or the Host's own, is a gap.
 #[test]
 fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
-    use crate::spaces::{PlaneId, SpaceStore as _, VolumeSpaces};
+    use crate::spaces::{SpaceStore as _, VolumeSpaces};
+    use permguard_host_core::ids::PlaneId;
 
     let root = std::env::temp_dir().join(format!(
         "permguard-host-replay-space-{}-{:?}",

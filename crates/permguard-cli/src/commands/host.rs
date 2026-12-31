@@ -21,10 +21,10 @@ use permguard_core::authz::Principal;
 use permguard_host::authz::store::files::FileBootstrap;
 use permguard_host::authz::{AuthzError, BootstrapStore};
 use permguard_host::keys::custody::Custodian;
-use permguard_host::keys::ring::HOST_IDENTITY;
 use permguard_host::operations::grants;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{MutationError, Mutations};
+use permguard_host_core::rings::HOST_IDENTITY;
 use permguard_host_core::storage::volume::Volume;
 
 use crate::args::{
@@ -234,7 +234,8 @@ fn spaces_remove(
     confirm: Option<String>,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use permguard_host::spaces::{PlaneId, SpaceStore as _, VolumeSpaces};
+    use permguard_host::spaces::{SpaceStore as _, VolumeSpaces};
+    use permguard_host_core::ids::PlaneId;
 
     let named = space.ok_or_else(|| {
         Failure::usage("`host spaces remove` removes the space --space names, by its plane id")
@@ -1795,7 +1796,7 @@ impl Report for ResetReport {
         )?;
         // A token is verified under the ring that signed it, retired now (BUG-0401).
         if self.retired.iter().any(|ring| {
-            permguard_host::keys::ring::of_kind(ring, permguard_host::keys::ring::AUTHORITY_TOKENS)
+            permguard_host_core::rings::of_kind(ring, permguard_host_core::rings::AUTHORITY_TOKENS)
         }) {
             writeln!(
                 out,
@@ -1922,7 +1923,7 @@ fn reset(
             .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
             let signer = rings
                 .iter()
-                .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
+                .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS);
             let planner = Principal::Offline;
             let issued = sign_plan(
                 signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
@@ -2161,7 +2162,7 @@ pub(super) fn emergency(
     // before the identity or a membership changes (WP-4.9).
     let signer = rings
         .iter()
-        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS)
+        .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS)
         .ok_or_else(|| {
             Failure::unavailable(
                 "no host.operations ring: a reset requires a recovery audit checkpoint; \
@@ -2391,7 +2392,7 @@ fn provision_shared(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use permguard_host::identity::{self, Home, Identity};
-    use permguard_host::keys::ring::HOST_IDENTITY;
+    use permguard_host_core::rings::HOST_IDENTITY;
 
     let suite = identity::Suite::from_name(suite).ok_or_else(|| {
         Failure::usage(format!(

@@ -55,7 +55,7 @@ fn stores(connected: &Connected, outage: &Outage) -> Vec<Handle> {
 /// none yet.
 fn open_space(
     connected: &Connected,
-    plane: permguard_host::spaces::PlaneId,
+    plane: permguard_host_core::ids::PlaneId,
 ) -> std::result::Result<
     permguard_authority_plane::plane::SpaceStores,
     permguard_authority_plane::layout::Unserved,
@@ -129,7 +129,7 @@ fn open_space(
 pub fn manifest_key() -> String {
     format!(
         "{}/{}/{}/{}",
-        permguard_host::spaces::PlaneId::HOST,
+        permguard_host_core::ids::PlaneId::HOST,
         permguard_host_core::storage::layout::LAYOUT,
         permguard_authority_plane::layout::SUBSYSTEM,
         permguard_host_core::storage::layout::MANIFEST
@@ -143,7 +143,7 @@ pub fn manifest_key() -> String {
 /// backend opened (`permguard-database`, `Changed`).
 pub fn serve_layout(
     connected: &Connected,
-    plane: permguard_host::spaces::PlaneId,
+    plane: permguard_host_core::ids::PlaneId,
     now: u64,
 ) -> std::result::Result<(), permguard_authority_plane::layout::Unserved> {
     use permguard_authority_plane::layout::{self, Unserved};

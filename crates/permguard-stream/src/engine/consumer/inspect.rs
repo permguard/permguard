@@ -389,7 +389,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
             let Some(bytes) = dir.read(super::STATEMENTS, &name).map_err(wrap)? else {
                 continue;
             };
-            let statement = permguard_host::membership::record::RingStatement::decode(&bytes)
+            let statement = permguard_host_core::statement::RingStatement::decode(&bytes)
                 .map_err(|error| format!("a kept ring statement: {error}"))?;
             let names_key = statement.keys.iter().any(|text| {
                 serde_json::from_str::<permguard_core::keys::Jwk>(text)

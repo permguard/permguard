@@ -495,7 +495,7 @@ fn known_of(
     audit: &permguard_host::audit::Engine,
     shipped: &Result<permguard_host::audit::ship::Shipped, String>,
     trace: &Trace,
-) -> impl Fn(permguard_host::spaces::PlaneId) -> Option<Vec<restore::reconcile::Known>> {
+) -> impl Fn(permguard_host_core::ids::PlaneId) -> Option<Vec<restore::reconcile::Known>> {
     move |space| {
         shipped
             .as_ref()
@@ -658,7 +658,7 @@ fn plan(
             .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
     let signer = rings
         .iter()
-        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
+        .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS);
     let planner = planner();
     let previous_boot_id = hex(&boot.boot_id);
     let issued = sign_plan(
@@ -1338,12 +1338,13 @@ fn revoke_token_keys(
     rings: &[Arc<permguard_host::keys::ring::Ring>],
 ) -> Result<Vec<String>, Failure> {
     use permguard_host::keys::record::State;
-    use permguard_host::keys::ring::{AUDIT_REVOKED, AUTHORITY_TOKENS, DOMAIN, REVOKE_RUN};
+    use permguard_host::keys::ring::{AUDIT_REVOKED, DOMAIN, REVOKE_RUN};
     use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
+    use permguard_host_core::rings::AUTHORITY_TOKENS;
 
     let Some(ring) = rings
         .iter()
-        .find(|ring| permguard_host::keys::ring::of_kind(ring.id(), AUTHORITY_TOKENS))
+        .find(|ring| permguard_host_core::rings::of_kind(ring.id(), AUTHORITY_TOKENS))
     else {
         return Ok(Vec::new());
     };
@@ -1422,11 +1423,12 @@ fn roll_over_streams(
                          changed"
                     )));
                 }
-                let plane_id = permguard_host::spaces::PlaneId::parse(&space).ok_or_else(|| {
-                    Failure::unavailable(format!(
-                        "`spaces/{space}` is no space: nothing was changed"
-                    ))
-                })?;
+                let plane_id =
+                    permguard_host_core::ids::PlaneId::parse(&space).ok_or_else(|| {
+                        Failure::unavailable(format!(
+                            "`spaces/{space}` is no space: nothing was changed"
+                        ))
+                    })?;
                 found.push((plane_id, stream_type.clone()));
             }
         }
@@ -1439,7 +1441,7 @@ fn roll_over_streams(
     }
     let operations = rings
         .iter()
-        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS)
+        .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS)
         .ok_or_else(|| Failure::internal("no `host.operations` ring was opened"))?;
     let engine = Streams::open(held, opened, Arc::clone(operations), Arc::clone(time))
         .map_err(|error| Failure::unavailable(format!("opening the streams: {error}")))?;
@@ -1665,7 +1667,7 @@ fn planned_shared(
     let rings = host.rings(false)?;
     let signer = rings
         .iter()
-        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
+        .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS);
     let planner = planner();
     let previous_boot_id = hex(&previous.boot_id);
     let issued = sign_plan(

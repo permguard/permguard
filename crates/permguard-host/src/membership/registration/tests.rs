@@ -26,11 +26,12 @@ use super::report::{self, KeyReport, KeyReports};
 use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::SigningCredential;
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::mutation::{Mutations, Projection};
 use crate::session::Refusal;
-use crate::spaces::{PlaneId, SecurityCounter};
+use crate::spaces::SecurityCounter;
 use crate::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 
 use super::testing::{
@@ -441,7 +442,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
             .registrar
             .check_key(
                 space.plane_id.as_bytes(),
-                crate::keys::ring::DATA_ATTEST,
+                permguard_host_core::rings::DATA_ATTEST,
                 &held_key.public
             )
             .is_err()
@@ -451,7 +452,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         .registrar
         .check_key(
             space.plane_id.as_bytes(),
-            crate::keys::ring::DATA_ATTEST,
+            permguard_host_core::rings::DATA_ATTEST,
             &held_key.public,
         )
         .expect("the key registered works");
@@ -935,7 +936,7 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
         .registrar
         .check_key(
             space.plane_id.as_bytes(),
-            crate::keys::ring::DATA_ATTEST,
+            permguard_host_core::rings::DATA_ATTEST,
             &held_key.public,
         )
         .expect_err("its keys");
@@ -1810,7 +1811,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         failing
             .check_key(
                 space.plane_id.as_bytes(),
-                crate::keys::ring::DATA_ATTEST,
+                permguard_host_core::rings::DATA_ATTEST,
                 &data.prepare().expect("prepared").0.public
             )
             .is_err()

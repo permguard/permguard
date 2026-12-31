@@ -240,31 +240,31 @@ impl Boot {
     }
 }
 
-pub(crate) fn encode(pairs: Vec<(Value, Value)>) -> Result<Vec<u8>, RecordError> {
+pub fn encode(pairs: Vec<(Value, Value)>) -> Result<Vec<u8>, RecordError> {
     cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError(error.to_string()))
 }
 
-pub(crate) fn uint(value: u64) -> Result<Value, RecordError> {
+pub fn uint(value: u64) -> Result<Value, RecordError> {
     i64::try_from(value)
         .map(Value::Int)
         .map_err(|_| RecordError("an integer beyond the signed 64-bit range".to_owned()))
 }
 
 /// A decoded integer-labelled map, read label by label and then checked for leftovers.
-pub(crate) struct Labelled {
+pub struct Labelled {
     what: &'static str,
     pairs: BTreeMap<i64, Value>,
 }
 
 impl Labelled {
-    pub(crate) fn read(bytes: &[u8], what: &'static str) -> Result<Self, RecordError> {
+    pub fn read(bytes: &[u8], what: &'static str) -> Result<Self, RecordError> {
         let value = cbor::decode_canonical(bytes)
             .map_err(|error| RecordError(format!("{what} is not canonical CBOR: {error}")))?;
         Self::from_value(value, what)
     }
 
     /// A map already decoded, as an array item is.
-    pub(crate) fn from_value(value: Value, what: &'static str) -> Result<Self, RecordError> {
+    pub fn from_value(value: Value, what: &'static str) -> Result<Self, RecordError> {
         let Value::Map(pairs) = value else {
             return Err(RecordError(format!("{what} is a map")));
         };
@@ -291,21 +291,21 @@ impl Labelled {
             .ok_or_else(|| self.error(format!("label {label} is required")))
     }
 
-    pub(crate) fn text(&mut self, label: i64) -> Result<String, RecordError> {
+    pub fn text(&mut self, label: i64) -> Result<String, RecordError> {
         match self.take(label)? {
             Value::Text(text) => Ok(text),
             _ => Err(self.error(format!("label {label} is text"))),
         }
     }
 
-    pub(crate) fn bytes(&mut self, label: i64) -> Result<Vec<u8>, RecordError> {
+    pub fn bytes(&mut self, label: i64) -> Result<Vec<u8>, RecordError> {
         match self.take(label)? {
             Value::Bytes(bytes) => Ok(bytes),
             _ => Err(self.error(format!("label {label} is bytes"))),
         }
     }
 
-    pub(crate) fn id(&mut self, label: i64) -> Result<[u8; 16], RecordError> {
+    pub fn id(&mut self, label: i64) -> Result<[u8; 16], RecordError> {
         let bytes = self.bytes(label)?;
         bytes
             .as_slice()
@@ -313,7 +313,7 @@ impl Labelled {
             .map_err(|_| self.error(format!("label {label} is 16 bytes")))
     }
 
-    pub(crate) fn uint(&mut self, label: i64) -> Result<u64, RecordError> {
+    pub fn uint(&mut self, label: i64) -> Result<u64, RecordError> {
         match self.take(label)? {
             Value::Int(value) if value >= 0 => Ok(value as u64),
             _ => Err(self.error(format!("label {label} is an unsigned integer"))),
@@ -321,7 +321,7 @@ impl Labelled {
     }
 
     /// An optional unsigned integer: absent is `None`, never null.
-    pub(crate) fn optional_uint(&mut self, label: i64) -> Result<Option<u64>, RecordError> {
+    pub fn optional_uint(&mut self, label: i64) -> Result<Option<u64>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.uint(label).map(Some)
         } else {
@@ -330,7 +330,7 @@ impl Labelled {
     }
 
     /// An optional byte string of exactly `N` bytes.
-    pub(crate) fn optional_fixed<const N: usize>(
+    pub fn optional_fixed<const N: usize>(
         &mut self,
         label: i64,
     ) -> Result<Option<[u8; N]>, RecordError> {
@@ -342,24 +342,24 @@ impl Labelled {
     }
 
     /// An array, its items still to be read.
-    pub(crate) fn array(&mut self, label: i64) -> Result<Vec<Value>, RecordError> {
+    pub fn array(&mut self, label: i64) -> Result<Vec<Value>, RecordError> {
         match self.take(label)? {
             Value::Array(items) => Ok(items),
             _ => Err(self.error(format!("label {label} is an array"))),
         }
     }
 
-    pub(crate) fn suite(&mut self, label: i64) -> Result<Suite, RecordError> {
+    pub fn suite(&mut self, label: i64) -> Result<Suite, RecordError> {
         let name = self.text(label)?;
         Suite::from_name(&name).ok_or_else(|| self.error(format!("`{name}` is not a suite")))
     }
 
-    pub(crate) fn digest(&mut self, label: i64) -> Result<Digest, RecordError> {
+    pub fn digest(&mut self, label: i64) -> Result<Digest, RecordError> {
         let text = self.text(label)?;
         Digest::parse(&text).map_err(|error| self.error(format!("label {label}: {error:?}")))
     }
 
-    pub(crate) fn optional_digest(&mut self, label: i64) -> Result<Option<Digest>, RecordError> {
+    pub fn optional_digest(&mut self, label: i64) -> Result<Option<Digest>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.digest(label).map(Some)
         } else {
@@ -368,7 +368,7 @@ impl Labelled {
     }
 
     /// An optional text member: absent is `None`, never null.
-    pub(crate) fn optional_text(&mut self, label: i64) -> Result<Option<String>, RecordError> {
+    pub fn optional_text(&mut self, label: i64) -> Result<Option<String>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.text(label).map(Some)
         } else {
@@ -377,7 +377,7 @@ impl Labelled {
     }
 
     /// A byte string of exactly `N` bytes.
-    pub(crate) fn fixed<const N: usize>(&mut self, label: i64) -> Result<[u8; N], RecordError> {
+    pub fn fixed<const N: usize>(&mut self, label: i64) -> Result<[u8; N], RecordError> {
         let bytes = self.bytes(label)?;
         bytes
             .as_slice()
@@ -386,7 +386,7 @@ impl Labelled {
     }
 
     /// An array of byte strings.
-    pub(crate) fn byte_strings(&mut self, label: i64) -> Result<Vec<Vec<u8>>, RecordError> {
+    pub fn byte_strings(&mut self, label: i64) -> Result<Vec<Vec<u8>>, RecordError> {
         match self.take(label)? {
             Value::Array(items) => items
                 .into_iter()
@@ -399,7 +399,7 @@ impl Labelled {
         }
     }
 
-    pub(crate) fn texts(&mut self, label: i64) -> Result<Vec<String>, RecordError> {
+    pub fn texts(&mut self, label: i64) -> Result<Vec<String>, RecordError> {
         match self.take(label)? {
             Value::Array(items) => items
                 .into_iter()
@@ -413,12 +413,12 @@ impl Labelled {
     }
 
     /// A member read whole, as a nested map is before it is read itself.
-    pub(crate) fn value(&mut self, label: i64) -> Result<Value, RecordError> {
+    pub fn value(&mut self, label: i64) -> Result<Value, RecordError> {
         self.take(label)
     }
 
     /// An optional member read whole: absent is `None`, never null.
-    pub(crate) fn optional_value(&mut self, label: i64) -> Result<Option<Value>, RecordError> {
+    pub fn optional_value(&mut self, label: i64) -> Result<Option<Value>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.take(label).map(Some)
         } else {
@@ -426,7 +426,7 @@ impl Labelled {
         }
     }
 
-    pub(crate) fn boolean(&mut self, label: i64) -> Result<bool, RecordError> {
+    pub fn boolean(&mut self, label: i64) -> Result<bool, RecordError> {
         match self.take(label)? {
             Value::Bool(value) => Ok(value),
             _ => Err(self.error(format!("label {label} is a boolean"))),
@@ -434,7 +434,7 @@ impl Labelled {
     }
 
     /// An optional boolean: absent is `None`.
-    pub(crate) fn optional_boolean(&mut self, label: i64) -> Result<Option<bool>, RecordError> {
+    pub fn optional_boolean(&mut self, label: i64) -> Result<Option<bool>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.boolean(label).map(Some)
         } else {
@@ -443,7 +443,7 @@ impl Labelled {
     }
 
     /// An optional array.
-    pub(crate) fn optional_array(&mut self, label: i64) -> Result<Option<Vec<Value>>, RecordError> {
+    pub fn optional_array(&mut self, label: i64) -> Result<Option<Vec<Value>>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.array(label).map(Some)
         } else {
@@ -451,7 +451,7 @@ impl Labelled {
         }
     }
 
-    pub(crate) fn optional_bytes(&mut self, label: i64) -> Result<Option<Vec<u8>>, RecordError> {
+    pub fn optional_bytes(&mut self, label: i64) -> Result<Option<Vec<u8>>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.bytes(label).map(Some)
         } else {
@@ -460,7 +460,7 @@ impl Labelled {
     }
 
     /// An optional 16-byte id.
-    pub(crate) fn optional_id(&mut self, label: i64) -> Result<Option<[u8; 16]>, RecordError> {
+    pub fn optional_id(&mut self, label: i64) -> Result<Option<[u8; 16]>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.id(label).map(Some)
         } else {
@@ -468,7 +468,7 @@ impl Labelled {
         }
     }
 
-    pub(crate) fn finish(self) -> Result<(), RecordError> {
+    pub fn finish(self) -> Result<(), RecordError> {
         match self.pairs.keys().next() {
             None => Ok(()),
             Some(label) => Err(self.error(format!("unexpected label {label}"))),

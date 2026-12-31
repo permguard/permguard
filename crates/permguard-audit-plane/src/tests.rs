@@ -26,11 +26,12 @@ use permguard_host::audit::ship::{
 };
 use permguard_host::audit::{ActionSchema, Class, Engine, Stamp};
 use permguard_host::authz::Authorization;
-use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::restore::reconcile::Found;
 use permguard_host::session::Refusal as LinkRefusal;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_objects::digest::Digest;
 
@@ -293,7 +294,7 @@ fn store_at(data: permguard_host_core::storage::Dir) -> Arc<dyn Store> {
     match shared {
         Some((database, taken)) => Arc::new(crate::store::postgres::PostgresStore::new(
             database,
-            permguard_host::spaces::PlaneId::from_bytes([taken; 16]),
+            permguard_host_core::ids::PlaneId::from_bytes([taken; 16]),
         )),
         None => Arc::new(
             FileStore::open(
@@ -422,7 +423,7 @@ fn world_of(
     );
     let platform = Arc::new(HeldPlatform::in_memory(identifier("platform-plane")));
     platform.offer(record);
-    let coordinating = permguard_host::spaces::PlaneId::from_bytes([0xa0; 16]);
+    let coordinating = permguard_host_core::ids::PlaneId::from_bytes([0xa0; 16]);
     let (data, (registrar, barrier)) = if options.on_the_host {
         (
             root.join("host")
@@ -468,14 +469,14 @@ fn world_of(
     let (credential, key) = host.issue("host", &host_identifier.to_string());
     let own_space = TestSpace {
         identifier: host_identifier,
-        plane_id: permguard_host::spaces::PlaneId::HOST,
+        plane_id: permguard_host_core::ids::PlaneId::HOST,
         credential,
         key,
     };
     let (credential, key) = host.issue("billing", &space_subject());
     let billing = TestSpace {
         identifier: billing_identifier,
-        plane_id: permguard_host::spaces::PlaneId::from_bytes(space),
+        plane_id: permguard_host_core::ids::PlaneId::from_bytes(space),
         credential,
         key,
     };
@@ -763,13 +764,13 @@ fn the_store_on_postgresql_keeps_the_contract() {
         permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let store = crate::store::postgres::PostgresStore::new(
         (*scratch.database).clone(),
-        permguard_host::spaces::PlaneId::from_bytes([0xa7; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0xa7; 16]),
     );
     crate::store::suite::the_store_keeps_the_contract(&store);
     // Another space of the same database holds none of it.
     let other = crate::store::postgres::PostgresStore::new(
         (*scratch.database).clone(),
-        permguard_host::spaces::PlaneId::from_bytes([0xa8; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0xa8; 16]),
     );
     assert!(
         other
@@ -1049,7 +1050,7 @@ fn sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing() {
         .registry()
         .unwrap()
         .spaces
-        .get(&permguard_host::spaces::PlaneId::HOST.to_string())
+        .get(&permguard_host_core::ids::PlaneId::HOST.to_string())
         .map(|held| Digest::parse(&held.digest).unwrap());
     let again = w.registration(&w.own, &[&operations], held, 2);
     // The partition moves to a successor: this Audit Plane is in the history.
@@ -1950,7 +1951,7 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_postgresql() {
     let database = (*scratch.database).clone();
     let store = Arc::new(crate::store::postgres::PostgresStore::new(
         database.clone(),
-        permguard_host::spaces::PlaneId::from_bytes([0xa9; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0xa9; 16]),
     ));
     let w = world_with("hold-postgresql", AUDIT, record_naming(AUDIT, &[]), |_| {
         store as Arc<dyn Store>
@@ -2026,7 +2027,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
     use permguard_host::membership::registration::record::{Enrollment, Generation};
     use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::PlaneId;
 
     let world = world("sec-019-register", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
@@ -2209,7 +2210,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     use permguard_host::membership::registration::record::{Enrollment, Generation};
     use permguard_host::membership::registration::report::{self, KeyReport, KeyReports};
     use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::PlaneId;
 
     let world = world("sec-003-revoked", AUDIT, record_naming(AUDIT, &[]));
     let host = TestHost::of(
@@ -2899,7 +2900,10 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
     assert!(registry.revoked(&w.host_id, &w.space).unwrap());
     assert!(
         !registry
-            .revoked(&w.host_id, permguard_host::spaces::PlaneId::HOST.as_bytes())
+            .revoked(
+                &w.host_id,
+                permguard_host_core::ids::PlaneId::HOST.as_bytes()
+            )
             .unwrap()
     );
 
@@ -2994,7 +2998,7 @@ fn the_audit_planes_writes_hold_with_the_backup_barrier() {
     );
     let held = w.plane.registrar().registry().unwrap().spaces[&space_key(
         &w.host_id,
-        &permguard_host::spaces::PlaneId::HOST.to_string(),
+        &permguard_host_core::ids::PlaneId::HOST.to_string(),
     )]
         .digest
         .clone();
@@ -3427,7 +3431,7 @@ fn sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresq
     let scratch =
         permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let database = (*scratch.database).clone();
-    let plane = permguard_host::spaces::PlaneId::from_bytes([0xab; 16]);
+    let plane = permguard_host_core::ids::PlaneId::from_bytes([0xab; 16]);
     let store = Arc::new(crate::store::postgres::PostgresStore::new(
         database.clone(),
         plane,
@@ -3457,7 +3461,7 @@ fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
     let root = scratch(tag);
     let (registrar, _) = permguard_host::membership::registration::testing::coordinator_with(
         &root.join("coordinator"),
-        permguard_host::spaces::PlaneId::from_bytes([0xa1; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0xa1; 16]),
         Arc::new(permguard_host::membership::registration::testing::Discarding),
     );
     let data =
@@ -3566,7 +3570,7 @@ impl World {
 
     /// The security mutation `number` of the space, in the trail of `zone`.
     fn numbered_in(&self, zone: &str, number: u64) {
-        let space = permguard_host::spaces::PlaneId::from_bytes(self.space).to_string();
+        let space = permguard_host_core::ids::PlaneId::from_bytes(self.space).to_string();
         let facts = [
             ("plane_id", permguard_core::Fact::Text(&space)),
             ("security_epoch", permguard_core::Fact::Uint(0)),
@@ -3653,7 +3657,7 @@ impl World {
             .collect();
         let keys = permguard_host::audit::checkpoint::Keys::from_document(&self.keys_document())
             .expect("the keys");
-        let space = permguard_host::spaces::PlaneId::from_bytes(self.space);
+        let space = permguard_host_core::ids::PlaneId::from_bytes(self.space);
         reconcile(
             space,
             self.host_id,
@@ -3680,7 +3684,7 @@ impl World {
         self.volume
             .root()
             .join("spaces")
-            .join(permguard_host::spaces::PlaneId::from_bytes(self.space).to_string())
+            .join(permguard_host_core::ids::PlaneId::from_bytes(self.space).to_string())
             .join("audit/trails/security")
             .join(resource_digest(ZONE))
             .join(day_name(day))
@@ -4023,7 +4027,7 @@ fn a_host_stopping_gracefully_ends_the_sessions_of_its_boot() {
     let pass = w.pass(&record);
     assert!(pass.shipped > 0, "{pass:?}");
     let boot = w.host.identity.boot_id();
-    let host_space = *permguard_host::spaces::PlaneId::HOST.as_bytes();
+    let host_space = *permguard_host_core::ids::PlaneId::HOST.as_bytes();
     let store = w.plane.store();
     assert!(store.session(&w.space, &boot).unwrap().is_some());
     assert!(store.session(&host_space, &boot).unwrap().is_some());
@@ -4068,7 +4072,7 @@ fn earlier_epoch(
     let print =
         permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, bound.unwrap_or(&public))
             .unwrap();
-    let binding = permguard_host::keys::record::Binding {
+    let binding = permguard_host_core::statement::Binding {
         host_id: w.host_id,
         ring: HOST_OPERATIONS.to_owned(),
         epoch,
@@ -5242,7 +5246,7 @@ fn a_recovery_export_shows_what_is_missing_of_its_own_space_and_of_no_other() {
     let (credential, key) = w.host.issue("authority", &identifier.to_string());
     let authority = TestSpace {
         identifier,
-        plane_id: permguard_host::spaces::PlaneId::from_bytes([
+        plane_id: permguard_host_core::ids::PlaneId::from_bytes([
             0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x22,
         ]),
         credential,

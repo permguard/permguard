@@ -167,8 +167,8 @@ impl Snapshot {
     }
 
     /// The `BOOT` the last start recorded.
-    fn boot(&self) -> permguard_host::identity::record::Boot {
-        permguard_host::identity::record::Boot::decode(
+    fn boot(&self) -> permguard_host_core::records::Boot {
+        permguard_host_core::records::Boot::decode(
             &std::fs::read(self.volume.join("host/identity/BOOT")).expect("a start recorded"),
         )
         .expect("a BOOT")
@@ -201,7 +201,7 @@ impl Snapshot {
         );
         let custodied = custodian
             .plan(
-                permguard_host::keys::ring::HOST_IDENTITY,
+                permguard_host_core::rings::HOST_IDENTITY,
                 host_id,
                 std::sync::Arc::new(permguard_host::keys::slots::files::FileSlots::new(keys)),
                 stored,
@@ -304,7 +304,7 @@ impl Snapshot {
         let operations = offline::rings(&config, &held, host_id, None, &custodian, time.clone())
             .expect("rings")
             .into_iter()
-            .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS)
+            .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS)
             .expect("the operations ring");
         let engine = permguard_stream::engine::Streams::open(&held, &opened, operations, time)
             .expect("the streams");
@@ -319,7 +319,7 @@ impl Snapshot {
         } else {
             let producer = engine
                 .register_producer(
-                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                    permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]),
                     permguard_decisions::stream::descriptor(),
                     permguard_decisions::stream::Codec,
                 )
@@ -334,7 +334,7 @@ impl Snapshot {
         } else {
             let producer = engine
                 .register_producer(
-                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                    permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]),
                     permguard_events::stream::descriptor(),
                     permguard_events::stream::Codec,
                 )
@@ -532,7 +532,7 @@ fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
     let unknown = snapshot
         .volume
         .join("spaces")
-        .join(permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]).to_string())
+        .join(permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]).to_string())
         .join("streams/unknown/1/producer/somewhere");
     std::fs::create_dir_all(&unknown).expect("a producer directory");
     let previous = snapshot.boot();
@@ -954,7 +954,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     let mut expected = vec![
         at(AUTHORITY),
         at(CONTROL),
-        permguard_host::spaces::PlaneId::HOST,
+        permguard_host_core::ids::PlaneId::HOST,
     ];
     expected.sort();
     assert_eq!(awaiting, expected);
@@ -988,7 +988,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
 #[test]
 fn a_dr_restores_a_space_whose_audit_does_not_read() {
     use permguard_host::audit::ship::{Shipped, ShippedStore as _, VolumeShipped};
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::PlaneId;
 
     for unread in ["META.cbor", "shipped.cbor"] {
         let snapshot = Snapshot::new(&format!("dr-unread-{unread}"), "");

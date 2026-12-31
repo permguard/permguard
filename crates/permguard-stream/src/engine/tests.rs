@@ -629,7 +629,7 @@ fn an_ended_runs_batches_removed_while_its_successor_is_empty_are_found_and_neve
     .expect("the keys");
     let run_keys = super::verify::Keys::from_document(
         &host.operations.export_document().expect("the ring exports"),
-        permguard_host::keys::ring::HOST_OPERATIONS,
+        permguard_host_core::rings::HOST_OPERATIONS,
     )
     .expect("the run keys")
     .keys;
@@ -845,7 +845,7 @@ fn a_successor_statement_of_an_earlier_release_verifies_as_before() {
     .expect("the keys");
     let run_keys = super::verify::Keys::from_document(
         &host.operations.export_document().expect("the ring exports"),
-        permguard_host::keys::ring::HOST_OPERATIONS,
+        permguard_host_core::rings::HOST_OPERATIONS,
     )
     .expect("the run keys")
     .keys;
@@ -923,7 +923,7 @@ fn a_successor_naming_its_predecessors_seal_is_never_shipped() {
         // The batch and the ring statement, nothing else: no run statement rides along.
         let ship = Ship::decode(&shipment.body).expect("a shipped batch");
         batch::SealedBatch::decode(&ship.batch).expect("a sealed batch");
-        permguard_host::membership::record::RingStatement::decode(&ship.statement)
+        permguard_host_core::statement::RingStatement::decode(&ship.statement)
             .expect("a ring statement");
         assert!(
             !shipment
@@ -3113,7 +3113,10 @@ impl permguard_host::composition::MemberKeys for Registered {
         }
     }
 
-    fn identity(&self, _host_id: &HostId) -> Result<permguard_host::identity::Verified, String> {
+    fn identity(
+        &self,
+        _host_id: &HostId,
+    ) -> Result<permguard_host_core::published::Verified, String> {
         Err("no Host enrolled".to_owned())
     }
 
@@ -5091,7 +5094,7 @@ fn the_consumer_answers_its_runs_records_and_batches() {
         .expect("read")
         .expect("the statement the batches were verified under");
     let statement =
-        permguard_host::membership::record::RingStatement::decode(&kept).expect("a statement");
+        permguard_host_core::statement::RingStatement::decode(&kept).expect("a statement");
     assert!(statement.keys.iter().any(|text| text.contains(&kid)));
     assert_eq!(
         consumer
@@ -9170,7 +9173,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     // Nothing left: the next pass ships nothing.
     assert_eq!(local.ship_due().shipped, 0);
     // The local keys are this Host's own set, for its own Data Plane's space alone.
-    let space = *permguard_host::keys::ring::space_of(host.attest.id())
+    let space = *permguard_host_core::rings::space_of(host.attest.id())
         .expect("a space's ring")
         .as_bytes();
     assert_eq!(

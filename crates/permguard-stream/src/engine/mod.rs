@@ -59,14 +59,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
-use permguard_host::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Ring};
+use permguard_host::keys::ring::Ring;
 use permguard_host::membership::record::TaskType;
-use permguard_host::spaces::PlaneId;
 use permguard_host::time::TimeGuard;
-use permguard_host_core::storage::Dir;
-use permguard_host_core::storage::format;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{read_view, replace_view};
+use permguard_host_core::storage::{Dir, format};
 use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 

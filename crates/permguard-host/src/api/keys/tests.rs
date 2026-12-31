@@ -29,7 +29,7 @@ fn the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated() 
     let binding = URL_SAFE_NO_PAD
         .decode(view.binding.as_deref().expect("bound"))
         .expect("base64url");
-    let payload = crate::keys::record::Binding::decode(
+    let payload = permguard_host_core::statement::Binding::decode(
         permguard_objects::cose::Sign1::decode(&binding)
             .expect("cose")
             .payload_unverified(),
@@ -439,7 +439,7 @@ fn pin(api: &HostApi) -> String {
 #[tokio::test]
 async fn the_bundle_pages_keep_one_signed_frontier_and_verify_offline() {
     use crate::keys::bundle;
-    use crate::keys::ring::HOST_OPERATIONS;
+    use permguard_host_core::rings::HOST_OPERATIONS;
 
     let api = facade_with("keys-bundle", vec![HOST_OPERATIONS, DATA_ATTEST]);
     let (manifest, items) = pages(&api, None).expect("the bundle");
@@ -502,7 +502,7 @@ async fn the_bundle_pages_keep_one_signed_frontier_and_verify_offline() {
 #[tokio::test]
 async fn a_frontier_is_the_hosts_signed_manifest_and_a_superseded_identity_key_binds_nothing() {
     use crate::keys::bundle;
-    use crate::keys::ring::HOST_OPERATIONS;
+    use permguard_host_core::rings::HOST_OPERATIONS;
 
     let api = facade_with("keys-bundle-frontier", vec![HOST_OPERATIONS, DATA_ATTEST]);
     let (manifest, items) = pages(&api, None).expect("the bundle");
@@ -624,7 +624,7 @@ fn the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource() {
     // resource, which this principal holds no grant on.
     let api = facade_with(
         "keys-bundle-resource",
-        vec![crate::keys::ring::HOST_OPERATIONS],
+        vec![permguard_host_core::rings::HOST_OPERATIONS],
     );
     let refused = api
         .key_bundle(
@@ -775,7 +775,7 @@ fn sec_018_a_token_for_one_space_reaches_no_other_spaces_key_set() {
         vec![
             CONTROL_ATTEST,
             DATA_ATTEST,
-            crate::keys::ring::HOST_OPERATIONS,
+            permguard_host_core::rings::HOST_OPERATIONS,
         ],
     );
     api.ring_key_states(&admin_toward(DATA_PLANE), DATA_ATTEST)
@@ -790,7 +790,7 @@ fn sec_018_a_token_for_one_space_reaches_no_other_spaces_key_set() {
     assert!(forbidden(
         api.ring_key_states(
             &admin_toward(DATA_PLANE),
-            crate::keys::ring::HOST_OPERATIONS
+            permguard_host_core::rings::HOST_OPERATIONS
         )
         .expect_err("a space's token on the Host's own set")
     ));

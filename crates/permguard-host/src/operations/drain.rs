@@ -25,7 +25,8 @@ use permguard_objects::cbor::{self, Value};
 use permguard_objects::cose::Sign1;
 
 use super::backup::{finish, labelled, labelled_value, take_bytes, take_text, take_uint, uint};
-use crate::keys::ring::{HOST_OPERATIONS, Ring};
+use crate::keys::ring::Ring;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// The payload's version.
 const VERSION: i64 = 1;

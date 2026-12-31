@@ -33,14 +33,16 @@ use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
     MembershipError, SYNC, Store,
 };
-use crate::identity::{Identity, Verified};
+use crate::identity::Identity;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::Refusal;
 use crate::session::record::Operation;
-use crate::spaces::{PlaneId, Space};
+use crate::spaces::Space;
 use crate::time::TimeGuard;
 use permguard_core::identifier::{HostId, PermguardId, Uuid};
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::published::Verified;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
 pub const UNSHIPPED: &str = "unshipped";
@@ -224,7 +226,7 @@ pub struct MemberTask {
     pub lease: Lease,
     channel: Box<dyn TaskChannel>,
     /// The coordinator as the session proved it.
-    peer: crate::identity::Verified,
+    peer: permguard_host_core::published::Verified,
     /// The coordinator's key sets the session's proof presented: what its leases, its head
     /// statements, its checkpoints and its zone keys verify under.
     rings: crate::session::ProvedRings,
@@ -234,7 +236,7 @@ pub struct MemberTask {
 
 impl MemberTask {
     /// The coordinator as the session proved it.
-    pub fn peer(&self) -> &crate::identity::Verified {
+    pub fn peer(&self) -> &permguard_host_core::published::Verified {
         &self.peer
     }
 
@@ -857,7 +859,7 @@ impl Member<'_> {
         &self,
         initiator: Initiator,
         id: &[u8; 16],
-        peer: &crate::identity::Verified,
+        peer: &permguard_host_core::published::Verified,
         rings: &crate::session::ProvedRings,
         envelope: Vec<u8>,
         now: u64,
@@ -1575,7 +1577,8 @@ impl Member<'_> {
             return Err(MembershipError::Storage("no manifest held".to_owned()));
         };
         // The key sets the proof presented are this Control Plane's: its space, the membership's.
-        if crate::keys::ring::space_of(&opened.rings.attest.ring).map(|space| *space.as_bytes())
+        if permguard_host_core::rings::space_of(&opened.rings.attest.ring)
+            .map(|space| *space.as_bytes())
             != Some(manifest.coordinator.plane_id)
         {
             return Err(MembershipError::Unverified(

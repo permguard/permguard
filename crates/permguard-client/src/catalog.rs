@@ -115,7 +115,7 @@ pub(crate) use crate::rest::call;
 /// A fresh idempotency key, what a retry of the same change repeats (`Idempotency-Key`,
 /// `idempotency_key`): 16 random bytes in hex, minted as the Host mints an operation's.
 pub fn idempotency_key() -> Result<String, Failure> {
-    permguard_host::operations::journal::OperationId::mint()
+    permguard_host_core::ids::OperationId::mint()
         .map(|id| id.to_string())
         .ok_or_else(|| Failure {
             class: "internal".to_owned(),

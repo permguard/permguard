@@ -18,7 +18,7 @@ use permguard_host::secrets::{
     Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle, ZoneKeys,
     ZonePurpose, host_pseudonym,
 };
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
 
 const COORDINATOR: HostId = HostId::from_bytes([0xc0; 16]);

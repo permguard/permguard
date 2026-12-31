@@ -784,6 +784,7 @@ dependencies = [
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
+ "permguard-host-core",
  "permguard-notp",
  "permguard-objects",
  "permguard-stream",
@@ -822,6 +823,7 @@ dependencies = [
  "permguard-owner-only",
  "ring",
  "rustix",
+ "serde_json",
  "sha2",
  "tracing",
 ]

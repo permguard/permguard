@@ -20,7 +20,7 @@
 use permguard_host::membership::registration::host::{Registered, RegisteredStore};
 use permguard_host::membership::registration::registrar::{RegistrationStore, Registry};
 use permguard_host::membership::registration::store::MAX_BYTES;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 use crate::host_state::{said, under_lease};
 use permguard_postgres::database::{Database, Failure};

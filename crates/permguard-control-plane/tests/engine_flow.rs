@@ -135,7 +135,7 @@ impl Fixture {
             store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                 database.clone(),
                 bucket,
-                permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+                permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
             )
             .ledger(
                 permguard_core::identifier::Tenant::Platform,
@@ -182,7 +182,7 @@ impl Fixture {
                         store: permguard_control_plane_postgres_s3::PostgresLedgers::new(
                             database.clone(),
                             bucket.clone(),
-                            permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+                            permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
                         )
                         .ledger(
                             permguard_core::identifier::Tenant::Platform,
@@ -1803,8 +1803,8 @@ fn a_negotiation_naming_a_state_that_is_not_current_conflicts() {
 /// the ref's counter, any other is not.
 #[test]
 fn a_ref_update_names_its_operation_for_recovery() {
-    use permguard_host::operations::journal::OperationId;
     use permguard_host::operations::mutation::Domain as _;
+    use permguard_host_core::ids::OperationId;
 
     let fixture = Fixture::new("operation");
     let (objects, head) = build_commit("permit(principal, action, resource);", vec![]);

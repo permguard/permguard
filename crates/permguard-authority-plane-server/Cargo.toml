@@ -89,6 +89,8 @@ permguard-client = { workspace = true, features = ["authority", "http"] }
 # platform (`tests/binary.rs`, `tests/composition.rs`).
 permguard-conformance.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
+# The ids and the names of the rings the tests compose a Host with.
+permguard-host-core.workspace = true
 # The certificates of the endpoints the trust fetcher's tests reach.
 rcgen.workspace = true
 # The DPoP proofs a client signs at the token endpoint.

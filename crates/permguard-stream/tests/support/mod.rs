@@ -18,8 +18,9 @@ use permguard_core::domains::{digest, protected};
 use permguard_core::keys::Jwk;
 use permguard_host::identity::{Identity, Suite, directories, is_provisioned};
 use permguard_host::keys::FileKeyProvider;
-use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
-use permguard_host::spaces::PlaneId;
+use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::{DATA_ATTEST, HOST_OPERATIONS};
 
 /// The space the tests' streams are registered in.
 pub const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);

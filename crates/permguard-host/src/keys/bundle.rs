@@ -50,14 +50,16 @@ use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
-use super::record::{Binding, State};
-use super::ring::{HOST_OPERATIONS, Ring, RingError, has_keys, suite_of};
-use crate::identity::record::{Labelled, RecordError, encode, uint};
-use crate::identity::{self, Identity};
-use crate::membership::{self, record::RingStatement};
+use super::record::State;
+use super::ring::{Ring, RingError, suite_of};
+use crate::identity::Identity;
+use crate::membership::{self};
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
+use permguard_host_core::rings::{HOST_OPERATIONS, has_keys};
+use permguard_host_core::statement::{Binding, RingStatement};
 
 /// The most bytes one item takes: the identity's carries up to
-/// [`identity::MAX_SUCCESSIONS`] succession records.
+/// [`permguard_host_core::published::MAX_SUCCESSIONS`] succession records.
 pub const MAX_ITEM_BYTES: usize = 512 * 1024;
 /// The most items one bundle holds.
 pub const MAX_ITEMS: usize = 65_536;
@@ -133,7 +135,7 @@ impl From<RingError> for BundleError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     /// The identity: its current document, its succession records in order and its epoch-1
-    /// public key, what [`identity::verify_published`] walks.
+    /// public key, what [`permguard_host_core::published::verify_published`] walks.
     Identity {
         document: Vec<u8>,
         successions: Vec<Vec<u8>>,
@@ -286,7 +288,7 @@ impl Item {
             IDENTITY => {
                 let document = map.bytes(2)?;
                 let successions = map.byte_strings(3)?;
-                if successions.len() > identity::MAX_SUCCESSIONS {
+                if successions.len() > permguard_host_core::published::MAX_SUCCESSIONS {
                     return Err(RecordError(
                         "more succession records than any identity carries".to_owned(),
                     ));
@@ -943,7 +945,7 @@ pub fn sign(operations: &Ring, built: &Built) -> Result<Vec<u8>, BundleError> {
 pub struct Verified {
     pub manifest: Manifest,
     /// The identity's chain, from the pinned first key.
-    pub identity: identity::Verified,
+    pub identity: permguard_host_core::published::Verified,
     pub items: Vec<Item>,
     /// The peers it carries, each verified from the manifest that pins it (WP-4.1).
     pub peers: Vec<VerifiedPeer>,
@@ -954,7 +956,7 @@ pub struct Verified {
 pub struct VerifiedPeer {
     pub membership_id: [u8; 16],
     /// The member's identity chain, from the fingerprint the manifest names.
-    pub identity: identity::Verified,
+    pub identity: permguard_host_core::published::Verified,
 }
 
 /// The suite and public key bytes a JWK names.
@@ -1023,8 +1025,9 @@ pub fn verify(
     if identities.next().is_some() {
         return Err(BundleError::Malformed("two identities".to_owned()));
     }
-    let chain = identity::verify_published(document, successions, first_public_key)
-        .map_err(|error| BundleError::Anchor(error.to_string()))?;
+    let chain =
+        permguard_host_core::published::verify_published(document, successions, first_public_key)
+            .map_err(|error| BundleError::Anchor(error.to_string()))?;
     if chain.first_fingerprint() != pin {
         return Err(BundleError::Anchor(
             "the identity's first fingerprint is not the pinned one".to_owned(),
@@ -1268,7 +1271,7 @@ struct OperationsKey {
 fn verify_peers(
     decoded: &[Item],
     frontier: &Frontier,
-    chain: &identity::Verified,
+    chain: &permguard_host_core::published::Verified,
     operations_keys: &[OperationsKey],
     resource: &str,
     issued_at: u64,
@@ -1341,7 +1344,7 @@ fn verify_peers(
                     "a peer carries no `{HOST_OPERATIONS}` statement holding its manifest's signer"
                 ))
             })?;
-        membership::verify_statement(set, chain, None)
+        permguard_host_core::statement::verify_statement(set, chain, None)
             .map_err(|error| BundleError::Signature(error.to_string()))?;
         let (suite, public_key) = set
             .keys
@@ -1406,9 +1409,9 @@ fn verify_peers(
                 "a peer expired when the bundle was issued, or outside its resource".to_owned(),
             ));
         }
-        let presented = crate::session::record::Presentation::decode(presentation)
+        let presented = permguard_host_core::published::Presentation::decode(presentation)
             .map_err(|error| BundleError::Malformed(error.to_string()))?;
-        let member = identity::verify_published(
+        let member = permguard_host_core::published::verify_published(
             &presented.document,
             &presented.successions,
             &presented.first_public_key,
@@ -1435,11 +1438,11 @@ fn verify_peers(
 /// the current key binds a frontier set.
 fn verify_kept_binding(
     envelope: &[u8],
-    chain: &identity::Verified,
+    chain: &permguard_host_core::published::Verified,
     ring: &str,
     epoch: u64,
 ) -> Result<(Binding, usize), BundleError> {
-    if envelope.len() > super::ring::MAX_BINDING_ENVELOPE_BYTES {
+    if envelope.len() > permguard_host_core::statement::MAX_BINDING_ENVELOPE_BYTES {
         return Err(BundleError::Malformed(
             "a binding envelope is too long".to_owned(),
         ));

@@ -90,9 +90,11 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
 const TENANT: Tenant = Tenant::Platform;
 
 /// The space a member keeps the keys it is delivered in.
-const MEMBER_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
-    0x01, 0x98, 0xf2, 0xaa, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
-]);
+const MEMBER_SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02,
+    ]);
 
 /// A coordinator of `host` whose tenants' zone roots are one known root, at version 1.
 fn coordinator_of(host: &Host) -> Coordinator {

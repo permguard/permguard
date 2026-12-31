@@ -34,10 +34,11 @@ use super::{Planned, rfc3339};
 use crate::keys::bundle::{self, BundleError, MAX_MANIFEST_BYTES, PAGE_DEFAULT, PAGE_MAX, Source};
 use crate::keys::record::{MAX_REASON_BYTES, State};
 use crate::keys::ring::{
-    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_ROTATED, DOMAIN, HOST_IDENTITY, HOST_OPERATIONS,
-    REVOKE_PLAN, REVOKE_RUN, ROTATE, Ring, RingError, Statement,
+    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_ROTATED, DOMAIN, REVOKE_PLAN, REVOKE_RUN, ROTATE,
+    Ring, RingError, Statement,
 };
 use crate::operations::mutation::{Applied, Failure};
+use permguard_host_core::rings::{HOST_IDENTITY, HOST_OPERATIONS};
 
 /// The operation a revocation plan names.
 const REVOKE: &str = "keys.revoke";

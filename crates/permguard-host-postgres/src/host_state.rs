@@ -32,7 +32,8 @@ use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::{Marker, RestoreStore, Spent};
-use permguard_host::spaces::{Lease as Held, PlaneId, Space, SpaceStore, Spaces};
+use permguard_host::spaces::{Lease as Held, Space, SpaceStore, Spaces};
+use permguard_host_core::ids::PlaneId;
 
 use permguard_postgres::database::{ATTEMPTS, Database, DbError, Failure, pause};
 use permguard_postgres::lease::{self, Lease};

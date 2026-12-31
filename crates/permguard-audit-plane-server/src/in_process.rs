@@ -101,7 +101,7 @@ impl Link for Coordinating {
             let registrant = match shipper {
                 Shipper::Host => Registrant::Host,
                 Shipper::Space(plane_id) => {
-                    Registrant::Space(permguard_host::spaces::PlaneId::from_bytes(plane_id))
+                    Registrant::Space(permguard_host_core::ids::PlaneId::from_bytes(plane_id))
                 }
             };
             self.registrants

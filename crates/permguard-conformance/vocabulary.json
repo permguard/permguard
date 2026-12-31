@@ -561,7 +561,7 @@
         "attested credential"
       ],
       "paths": [
-        "crates/permguard-host/src/keys/ring.rs",
+        "crates/permguard-host-core/src/statement.rs",
         "crates/permguard-host/src/keys/ring/tests.rs",
         "crates/permguard-host/src/audit/checkpoint.rs",
         "crates/permguard-host/src/membership/registration/record.rs"

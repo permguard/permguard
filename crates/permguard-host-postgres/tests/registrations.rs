@@ -30,7 +30,8 @@ use permguard_host::membership::registration::testing::{
     register, scratch, signed,
 };
 use permguard_host::session::Refusal;
-use permguard_host::spaces::{PlaneId, SecurityCounter};
+use permguard_host::spaces::SecurityCounter;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::host_state::HOST_LEASE;
 use permguard_host_postgres::jobs::PostgresJobs;
 use permguard_host_postgres::registrations::{PostgresRegistrations, SharedRegistered};

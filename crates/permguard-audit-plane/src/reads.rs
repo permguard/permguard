@@ -28,7 +28,7 @@ use permguard_core::codes;
 use permguard_core::identifier::{HostId, Tenant, Uuid};
 use permguard_core::time::to_rfc3339;
 use permguard_core::{ErrorClass, Refusal};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 use crate::plane::{AuditPlane, READ, liveness};
 use crate::store::{Position, Query, Reach, Reason, Stated, StatedHead, StoreError};

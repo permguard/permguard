@@ -650,7 +650,7 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
             std::fs::copy(&from, dir.join(name)).expect("copied back");
         }
     }
-    let boot = permguard_host::identity::record::Boot::decode(
+    let boot = permguard_host_core::records::Boot::decode(
         &std::fs::read(dir.join("host/identity/BOOT")).expect("a start recorded"),
     )
     .expect("a BOOT");

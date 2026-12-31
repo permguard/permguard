@@ -117,7 +117,7 @@ impl LocalMirrors {
         let statement = super::statement_of(&self.control_attest).ok()?;
         Some(VerifiedRing {
             epoch: statement.epoch,
-            key_set_digest: super::keys_digest(&statement).ok()?,
+            key_set_digest: permguard_host_core::statement::keys_digest(&statement).ok()?,
             binding: statement.binding.clone(),
             keys: statement.keys,
         })
@@ -224,7 +224,7 @@ impl MirrorSession for LocalSession {
             resource: Resource::plane("control").to_string(),
             selector: Selector::under(Resource::plane("control")),
             member: self.host_id,
-            member_plane_id: *crate::spaces::PlaneId::HOST.as_bytes(),
+            member_plane_id: *permguard_host_core::ids::PlaneId::HOST.as_bytes(),
             request_id: format!("local-{}", self.calls),
             limits: Limits {
                 max_body_bytes: LOCAL_MAX_BODY_BYTES,
@@ -269,7 +269,7 @@ pub struct LocalKeys {
 
 impl MemberKeys for LocalKeys {
     fn check(&self, plane_id: &[u8; 16], _purpose: &str, public: &[u8]) -> Result<(), String> {
-        if crate::keys::ring::space_of(self.ring.id()).map(|space| *space.as_bytes())
+        if permguard_host_core::rings::space_of(self.ring.id()).map(|space| *space.as_bytes())
             != Some(*plane_id)
         {
             return Err("a local task verifies only this Host's own Data Plane".to_owned());
@@ -287,7 +287,10 @@ impl MemberKeys for LocalKeys {
         }
     }
 
-    fn identity(&self, _host_id: &HostId) -> Result<crate::identity::Verified, String> {
+    fn identity(
+        &self,
+        _host_id: &HostId,
+    ) -> Result<permguard_host_core::published::Verified, String> {
         Err("a local task has no member Host to verify".to_owned())
     }
 
@@ -368,7 +371,7 @@ impl LocalShipping {
             resource: resource.to_owned(),
             selector: local_selector(),
             member: self.host_id,
-            member_plane_id: crate::keys::ring::space_of(self.data_attest.id())
+            member_plane_id: permguard_host_core::rings::space_of(self.data_attest.id())
                 .map_or([0; 16], |space| *space.as_bytes()),
             request_id: format!("local-ship-{calls}"),
             limits: Limits {
@@ -782,7 +785,7 @@ mod tests {
         assert_eq!(pinned.keys, statement.keys);
         assert_eq!(
             pinned.key_set_digest,
-            crate::membership::keys_digest(&statement).expect("digested")
+            permguard_host_core::statement::keys_digest(&statement).expect("digested")
         );
 
         session
@@ -958,7 +961,7 @@ mod tests {
     fn the_local_keys_are_the_rings_own_set_for_its_own_space() {
         let (_volume, _identity, ring) = host("keys");
         let statement = super::super::statement_of(&ring).expect("a statement");
-        let space = *crate::keys::ring::space_of(ring.id())
+        let space = *permguard_host_core::rings::space_of(ring.id())
             .expect("a space's ring")
             .as_bytes();
         let keys = LocalKeys {

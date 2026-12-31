@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use permguard_core::encoding::hex;
 use permguard_host::membership::MembershipError;
 use permguard_host::membership::store::{Change, Doc, Listed, Listing, MemberStore};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_postgres::database::{Database, DbError, Failure, Unit};

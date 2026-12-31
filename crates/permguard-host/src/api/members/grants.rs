@@ -186,7 +186,7 @@ pub struct GrantChanged {
 
 fn approval_of(text: &str) -> Result<Approval, Refusal> {
     text.parse()
-        .map_err(|error: crate::identity::record::RecordError| invalid(error.0))
+        .map_err(|error: permguard_host_core::records::RecordError| invalid(error.0))
 }
 
 impl HostApi {

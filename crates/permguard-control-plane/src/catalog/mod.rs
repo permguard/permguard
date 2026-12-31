@@ -555,7 +555,7 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
 
     fn observe(
         &self,
-        operation_id: &permguard_host::operations::journal::OperationId,
+        operation_id: &permguard_host_core::ids::OperationId,
         target: Option<&str>,
     ) -> Result<Option<permguard_host::operations::mutation::Observed>, String> {
         let Some(target) = target else {
@@ -1335,8 +1335,8 @@ mod recovery_tests {
     use std::sync::Arc;
 
     use permguard_core::{Catalog, Selector};
-    use permguard_host::operations::journal::OperationId;
     use permguard_host::operations::mutation::Domain as _;
+    use permguard_host_core::ids::OperationId;
     use permguard_std::catalog::FileCatalog;
 
     use super::CatalogDomain;

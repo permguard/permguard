@@ -27,8 +27,9 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
 use super::keys::{Alg, CredentialKey};
-use crate::identity::record::{Labelled, RecordError, encode, uint};
-use crate::identity::{self, Identity, Verified};
+use crate::identity::Identity;
+use permguard_host_core::published::Verified;
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The contract version both messages speak.
 pub const VERSION: u64 = 1;
@@ -206,22 +207,22 @@ impl EarlierEpoch {
     /// Proves it under the Host identity `identity`: its binding signed by an epoch of that
     /// identity, for the Host's `host.operations` ring at this epoch, naming the digest its keys
     /// make. Its validity window is not checked: it vouches for what the set signed before.
-    pub fn prove(&self, identity: &crate::identity::Verified) -> Result<(), String> {
+    pub fn prove(&self, identity: &permguard_host_core::published::Verified) -> Result<(), String> {
         let thumbprints = self.thumbprints()?;
         let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
         let digest = crate::keys::ring::key_set_digest(
-            crate::keys::ring::HOST_OPERATIONS,
+            permguard_host_core::rings::HOST_OPERATIONS,
             self.epoch,
             self.suite,
             &refs,
         )?;
         let proved = identity.public_keys.iter().any(|public| {
-            crate::keys::ring::attested_binding(
+            permguard_host_core::statement::attested_binding(
                 &self.binding,
                 identity.suite,
                 public,
                 &identity.host_id,
-                crate::keys::ring::HOST_OPERATIONS,
+                permguard_host_core::rings::HOST_OPERATIONS,
             )
             .is_ok_and(|binding| binding.epoch == self.epoch && binding.key_set_digest == digest)
         });
@@ -231,7 +232,7 @@ impl EarlierEpoch {
             Err(format!(
                 "the earlier `{}` epoch {} is bound by no binding of the Host's identity to the \
                  keys it carries",
-                crate::keys::ring::HOST_OPERATIONS,
+                permguard_host_core::rings::HOST_OPERATIONS,
                 self.epoch
             ))
         }
@@ -417,7 +418,7 @@ impl Body {
             let active = self
                 .keys
                 .iter()
-                .filter(|key| key.purpose == crate::keys::ring::HOST_OPERATIONS)
+                .filter(|key| key.purpose == permguard_host_core::rings::HOST_OPERATIONS)
                 .map(|key| key.epoch)
                 .max();
             let Some(active) = active else {
@@ -693,9 +694,12 @@ impl Enrollment {
         }
         let envelope = Sign1::decode(bytes).map_err(|error| RecordError(error.to_string()))?;
         let body = EnrollmentBody::decode(envelope.payload_unverified())?;
-        let identity =
-            identity::verify_published(&body.document, &body.successions, &body.first_public_key)
-                .map_err(|error| RecordError(format!("the Host identity: {error}")))?;
+        let identity = permguard_host_core::published::verify_published(
+            &body.document,
+            &body.successions,
+            &body.first_public_key,
+        )
+        .map_err(|error| RecordError(format!("the Host identity: {error}")))?;
         if identity.host_id != body.host_id {
             return Err(RecordError(
                 "the enrollment names another host_id than its identity".to_owned(),

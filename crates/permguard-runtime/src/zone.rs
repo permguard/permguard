@@ -17,7 +17,7 @@ use std::time::Duration;
 use permguard_host::api::HostApi;
 use permguard_host::membership::{MembershipError, Sides};
 use permguard_host::secrets::{Coordinator, ZoneHandle, ZoneKeyring, ZoneKeys, ZonePurpose};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// The keyrings a Host's Planes read: each side's, and the Host's own for every other space.
 #[derive(Clone, Default)]

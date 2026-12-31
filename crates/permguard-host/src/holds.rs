@@ -56,10 +56,11 @@ use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use serde::{Deserialize, Serialize};
 
-use crate::operations::journal::{Initiator, OperationId};
+use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
     Applied, Applying, Begin, Domain, Failure, MutationError, Observed, Outcome,
 };
+use permguard_host_core::ids::OperationId;
 
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]

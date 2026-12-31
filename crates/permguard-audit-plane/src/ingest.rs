@@ -33,7 +33,7 @@ use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 use crate::plane::AuditPlane;
 use crate::store::{Keep, Reason, Store, StoreError};
@@ -481,7 +481,7 @@ pub(crate) fn judge(
         }
         if let Some(key) = &item.record.key {
             let registered = keys.map(|keys| keys.epoch);
-            if key.purpose != permguard_host::keys::ring::HOST_OPERATIONS
+            if key.purpose != permguard_host_core::rings::HOST_OPERATIONS
                 || registered.is_none_or(|epoch| key.epoch > epoch)
             {
                 let (reason, refusal) = unverified(

@@ -20,7 +20,7 @@ use permguard_authority_plane::state::Table as _;
 use permguard_authority_plane::state::postgres::{PostgresTable, open_space};
 use permguard_authority_plane_postgres_s3::{PLANE, manifest_key, serve_layout};
 use permguard_database::schema::{self, Mode};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::layout::{LayoutManifest, MAX_RECORD_BYTES};
 use permguard_host_postgres::testing::{Cases, server};
 use permguard_host_postgres_s3::{Connected, owners, shared};

@@ -38,9 +38,10 @@ use super::record::{Enrollment, Registration};
 use super::registrar::{Caller, Registered, Registrar, Sessions, answer_of};
 use super::revocations::{Freshness, Learnt, Revoked};
 use crate::authz::Authorization;
-use crate::session::record::{Operation, Presentation};
+use crate::session::record::Operation;
 use crate::session::{self, Admitted, Member};
 use crate::time::TimeGuard;
+use permguard_host_core::published::Presentation;
 
 /// The operation a Host enrolls under.
 pub const ENROLL: &str = "hosts.enroll";
@@ -348,8 +349,8 @@ mod tests {
         identifier, scratch, signed,
     };
     use super::*;
-    use crate::spaces::PlaneId;
     use crate::time::ManualMonotonic;
+    use permguard_host_core::ids::PlaneId;
 
     const CONTROL_PLANE: &str =
         "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";

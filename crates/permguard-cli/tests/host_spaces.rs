@@ -172,7 +172,7 @@ fn d_884_the_hosts_own_space_and_an_operations_flag_are_refused() {
     let volume = root.join("volume");
     permguard_host::spaces::testing::registered(&volume, CONTROL).expect("registered");
     let volume_arg = volume.to_str().unwrap();
-    let own = permguard_host::spaces::PlaneId::HOST.to_string();
+    let own = permguard_host_core::ids::PlaneId::HOST.to_string();
     let refused = run(
         &root,
         &[

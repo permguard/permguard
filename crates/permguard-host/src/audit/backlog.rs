@@ -620,7 +620,7 @@ impl HandoverLook {
                 self.record = Some(bytes);
             }
             if let Some(key) = record.key
-                && key.purpose == crate::keys::ring::HOST_OPERATIONS
+                && key.purpose == permguard_host_core::rings::HOST_OPERATIONS
             {
                 self.epochs.insert(key.epoch);
             }

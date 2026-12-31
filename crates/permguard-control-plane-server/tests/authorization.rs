@@ -99,7 +99,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
     // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
     let space = permguard_host::spaces::Space::new(
-        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x01; 16]),
         permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/control-plane/test",
         )

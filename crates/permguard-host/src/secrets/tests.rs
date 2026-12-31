@@ -41,7 +41,7 @@ fn the_file_backends_keep_their_contracts() {
 }
 
 /// The space the tests keep secrets in.
-const SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+const SPACE: permguard_host_core::ids::PlaneId = permguard_host_core::ids::PlaneId::from_bytes([
     0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
 ]);
 

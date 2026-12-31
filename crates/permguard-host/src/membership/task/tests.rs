@@ -904,7 +904,7 @@ async fn a_lease_carries_the_binding_digest_and_an_appraisal_at_the_session_revi
     );
     assert_eq!(
         renewed.appraised_by,
-        crate::identity::record::subject(&m.host.identity.host_id())
+        permguard_host_core::records::subject(&m.host.identity.host_id())
     );
 }
 
@@ -1531,7 +1531,7 @@ async fn a_lease_granting_other_limits_than_the_manifest_is_refused_by_the_membe
             c.host
                 .rings
                 .iter()
-                .find(|ring| ring.id() == crate::keys::ring::HOST_OPERATIONS)
+                .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS)
                 .expect("the ring"),
         ),
     };
@@ -2672,7 +2672,7 @@ async fn a_data_planes_side_follows_its_control_plane_beside_a_control_planes_si
     let followed = active(&coordinator, &data, None).await;
     let held = active(&coordinator, &control, None).await;
     let control_space = crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes([0x26; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x26; 16]),
         permguard_core::identifier::PermguardId::parse(
             "permguard://cluster.local/global/local-region/platform/control-plane/billing",
         )

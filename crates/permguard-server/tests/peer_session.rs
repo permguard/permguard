@@ -3302,7 +3302,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         assert!(
             jwk["kid"]
                 .as_str()
-                .is_some_and(|kid| permguard_host::keys::ring::of_kind(
+                .is_some_and(|kid| permguard_host_core::rings::of_kind(
                     kid.split_once(':').map_or(kid, |(name, _)| name),
                     "control.attest"
                 )),

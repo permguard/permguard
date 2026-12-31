@@ -150,7 +150,7 @@ impl Import {
                 keys: match set.spaces.iter().find(|(host, _)| *host == origin.host_id) {
                     Some((_, space)) => self
                         .keys
-                        .keys(space, permguard_host::keys::ring::DATA_ATTEST)
+                        .keys(space, permguard_host_core::rings::DATA_ATTEST)
                         .map_err(unavailable)?,
                     None => Vec::new(),
                 },

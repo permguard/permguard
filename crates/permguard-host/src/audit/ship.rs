@@ -57,8 +57,8 @@ use super::backlog::{
 use super::checkpoint::{Anchor, envelope_digest, read_unverified};
 use super::trail::{State, TrailStore, Unsealed};
 use super::{Class, EgressFloor, Engine, HANDOVER, HeldTrail, ShippedTrails, trail_name};
-use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::session::Refusal;
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 use permguard_host_core::storage::{Dir, format, write};
 
 /// The contract version this module speaks.

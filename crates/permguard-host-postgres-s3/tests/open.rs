@@ -12,7 +12,7 @@
 use permguard_core::SecretError;
 use permguard_core::config::{self, BuildSettings, Config, Layers};
 use permguard_core::secrets::{Secret, SecretRef, SecretStore};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::testing::server;
 
 /// The database's password and the bucket's key, by name.

@@ -27,15 +27,17 @@ use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
-use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
 use permguard_host::membership::record::{Role, SpaceRef, TaskType};
 use permguard_host::membership::{Capabilities, Store};
 use permguard_host::session::Context;
-use permguard_host::spaces::{PlaneId, Space};
+use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_transport::Surface;
 use serde_json::Value;
@@ -220,7 +222,7 @@ struct Endpoint {
     registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
     /// Its facade and the Data Plane it runs: what its join at start asks.
     api: Arc<HostApi>,
-    data: permguard_host::spaces::PlaneId,
+    data: permguard_host_core::ids::PlaneId,
 }
 
 impl Endpoint {

@@ -25,9 +25,9 @@ use permguard_core::identifier::Uuid;
 
 use permguard_core::security::SecuritySeq;
 use permguard_host::audit::ship::{Shipped, ShippedStore as _};
-use permguard_host::identity::record::Boot;
 use permguard_host::restore::RestoreStore;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::records::Boot;
 use permguard_host_postgres::host_state::SharedShipped;
 use permguard_postgres as pg;
 

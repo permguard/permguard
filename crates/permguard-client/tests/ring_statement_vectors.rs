@@ -9,8 +9,8 @@
 
 use base64::Engine as _;
 use permguard_client::verify::{key_set_digest_of, verify_anchor};
-use permguard_host::membership::record::RingStatement;
-use permguard_host::session::record::Presentation;
+use permguard_host_core::published::Presentation;
+use permguard_host_core::statement::RingStatement;
 use permguard_objects::digest::Digest;
 use serde_json::Value;
 

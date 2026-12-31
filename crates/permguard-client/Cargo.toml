@@ -113,6 +113,7 @@ zeroize.workspace = true
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
+permguard-host-core.workspace = true
 # The verified local mirror the pull verbs fill.
 permguard-mirror.workspace = true
 # The request model, its attestation and the temporal wire types: the language contracts, which

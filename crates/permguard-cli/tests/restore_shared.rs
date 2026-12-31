@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::identifier::PermguardId;
-use permguard_host::spaces::{PlaneId, Spaces};
+use permguard_host::spaces::Spaces;
+use permguard_host_core::ids::PlaneId;
 
 const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
@@ -209,7 +210,7 @@ impl Snapshot {
     /// Answers the registry.
     fn start(&self, identifiers: &[&str]) -> Spaces {
         use permguard_host::identity::{self, Home, Identity};
-        use permguard_host::keys::ring::HOST_IDENTITY;
+        use permguard_host_core::rings::HOST_IDENTITY;
 
         let (config, shared) = self.backend();
         let secrets =
@@ -320,7 +321,7 @@ impl Snapshot {
         .last_start()
         .expect("read")
         .expect("a start recorded");
-        permguard_host::identity::record::Boot::decode(&bytes)
+        permguard_host_core::records::Boot::decode(&bytes)
             .expect("a boot")
             .boot_id
     }

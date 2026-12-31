@@ -17,6 +17,10 @@ use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
 use crate::operations::mutation::Applying;
 use crate::time::ManualMonotonic;
+use permguard_host_core::rings::{
+    HOST_OPERATIONS, REGISTERED, SPACE_SETS, in_space, kind_of, set_of, space_of,
+};
+use permguard_host_core::statement;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{read_view, replace_view};
 use permguard_host_core::storage::{Dir, format, sequence};
@@ -1496,11 +1500,11 @@ fn a_ring_reads_again_what_another_maintained() {
 fn sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets() {
     let fixture = Fixture::new("two-spaces");
     let identity = identity(&fixture);
-    let first = crate::spaces::PlaneId::from_bytes([1; 16]);
-    let second = crate::spaces::PlaneId::from_bytes([3; 16]);
+    let first = permguard_host_core::ids::PlaneId::from_bytes([1; 16]);
+    let second = permguard_host_core::ids::PlaneId::from_bytes([3; 16]);
     let names = [
-        in_space(first, crate::keys::ring::CONTROL_ATTEST),
-        in_space(second, crate::keys::ring::CONTROL_ATTEST),
+        in_space(first, permguard_host_core::rings::CONTROL_ATTEST),
+        in_space(second, permguard_host_core::rings::CONTROL_ATTEST),
     ];
     let rings: Vec<Ring> = names
         .iter()
@@ -1520,7 +1524,7 @@ fn sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets() {
         .collect();
     for ((name, plane_id), ring) in names.iter().zip([first, second]).zip(&rings) {
         assert_eq!(space_of(name), Some(plane_id));
-        assert_eq!(kind_of(name), crate::keys::ring::CONTROL_ATTEST);
+        assert_eq!(kind_of(name), permguard_host_core::rings::CONTROL_ATTEST);
         assert_eq!(set_of(name), "attest");
         let dir = directory(&fixture.volume, name).expect("the set's directory");
         assert!(
@@ -1572,8 +1576,8 @@ fn sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets() {
 fn arch_010_a_key_sets_name_kid_and_directory_carry_no_profile() {
     let fixture = Fixture::new("no-profile");
     let name = in_space(
-        crate::spaces::PlaneId::from_bytes([2; 16]),
-        crate::keys::ring::DATA_ATTEST,
+        permguard_host_core::ids::PlaneId::from_bytes([2; 16]),
+        permguard_host_core::rings::DATA_ATTEST,
     );
     let ring = Ring::open(
         &fixture.volume,
@@ -1646,7 +1650,7 @@ fn sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests() {
         .expect("reads")
     };
     let stranger = generated();
-    let public = crate::keys::PublicKey {
+    let public = permguard_host_core::keys::PublicKey {
         suite: Suite::Ed25519Sha256V1,
         bytes: stranger.public_key().to_vec(),
     };
@@ -1740,7 +1744,7 @@ fn an_earlier_epoch_is_proved_by_the_set_and_the_binding_the_ring_kept_of_it() {
     let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
     let digest = key_set_digest(DATA_ATTEST, first, earlier.suite, &refs).expect("digest");
     let public = identity.public_key();
-    let binding = attested_binding(
+    let binding = statement::attested_binding(
         earlier.binding.as_deref().expect("bound"),
         public.suite,
         &public.bytes,

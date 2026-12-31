@@ -6,8 +6,8 @@
 //! adopts the engine.
 
 use permguard_core::domains::{digest, protected};
-use permguard_host::keys::ring::DATA_ATTEST;
 use permguard_host::membership::record::TaskType;
+use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::{Descriptor, RecordCodec, ResourceShape, Retention};
 use serde_json::Value;
 

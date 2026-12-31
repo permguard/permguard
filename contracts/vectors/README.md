@@ -22,7 +22,7 @@
 | `key_set_digest`               | a pointer to the WP-0.4 vectors in `permguard-objects`             | `permguard-objects`              |
 
 `identity.json` freezes the Host identity's records (WP-2.2): the identity document at epochs 1 and 2, the succession between them, `INIT`, its external witness and `BOOT`.
-`identity.py` computes them under the owner decisions of 2026-10-08, with the RFC 8032 section 7.1 test 1 and test 2 keys for the two epochs; `crates/permguard-host/tests/identity_vectors.rs` reproduces them.
+`identity.py` computes them under the owner decisions of 2026-10-08, with the RFC 8032 section 7.1 test 1 and test 2 keys for the two epochs; `crates/permguard-host-core/tests/identity_vectors.rs` reproduces them.
 Each envelope's `kid` is its signing epoch in decimal ASCII.
 
 `session.json` freezes the membership session, version 2: the member's `open` frames, one per operation, the coordinator's `proved` answer with the presentation, the `host.operations` and `control.attest` ring statements it carries, and the `key_ring` digest the first-contact proof names for that statement.

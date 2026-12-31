@@ -99,7 +99,7 @@ fn a_ledger_is_imported_as_it_was() {
     let ledgers = PostgresLedgers::new(
         cases.next(),
         bucket,
-        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
     );
     let target = ledgers.ledger(permguard_core::identifier::Tenant::Platform, ZONE, LEDGER);
     assert_eq!(copy_objects(&files, target.as_ref()).expect("copied"), 3);
@@ -223,7 +223,7 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
     let target = PostgresArchives::new(
         cases.next(),
         bucket.clone(),
-        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
     );
     for (record, asked, archive) in files
         .export(permguard_core::identifier::Tenant::Platform, ZONE)
@@ -246,7 +246,7 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
                 .get(
                     &format!(
                         "{}/tenants/platform/zones/{ZONE}/archives/{}",
-                        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+                        permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
                         record.id
                     ),
                     1024

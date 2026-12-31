@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::authz::held::HeldStore;
 use crate::keys::ring::Ring;
 use crate::operations::mutation::Applying;
-use crate::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// An Authority Plane's Host identity an operator confirmed (`host authority trust`), whole.
 pub const TRUSTED: &str = "host.authority.recorded";

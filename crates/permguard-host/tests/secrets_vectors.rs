@@ -14,7 +14,7 @@ use permguard_host::secrets::{
     Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle,
     ZonePurpose, host_pseudonym, witness_of,
 };
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::crypto::kdf;
 use serde_json::Value;
 

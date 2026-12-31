@@ -627,7 +627,7 @@ fn rotated(config: &permguard_core::Config, _store: &str) -> Result<bool, Failur
 #[cfg(feature = "shared-backend")]
 pub(crate) fn remove_space(
     server_config: Option<&Path>,
-    plane_id: permguard_host::spaces::PlaneId,
+    plane_id: permguard_host_core::ids::PlaneId,
     confirm: Option<&str>,
     trace: &crate::trace::Trace,
 ) -> Result<permguard_host::spaces::Space, Failure> {
@@ -655,7 +655,7 @@ pub(crate) fn remove_space(
 #[cfg(not(feature = "shared-backend"))]
 pub(crate) fn remove_space(
     server_config: Option<&Path>,
-    _plane_id: permguard_host::spaces::PlaneId,
+    _plane_id: permguard_host_core::ids::PlaneId,
     _confirm: Option<&str>,
     _trace: &crate::trace::Trace,
 ) -> Result<permguard_host::spaces::Space, Failure> {
@@ -688,7 +688,7 @@ pub(crate) struct OfflineHost {
     pub(crate) time: std::sync::Arc<permguard_host::time::TimeGuard>,
     /// The Host's last start before this open recorded its own, as a volume's `BOOT` holds it:
     /// `None` when the Host never started.
-    pub(crate) last_start: Option<permguard_host::identity::record::Boot>,
+    pub(crate) last_start: Option<permguard_host_core::records::Boot>,
     pub(crate) identity: std::sync::Arc<permguard_host::identity::Identity>,
     pub(crate) audit: std::sync::Arc<permguard_host::audit::Engine>,
     pub(crate) mutations: std::sync::Arc<dyn permguard_host::operations::mutation::Engine>,
@@ -720,7 +720,7 @@ impl SharedBackend {
     /// records a `BOOT`: the start before it is read first and kept in [`OfflineHost::last_start`].
     pub(crate) fn open(self) -> Result<OfflineHost, Failure> {
         use permguard_host::identity::{self, Home, Identity, IdentityError};
-        use permguard_host::keys::ring::HOST_IDENTITY;
+        use permguard_host_core::rings::HOST_IDENTITY;
         use std::sync::Arc;
 
         let Self {
@@ -914,7 +914,7 @@ fn provisioner_of(
     suite: permguard_host::identity::Suite,
 ) -> permguard_host::identity::reset::Provisioner {
     use permguard_host::identity::{self, IdentityError};
-    use permguard_host::keys::ring::HOST_IDENTITY;
+    use permguard_host_core::rings::HOST_IDENTITY;
     use std::sync::Arc;
 
     let (custodian, slots, store) = (

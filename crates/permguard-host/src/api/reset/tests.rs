@@ -9,10 +9,10 @@ use super::*;
 use crate::api::members::tests::{enrolled, task_view};
 use crate::api::members::{ApproveMember, TaskView};
 use crate::api::testing::{admin, reopen, scratch};
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::membership::record::Pending;
 use crate::membership::tests::{Host, decisions};
 use crate::operations::mutation::Applying;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -402,7 +402,7 @@ async fn a_reset_checkpoints_the_audit_trails_before_its_rings_retire() {
             facts.clone()
         })
         .collect();
-    let host = crate::spaces::PlaneId::HOST.to_string();
+    let host = permguard_host_core::ids::PlaneId::HOST.to_string();
     assert_eq!(
         numbered,
         [vec![

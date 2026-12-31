@@ -633,7 +633,7 @@ impl permguard_host::operations::mutation::Domain for NoDomain {
 
     fn observe(
         &self,
-        _operation_id: &permguard_host::operations::journal::OperationId,
+        _operation_id: &permguard_host_core::ids::OperationId,
         _target: Option<&str>,
     ) -> Result<Option<permguard_host::operations::mutation::Observed>, String> {
         Ok(None)

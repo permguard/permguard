@@ -15,7 +15,7 @@ use permguard_core::identifier::{
     self, AccountId, Expected, HostId, Kind, LedgerId, Name, ObjectKind, Org, Partition, PermguardId,
     PermguardIdPrefix, Reference, Segment, Tenant, Uuid, ZoneId,
 };
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::Digest;
 use permguard_objects::manifest::HistoryScope;
 use permguard_objects::semver::{Constraint, Version};

@@ -23,8 +23,9 @@ use permguard_core::identifier::{Kind, PermguardId, Tenant};
 use sha2::{Digest as _, Sha256};
 
 use super::status_lists::{PinnedKey, keys_of};
-use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST, Continuity, continuity};
-use crate::membership::record::RingStatement;
+use crate::keys::ring::{Continuity, continuity};
+use permguard_host_core::rings::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
+use permguard_host_core::statement::RingStatement;
 
 /// The purposes the Authority Plane publishes a key set for, and the ring of each.
 pub const PURPOSES: [(&str, &str); 2] = [("tokens", AUTHORITY_TOKENS), ("trust", AUTHORITY_TRUST)];
@@ -99,12 +100,12 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
                     .map_err(|_| format!("the key sets' {what} is not base64url"))
             })
     };
-    let presented = crate::session::record::Presentation::decode(&text(
+    let presented = permguard_host_core::published::Presentation::decode(&text(
         document.get(HOST),
         "Host presentation",
     )?)
     .map_err(|error| format!("the Host presentation does not read: {error}"))?;
-    let identity = crate::identity::verify_published(
+    let identity = permguard_host_core::published::verify_published(
         &presented.document,
         &presented.successions,
         &presented.first_public_key,
@@ -117,14 +118,15 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
         )?)
         .map_err(|error| format!("the `{purpose}` key set does not read: {error}"))?;
         // The set of the Authority Plane's space: the space read from what its Host identity binds.
-        if !crate::keys::ring::of_kind(&statement.ring, ring) {
+        if !permguard_host_core::rings::of_kind(&statement.ring, ring) {
             return Err(format!(
                 "the `{purpose}` key set is the ring `{}`, not a `{ring}` set",
                 statement.ring
             ));
         }
-        let binding = crate::membership::verify_statement(&statement, &identity, Some(now))
-            .map_err(|error| format!("the `{purpose}` key set is not bound: {error}"))?;
+        let binding =
+            permguard_host_core::statement::verify_statement(&statement, &identity, Some(now))
+                .map_err(|error| format!("the `{purpose}` key set is not bound: {error}"))?;
         let keys = keys_of(&statement.keys);
         if keys.len() != statement.keys.len() {
             return Err(format!(
@@ -144,7 +146,9 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
     let (tokens, published, tokens_ring) = bound(PURPOSES[0].0, PURPOSES[0].1)?;
     let (trust, _, trust_ring) = bound(PURPOSES[1].0, PURPOSES[1].1)?;
     // Both sets are of one space, the Authority Plane's.
-    if crate::keys::ring::space_of(&tokens_ring) != crate::keys::ring::space_of(&trust_ring) {
+    if permguard_host_core::rings::space_of(&tokens_ring)
+        != permguard_host_core::rings::space_of(&trust_ring)
+    {
         return Err(format!(
             "the `tokens` set `{tokens_ring}` and the `trust` set `{trust_ring}` are of two spaces"
         ));

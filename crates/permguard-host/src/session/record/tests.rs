@@ -56,15 +56,6 @@ fn every_message_round_trips_and_refuses_an_unknown_label() {
     let bytes = proved.encode().expect("encoded");
     assert_eq!(Proved::decode(&bytes).expect("decoded"), proved);
     assert!(Proved::decode(&with_extra_label(&bytes)).is_err());
-
-    let presentation = Presentation {
-        document: vec![1, 2],
-        successions: vec![vec![3], vec![4, 5]],
-        first_public_key: vec![6; 32],
-    };
-    let bytes = presentation.encode().expect("encoded");
-    assert_eq!(Presentation::decode(&bytes).expect("decoded"), presentation);
-    assert!(Presentation::decode(&with_extra_label(&bytes)).is_err());
 }
 
 #[test]

@@ -26,12 +26,12 @@ use crate::keys::ring::Ring;
 use permguard_core::identifier::HostId;
 use permguard_objects::cbor::{self, Value};
 
-use super::record::{self, Init};
 use super::store::IdentityStore;
 use super::{Identity, IdentityError, Suite, corrupt, slot};
 use crate::keys::KeyProvider;
-use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Observed};
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::records::{self, Init};
 
 pub use super::files::{RESET, RESETTING, RETIRED, marked, resume, resume_run};
 /// The operation of the mutation engine.
@@ -418,7 +418,7 @@ pub fn resume_in(
             return Ok(Some(Reset {
                 old_host_id,
                 host_id: init.host_id,
-                witness: record::witness(&bytes, &volume_id, &init.fingerprint),
+                witness: records::witness(&bytes, &volume_id, &init.fingerprint),
                 fingerprint: init.fingerprint,
             }));
         }
@@ -470,7 +470,7 @@ fn complete(
     Ok(Reset {
         old_host_id: HostId::from_bytes([0; 16]),
         host_id: init.host_id,
-        witness: record::witness(&bytes, &volume_id, &init.fingerprint),
+        witness: records::witness(&bytes, &volume_id, &init.fingerprint),
         fingerprint: init.fingerprint,
     })
 }

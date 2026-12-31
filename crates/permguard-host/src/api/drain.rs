@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::HostApi;
 use super::keys::KeyBundleQuery;
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::drain::{DrainReceipt, DrainedStream, sign};
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// The receipt and the bundle that verifies it, as a recovery drain prints them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

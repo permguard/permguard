@@ -44,7 +44,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::audit::checkpoint::Keys;
 use crate::audit::record::{Labelled, RecordError, id16, uint};
-use crate::keys::ring::{HOST_OPERATIONS, Ring};
+use crate::keys::ring::Ring;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// An operator's revocation of a ring key.
 pub const KEYS_REVOKE: &str = "keys.revoke";

@@ -1289,7 +1289,7 @@ impl permguard_host::operations::mutation::Domain for FenceDomain {
 
     fn observe(
         &self,
-        operation_id: &permguard_host::operations::journal::OperationId,
+        operation_id: &permguard_host_core::ids::OperationId,
         target: Option<&str>,
     ) -> Result<Option<permguard_host::operations::mutation::Observed>, String> {
         let Some(tenant) = target

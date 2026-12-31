@@ -25,8 +25,8 @@ use permguard_std::catalog::FileCatalog;
 const OWNERS: &[Schema] = &[SCHEMA];
 
 /// The Control Plane's space the stores of these tests are of.
-const SPACE: permguard_host::spaces::PlaneId =
-    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+const SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]);
 
 const INSTANCES: usize = 6;
 
@@ -92,7 +92,7 @@ fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql()
     let ours = PostgresCatalog::new(database.clone(), SPACE);
     let theirs = PostgresCatalog::new(
         database.clone(),
-        permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x6d; 16]),
     );
     let other = Tenant::parse("2000000000000009").expect("a tenant");
 
@@ -222,7 +222,7 @@ fn the_catalog_is_imported_as_it_was_on_postgresql() {
     let cases = Cases::with(server, OWNERS);
     let target = PostgresCatalog::new(
         cases.next(),
-        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+        permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]),
     );
     target
         .import(&files.export().expect("exported"))
@@ -305,7 +305,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         return;
     };
     let scratch = scratch_for(&server, 8, OWNERS);
-    let space = permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+    let space = permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]);
     let catalogs = instances(&server, &scratch.schema, |database| {
         PostgresCatalog::new(database, space)
     });

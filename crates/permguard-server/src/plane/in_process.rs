@@ -39,7 +39,7 @@ use permguard_host::membership::registration::host::{InProcess, Registrant};
 use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// What a registrant's call carries once its token is verified: who it acts as, and the
 /// credential key it proved.

@@ -13,11 +13,11 @@ use permguard_core::{
 };
 use permguard_host::identity::Suite;
 use permguard_host::keys::registry::Opener;
-use permguard_host::keys::ring::{
-    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Policy, Ring,
-    in_space,
+use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::{
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, in_space,
 };
-use permguard_host::spaces::PlaneId;
 use permguard_std::catalog::FileCatalog;
 use permguard_std::secrets::{DirectorySecretStore, EnvironmentSecretStore};
 

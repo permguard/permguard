@@ -11,8 +11,10 @@ use permguard_core::KeyManager as _;
 
 use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
-use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, Policy};
+use crate::identity;
+use crate::keys::ring::Policy;
 use crate::time::TimeGuard;
+use permguard_host_core::rings::{CONTROL_ATTEST, DATA_ATTEST};
 use permguard_host_core::storage::volume::Volume;
 
 /// One Host: a volume, an identity, its rings bound by the identity, its membership store, and
@@ -34,7 +36,7 @@ pub(crate) struct Host {
 /// are two spaces; a copy of the Host's volume runs the same one.
 fn data_space_of(host_id: &HostId) -> crate::spaces::Space {
     crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes(*host_id.as_bytes()),
+        permguard_host_core::ids::PlaneId::from_bytes(*host_id.as_bytes()),
         permguard_core::identifier::PermguardId::parse(&format!(
             "permguard://cluster.local/global/local-region/platform/data-plane/dp-{}",
             hex(&host_id.as_bytes()[10..])
@@ -298,8 +300,8 @@ impl Host {
         }
     }
 
-    pub(crate) fn verified(&self) -> identity::Verified {
-        identity::verify_published(
+    pub(crate) fn verified(&self) -> permguard_host_core::published::Verified {
+        permguard_host_core::published::verify_published(
             &self.identity.document(),
             &self.identity.successions(),
             self.identity.first_public_key(),
@@ -309,7 +311,7 @@ impl Host {
 
     /// The presentation its sessions open with.
     pub(crate) fn presentation(&self) -> Vec<u8> {
-        crate::session::record::Presentation {
+        permguard_host_core::published::Presentation {
             document: self.identity.document(),
             successions: self.identity.successions(),
             first_public_key: self.identity.first_public_key().to_vec(),
@@ -333,7 +335,9 @@ impl Host {
         statement_of(
             self.rings
                 .iter()
-                .find(|held| held.id() == ring || crate::keys::ring::of_kind(held.id(), ring))
+                .find(|held| {
+                    held.id() == ring || permguard_host_core::rings::of_kind(held.id(), ring)
+                })
                 .expect("the ring"),
         )
         .expect("a statement")
@@ -487,7 +491,7 @@ pub(crate) fn request(member: &Host) -> EnrollRequest {
 pub(crate) fn enrolling<'a>(
     member: &'a crate::session::Member,
     space: &'a crate::spaces::Space,
-    verified: &'a identity::Verified,
+    verified: &'a permguard_host_core::published::Verified,
     presentation: &'a [u8],
 ) -> Enrolling<'a> {
     Enrolling {
@@ -1355,7 +1359,7 @@ fn same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused() {
     let data = c
         .rings
         .iter()
-        .find(|ring| crate::keys::ring::of_kind(ring.id(), DATA_ATTEST))
+        .find(|ring| permguard_host_core::rings::of_kind(ring.id(), DATA_ATTEST))
         .expect("the ring");
     let foreign = MembershipAnswer {
         manifests: vec![sign_manifest(data, &other).expect("signed")],
@@ -2021,7 +2025,7 @@ pub(crate) mod protocol {
         ) -> Result<
             (
                 Responder,
-                crate::identity::Verified,
+                permguard_host_core::published::Verified,
                 crate::session::ProvedRings,
             ),
             crate::session::Refusal,
@@ -3444,7 +3448,7 @@ fn a_coordinators_set_is_verified_under_its_proved_identity_and_kind() {
         (ring.epoch, ring.key_set_digest, ring.binding.clone()),
         (
             held.epoch,
-            super::keys_digest(&held).expect("a digest"),
+            permguard_host_core::statement::keys_digest(&held).expect("a digest"),
             held.binding.clone()
         )
     );
@@ -3949,12 +3953,12 @@ fn sec_018_each_space_keeps_its_own_side_of_its_memberships_on_a_volume() {
     for plane in [[0xb1; 16], [0xb2; 16]] {
         let side = root
             .join("spaces")
-            .join(crate::spaces::PlaneId::from_bytes(plane).to_string())
+            .join(permguard_host_core::ids::PlaneId::from_bytes(plane).to_string())
             .join("members");
         assert!(side.join(JOURNAL).is_file(), "{}", side.display());
         assert!(files::FileMembers::held(
             &volume,
-            crate::spaces::PlaneId::from_bytes(plane)
+            permguard_host_core::ids::PlaneId::from_bytes(plane)
         ));
     }
     assert!(!root.join("host").join("members").exists());
@@ -4535,7 +4539,7 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
 
     // The snapshot: the side's journal as it stood, in another space of the volume, and the
     // records numbered up to it.
-    let snapshot_space = crate::spaces::PlaneId::from_bytes([0x5A; 16]);
+    let snapshot_space = permguard_host_core::ids::PlaneId::from_bytes([0x5A; 16]);
     let snapshot = files::FileMembers::open(&c._volume, snapshot_space).expect("opens");
     let live = files::FileMembers::open(&c._volume, crate::membership::sides::testing::SPACE)
         .expect("opens");
@@ -4632,7 +4636,7 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     // Past the last number proved only what each takes away is written (SEC-010): the suspension,
     // as it was recorded, and the grant's revocation, never the rename.
     let restored = |space: u8, entries: usize| {
-        let space = crate::spaces::PlaneId::from_bytes([space; 16]);
+        let space = permguard_host_core::ids::PlaneId::from_bytes([space; 16]);
         let restored = files::FileMembers::open(&c._volume, space).expect("opens");
         for (index, entry) in live.entries().expect("reads")[..entries].iter().enumerate() {
             let entry = permguard_objects::cbor::encode(entry).expect("encodes");

@@ -29,13 +29,14 @@ use super::{
     APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN,
     ENROLL, Enrolling, MembershipError, Offered, REVOKE_PEER, Store,
 };
-use crate::identity::{Identity, Verified};
+use crate::identity::Identity;
 use crate::keys::registry::Registry;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::record::{EXPORTER_BYTES, Operation};
 use crate::session::{Member, Refusal, Service, Session};
 use crate::time::TimeGuard;
+use permguard_host_core::published::Verified;
 
 /// The coordinator's side of the memberships, as a session serves it.
 #[derive(Clone)]

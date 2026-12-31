@@ -25,9 +25,8 @@
 use std::marker::PhantomData;
 
 use permguard_core::identifier::Tenant;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::{OperationId, PlaneId};
 use permguard_postgres::{Database, DbError, Failure, Unit};
 
 use super::{Item, Revised, StateError, Table, Written, named, placed, tenants};

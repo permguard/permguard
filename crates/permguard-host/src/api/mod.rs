@@ -52,8 +52,9 @@ use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Health, Refusal, codes};
 
 use crate::authz::Authorization;
-use crate::operations::journal::{Initiator, OperationId, RequestKey};
+use crate::operations::journal::{Initiator, RequestKey};
 use crate::operations::mutation::{self, Applying, Begin, Failure, MutationError, Outcome};
+use permguard_host_core::ids::OperationId;
 
 pub use bounds::Bounds;
 pub use config::{Effective, Setting};
@@ -397,7 +398,7 @@ impl HostApi {
         &self,
         actor: &Actor,
         operation: &str,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
     ) -> Result<Admitted<'_>, Refusal> {
         let space = self
             .spaces
@@ -436,7 +437,7 @@ impl HostApi {
         operation: &str,
         name: &str,
     ) -> Result<Admitted<'_>, Refusal> {
-        match crate::keys::ring::space_of(name) {
+        match permguard_host_core::rings::space_of(name) {
             Some(plane_id) => self.admit_space(actor, operation, plane_id),
             None => self.admit_host(actor, operation),
         }
@@ -634,7 +635,7 @@ impl HostApi {
     ) -> Result<Option<permguard_core::security::SecuritySeq>, Failure<Refusal>> {
         self.mutations()
             .map_err(Failure::Refused)?
-            .security_seq(applying, &crate::spaces::PlaneId::HOST)
+            .security_seq(applying, &permguard_host_core::ids::PlaneId::HOST)
             .map_err(|why| {
                 Failure::Refused(Refusal::new(
                     ErrorClass::Unavailable,
@@ -1101,7 +1102,7 @@ pub(crate) mod testing {
     /// `actor` with its token for the space whose set `ring` is, or for the Host for a Host ring:
     /// what a call about that ring asks.
     pub(crate) fn toward_ring(actor: &Actor, ring: &str) -> Actor {
-        let audience = match crate::keys::ring::space_of(ring) {
+        let audience = match permguard_host_core::rings::space_of(ring) {
             Some(space) if space == crate::keys::ring::testing::CONTROL_SPACE => CONTROL_PLANE,
             Some(space) if space == crate::keys::ring::testing::DATA_SPACE => DATA_PLANE,
             Some(_) => "permguard://cluster.local/global/local-region/platform/authority-plane",
@@ -1192,7 +1193,7 @@ pub(crate) mod testing {
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).
     pub(crate) fn facade(tag: &str) -> HostApi {
         // `host.operations` signs the plan receipts (WP-3.9).
-        facade_with(tag, vec![crate::keys::ring::HOST_OPERATIONS])
+        facade_with(tag, vec![permguard_host_core::rings::HOST_OPERATIONS])
     }
 
     /// `receipt` with its signature's last byte changed: the same plan, not the bytes the plan
@@ -1528,7 +1529,7 @@ mod tests {
         let certificate = params.self_signed(&key).expect("signed");
         let path = dir.join("data-plane.pem");
         std::fs::write(&path, certificate.pem()).expect("written");
-        let plane_id = crate::spaces::PlaneId::from_bytes([7; 16]);
+        let plane_id = permguard_host_core::ids::PlaneId::from_bytes([7; 16]);
         let api = facade("credentials").with_credentials(vec![
             SpaceCredential {
                 space: None,

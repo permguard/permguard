@@ -160,7 +160,7 @@ fn table<T: permguard_authority_plane::state::Item>(
     dir: &Dir,
     options: permguard_host_core::storage::journal::Options,
     database: &pg::Database,
-    space: permguard_host::spaces::PlaneId,
+    space: permguard_host_core::ids::PlaneId,
     names: Names,
     counted: (&'static str, &mut Imported),
 ) -> Result<()> {

@@ -58,7 +58,8 @@ use permguard_host::restore::reconcile::{
 use permguard_host::restore::{
     self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
 };
-use permguard_host::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
+use permguard_host::spaces::{Space, SpaceStore as _, Spaces, VolumeSpaces};
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
 use permguard_objects::digest::Digest;
 
@@ -407,7 +408,7 @@ fn reconciled_shared(
     let spaces = host.spaces()?;
     let mut verified = Keys::default();
     for ring in host.rings(false)? {
-        if ring.id() == permguard_host::keys::ring::HOST_OPERATIONS {
+        if ring.id() == permguard_host_core::rings::HOST_OPERATIONS {
             let document = ring
                 .export_document()
                 .map_err(|error| Failure::unavailable(format!("{}: {error}", ring.id())))?;

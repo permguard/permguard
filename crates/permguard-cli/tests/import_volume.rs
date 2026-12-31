@@ -31,7 +31,6 @@ use permguard_host::audit::store::{FileTrails, Trails as _};
 use permguard_host::audit::{Class, HOST, trail};
 use permguard_host::identity::files::FileIdentity;
 use permguard_host::identity::store::IdentityStore as _;
-use permguard_host::keys::ring::HOST_OPERATIONS;
 use permguard_host::keys::ring::files::FileRing;
 use permguard_host::keys::ring::store::RingStore as _;
 use permguard_host::keys::slots::files::FileSlots;
@@ -46,6 +45,7 @@ use permguard_host::membership::registration::store::{
 };
 use permguard_host::membership::store::MemberStore as _;
 use permguard_host::time::ClockMark as _;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::Dir;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::testing::{Cases, server};

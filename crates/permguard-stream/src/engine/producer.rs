@@ -236,7 +236,7 @@ impl<C: RecordCodec> Producer<C> {
 
     /// This producer sealing its batches under `signer`, the ring its descriptor names.
     pub fn with_signer(mut self, signer: Arc<Ring>) -> Result<Self, StreamError> {
-        if !permguard_host::keys::ring::of_kind(signer.id(), self.descriptor.ring) {
+        if !permguard_host_core::rings::of_kind(signer.id(), self.descriptor.ring) {
             return Err(StreamError::Sign(format!(
                 "`{}/{}` seals under `{}`, not `{}`",
                 self.descriptor.plane,

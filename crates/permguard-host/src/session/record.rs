@@ -6,9 +6,11 @@
 //!
 //! | Message      | Shape                                                                                                  |
 //! | ------------ | ------------------------------------------------------------------------------------------------------ |
-//! | presentation | {1 identity document, 2 [succession records], 3 epoch-1 public key}: what `GET /host/v1/identity` answers |
 //! | `open`       | {1 version, 2 operation, 3? membership_id, 4? task, 5 challenge, 6 declared_assurance}                 |
 //! | `proved`     | {1 proof, 2 presentation, 3 statement, 4 attest}                                                       |
+//!
+//! The `presentation` is the coordinator Host's published identity
+//! ([`permguard_host_core::published::Presentation`]).
 //!
 //! Every map is closed and canonical; an absent optional member is omitted, never null. The
 //! `proof` is the compact JWS `first_contact::SigningCredential::prove` signs, for the `open`'s challenge:
@@ -21,7 +23,7 @@ use std::str::FromStr;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_objects::cbor::Value;
 
-use crate::identity::record::{Labelled, RecordError, encode, uint};
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The `open` version this build speaks.
 pub const VERSION: u64 = 2;
@@ -30,7 +32,7 @@ pub const EXPORTER_BYTES: usize = 32;
 /// The longest `membership_id` or `task` a message carries.
 pub const MAX_NAME_BYTES: usize = 128;
 /// The largest frame the channel reads: a presentation with a long succession chain fits.
-pub const MAX_FRAME_BYTES: usize = 512 * 1024;
+pub const MAX_FRAME_BYTES: usize = permguard_host_core::published::MAX_PRESENTATION_BYTES;
 
 /// What a session is opened for: a closed registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,44 +76,6 @@ impl FromStr for Operation {
 impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-/// A Host's published identity, as a `proved` frame carries the coordinator's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Presentation {
-    pub document: Vec<u8>,
-    pub successions: Vec<Vec<u8>>,
-    pub first_public_key: Vec<u8>,
-}
-
-impl Presentation {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (Value::Int(1), Value::Bytes(self.document.clone())),
-            (
-                Value::Int(2),
-                Value::Array(
-                    self.successions
-                        .iter()
-                        .map(|record| Value::Bytes(record.clone()))
-                        .collect(),
-                ),
-            ),
-            (Value::Int(3), Value::Bytes(self.first_public_key.clone())),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        bounded(bytes)?;
-        let mut map = Labelled::read(bytes, "a presentation")?;
-        let presentation = Self {
-            document: map.bytes(1)?,
-            successions: map.byte_strings(2)?,
-            first_public_key: map.bytes(3)?,
-        };
-        map.finish()?;
-        Ok(presentation)
     }
 }
 

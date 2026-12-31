@@ -62,21 +62,21 @@ use permguard_core::keys::{Jwk, Sign as _};
 use permguard_objects::cbor;
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
-use permguard_objects::crypto::thumbprint::{self, KeySet};
 use permguard_objects::digest::Digest;
 
-use crate::identity::record::RecordError;
-use crate::identity::{self, Identity};
-use crate::keys::record::Binding;
-use crate::keys::ring::{HOST_OPERATIONS, Ring, RingError, verify_binding};
-use crate::operations::journal::OperationId;
+use crate::identity::Identity;
+use crate::keys::ring::{Ring, RingError};
 use crate::operations::mutation::{Applying, Domain, Observed};
+use permguard_host_core::ids::OperationId;
+use permguard_host_core::records::RecordError;
+use permguard_host_core::rings::HOST_OPERATIONS;
+use permguard_host_core::statement::{RingStatement, StatementError, verify_statement};
 
 use store::{Doc, MemberStore};
 
 use record::{
-    Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, RingStatement, Role, SpaceRef,
-    Status, Task, TaskType, chain, manifest_digest,
+    Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, Role, SpaceRef, Status, Task,
+    TaskType, chain, manifest_digest,
 };
 
 pub use sides::{Side, Sides, keeps_a_side};
@@ -657,7 +657,7 @@ pub struct Store {
 #[derive(Clone)]
 struct Numbering {
     engine: Arc<dyn crate::operations::mutation::Engine>,
-    space: crate::spaces::PlaneId,
+    space: permguard_host_core::ids::PlaneId,
 }
 
 /// The leases a backup barrier deferred, by membership and task, each its envelope.
@@ -711,7 +711,7 @@ impl Coordinator<'_> {
         let mut held = self
             .rings
             .iter()
-            .filter(|ring| crate::keys::ring::of_kind(ring.id(), kind));
+            .filter(|ring| permguard_host_core::rings::of_kind(ring.id(), kind));
         let ring = held
             .next()
             .ok_or_else(|| MembershipError::Ring(format!("this Host composes no ring `{kind}`")))?;
@@ -857,143 +857,16 @@ fn fresh_id(now: u64) -> Result<[u8; 16], MembershipError> {
     Ok(*Uuid::v7(now.saturating_mul(1000), random()?).as_bytes())
 }
 
-/// Why a ring statement does not verify under the identity that presents it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatementError {
-    /// It names another ring, Host, epoch or key set than its binding, or its binding is not
-    /// signed by that identity.
-    Unverified(String),
-    /// Its binding is signed and does not read.
-    Malformed(RecordError),
-}
-
-impl fmt::Display for StatementError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unverified(detail) => write!(f, "does not verify: {detail}"),
-            Self::Malformed(error) => write!(f, "does not verify: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for StatementError {}
-
-impl From<RecordError> for StatementError {
-    fn from(error: RecordError) -> Self {
-        Self::Malformed(error)
-    }
-}
-
-/// Verifies a ring statement presented by `owner` (a verified identity chain) at `now`: the
-/// binding under the identity key its `kid` names, and the keys digesting to the set it binds.
-pub fn verify_statement(
-    statement: &RingStatement,
-    owner: &identity::Verified,
-    now: Option<u64>,
-) -> Result<Binding, StatementError> {
-    if !crate::keys::ring::has_keys(&statement.ring) {
-        return Err(StatementError::Unverified(format!(
-            "`{}` is not a ring a membership verifies under",
-            statement.ring
-        )));
-    }
-    let sign1 = Sign1::decode(&statement.binding)
-        .map_err(|error| StatementError::Unverified(error.to_string()))?;
-    let header = sign1
-        .header()
-        .map_err(|error| StatementError::Unverified(error.to_string()))?;
-    let signer = std::str::from_utf8(&header.kid)
-        .ok()
-        .filter(|text| !text.is_empty() && !text.starts_with('0'))
-        .and_then(|text| text.parse::<usize>().ok())
-        .filter(|epoch| *epoch >= 1 && *epoch <= owner.public_keys.len())
-        .ok_or_else(|| {
-            StatementError::Unverified(format!(
-                "the binding of `{}` names no identity epoch of its Host",
-                statement.ring
-            ))
-        })?;
-    let binding = match now {
-        Some(now) => verify_binding(
-            &statement.binding,
-            owner.suite,
-            &owner.public_keys[signer - 1],
-            &owner.host_id,
-            &statement.ring,
-            now,
-        )
-        .map_err(StatementError::Unverified)?,
-        None => {
-            let payload = sign1
-                .verify(
-                    owner.suite,
-                    &owner.public_keys[signer - 1],
-                    protected::HOST_RING_BINDING,
-                )
-                .map_err(|error| StatementError::Unverified(error.to_string()))?;
-            let binding = Binding::decode(payload)?;
-            if binding.host_id != owner.host_id || binding.ring != statement.ring {
-                return Err(StatementError::Unverified(
-                    "the binding names another Host or ring".to_owned(),
-                ));
-            }
-            binding
-        }
-    };
-    if binding.epoch != statement.epoch || binding.suite != statement.suite {
-        return Err(StatementError::Unverified(format!(
-            "the binding of `{}` is of another epoch or suite than the statement",
-            statement.ring
-        )));
-    }
-    let digest = keys_digest(statement)?;
-    if digest != binding.key_set_digest {
-        return Err(StatementError::Unverified(format!(
-            "the keys of `{}` do not digest to the set its binding names",
-            statement.ring
-        )));
-    }
-    Ok(binding)
-}
-
-/// The digest of the key set `statement` presents, each key's `kid` its thumbprint in the ring.
-fn keys_digest(statement: &RingStatement) -> Result<[u8; 32], StatementError> {
-    let mut thumbprints = Vec::with_capacity(statement.keys.len());
-    for text in &statement.keys {
-        let jwk: Jwk = serde_json::from_str(text).map_err(|error| {
-            StatementError::Unverified(format!("a key of `{}`: {error}", statement.ring))
-        })?;
-        let thumbprint = thumbprint::jwk_thumbprint_of(&jwk).ok_or_else(|| {
-            StatementError::Unverified(format!(
-                "a key of `{}` is no key of a suite",
-                statement.ring
-            ))
-        })?;
-        // Its `kid` names the key it holds, in the ring it is presented for.
-        if jwk.kid != format!("{}:{thumbprint}", statement.ring) {
-            return Err(StatementError::Unverified(format!(
-                "a key of `{}` names another kid than its thumbprint",
-                statement.ring
-            )));
-        }
-        thumbprints.push(thumbprint);
-    }
-    let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
-    KeySet::new(&statement.ring, statement.epoch, statement.suite, &refs)
-        .and_then(|set| set.digest())
-        .map_err(|error| StatementError::Unverified(error.to_string()))
-}
-
 /// `statement`, a key set of `kind` of the coordinator `coordinator`, its binding verified under
 /// that identity, the one a session just proved (`req1-iam-community.md` Memberships, Who the
 /// server is): the set, epoch and keys a mirror's head statements, an import's checkpoint or a
 /// zone's keys verify under, never a ring the coordinator hands over unbound.
 pub fn verified_ring(
     statement: &RingStatement,
-    coordinator: &identity::Verified,
+    coordinator: &permguard_host_core::published::Verified,
     kind: &str,
 ) -> Result<crate::composition::VerifiedRing, MembershipError> {
-    if !crate::keys::ring::of_kind(&statement.ring, kind) {
+    if !permguard_host_core::rings::of_kind(&statement.ring, kind) {
         return Err(MembershipError::Unverified(format!(
             "`{}` is not the coordinator's `{kind}`",
             statement.ring
@@ -1027,7 +900,7 @@ fn public_of(text: &str) -> Option<(String, Suite, Vec<u8>)> {
 /// verified with.
 fn operations_key(
     envelope: &Sign1,
-    coordinator: &identity::Verified,
+    coordinator: &permguard_host_core::published::Verified,
     statements: &[RingStatement],
     what: &str,
 ) -> Result<(Suite, Vec<u8>), MembershipError> {
@@ -1059,7 +932,7 @@ fn operations_key(
 /// Answers the manifest and its digest.
 pub fn verify_manifest(
     envelope: &[u8],
-    coordinator: &identity::Verified,
+    coordinator: &permguard_host_core::published::Verified,
     statements: &[RingStatement],
 ) -> Result<(Manifest, Digest), MembershipError> {
     let sign1 =
@@ -1082,7 +955,7 @@ pub fn verify_manifest(
 /// key (WP-4.3). The lease's claims are its caller's to check.
 pub fn verify_lease(
     envelope: &[u8],
-    coordinator: &identity::Verified,
+    coordinator: &permguard_host_core::published::Verified,
     statements: &[RingStatement],
 ) -> Result<record::Lease, MembershipError> {
     let sign1 =
@@ -1151,7 +1024,7 @@ pub fn succession(
 pub struct Enrolling<'a> {
     pub member: &'a crate::session::Member,
     pub space: &'a crate::spaces::Space,
-    pub peer: &'a identity::Verified,
+    pub peer: &'a permguard_host_core::published::Verified,
     /// The presentation `peer` was verified from, kept with the pending membership.
     pub presentation: &'a [u8],
     pub declared_assurance: AssuranceProfile,
@@ -1363,7 +1236,7 @@ impl Store {
     pub fn number_security(
         &self,
         engine: Arc<dyn crate::operations::mutation::Engine>,
-        space: crate::spaces::PlaneId,
+        space: permguard_host_core::ids::PlaneId,
     ) {
         *self
             .numbering
@@ -3364,7 +3237,7 @@ impl Store {
     pub fn check_sync(
         &self,
         id: &[u8; 16],
-        coordinator: &identity::Verified,
+        coordinator: &permguard_host_core::published::Verified,
         answer: &record::MembershipAnswer,
         now: u64,
     ) -> Result<Vec<(Manifest, Vec<u8>, Digest)>, MembershipError> {
@@ -3531,9 +3404,9 @@ fn presented(enrolling: &Enrolling<'_>) -> Result<Vec<u8>, MembershipError> {
             "the presentation is not the identity the session proved".into(),
         )
     };
-    let presentation = crate::session::record::Presentation::decode(enrolling.presentation)
+    let presentation = permguard_host_core::published::Presentation::decode(enrolling.presentation)
         .map_err(|_| refused())?;
-    let verified = identity::verify_published(
+    let verified = permguard_host_core::published::verify_published(
         &presentation.document,
         &presentation.successions,
         &presentation.first_public_key,

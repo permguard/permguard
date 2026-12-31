@@ -61,7 +61,7 @@ use crate::audit::checkpoint::{Keys, envelope_digest, ordered};
 use crate::audit::record::{AuditRecord, FactValue, digest_of};
 use crate::audit::ship::{Shipped, Shipper};
 use crate::audit::{Class, Engine, HeldTrail, trail_name};
-use crate::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// The fact a record of a new epoch's first number names the epoch it crossed from with.
 pub const CROSSED_EPOCH: &str = "crossed_epoch";

@@ -42,12 +42,12 @@ use super::keys::CredentialKey;
 use super::record::{Enrollment, Generation, Registration};
 use super::report::{KeyReport, ReportedRegistration};
 use crate::composition::MutationHandle;
-use crate::operations::journal::{Initiator, OperationId};
+use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
     Applied, Begin, Domain, Failure, MutationError, Observed, Outcome,
 };
 use crate::session::Refusal;
-use crate::spaces::PlaneId;
+use permguard_host_core::ids::{OperationId, PlaneId};
 
 /// The mutation domain of a coordinator that is no shared Plane's: each Plane of one Host takes a
 /// domain of its own, since a domain is declared once on a Host (`AUDIT_DOMAIN`,
@@ -1134,7 +1134,7 @@ impl Registrar {
     pub fn enrolled_identity(
         &self,
         host_id: &HostId,
-    ) -> Result<crate::identity::Verified, Refusal> {
+    ) -> Result<permguard_host_core::published::Verified, Refusal> {
         let registry = self.registry()?;
         let host = registry
             .hosts

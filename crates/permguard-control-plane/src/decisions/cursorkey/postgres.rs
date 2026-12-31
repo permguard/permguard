@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use permguard_host::secrets::sealed::{Sealed, Sealer};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 use permguard_postgres::{Database, Failure, Row, Unit};
 use zeroize::Zeroizing;
 

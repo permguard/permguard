@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use permguard_host::operations::journal::OperationId;
+use permguard_host_core::ids::OperationId;
 use permguard_objects::cbor::{self, Value};
 
 /// The most bytes one journaled record takes: what one frame of a Host's journal carries, so the

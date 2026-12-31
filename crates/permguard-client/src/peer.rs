@@ -47,12 +47,12 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{ChannelBinding, codes};
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::server::UnderPublished;
-use permguard_host::identity::Verified;
 use permguard_host::membership::member::{
     Connector, Exchange, Exchanged, ProvedPeer, Target, TaskChannel, TaskOpen, TaskOpened,
 };
 use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
+use permguard_host_core::published::Verified;
 
 use crate::credentials::Listener;
 use crate::host_v1 as v1;

@@ -536,7 +536,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
         )
         .expect("a transaction"),
     );
-    let space = permguard_host::spaces::PlaneId::from_bytes([7; 16]);
+    let space = permguard_host_core::ids::PlaneId::from_bytes([7; 16]);
     let handle = |domain| {
         permguard_host::composition::MutationHandle::new(Arc::clone(&engine), domain).numbered_by(
             permguard_host::spaces::SecurityCounter::new(Arc::clone(&engine) as Arc<_>, space),
@@ -837,7 +837,7 @@ async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowl
             )
             .expect("a transaction"),
         );
-        let space = permguard_host::spaces::PlaneId::from_bytes([7; 16]);
+        let space = permguard_host_core::ids::PlaneId::from_bytes([7; 16]);
         let handle = |domain| {
             permguard_host::composition::MutationHandle::new(Arc::clone(&engine), domain)
                 .numbered_by(permguard_host::spaces::SecurityCounter::new(

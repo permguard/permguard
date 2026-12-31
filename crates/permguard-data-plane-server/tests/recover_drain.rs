@@ -116,7 +116,7 @@ dataPlane:
         .read("INIT")
         .expect("readable")
         .expect("provisioned");
-    let pin = permguard_host::identity::record::Init::decode(&init)
+    let pin = permguard_host_core::records::Init::decode(&init)
         .expect("an INIT")
         .fingerprint;
 

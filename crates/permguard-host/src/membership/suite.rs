@@ -152,9 +152,9 @@ pub fn revoked_hosts_survive_a_restart(
 
 /// Two spaces of one Host on one backend, `side` making each's store by its plane id: what one
 /// keeps, the other neither holds, lists nor changes, its entries counted from its own first.
-pub fn apart<S: MemberStore + ?Sized>(side: &dyn Fn(crate::spaces::PlaneId) -> Arc<S>) {
-    let billing = side(crate::spaces::PlaneId::from_bytes([0xb1; 16]));
-    let payments = side(crate::spaces::PlaneId::from_bytes([0xb2; 16]));
+pub fn apart<S: MemberStore + ?Sized>(side: &dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<S>) {
+    let billing = side(permguard_host_core::ids::PlaneId::from_bytes([0xb1; 16]));
+    let payments = side(permguard_host_core::ids::PlaneId::from_bytes([0xb2; 16]));
     billing
         .append(1, &item(1))
         .expect("added to billing's side");

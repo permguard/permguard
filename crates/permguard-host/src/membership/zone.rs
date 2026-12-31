@@ -49,11 +49,11 @@ use super::member::Member;
 use super::record::{Task, TaskType};
 use super::task::{TaskContext, TaskHandler};
 use super::{MembershipError, Store};
-use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::operations::journal::Initiator;
 use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
 use crate::session::Refusal;
 use crate::time::TimeGuard;
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The contract version this module speaks.
 pub const VERSION: u64 = 1;

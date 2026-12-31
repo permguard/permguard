@@ -27,11 +27,12 @@ use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
 use crate::keys::ring::testing::DATA_ATTEST;
-use crate::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+use crate::keys::ring::{Policy, Ring};
 use crate::session::Refusal;
-use crate::spaces::PlaneId;
 use crate::time::TimeGuard;
 use crate::x509::testing::Ca;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 
 pub const NOW: u64 = 1_800_000_000;
@@ -500,7 +501,7 @@ pub fn member_keys(registrar: &Registrar, root: &std::path::Path) {
     // alone, whichever Host's it would be.
     let refused = registrar
         .check_key(
-            crate::spaces::PlaneId::HOST.as_bytes(),
+            permguard_host_core::ids::PlaneId::HOST.as_bytes(),
             purpose,
             &first.public(),
         )
@@ -508,7 +509,10 @@ pub fn member_keys(registrar: &Registrar, root: &std::path::Path) {
     assert_eq!(refused.code, permguard_core::codes::common::FORBIDDEN);
     assert!(
         registrar
-            .registered_keys(crate::spaces::PlaneId::HOST.as_bytes(), HOST_OPERATIONS)
+            .registered_keys(
+                permguard_host_core::ids::PlaneId::HOST.as_bytes(),
+                HOST_OPERATIONS
+            )
             .expect("listed")
             .is_empty()
     );

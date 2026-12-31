@@ -26,7 +26,8 @@ use super::{
     KeyVersion, SecretsError, SpaceSecrets, WitnessStore, Witnesses, ZONE_ROOT, ZONE_USE, ZoneKeys,
     ZonePurpose, ZoneTuple,
 };
-use crate::spaces::{self, PlaneId, tenants::TENANTS};
+use crate::spaces::{self, tenants::TENANTS};
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::dir::TEMP_PREFIX;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::{Dir, StorageError, write};

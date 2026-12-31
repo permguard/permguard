@@ -13,8 +13,8 @@
 //! the mutation engine, from the operation's own row.
 
 use permguard_host::api::replay::{Plan, ReplayError, ReplayStore, Stored, Unapproved};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Observed};
+use permguard_host_core::ids::OperationId;
 
 use permguard_postgres::database::{Database, DbError, Failure, Unit};
 

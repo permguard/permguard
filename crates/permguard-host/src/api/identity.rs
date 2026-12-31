@@ -330,7 +330,7 @@ impl HostApi {
     }
 
     /// The Host's presentation, as a peer session carries it (iteration 06, D9): what a caller
-    /// that pins the first fingerprint verifies with [`identity::verify_published`].
+    /// that pins the first fingerprint verifies with [`permguard_host_core::published::verify_published`].
     pub fn presentation(&self) -> Result<Vec<u8>, String> {
         presentation_of(self.served_identity()?)
     }
@@ -380,7 +380,7 @@ impl HostApi {
 /// encoding.
 pub(crate) fn presentation_of(identity: &Identity) -> Result<Vec<u8>, String> {
     let presented = identity.presented().map_err(|error| error.to_string())?;
-    crate::session::record::Presentation {
+    permguard_host_core::published::Presentation {
         document: presented.document,
         successions: presented.successions,
         first_public_key: identity.first_public_key().to_vec(),

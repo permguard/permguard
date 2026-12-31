@@ -633,11 +633,11 @@ fn every_named_crash_point_belongs_to_a_tested_protocol() {
 mod mutating {
     use super::*;
     use permguard_host::audit::{Class, HOST, trail};
-    use permguard_host::operations::journal::{Initiator, OperationId, RequestKey};
+    use permguard_host::operations::journal::{Initiator, RequestKey};
     use permguard_host::operations::mutation::{
         Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed, Outcome,
     };
-    use permguard_host::spaces::PlaneId;
+    use permguard_host_core::ids::{OperationId, PlaneId};
     use permguard_host_core::storage::volume::Volume;
 
     const DOMAIN: &str = "notes";
@@ -2069,8 +2069,8 @@ mod membering {
     const NOW: u64 = 1_800_000_000;
 
     /// The space whose side of its memberships the test keeps.
-    const MEMBERS_SPACE: permguard_host::spaces::PlaneId =
-        permguard_host::spaces::PlaneId::from_bytes([0x24; 16]);
+    const MEMBERS_SPACE: permguard_host_core::ids::PlaneId =
+        permguard_host_core::ids::PlaneId::from_bytes([0x24; 16]);
 
     fn root() -> PathBuf {
         PathBuf::from(std::env::var(DIRECTORY).expect("the parent names the volume"))

@@ -269,8 +269,8 @@ fn host(
     sealer: &Arc<Sealer>,
     imported: &mut Imported,
 ) -> Result<()> {
-    use permguard_host::keys::ring::HOST_IDENTITY;
     use permguard_host::keys::slots::copy_into as copy_slots;
+    use permguard_host_core::rings::HOST_IDENTITY;
 
     let database = &connected.database;
     let now = permguard_core::time::unix_now();

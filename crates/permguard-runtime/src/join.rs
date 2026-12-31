@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use permguard_core::Health;
 use permguard_host::api::HostApi;
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 /// What the Host reports while a space that follows a Control Plane holds no membership there.
 const CAPABILITY: &str = "join";

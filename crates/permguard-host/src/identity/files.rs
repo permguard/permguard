@@ -27,13 +27,13 @@ use std::sync::Arc;
 use permguard_core::identifier::HostId;
 use permguard_objects::cbor::Value;
 
-use super::record::{self, Init};
 use super::reset::{self, Provisioner, Reset};
 use super::store::{HeldEpoch, IdentityStore, Public, Records, Retired};
 use super::{Home, Identity, IdentityError, Suite};
 use crate::keys::KeyProvider;
 use crate::keys::ring::Ring;
 use crate::operations::mutation::Applying;
+use permguard_host_core::records::{self, Init};
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{self, Published, publish_immutable};
 use permguard_host_core::storage::{Dir, StorageError, crash, sequence, tombstone};
@@ -385,7 +385,7 @@ pub fn witness_of(volume: &Volume) -> Result<Option<String>, IdentityError> {
         return Ok(None);
     };
     let init = Init::decode(&bytes)?;
-    Ok(Some(record::witness(
+    Ok(Some(records::witness(
         &bytes,
         &volume.id(),
         &init.fingerprint,

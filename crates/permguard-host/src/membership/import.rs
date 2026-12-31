@@ -42,8 +42,8 @@ use permguard_objects::cose::Sign1;
 
 use super::record::{Manifest, Status, TaskType};
 use super::{MembershipError, public_of};
-use crate::identity::record::{Labelled, RecordError, encode, uint};
-use crate::keys::ring::CONTROL_ATTEST;
+use permguard_host_core::records::{Labelled, RecordError, encode, uint};
+use permguard_host_core::rings::CONTROL_ATTEST;
 
 /// The contract version this module speaks.
 pub const VERSION: u64 = 1;
@@ -695,7 +695,7 @@ pub struct VerifiedOrigins {
 /// manifest that does not verify leaves its origin out of the pass, never the whole answer.
 pub fn verify_origins(
     answer: &Origins,
-    coordinator: &crate::identity::Verified,
+    coordinator: &permguard_host_core::published::Verified,
     rings: &crate::session::ProvedRings,
     member: &HostId,
     channel_binding: &[u8; 32],

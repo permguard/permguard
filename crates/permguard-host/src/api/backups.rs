@@ -27,9 +27,9 @@ use permguard_core::{ErrorClass, codes};
 
 use super::rfc3339;
 use super::{HostApi, Receipt, Refusal};
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::backup::{self, BackupStore, Refused, Signing};
 use crate::operations::journal::Initiator;
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// `POST /host/v1/backup/prepare`: nothing but the call.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

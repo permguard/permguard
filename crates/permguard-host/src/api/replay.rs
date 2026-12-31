@@ -40,8 +40,8 @@ use permguard_core::authz::Principal;
 use permguard_core::{ErrorClass, codes};
 
 use super::Refusal;
-use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Domain, Observed};
+use permguard_host_core::ids::OperationId;
 
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]

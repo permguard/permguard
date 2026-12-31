@@ -38,8 +38,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::write::{Published, publish_immutable};
 use permguard_host_core::storage::{Dir, StorageError};
 use permguard_notp::ExpectedRef;

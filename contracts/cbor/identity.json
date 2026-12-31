@@ -1,6 +1,6 @@
 {
   "artifact": "Host identity document payload, succession record payload, INIT and BOOT; each signed record is a COSE_Sign1 of the profile in crates/permguard-objects/src/cose.rs, its kid the signing epoch in decimal ASCII",
-  "authority": "1-architecture/2-architecture-server-host-identity.md#identity-objects and #files-on-disk (members), owner decisions of 2026-10-08 (labels, types, cardinalities); crates/permguard-host/src/identity/record.rs",
+  "authority": "1-architecture/2-architecture-server-host-identity.md#identity-objects and #files-on-disk (members), owner decisions of 2026-10-08 (labels, types, cardinalities); crates/permguard-host-core/src/records.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "identity_document": {

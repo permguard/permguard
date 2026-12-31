@@ -9,8 +9,8 @@ use super::*;
 use crate::api::keys::{PlanKeyRevoke, RunKeyRevoke};
 use crate::api::status::Assurance;
 use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
-use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
+use permguard_host_core::rings::HOST_OPERATIONS;
 
 const SECOND: &str =
     "permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/second";

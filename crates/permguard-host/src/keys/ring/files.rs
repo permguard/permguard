@@ -66,29 +66,29 @@ impl From<StorageError> for RingError {
 /// The directory of `ring` below `volume`, created when absent: `host/keys/<set>` for the Host's
 /// own ring, `spaces/<plane_id>/keys/<set>` for a space's.
 pub fn directory(volume: &Volume, ring: &str) -> Result<Dir, StorageError> {
-    let keys = match super::space_of(ring) {
+    let keys = match permguard_host_core::rings::space_of(ring) {
         Some(space) => Dir::open(volume.root())?
             .subdir(crate::spaces::DIRECTORY, true)?
             .subdir(&space.to_string(), true)?
             .subdir(DIRECTORY, true)?,
         None => volume.host().subdir(DIRECTORY, true)?,
     };
-    keys.subdir(super::set_of(ring), true)
+    keys.subdir(permguard_host_core::rings::set_of(ring), true)
 }
 
 /// Where `ring` is kept, relative to the volume root: `host/keys/<set>` or
 /// `spaces/<plane_id>/keys/<set>`.
 pub fn relative(ring: &str) -> String {
-    match super::space_of(ring) {
+    match permguard_host_core::rings::space_of(ring) {
         Some(space) => format!(
             "{}/{space}/{DIRECTORY}/{}",
             crate::spaces::DIRECTORY,
-            super::set_of(ring)
+            permguard_host_core::rings::set_of(ring)
         ),
         None => format!(
             "{}/{DIRECTORY}/{}",
             permguard_host_core::storage::volume::HOST,
-            super::set_of(ring)
+            permguard_host_core::rings::set_of(ring)
         ),
     }
 }

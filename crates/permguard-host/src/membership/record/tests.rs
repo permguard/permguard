@@ -5,6 +5,7 @@
 
 use permguard_core::assurance::{Control, EvidenceClass};
 use permguard_objects::cbor::{self, Value};
+use permguard_objects::crypto::suite::Suite;
 
 use super::*;
 

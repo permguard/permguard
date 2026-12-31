@@ -103,7 +103,7 @@ pub struct Exported {
 /// not a volume: every run is kept under that space's plane id, as a volume keeps it under
 /// `spaces/<plane_id>/streams/` (`req1-iam-community.md`, Files on the volume).
 pub type MakeRuns = Box<
-    dyn Fn(permguard_host::spaces::PlaneId, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
+    dyn Fn(permguard_host_core::ids::PlaneId, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
         + Send
         + Sync,
 >;

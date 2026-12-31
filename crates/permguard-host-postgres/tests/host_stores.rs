@@ -198,8 +198,8 @@ fn the_memberships_keep_their_contract_on_postgresql() {
 }
 
 /// The Control Plane's space the stores of these tests are of.
-const SPACE: permguard_host::spaces::PlaneId =
-    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+const SPACE: permguard_host_core::ids::PlaneId =
+    permguard_host_core::ids::PlaneId::from_bytes([0x5c; 16]);
 
 #[test]
 fn the_audit_trails_keep_their_contract_on_postgresql() {
@@ -279,9 +279,9 @@ fn sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql() {
     let cases = Cases::new(server);
     let database = cases.next();
     let ring_of = |byte| {
-        permguard_host::keys::ring::in_space(
-            permguard_host::spaces::PlaneId::from_bytes([byte; 16]),
-            permguard_host::keys::ring::DATA_ATTEST,
+        permguard_host_core::rings::in_space(
+            permguard_host_core::ids::PlaneId::from_bytes([byte; 16]),
+            permguard_host_core::rings::DATA_ATTEST,
         )
     };
     let (first, second) = (
@@ -372,7 +372,7 @@ fn sec_018_each_space_keeps_its_own_zone_roots_on_postgresql() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let other_space = permguard_host::spaces::PlaneId::from_bytes([0xc2; 16]);
+    let other_space = permguard_host_core::ids::PlaneId::from_bytes([0xc2; 16]);
     let space = |plane_id| {
         PostgresSpaceSecrets::new(
             database.clone(),

@@ -1403,7 +1403,10 @@ impl HostApi {
     }
 
     /// The membership side of the space `plane_id`.
-    pub(crate) fn side(&self, plane_id: crate::spaces::PlaneId) -> Option<&MembershipService> {
+    pub(crate) fn side(
+        &self,
+        plane_id: permguard_host_core::ids::PlaneId,
+    ) -> Option<&MembershipService> {
         self.sides().find(|side| side.space.plane_id() == plane_id)
     }
 
@@ -2100,7 +2103,7 @@ impl HostApi {
     fn reconciled(
         &self,
         id: &[u8; 16],
-        operation_id: crate::operations::journal::OperationId,
+        operation_id: permguard_host_core::ids::OperationId,
         revision: u64,
         operation: &str,
     ) -> Result<MemberChanged, Refusal> {
@@ -2977,7 +2980,10 @@ impl HostApi {
     /// pass. Nothing without a peer client, nor for a side whose space keeps no keys.
     pub async fn zone_due(
         &self,
-        keys: &std::collections::BTreeMap<crate::spaces::PlaneId, Arc<crate::secrets::ZoneKeys>>,
+        keys: &std::collections::BTreeMap<
+            permguard_host_core::ids::PlaneId,
+            Arc<crate::secrets::ZoneKeys>,
+        >,
     ) -> usize {
         // Each side that follows a Control Plane, through its own memberships, into its own space.
         let mut done = 0;
@@ -3453,7 +3459,7 @@ impl HostApi {
         let ring = crate::membership::verified_ring(
             &held.rings().attest,
             held.peer(),
-            crate::keys::ring::CONTROL_ATTEST,
+            permguard_host_core::rings::CONTROL_ATTEST,
         )
         .ok();
         Ok(Box::new(MirrorHeld {
@@ -3680,7 +3686,7 @@ impl HostApi {
     /// the coordinator named.
     pub async fn join_followed(
         &self,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
     ) -> Result<Vec<MemberView>, Refusal> {
         let memberships = self.side(plane_id).ok_or_else(|| {
             Refusal::new(
@@ -3704,7 +3710,7 @@ impl HostApi {
     }
 
     /// The Data Plane spaces of this Host that follow a Control Plane: what joins at start.
-    pub fn following(&self) -> Vec<crate::spaces::PlaneId> {
+    pub fn following(&self) -> Vec<permguard_host_core::ids::PlaneId> {
         self.sides()
             .filter(|side| side.control.is_some())
             .map(|side| side.space.plane_id())

@@ -306,7 +306,7 @@ impl HostApi {
     /// the side follows no Control Plane, or none but the one named.
     pub fn leave_other_cluster(
         &self,
-        plane_id: crate::spaces::PlaneId,
+        plane_id: permguard_host_core::ids::PlaneId,
         cluster: &crate::composition::ClusterData,
     ) -> Result<Option<ClusterLeft>, Refusal> {
         let unavailable = |detail: String| {

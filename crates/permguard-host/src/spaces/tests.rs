@@ -1,6 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
+use permguard_core::identifier::Uuid;
+
 use super::*;
 
 const CONTROL: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";

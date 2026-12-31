@@ -31,7 +31,7 @@ pub struct Follow;
 /// `None` when it follows none.
 fn following(
     context: &PlaneContext<'_>,
-) -> Result<Option<(permguard_host::spaces::PlaneId, PeerCoordinator)>, String> {
+) -> Result<Option<(permguard_host_core::ids::PlaneId, PeerCoordinator)>, String> {
     let Some(control) = permguard_core::planes::settings::followed_control(context.config())
         .map_err(|error| format!("{error:#}"))?
     else {

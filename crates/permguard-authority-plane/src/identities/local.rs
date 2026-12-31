@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use permguard_core::identifier::{PermguardId, Tenant};
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 
 use super::{Identity, IdentityRef};
 use crate::ports::{BackendError, IdentitiesChange, IdentityDirectory};

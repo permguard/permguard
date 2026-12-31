@@ -18,7 +18,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_host::membership::task::{Live, SessionStore, Unopened};
-use permguard_host::spaces::PlaneId;
+use permguard_host_core::ids::PlaneId;
 
 use permguard_postgres::database::{Database, DbError, Failure, Hold, Unit};
 

@@ -335,7 +335,7 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
     };
     let ring = permguard_host::keys::ring::Ring::open(
         &held,
-        permguard_host::keys::ring::HOST_OPERATIONS,
+        permguard_host_core::rings::HOST_OPERATIONS,
         permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
         policy,
         Arc::clone(&time),
@@ -1002,7 +1002,7 @@ impl Shipped {
         let hour = std::time::Duration::from_secs(3_600);
         let ring = permguard_host::keys::ring::Ring::open(
             &held,
-            permguard_host::keys::ring::HOST_OPERATIONS,
+            permguard_host_core::rings::HOST_OPERATIONS,
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
             permguard_host::keys::ring::Policy {
                 publish_ahead: hour / 6,
@@ -1749,8 +1749,8 @@ fn sec_010_a_control_plane_keeps_what_was_revoked_at_its_registrations_and_membe
 /// the Host's own trail.
 #[test]
 fn sec_010_the_host_s_own_space_keeps_a_key_revoked_and_trusts_nothing_new() {
-    use permguard_host::keys::ring::HOST_OPERATIONS;
     use permguard_host::restore::host;
+    use permguard_host_core::rings::HOST_OPERATIONS;
 
     on_a_volume("own", |mut fixture| {
         let Some(Stores::Host(state)) = (fixture.host.stores)(None).ok() else {

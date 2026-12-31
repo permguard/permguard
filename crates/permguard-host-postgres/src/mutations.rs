@@ -45,11 +45,12 @@ use std::time::Duration;
 
 use permguard_core::security::SecuritySeq;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
-use permguard_host::operations::journal::{Initiator, OperationId};
+use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{
     AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, Projection,
     RecentIntents, Recovered, Stopped, Subsystem,
 };
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::crash;
 use permguard_postgres::SqlState;
 
@@ -682,7 +683,7 @@ impl Engine for PostgresMutations {
     fn continue_security_seq(
         &self,
         applying: &Applying<'_>,
-        space: &permguard_host::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
         watermark: SecuritySeq,
     ) -> Result<(), String> {
         let unit = applying
@@ -707,7 +708,7 @@ impl Engine for PostgresMutations {
     fn security_seq(
         &self,
         applying: &Applying<'_>,
-        space: &permguard_host::spaces::PlaneId,
+        space: &permguard_host_core::ids::PlaneId,
     ) -> Result<Option<SecuritySeq>, String> {
         let space = *space.as_bytes();
         let running = |numbered: Option<SecuritySeq>| {

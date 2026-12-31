@@ -1563,8 +1563,8 @@ fn sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_re
 }
 
 /// The space a test numbers.
-fn space(byte: u8) -> crate::spaces::PlaneId {
-    crate::spaces::PlaneId::from_bytes([byte; 16])
+fn space(byte: u8) -> permguard_host_core::ids::PlaneId {
+    permguard_host_core::ids::PlaneId::from_bytes([byte; 16])
 }
 
 #[test]
@@ -1575,7 +1575,7 @@ fn sec_027_a_space_numbers_its_security_mutations_once_each_and_a_failed_one_tak
     let trail = Arc::new(Trail::default());
     let engine = open(&volume, &trail, &time);
     let ledger = Ledger::default();
-    let numbered = |engine: &Mutations, space: crate::spaces::PlaneId| {
+    let numbered = |engine: &Mutations, space: permguard_host_core::ids::PlaneId| {
         let mut taken = Vec::new();
         engine
             .run(begin(None, "d"), |applying| {

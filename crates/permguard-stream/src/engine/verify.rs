@@ -39,9 +39,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use permguard_core::keys::Jwk;
-use permguard_host_core::storage::Dir;
-use permguard_host_core::storage::format;
 use permguard_host_core::storage::write::read_view;
+use permguard_host_core::storage::{Dir, format};
 
 use super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::batch::{GENESIS_HEAD, KeyView, SealedBatch};
@@ -150,7 +149,7 @@ impl Keys {
         if let Some(named) = document.get("ring")
             && !named
                 .as_str()
-                .is_some_and(|named| permguard_host::keys::ring::of_kind(named, ring))
+                .is_some_and(|named| permguard_host_core::rings::of_kind(named, ring))
         {
             return Err(format!(
                 "the key document is of the ring {named}, and the batches are signed under `{ring}`"

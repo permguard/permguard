@@ -38,8 +38,8 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use permguard_core::identifier::Tenant;
-use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::dir::Dir;
 use permguard_host_core::storage::journal::{Journal, Options, Recovery};
 use permguard_objects::cbor::Value;

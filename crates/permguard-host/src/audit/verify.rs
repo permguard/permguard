@@ -442,8 +442,8 @@ pub fn volume_keys(host: &Path) -> Result<Keys, String> {
     let keys_dir = host.join(crate::keys::ring::DIRECTORY);
     let mut keys = Keys::default();
     let mut unread = Vec::new();
-    match crate::keys::ring::export(&keys_dir.join(crate::keys::ring::set_of(
-        crate::keys::ring::HOST_OPERATIONS,
+    match crate::keys::ring::export(&keys_dir.join(permguard_host_core::rings::set_of(
+        permguard_host_core::rings::HOST_OPERATIONS,
     ))) {
         Ok(text) => keys.absorb(Keys::from_document(&text)?, "this Host's ring"),
         Err(error) => unread.push(error.to_string()),
@@ -462,7 +462,7 @@ pub fn volume_keys(host: &Path) -> Result<Keys, String> {
     for host_id in hosts {
         let ring = retired
             .join(&host_id)
-            .join(crate::keys::ring::HOST_OPERATIONS);
+            .join(permguard_host_core::rings::HOST_OPERATIONS);
         if !ring.is_dir() {
             continue;
         }
@@ -488,8 +488,8 @@ pub fn volume_keys(host: &Path) -> Result<Keys, String> {
 fn host_above(directory: &Path) -> Option<PathBuf> {
     let ring = |host: &Path| {
         host.join(crate::keys::ring::DIRECTORY)
-            .join(crate::keys::ring::set_of(
-                crate::keys::ring::HOST_OPERATIONS,
+            .join(permguard_host_core::rings::set_of(
+                permguard_host_core::rings::HOST_OPERATIONS,
             ))
             .is_dir()
     };
@@ -597,12 +597,12 @@ fn bound(
     let Some(key) = &record.key else {
         return;
     };
-    if key.purpose != crate::keys::ring::HOST_OPERATIONS {
+    if key.purpose != permguard_host_core::rings::HOST_OPERATIONS {
         report.problem(format!(
             "record {} names the key purpose `{}`, and its trail is sealed under `{}`",
             record.seq,
             key.purpose,
-            crate::keys::ring::HOST_OPERATIONS
+            permguard_host_core::rings::HOST_OPERATIONS
         ));
     }
     if let Some(sealing) = verified
