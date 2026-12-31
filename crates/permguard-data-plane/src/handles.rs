@@ -23,7 +23,8 @@ use permguard_core::identifier::HostId;
 use permguard_core::keys::PublicSet;
 use permguard_core::{Config, PlaneContext};
 use permguard_host::composition::{
-    AuditHandle, AuditSchema, DecisionBatchV1, Declaration, EventBatchV1, Registration,
+    AuditHandle, AuditSchema, DATA_ATTEST, DecisionBatchV1, Declaration, EventBatchV1,
+    Registration, RingCustody,
 };
 #[cfg(feature = "decision-evidence")]
 use permguard_host::secrets::ZonePurpose;
@@ -49,14 +50,20 @@ impl AuditSchema for DataPlaneAudit {
 /// This plane's audit handle.
 pub type Audit = AuditHandle<DataPlaneAudit>;
 
-/// What this plane declares to the Host under `config`: the zone keys of input tags and of the
+/// What this plane declares to the Host under `config`: its ring when the configuration enables it,
+/// the zone keys of input tags and of the
 /// subjects' pseudonyms, and the decision stream it produces, only when the decision log is on, so
 /// a plane that keeps no log MACs under nothing (WP-3.3) and appends to no stream (WP-6.1); the
 /// event stream only when it serves the temporal interface (WP-6.2a).
 pub(crate) fn declaration(config: &Config) -> Declaration {
     // The artifacts of the `data.attest` ring, whatever this build records: the ring's public
     // set is this plane's, and a signed response is the decision path's.
-    let declaration = Declaration::new(PLANE)
+    let declaration = if config.data_signing_keys_enabled() {
+        Declaration::new(PLANE).keeps_ring(DATA_ATTEST, RingCustody::Credential)
+    } else {
+        Declaration::new(PLANE)
+    };
+    let declaration = declaration
         .signs::<DecisionBatchV1>()
         .signs::<EventBatchV1>()
         .signs::<permguard_host::composition::DecisionResponseV1>()

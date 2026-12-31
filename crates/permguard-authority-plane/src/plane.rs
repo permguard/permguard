@@ -28,7 +28,7 @@ use permguard_core::planes::discovery::{PlaneName, plane_http_base};
 use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{
-    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, IdentitySourcesV1,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, IdentitySourcesV1, RingCustody,
     StatusListTokenV1,
 };
 
@@ -826,10 +826,14 @@ fn seed_development(
 }
 
 /// What the Authority Plane declares to the Host: the three artifacts it signs, the two key sets
-/// it publishes with the Host's presentation, its audit schema, the domains it mutates, and the
+/// it keeps and publishes with the Host's presentation, its audit schema, the domains it mutates, and the
 /// token trust it feeds.
 pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE)
+        .keeps_ring(AUTHORITY_TOKENS, RingCustody::Tokens)
+        // The published Identity Sources' own ring, never a token's, by the same rules: it has no
+        // setting of its own.
+        .keeps_ring(AUTHORITY_TRUST, RingCustody::Tokens)
         .signs::<AccessTokenV1>()
         .signs::<StatusListTokenV1>()
         .signs::<IdentitySourcesV1>()

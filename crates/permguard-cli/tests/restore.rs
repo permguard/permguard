@@ -254,8 +254,17 @@ impl Snapshot {
         .expect("the registry reads")
         .expect("the Authority Plane's space")
         .plane_id();
-        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener, space)
-            .expect("the ring");
+        let ring = permguard_offline::factories::plane_ring_for(
+            &config,
+            &opener,
+            permguard_host_core::rings::in_space(
+                space,
+                permguard_host_core::rings::AUTHORITY_TOKENS,
+            ),
+            permguard_host::composition::AUTHORITY_TOKENS,
+            permguard_host::composition::RingCustody::Tokens,
+        )
+        .expect("the ring");
         if lay_out {
             ring.maintain_now().expect("its first key");
         }

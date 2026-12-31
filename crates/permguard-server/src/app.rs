@@ -284,41 +284,6 @@ impl App {
         self
     }
 
-    /// Supplies how this build keeps zones and ledgers.
-    /// Names how the `attest` set of each Control Plane's space is built.
-    pub fn with_control_signing_keys_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(
-                &Config,
-                &permguard_host::keys::registry::Opener<'_>,
-                permguard_host_core::ids::PlaneId,
-            ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.composition = self.composition.with_control_signing_keys_factory(factory);
-
-        self
-    }
-
-    /// Names how the `attest` set of each Data Plane's space is built.
-    pub fn with_data_signing_keys_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(
-                &Config,
-                &permguard_host::keys::registry::Opener<'_>,
-                permguard_host_core::ids::PlaneId,
-            ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.composition = self.composition.with_data_signing_keys_factory(factory);
-
-        self
-    }
-
     /// Supplies what opens the stores of the `postgresql-s3` backend (iteration 03, WP-28.1): a
     /// build that serves it registers its adapter; one that registers none serves from files
     /// alone.
@@ -334,6 +299,7 @@ impl App {
         self
     }
 
+    /// Supplies how this build keeps zones and ledgers.
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(&Config, &std::path::Path) -> Result<Option<Arc<dyn Catalog>>>

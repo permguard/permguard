@@ -121,9 +121,9 @@ impl PlaneModule for ControlPlaneModule {
     /// not an ssh session.
     fn declaration(
         &self,
-        _config: &permguard_core::Config,
+        config: &permguard_core::Config,
     ) -> permguard_host::composition::Declaration {
-        permguard_control_plane::plane::declaration()
+        permguard_control_plane::plane::declaration(config)
     }
 
     fn verified_trees(&self) -> Vec<permguard_server::VerifiedTree> {
@@ -433,9 +433,10 @@ fn control_configuration_document(
         interfaces = interfaces(events_composed, decisions_composed, &base),
         // The membership kinds it takes part in, from the contracts it declares (iteration 05,
         // C9); a map of strings cannot fail to serialize.
-        memberships =
-            serde_json::to_string(&permguard_control_plane::handles::declaration().memberships())
-                .unwrap_or_else(|_| String::from("{}")),
+        memberships = serde_json::to_string(
+            &permguard_control_plane::handles::declaration(context.config()).memberships()
+        )
+        .unwrap_or_else(|_| String::from("{}")),
         http = transport_enabled(
             context,
             permguard_server::plane::SETTING_CONTROL_HTTP_ENABLED
@@ -700,7 +701,7 @@ mod tests {
             .volume(&volume)
             .space(PLANE, space)
             .build()
-            .register(crate::handles::declaration())
+            .register(crate::handles::declaration(config))
             .expect("the control plane registers");
         std::mem::forget(volume);
         server.with_plane_handles(PLANE, std::sync::Arc::new(registration))

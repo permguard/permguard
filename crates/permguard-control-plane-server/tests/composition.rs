@@ -14,7 +14,9 @@
 use std::sync::Arc;
 
 use permguard_core::identifier::HostId;
-use permguard_host::composition::{CompositionError, Declaration, HeadStatementV1, Host};
+use permguard_host::composition::{
+    CompositionError, Declaration, HeadStatementV1, Host, LedgerExportV1,
+};
 
 #[path = "support/host.rs"]
 mod support;
@@ -37,11 +39,20 @@ fn a_declaration_colliding_with_the_control_planes_fails_registration() {
     );
 
     let rival = host
-        .register(Declaration::new("rival").signs::<HeadStatementV1>())
-        .expect_err("another plane signing head statements");
+        .register(Declaration::new("rival").signs::<LedgerExportV1>())
+        .expect_err("another plane signing export manifests");
     assert!(
         matches!(&rival, CompositionError::Collision { first, .. } if first == "control"),
         "{rival}"
+    );
+
+    // What the Control Plane signs under its own ring is refused before anything is claimed.
+    let intruder = host
+        .register(Declaration::new("rival").signs::<HeadStatementV1>())
+        .expect_err("another plane signing head statements");
+    assert!(
+        matches!(&intruder, CompositionError::ForeignRing { ring, .. } if ring == "control.attest"),
+        "{intruder}"
     );
 }
 

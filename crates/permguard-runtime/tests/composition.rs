@@ -518,7 +518,7 @@ async fn iso_014_no_way_out_of_a_start_leaves_the_bootstrap_timer() {
                 plane,
                 true,
                 permguard_host::composition::Declaration::new(plane)
-                    .signs::<permguard_host::composition::DecisionBatchV1>(),
+                    .signs::<permguard_host::composition::LedgerExportV1>(),
             ))
         }
     };

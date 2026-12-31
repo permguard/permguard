@@ -412,12 +412,12 @@
     },
     {
       "source": "crates/permguard-host/src/composition.rs",
-      "within": ["AUTHORITY_TOKENS", "AUTHORITY_TRUST", "CONTROL_ATTEST", "DATA_ATTEST", "FIRST_PARTY_RINGS", "RING", "TYPE"],
+      "within": ["AUTHORITY_TOKENS", "AUTHORITY_TRUST", "CONTROL_ATTEST", "DATA_ATTEST", "RING", "TYPE"],
       "names": {
-        "authority tokens": 5,
-        "authority trust": 4,
-        "control attest": 5,
-        "data attest": 6,
+        "authority tokens": 4,
+        "authority trust": 3,
+        "control attest": 4,
+        "data attest": 5,
         "notp": 1
       },
       "part": "ids",
@@ -1114,16 +1114,14 @@
         "\"decisions\"": 2,
         "\"events\"": 2,
         "audit plane": 4,
-        "authority plane": 3,
-        "authority tokens": 2,
-        "authority trust": 2,
-        "control attest": 6,
-        "control plane": 8,
+        "authority plane": 2,
+        "control attest": 4,
+        "control plane": 6,
         "control planes": 4,
-        "control_…": 9,
-        "data attest": 8,
-        "data plane": 6,
-        "data_…": 10,
+        "control_…": 2,
+        "data attest": 6,
+        "data plane": 4,
+        "data_…": 3,
         "decisions": 30,
         "inventory plane": 2,
         "mirror": 15,
@@ -1173,14 +1171,6 @@
       }
     },
     {
-      "source": "crates/permguard-server/src/app.rs",
-      "until": "WP-04",
-      "names": {
-        "control_…": 2,
-        "data_…": 2
-      }
-    },
-    {
       "source": "crates/permguard-server/src/app/cli.rs",
       "until": "WP-04",
       "names": {
@@ -1200,9 +1190,7 @@
       "until": "WP-04",
       "names": {
         "control plane": 1,
-        "control_…": 3,
-        "data plane": 1,
-        "data_…": 3
+        "data plane": 1
       }
     },
     {
@@ -1846,9 +1834,7 @@
       "until": "WP-08",
       "names": {
         "\"authority\"": 1,
-        "authority plane": 2,
-        "authority tokens": 1,
-        "authority trust": 1
+        "authority plane": 1
       }
     },
     {
@@ -1951,13 +1937,7 @@
       "until": "WP-08",
       "names": {
         "PERMGUARD_KEYS_TOKENS": 2,
-        "authority tokens": 6,
-        "authority trust": 2,
-        "authority_…": 3,
-        "control attest": 3,
-        "control_…": 2,
-        "data attest": 3,
-        "data_…": 2
+        "authority tokens": 5
       }
     },
     {

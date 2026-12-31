@@ -938,9 +938,9 @@ pub fn catalog_facade(
     })
 }
 
-/// What this plane declares to the Host.
-pub fn declaration() -> permguard_host::composition::Declaration {
-    crate::handles::declaration()
+/// What this plane declares to the Host under `config`.
+pub fn declaration(config: &permguard_core::Config) -> permguard_host::composition::Declaration {
+    crate::handles::declaration(config)
 }
 
 /// The content-addressed trees this plane keeps on the volume, for deep verification: below

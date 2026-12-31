@@ -13,7 +13,8 @@
 //! | the OpenAPI document of its routes       | admission: a route no document states never starts |
 //! | its section's keys ([`settings::KEYS`])  | layered configuration: file, environment, flags    |
 //! | a typed business section                 | parsing and validation before anything starts      |
-//! | an artifact under its own ring           | the ring opened, rotated and published, the header |
+//! | a ring of its own and its custody rule   | the ring opened, rotated and published             |
+//! | an artifact signed under that ring       | the protected header and the signature             |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
 //! | the operations its routes authorize      | tokens and public grants decided by the Host       |
 //! | the contract of a task of its own        | granted, approved and leased as Permguard's are    |
@@ -37,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_host::composition::{Declaration, Registration};
+use permguard_host::composition::{Declaration, Registration, RingCustody};
 use permguard_host::membership::record::ContractRole;
 use permguard_server::App;
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
@@ -98,11 +99,13 @@ impl PlaneModule for FixturePlane {
         vec![Box::new(Working(Arc::clone(&self.working)))]
     }
 
-    /// What the Plane asks of the Host, which the Host registers and answers handles for: a
-    /// signer for its receipts under its own ring, the ring's public keys, its audit schema, the
+    /// What the Plane asks of the Host, which the Host registers and answers handles for: a ring
+    /// of its own, kept as the open-source Planes' are, a signer for its receipts under it, the ring's
+    /// public keys, its audit schema, the
     /// operation its receipts route authorizes, and the coordinator's side of its own task.
     fn declaration(&self, _: &permguard_core::Config) -> Declaration {
         Declaration::new(PLANE)
+            .keeps_ring(RING, RingCustody::Credential)
             .signs::<ReceiptV1>()
             .reads_public_keys(RING)
             .audits::<FixtureAudit>()

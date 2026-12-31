@@ -16,7 +16,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | a `PlaneModule`: id, routes, background tasks  | listeners, TLS, admission, ordered start, drain and stop       |
 | its section's keys, with `plane_setting_keys!` | layered configuration: file, environment, command line         |
 | a typed business section, a `ConfigSection`    | parsing and validation before anything binds                   |
-| an artifact signed under a ring of its own     | the ring opened, rotated and published; the JWS header         |
+| a ring of its own and its custody rule         | the ring opened, rotated, journaled and published              |
+| an artifact signed under that ring             | the protected header and the signature                         |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
 | the contract of a task of its own              | the task granted, approved and leased as Permguard's are       |
@@ -29,7 +30,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | ------------------------ | --------------------------------------------------------------------------- |
 | `src/lib.rs`             | the Plane's module, its operation, its background task, and the edition     |
 | `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
-| `src/evidence.rs`        | the receipt it signs under `fixture.attest`, and its audit schema           |
+| `src/evidence.rs`        | its ring, the receipt it signs under it, and its audit schema               |
 | `src/reports.rs`         | the contract of its own task, `fixture.report`, and what answers it         |
 | `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
 | `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
@@ -45,8 +46,10 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    State each route in the OpenAPI document `PlaneModule::contracts` hands in: its `x-permguard-endpoint` names the Plane, the credential it takes, the operation and the resource.
    A route or a gRPC service no document states stops the Plane's start, and the refusal names it.
    Name the routes a client reads before the Plane is ready, its public keys say, in `PlaneModule::open_routes`: every other one answers `plane_not_ready` until then.
-4. Declare in `PlaneModule::declaration` what the Plane signs, which public keys it reads, which audit schema it records under and which operations its routes authorize.
+4. Declare in `PlaneModule::declaration` which rings the Plane keeps, what it signs under them, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
+   `Declaration::keeps_ring` names the ring, `reme.<purpose>`, and the custody it is opened under: `RingCustody::Default` takes the Host's, `RingCustody::Credential` also refuses, under `regulated`, any but a PKCS#11 token or a KMS.
+   A signer on a ring the Plane does not keep is `None`, as when the Plane's configuration turns its signing off.
    A task of its own is a static `Contract`: its name, its version, which role provides it and the kind of membership a grant of it makes, if any.
    `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
    Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.

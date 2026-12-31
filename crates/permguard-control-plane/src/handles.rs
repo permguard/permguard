@@ -5,6 +5,7 @@
 //!
 //! | Declared                          | Handle                          | Used by                          |
 //! | --------------------------------- | ------------------------------- | -------------------------------- |
+//! | keeps `control.attest`            | none                            | the ring those are signed under  |
 //! | signs `HeadStatementV1`           | `Signer<HeadStatementV1>`       | NOTP head statements, the JWKS   |
 //! | signs `ImportCheckpointV1`        | `Signer<ImportCheckpointV1>`    | `events.import` checkpoints      |
 //! | signs `LedgerExportV1`            | `Signer<LedgerExportV1>`        | ledger and zone export manifests |
@@ -21,8 +22,8 @@ use permguard_core::PlaneContext;
 use permguard_core::identifier::HostId;
 use permguard_core::keys::PublicSet;
 use permguard_host::composition::{
-    AuditHandle, AuditSchema, DATA_ATTEST, Declaration, HeadStatementV1, ImportCheckpointV1,
-    LedgerExportV1, Registration, Signer,
+    AuditHandle, AuditSchema, CONTROL_ATTEST, DATA_ATTEST, Declaration, HeadStatementV1,
+    ImportCheckpointV1, LedgerExportV1, Registration, RingCustody, Signer,
 };
 
 use crate::PLANE;
@@ -71,14 +72,20 @@ impl AuditSchema for ControlPlaneAudit {
 /// This plane's audit handle.
 pub type Audit = AuditHandle<ControlPlaneAudit>;
 
-/// What this plane declares to the Host.
-pub fn declaration() -> Declaration {
+/// What this plane declares to the Host under `config`: the ring its head statements verify under is
+/// kept only when the configuration enables it.
+pub fn declaration(config: &permguard_core::Config) -> Declaration {
     use permguard_host::membership::contracts;
     use permguard_host::membership::record::ContractRole;
 
     // The task contracts this plane serves at the Host's listener (WP-4.4, owner decision): their
     // bodies answer `not_served_yet` until their packages bring the semantics.
-    Declaration::new(PLANE)
+    let declaration = if config.control_signing_keys_enabled() {
+        Declaration::new(PLANE).keeps_ring(CONTROL_ATTEST, RingCustody::Credential)
+    } else {
+        Declaration::new(PLANE)
+    };
+    declaration
         .signs::<HeadStatementV1>()
         // The observation checkpoints of `events.import` (WP-6.2c1).
         .signs::<ImportCheckpointV1>()
@@ -87,7 +94,7 @@ pub fn declaration() -> Declaration {
         .reads_public_keys(DATA_ATTEST)
         // The Host's presentation and the statement of the ring its heads verify under, which a
         // CLI that pins the Host identity reads before a pull (iteration 06, D9).
-        .presents_ring(permguard_host::composition::CONTROL_ATTEST)
+        .presents_ring(CONTROL_ATTEST)
         .audits::<ControlPlaneAudit>()
         .mutates(crate::store::REFS_DOMAIN)
         // Every catalog mutation is an operation of the transaction (WP-7.3a).
@@ -444,7 +451,7 @@ pub fn audit_for_tests(recorder: permguard_core::AuditRecorder) -> Audit {
     permguard_host::composition::Host::builder()
         .audit(recorder)
         .build()
-        .register(declaration())
+        .register(Declaration::new(PLANE).audits::<ControlPlaneAudit>())
         .ok()
         .and_then(|registration| registration.audit::<ControlPlaneAudit>().ok().flatten())
         .unwrap_or_else(|| unreachable!("a declared schema with a composed recorder"))
@@ -476,10 +483,20 @@ mod task_contract_tests {
 
     use permguard_host::membership::record::{ContractRole, TaskType};
 
+    /// A configuration that states nothing: every setting at its default.
+    fn config() -> permguard_core::Config {
+        permguard_core::Config::from_layers(
+            permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            [] as [&str; 0],
+            permguard_core::config::Layers::new(),
+        )
+        .expect("the defaults build a configuration")
+    }
+
     /// The task contracts this plane registers, version 1 (WP-4.4, owner decision).
     #[test]
     fn the_plane_declares_its_task_contracts() {
-        let declaration = super::declaration();
+        let declaration = super::declaration(&config());
         let contracts: Vec<(TaskType, ContractRole)> = declaration
             .tasks()
             .iter()
@@ -526,7 +543,9 @@ mod task_contract_tests {
         let host = permguard_host::composition::Host::builder()
             .gc_jobs(std::sync::Arc::clone(&jobs))
             .build();
-        let registration = host.register(super::declaration()).expect("registered");
+        let registration = host
+            .register(super::declaration(&config()))
+            .expect("registered");
         assert!(
             registration
                 .provide_gc_job(permguard_host::gc::OBJECTS, std::sync::Arc::new(NoSweep))

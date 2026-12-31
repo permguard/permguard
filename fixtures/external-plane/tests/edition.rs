@@ -31,10 +31,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::authz::{Resource, Selector};
 use permguard_core::codes::common::INVALID_ARGUMENT;
 use permguard_core::identifier::HostId;
-use permguard_external_plane_fixture::evidence::RECEIPT_ISSUED;
+use permguard_external_plane_fixture::evidence::{RECEIPT_ISSUED, RING};
 use permguard_external_plane_fixture::reports::{self, REPORT, Report};
 use permguard_external_plane_fixture::{FixturePlane, edition};
-use permguard_host::composition::Host;
+use permguard_host::composition::{Host, RingCustody};
 use permguard_host::membership::record::Limits;
 use permguard_host::membership::task::{Deferred, TaskContext, TaskHandler as _};
 use permguard_server::plane::{PlaneModule as _, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
@@ -220,6 +220,23 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         holds(&dir.join("volume"), RECEIPT_ISSUED.as_bytes()),
         "the Host's audit trail holds the receipt"
     );
+}
+
+/// The Plane keeps one ring, its own, under the rule the open-source Planes' rings are opened
+/// under: the test above signs a receipt under it.
+#[test]
+fn the_plane_keeps_its_own_ring_under_the_rule_it_declares() {
+    let (_, file) = workspace("ring", "", "");
+    let config = edition(Arc::new(AtomicBool::new(false)))
+        .config_from(Some(&file), std::iter::empty::<(String, String)>())
+        .expect("the configuration is read");
+    let kept = FixturePlane {
+        working: Arc::new(AtomicBool::new(false)),
+    }
+    .declaration(&config)
+    .kept_rings()
+    .expect("a ring of its own");
+    assert_eq!(kept, [(RING, RingCustody::Credential)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -69,10 +69,7 @@ pub use routes::{GrpcServices, Routes};
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};
-use factories::{
-    audit_sink_for, catalog_for, control_signing_keys_for, data_signing_keys_for, key_manager_for,
-    secret_store_for,
-};
+use factories::{audit_sink_for, catalog_for, key_manager_for, secret_store_for};
 
 /// A plane API bundle that can be hosted alone or beside other planes.
 pub trait PlaneModule: Send + Sync + 'static {
@@ -880,8 +877,6 @@ impl PlaneServer {
             .with_audit_factory(move |config| audit_sink_for(binary_name, config))
             .with_keys_factory(key_manager_for)
             .with_catalog_factory(catalog_for)
-            .with_control_signing_keys_factory(control_signing_keys_for)
-            .with_data_signing_keys_factory(data_signing_keys_for)
             .with_reload_handler(|| {
                 permguard_transport::reload_all();
             })

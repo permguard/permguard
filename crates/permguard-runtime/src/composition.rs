@@ -184,19 +184,6 @@ type RingFactory = Box<
         + Sync,
 >;
 
-/// Builds the key set of one Plane's space (`req1-iam-community.md` Keys): the ring of that space
-/// alone, `spaces/<plane_id>/keys/<set>`, opened, bound by the identity naming the space and
-/// recorded by the audit.
-type SpaceRingFactory = Box<
-    dyn Fn(
-            &Config,
-            &permguard_host::keys::registry::Opener<'_>,
-            permguard_host_core::ids::PlaneId,
-        ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
-        + Send
-        + Sync,
->;
-
 /// Builds the catalog of zones and ledgers a deployment keeps, from its effective configuration.
 type CatalogFactory = Box<dyn Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
 
@@ -271,8 +258,6 @@ pub struct Composition {
     keys_factory: Option<RingFactory>,
     catalog_factory: Option<CatalogFactory>,
     shared_backend: Option<SharedBackendFactory>,
-    control_signing_keys_factory: Option<SpaceRingFactory>,
-    data_signing_keys_factory: Option<SpaceRingFactory>,
     audit_factory: Option<AuditSinkFactory>,
     checkpoint_witness: Option<Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>>,
     plane_declarations: Vec<PlaneDeclarationFactory>,
@@ -325,8 +310,6 @@ impl Composition {
             keys_factory: None,
             catalog_factory: None,
             shared_backend: None,
-            control_signing_keys_factory: None,
-            data_signing_keys_factory: None,
             audit_factory: None,
             checkpoint_witness: None,
             plane_declarations: Vec::new(),
@@ -446,40 +429,6 @@ impl Composition {
     }
 
     /// Supplies how this build keeps zones and ledgers.
-    /// Names how the `attest` set of each Control Plane's space is built.
-    pub fn with_control_signing_keys_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(
-                &Config,
-                &permguard_host::keys::registry::Opener<'_>,
-                permguard_host_core::ids::PlaneId,
-            ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.control_signing_keys_factory = Some(Box::new(factory));
-
-        self
-    }
-
-    /// Names how the `attest` set of each Data Plane's space is built.
-    pub fn with_data_signing_keys_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(
-                &Config,
-                &permguard_host::keys::registry::Opener<'_>,
-                permguard_host_core::ids::PlaneId,
-            ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.data_signing_keys_factory = Some(Box::new(factory));
-
-        self
-    }
-
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
@@ -522,87 +471,6 @@ impl Composition {
         self.runs_plane(config, "data") && !self.runs_plane(config, "control")
     }
 
-    /// Opens the rings of their own the selected Planes declare a signer on (HX-3): the default
-    /// custody, the configured ring policy, Ed25519 as the first-party Planes' rings.
-    fn plane_rings(
-        &self,
-        config: &Config,
-        opener: &permguard_host::keys::registry::Opener<'_>,
-        spaces: Option<&std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>>,
-    ) -> Result<
-        Vec<(
-            permguard_host_core::ids::PlaneId,
-            permguard_host::composition::RingId,
-            Arc<permguard_host::keys::ring::Ring>,
-        )>,
-    > {
-        let mut opened = Vec::new();
-        for (plane, _, declaration) in self
-            .plane_declarations
-            .iter()
-            .filter_map(|declare| declare(config))
-        {
-            // Each space the Plane runs in holds its own copy of each of its rings.
-            let held_in = spaces
-                .into_iter()
-                .flatten()
-                .filter(|(key, _)| key.split('/').next() == Some(plane))
-                .map(|(_, space)| space.plane_id());
-            for plane_id in held_in {
-                for ring in declaration.own_rings() {
-                    let name = permguard_host_core::rings::in_space(plane_id, ring.as_str());
-                    let ring_of_space = opener
-                        .open(
-                            name,
-                            permguard_host::identity::Suite::Ed25519Sha256V1,
-                            permguard_offline::factories::ring_policy(config),
-                        )
-                        .with_context(|| format!("opening the {name} key ring"))?;
-                    opened.push((plane_id, ring, ring_of_space));
-                }
-            }
-        }
-        Ok(opened)
-    }
-
-    /// Opens the rings of their own the selected Planes of a kind the workspace does not know
-    /// declare a signer on (HX-3): such a Plane, one a build assembles from the kit beside the
-    /// open-source ones, runs in no space, since a space is one of the partition's kinds, so each
-    /// of its rings is the Host's, under the ring's own name, as every Plane's was before spaces.
-    fn spaceless_plane_rings(
-        &self,
-        config: &Config,
-        opener: &permguard_host::keys::registry::Opener<'_>,
-    ) -> Result<
-        Vec<(
-            permguard_host::composition::RingId,
-            Arc<permguard_host::keys::ring::Ring>,
-        )>,
-    > {
-        let mut rings: Vec<permguard_host::composition::RingId> = self
-            .plane_declarations
-            .iter()
-            .filter_map(|declare| declare(config))
-            .filter(|(plane, _, _)| permguard_host::credential::Space::of_plane(plane).is_none())
-            .flat_map(|(_, _, declaration)| declaration.own_rings())
-            .collect();
-        rings.sort();
-        rings.dedup();
-        rings
-            .into_iter()
-            .map(|ring| {
-                let opened = opener
-                    .open(
-                        ring.as_str(),
-                        permguard_host::identity::Suite::Ed25519Sha256V1,
-                        permguard_offline::factories::ring_policy(config),
-                    )
-                    .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
-                Ok((ring, opened))
-            })
-            .collect()
-    }
-
     /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
     /// open with beside the Host's registry.
     fn plane_actions(&self, config: &Config) -> Vec<permguard_host::audit::ActionSchema> {
@@ -623,6 +491,27 @@ impl Composition {
                 .filter_map(|declare| declare(config))
                 .flat_map(|(_, _, declaration)| declaration.own_operations().to_vec()),
         )
+    }
+
+    /// The key sets the Plane of the space `served` keeps, as it declares them under that space's
+    /// configuration.
+    fn rings_kept_by(
+        &self,
+        served: &ServedSpace,
+    ) -> Result<
+        Vec<(
+            permguard_host::composition::RingId,
+            permguard_host::composition::RingCustody,
+        )>,
+    > {
+        self.plane_declarations
+            .iter()
+            .filter_map(|declare| declare(&served.config))
+            .find(|(plane, _, _)| *plane == served.plane)
+            .map_or_else(
+                || Ok(Vec::new()),
+                |(_, _, declaration)| kept_rings(&declaration),
+            )
     }
 
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
@@ -1017,32 +906,6 @@ impl Composition {
     pub fn catalog_for(&self, config: &Config, data: &Path) -> Result<Option<Arc<dyn Catalog>>> {
         match &self.catalog_factory {
             Some(factory) => factory(config, data),
-            None => Ok(None),
-        }
-    }
-
-    /// Builds the `attest` set of the Control Plane's space `space`, when this build composes one.
-    pub fn control_signing_keys_for(
-        &self,
-        config: &Config,
-        rings: &permguard_host::keys::registry::Opener<'_>,
-        space: permguard_host_core::ids::PlaneId,
-    ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
-        match &self.control_signing_keys_factory {
-            Some(factory) => factory(config, rings, space),
-            None => Ok(None),
-        }
-    }
-
-    /// Builds the `attest` set of the Data Plane's space `space`, when this build composes one.
-    pub fn data_signing_keys_for(
-        &self,
-        config: &Config,
-        rings: &permguard_host::keys::registry::Opener<'_>,
-        space: permguard_host_core::ids::PlaneId,
-    ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
-        match &self.data_signing_keys_factory {
-            Some(factory) => factory(config, rings, space),
             None => Ok(None),
         }
     }
@@ -2722,94 +2585,76 @@ impl Composition {
                     as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
         }
         let authority_host = self.runs_plane(config, "authority");
-        // Each space's key sets (`req1-iam-community.md` Keys): opened in its space,
-        // `spaces/<plane_id>/keys/<set>`, named `<plane_id>.<kind>` and bound by the identity naming
-        // the space, so two Planes, even of one kind, never share keys or signatures.
+        // What the selected Planes declare, read once.
+        let declared: Vec<permguard_host::composition::Declaration> = self
+            .plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .map(|(_, _, declaration)| declaration)
+            .collect();
+        // Each Plane's key sets, those it declares that it keeps (`req1-iam-community.md` Keys):
+        // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
+        // them. Each in the Plane's space, `spaces/<plane_id>/keys/<set>`, named `<plane_id>.<kind>`
+        // and bound by the identity naming the space, so two Planes, even of one kind, never share
+        // keys or signatures.
         let mut space_rings: Vec<(
             permguard_host_core::ids::PlaneId,
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )> = Vec::new();
-        for space in spaces.iter().flat_map(std::collections::BTreeMap::values) {
-            use permguard_core::identifier::Kind;
-            use permguard_host::composition::{
-                AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
-            };
-            let plane_id = space.plane_id();
-            let opened = match space.kind() {
-                Kind::ControlPlane => vec![(
-                    CONTROL_ATTEST,
-                    self.control_signing_keys_for(config, &opener, plane_id)
-                        .with_context(|| format!("opening the attest key set of {plane_id}"))?,
-                )],
-                Kind::DataPlane => vec![(
-                    DATA_ATTEST,
-                    self.data_signing_keys_for(config, &opener, plane_id)
-                        .with_context(|| format!("opening the attest key set of {plane_id}"))?,
-                )],
-                // The access tokens' ring and the one the published Identity Sources are signed
-                // with, never a token: on the Host of a Server running the Authority Plane alone.
-                Kind::AuthorityPlane => vec![
-                    (
-                        AUTHORITY_TOKENS,
-                        Some(
-                            permguard_offline::factories::authority_tokens_keys_for(
-                                config, &opener, plane_id,
-                            )
-                            .with_context(|| format!("opening the tokens key set of {plane_id}"))?,
-                        ),
-                    ),
-                    (
-                        AUTHORITY_TRUST,
-                        Some(
-                            permguard_offline::factories::authority_trust_keys_for(
-                                config, &opener, plane_id,
-                            )
-                            .with_context(|| format!("opening the trust key set of {plane_id}"))?,
-                        ),
-                    ),
-                ],
-                _ => Vec::new(),
-            };
-            space_rings.extend(
-                opened
-                    .into_iter()
-                    .filter_map(|(id, ring)| ring.map(|ring| (plane_id, id, ring))),
-            );
+        let mut keepers: Vec<&Placed<'_>> = placed.iter().collect();
+        keepers.sort_by_key(|placed| placed.key);
+        for placed in keepers {
+            let plane_id = placed.space.plane_id();
+            for (ring, custody) in self.rings_kept_by(placed.served)? {
+                let opened = permguard_offline::factories::plane_ring_for(
+                    &placed.served.config,
+                    &opener,
+                    permguard_host_core::rings::in_space(plane_id, ring.as_str()),
+                    ring,
+                    custody,
+                )
+                .with_context(|| {
+                    format!(
+                        "opening the {} key set of {plane_id}",
+                        permguard_host_core::rings::set_of(ring.as_str())
+                    )
+                })?;
+                space_rings.push((plane_id, ring, opened));
+            }
         }
-        // The rings the selected Planes sign under of their own (HX-3), each named under its Plane,
-        // in each of its spaces: opened as the Host's are, so they rotate, journal, audit and
-        // answer `/host/v1/keys` like them.
-        space_rings.extend(
-            self.plane_rings(config, &opener, spaces.as_ref())
-                .context("opening the Planes' own key rings")?,
-        );
-        // Those of the Planes that run in no space, the Host's under their own names.
-        let spaceless_rings = self
-            .spaceless_plane_rings(config, &opener)
-            .context("opening the Planes' own key rings")?;
-        // The ring of the set `id` of the one space of `kind`: what the Host's streams and a
-        // process running both Planes sign and verify with.
-        let ring_of_kind = |kind: permguard_core::identifier::Kind,
-                            id: permguard_host::composition::RingId| {
-            let space = spaces
-                .iter()
-                .flat_map(std::collections::BTreeMap::values)
-                .find(|space| space.kind() == kind)?
-                .plane_id();
+        // A Plane of a kind the workspace does not know, one a build assembles from the kit beside
+        // the open-source ones, runs in no space, since a space is one of the partition's kinds: its
+        // rings are the Host's, under their own names.
+        let mut spaceless_rings: Vec<(
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )> = Vec::new();
+        for declaration in declared.iter().filter(|declaration| {
+            permguard_host::credential::Space::of_plane(declaration.plane()).is_none()
+        }) {
+            for (ring, custody) in kept_rings(declaration)? {
+                let opened = permguard_offline::factories::plane_ring_for(
+                    config,
+                    &opener,
+                    ring.as_str(),
+                    ring,
+                    custody,
+                )
+                .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
+                spaceless_rings.push((ring, opened));
+            }
+        }
+        // The ring `id` of the one Plane that keeps it: what the Host's streams and a process
+        // running both Planes sign and verify with.
+        let ring_kept = |id: permguard_host::composition::RingId| {
             space_rings
                 .iter()
-                .find(|(held, ring, _)| *held == space && *ring == id)
+                .find(|(_, ring, _)| *ring == id)
                 .map(|(_, _, ring)| Arc::clone(ring))
         };
-        let control_signing_keys = ring_of_kind(
-            permguard_core::identifier::Kind::ControlPlane,
-            permguard_host::composition::CONTROL_ATTEST,
-        );
-        let data_signing_keys = ring_of_kind(
-            permguard_core::identifier::Kind::DataPlane,
-            permguard_host::composition::DATA_ATTEST,
-        );
+        let control_signing_keys = ring_kept(permguard_host::composition::CONTROL_ATTEST);
+        let data_signing_keys = ring_kept(permguard_host::composition::DATA_ATTEST);
         // The Host's own operations ring, which the Host registers with its own space.
         let host_operations = keys.clone();
         let key_registry = Arc::new(permguard_host::keys::registry::Registry::new(
@@ -2940,12 +2785,6 @@ impl Composition {
         // The task contracts this Host speaks and the sides of them it takes: its own and those
         // its selected Planes declare (WP-4.4, ISO-007), so an approval names no task this Host
         // cannot serve.
-        let declared: Vec<permguard_host::composition::Declaration> = self
-            .plane_declarations
-            .iter()
-            .filter_map(|declare| declare(config))
-            .map(|(_, _, declaration)| declaration)
-            .collect();
         let contracts = Arc::new(
             declared
                 .iter()
@@ -4977,6 +4816,20 @@ fn objectives_checked(
     } else {
         "incomplete"
     })
+}
+
+/// The key sets `declaration` keeps, refused before one is opened when any is not its Plane's.
+fn kept_rings(
+    declaration: &permguard_host::composition::Declaration,
+) -> Result<
+    Vec<(
+        permguard_host::composition::RingId,
+        permguard_host::composition::RingCustody,
+    )>,
+> {
+    declaration
+        .kept_rings()
+        .with_context(|| format!("reading the key sets of the {} plane", declaration.plane()))
 }
 
 /// A space this Host serves, the Host's own or a Plane's: what its credential names, read from the

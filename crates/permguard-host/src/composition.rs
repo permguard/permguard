@@ -67,9 +67,15 @@ impl RingId {
         self.0
     }
 
-    /// Whether this ring is one the Host or a first-party Plane names: never a Plane's own.
-    fn is_first_party(self) -> bool {
-        FIRST_PARTY_RINGS.contains(&self)
+    /// Whether this ring is named under `plane`, `<plane>.<purpose>`: that Plane's own, which it
+    /// alone keeps and signs under. The Host's `host.*` is no Plane's, whatever a Plane is called.
+    fn is_under(self, plane: &str) -> bool {
+        plane != "host"
+            && self
+                .0
+                .strip_prefix(plane)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|purpose| !purpose.is_empty())
     }
 
     /// Whether this ring is the Host's own, kept in its own space whatever Plane signs under it.
@@ -106,19 +112,22 @@ pub const AUTHORITY_TRUST: RingId = RingId("authority.trust");
 /// The Host identity's ring: it binds every other ring, and no Plane signs under it.
 pub const HOST_IDENTITY: RingId = RingId("host.identity");
 
-/// The rings the Host and the first-party Planes name, opened by the Host whoever declares them;
-/// every other ring a Plane signs under is its own, named under it (HX-3).
-const FIRST_PARTY_RINGS: [RingId; 6] = [
-    HOST_IDENTITY,
-    HOST_OPERATIONS,
-    CONTROL_ATTEST,
-    DATA_ATTEST,
-    AUTHORITY_TOKENS,
-    AUTHORITY_TRUST,
-];
+/// The rule a Plane's key set is opened under: which custody it takes, and which ones it refuses.
+/// The Plane states it with the ring it keeps ([`Declaration::keeps_ring`]); the Host applies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingCustody {
+    /// The Host's custody, whatever it is.
+    Default,
+    /// The Host's custody, which `regulated` requires to be a PKCS#11 token or a KMS: the set signs
+    /// what others verify the Plane by.
+    Credential,
+    /// The custody stated for the access tokens (`operations.keys.rings."authority.tokens"`):
+    /// never plaintext outside `development`, and a PKCS#11 token or a KMS under `regulated`. For
+    /// the Plane that feeds the token trust alone ([`Declaration::feeds_token_trust`]).
+    Tokens,
+}
 
-/// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`] and
-/// [`AUTHORITY_TRUST`].
+/// The Plane that issues the access tokens, and alone feeds the Host the token trust.
 pub const AUTHORITY_PLANE: &str = "authority";
 
 /// The Plane artifacts allowed on [`HOST_OPERATIONS`]: each a payload the Host writes.
@@ -217,6 +226,7 @@ pub trait AuditSchema: 'static {
 pub struct Declaration {
     plane: String,
     signers: Vec<(&'static str, RingId)>,
+    kept: Vec<(RingId, RingCustody)>,
     public_rings: Vec<RingId>,
     audit: Vec<(&'static str, &'static [&'static str])>,
     audit_records: Vec<crate::audit::ActionSchema>,
@@ -258,7 +268,17 @@ impl Declaration {
         self
     }
 
-    /// Declares that this Plane signs artifact `T`, with the ring `T` names.
+    /// Declares that this Plane keeps the key set `ring`, named `<plane>.<purpose>`, opened under
+    /// the rule `custody`: the Host opens it in the Plane's space, or among its own rings for a
+    /// Plane that runs in no space, rotates it, journals it and publishes its public keys. A
+    /// signer on a ring the Plane does not keep is not composed ([`Registration::signer`]).
+    pub fn keeps_ring(mut self, ring: RingId, custody: RingCustody) -> Self {
+        self.kept.push((ring, custody));
+        self
+    }
+
+    /// Declares that this Plane signs artifact `T`, with the ring `T` names: one it keeps
+    /// ([`Self::keeps_ring`]), or the Host's own for the artifact whose payload the Host writes.
     pub fn signs<T: Artifact>(mut self) -> Self {
         self.signers.push((T::TYPE, T::RING));
         self
@@ -485,19 +505,73 @@ impl Declaration {
         &self.plane
     }
 
-    /// The rings of its own this Plane signs under, once each: every ring it declares a signer on
-    /// that is not the Host's or a first-party Plane's (HX-3). The runtime opens them before the
-    /// Plane registers.
-    pub fn own_rings(&self) -> Vec<RingId> {
-        let mut rings: Vec<RingId> = self
-            .signers
+    /// The key sets this Plane keeps, each with the rule it is opened under. The runtime opens them
+    /// before the Plane registers, so the rings of a declaration the Host would refuse are answered
+    /// as that refusal, and none is opened.
+    pub fn kept_rings(&self) -> Result<Vec<(RingId, RingCustody)>, CompositionError> {
+        self.check_rings()?;
+        let mut kept = self.kept.clone();
+        kept.sort_by_key(|(ring, _)| *ring);
+        if let Some(twice) = kept.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(CompositionError::Collision {
+                what: "key set",
+                name: twice[0].0.as_str().to_owned(),
+                first: self.plane.clone(),
+                second: self.plane.clone(),
+            });
+        }
+        Ok(kept)
+    }
+
+    /// Refuses a ring this Plane keeps or signs under that is not named under it, and one it
+    /// presents and does not sign under. A Plane's ring is its own alone: whoever signs under
+    /// `authority.tokens` decides on every Plane. `host.operations` is the Host's: a Plane signs
+    /// under it only a payload the Host writes (WP-7.10).
+    fn check_rings(&self) -> Result<(), CompositionError> {
+        if let Some((artifact, _)) = self.signers.iter().find(|(artifact, ring)| {
+            *ring == HOST_OPERATIONS && !OPERATIONS_ARTIFACTS.contains(artifact)
+        }) {
+            return Err(CompositionError::Reserved {
+                plane: self.plane.clone(),
+                artifact: (*artifact).to_owned(),
+            });
+        }
+        // The custody of the access tokens is stated for the rings of the Plane that feeds the
+        // token trust: another Plane's is opened under the Host's, so the rule would check one
+        // custody and the ring take another.
+        if let Some((ring, _)) = self
+            .kept
             .iter()
-            .map(|(_, ring)| *ring)
-            .filter(|ring| !ring.is_first_party())
-            .collect();
-        rings.sort();
-        rings.dedup();
-        rings
+            .find(|(_, custody)| *custody == RingCustody::Tokens && !self.feeds_trust)
+        {
+            return Err(CompositionError::ReservedCustody {
+                plane: self.plane.clone(),
+                ring: ring.as_str().to_owned(),
+            });
+        }
+        let signed = |ring: RingId| self.signers.iter().any(|(_, signed)| *signed == ring);
+        let foreign = self
+            .kept
+            .iter()
+            .map(|(ring, _)| *ring)
+            .chain(
+                self.signers
+                    .iter()
+                    .map(|(_, ring)| *ring)
+                    .filter(|ring| *ring != HOST_OPERATIONS),
+            )
+            .find(|ring| !ring.is_under(&self.plane))
+            // A Plane presents only a ring it signs under: the statement it answers is of the keys
+            // its own artifacts verify with, never another Plane's or the Host identity's
+            // (iteration 06, D9).
+            .or_else(|| self.presented.iter().copied().find(|ring| !signed(*ring)));
+        match foreign {
+            Some(ring) => Err(CompositionError::ForeignRing {
+                plane: self.plane.clone(),
+                ring: ring.as_str().to_owned(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The audit actions this Plane registers itself, beside the Host's registry (HX-5). The
@@ -542,8 +616,11 @@ pub enum CompositionError {
     Reserved { plane: String, artifact: String },
     /// A Plane declared a garbage-collection job the Host does not serve (WP-7.11b).
     UnknownGcJob { plane: String, job: String },
-    /// A Plane declared a ring of its own that is not named under it (HX-3).
+    /// A Plane keeps or signs under a ring that is not named under it (HX-3), or presents one it does
+    /// not sign under.
     ForeignRing { plane: String, ring: String },
+    /// A Plane that feeds no token trust keeps a ring under the custody of the access tokens.
+    ReservedCustody { plane: String, ring: String },
     /// A Plane registered an audit action outside its own domain or root, or declared one that
     /// neither it nor the Host registers (HX-5).
     ForeignAction { plane: String, action: String },
@@ -587,6 +664,11 @@ impl std::fmt::Display for CompositionError {
                 "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
                  `{plane}.<purpose>`, so it never names the Host's, a first-party Plane's or \
                  another Plane's"
+            ),
+            Self::ReservedCustody { plane, ring } => write!(
+                f,
+                "the plane `{plane}` keeps the ring `{ring}` under the custody of the access \
+                 tokens, which is for the Plane that issues them"
             ),
             Self::ForeignAction { plane, action } => write!(
                 f,
@@ -1032,48 +1114,7 @@ impl Host {
                 artifact: (*artifact).to_owned(),
             });
         }
-        // `host.operations` is the Host's: a Plane signs under it only a payload the Host writes
-        // (WP-7.10). `authority.tokens` and `authority.trust` are the Authority Plane's alone:
-        // whoever signs under them decides on every Plane.
-        if let Some((artifact, _)) = declaration.signers.iter().find(|(artifact, ring)| {
-            (*ring == HOST_OPERATIONS && !OPERATIONS_ARTIFACTS.contains(artifact))
-                || ((*ring == AUTHORITY_TOKENS || *ring == AUTHORITY_TRUST)
-                    && plane != AUTHORITY_PLANE)
-        }) {
-            return Err(CompositionError::Reserved {
-                plane,
-                artifact: (*artifact).to_owned(),
-            });
-        }
-        // A ring of its own is named under the Plane: `edge.attest` for the Plane `edge`. The
-        // Host's own `host.*` stays the Host's whatever a Plane is called.
-        if let Some(ring) = declaration.own_rings().into_iter().find(|ring| {
-            plane == "host"
-                || ring
-                    .as_str()
-                    .strip_prefix(plane.as_str())
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_none_or(str::is_empty)
-        }) {
-            return Err(CompositionError::ForeignRing {
-                plane,
-                ring: ring.as_str().to_owned(),
-            });
-        }
-        // A Plane presents only a ring it signs under: the statement it answers is of the keys its
-        // own artifacts verify with, never another Plane's or the Host identity's (iteration 06, D9).
-        if let Some(ring) = declaration.presented.iter().find(|ring| {
-            **ring == HOST_IDENTITY
-                || !declaration
-                    .signers
-                    .iter()
-                    .any(|(_, signed)| signed == *ring)
-        }) {
-            return Err(CompositionError::ForeignRing {
-                plane,
-                ring: ring.as_str().to_owned(),
-            });
-        }
+        declaration.kept_rings()?;
         // An action of its own is named and rooted under the Plane, never one the Host registers;
         // and an action nobody registers would be refused at its first record, so it is refused
         // here, where a human composing the build is watching.
@@ -6001,24 +6042,22 @@ mod tests {
     #[test]
     fn colliding_declarations_fail_registration() {
         let host = host();
-        host.register(Declaration::new("data").signs::<DecisionBatchV1>())
+        // The one ring two Planes may name is the Host's, for the artifact the Host writes.
+        host.register(Declaration::new("control").signs::<LedgerExportV1>())
             .expect("first");
-        for (second, what) in [
-            (
-                Declaration::new("other").signs::<DecisionBatchV1>(),
-                "artifact type",
+        let refused = host
+            .register(Declaration::new("other").signs::<LedgerExportV1>())
+            .expect_err("collides");
+        assert!(
+            matches!(
+                &refused,
+                CompositionError::Collision {
+                    what: "artifact type",
+                    ..
+                }
             ),
-            (
-                Declaration::new("other").signs::<EventBatchV1>(),
-                "signing ring",
-            ),
-        ] {
-            let refused = host.register(second).expect_err("collides");
-            assert!(
-                matches!(&refused, CompositionError::Collision { what: found, .. } if *found == what),
-                "{refused}"
-            );
-        }
+            "{refused}"
+        );
         let host = self::host();
         host.register(
             Declaration::new("control")
@@ -6795,20 +6834,79 @@ mod tests {
         const TIME_SENSITIVE: bool = false;
     }
 
-    /// HX-3: a Plane's own rings are the rings it signs under that the Host and the first-party
-    /// Planes do not name, once each.
+    /// ISO-007: the rings the Host opens for a Plane are those it declares that it keeps, each with
+    /// its rule; one it only signs under is not opened.
     #[test]
-    fn a_declaration_names_as_its_own_only_the_rings_nobody_else_names() {
-        let declaration = Declaration::new("edge")
-            .signs::<EdgeReceiptV1>()
-            .signs::<HeadStatementV1>()
-            .signs::<DecisionBatchV1>();
-        assert_eq!(declaration.own_rings(), vec![RingId::new("edge.attest")]);
+    fn iso_007_a_plane_keeps_the_rings_it_declares() {
+        let signed = || Declaration::new("edge").signs::<EdgeReceiptV1>();
+        let kept = signed()
+            .keeps_ring(RingId::new("edge.seal"), RingCustody::Default)
+            .keeps_ring(RingId::new("edge.attest"), RingCustody::Credential)
+            .kept_rings()
+            .expect("its own rings");
+        assert_eq!(
+            kept,
+            vec![
+                (RingId::new("edge.attest"), RingCustody::Credential),
+                (RingId::new("edge.seal"), RingCustody::Default),
+            ]
+        );
+        assert_eq!(signed().kept_rings().expect("none"), Vec::new());
+
+        // One ring is opened under one rule.
+        let twice = signed()
+            .keeps_ring(RingId::new("edge.attest"), RingCustody::Default)
+            .keeps_ring(RingId::new("edge.attest"), RingCustody::Credential)
+            .kept_rings()
+            .expect_err("stated twice");
         assert!(
-            Declaration::new("control")
-                .signs::<HeadStatementV1>()
-                .own_rings()
-                .is_empty()
+            matches!(&twice, CompositionError::Collision { what: "key set", name, .. } if name == "edge.attest"),
+            "{twice}"
+        );
+    }
+
+    /// ISO-007: a Plane keeps no ring but its own, whatever it is called, and is refused at the
+    /// declaration, before the ring is opened, and at the registration. The custody of the access
+    /// tokens is for the Plane that issues them.
+    #[test]
+    fn iso_007_a_plane_keeps_no_ring_of_the_host_or_of_another_plane() {
+        for (plane, ring) in [
+            ("edge", HOST_OPERATIONS),
+            ("edge", HOST_IDENTITY),
+            ("host", RingId::new("host.attest")),
+            ("edge", CONTROL_ATTEST),
+            ("edge", AUTHORITY_TOKENS),
+            ("control", DATA_ATTEST),
+            ("edge", RingId::new("edge")),
+            ("edge", RingId::new("edge.")),
+            ("edge", RingId::new("edgeway.attest")),
+        ] {
+            let declaration = || Declaration::new(plane).keeps_ring(ring, RingCustody::Default);
+            for refused in [
+                declaration().kept_rings().expect_err("not its own"),
+                Host::builder()
+                    .build()
+                    .register(declaration())
+                    .expect_err("not its own"),
+            ] {
+                assert!(
+                    matches!(&refused, CompositionError::ForeignRing { ring: named, .. } if named == ring.as_str()),
+                    "{plane} {}: {refused}",
+                    ring.as_str()
+                );
+            }
+        }
+        let tokens =
+            |plane: &str, ring| Declaration::new(plane).keeps_ring(ring, RingCustody::Tokens);
+        assert!(matches!(
+            tokens("edge", RingId::new("edge.attest")).kept_rings(),
+            Err(CompositionError::ReservedCustody { .. })
+        ));
+        assert!(
+            tokens(AUTHORITY_PLANE, AUTHORITY_TRUST)
+                .feeds_token_trust()
+                .kept_rings()
+                .is_ok()
         );
     }
 

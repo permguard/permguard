@@ -275,10 +275,15 @@ impl Snapshot {
             .iter()
             .filter(|space| space.kind() == permguard_core::identifier::Kind::AuthorityPlane)
         {
-            permguard_offline::factories::authority_tokens_keys_for(
+            permguard_offline::factories::plane_ring_for(
                 &config,
                 &opener,
-                authority.plane_id(),
+                permguard_host_core::rings::in_space(
+                    authority.plane_id(),
+                    permguard_host_core::rings::AUTHORITY_TOKENS,
+                ),
+                permguard_host::composition::AUTHORITY_TOKENS,
+                permguard_host::composition::RingCustody::Tokens,
             )
             .expect("authority.tokens")
             .maintain_now()

@@ -11,13 +11,11 @@ use std::sync::Arc;
 use permguard_core::{
     AuditDestination, AuditSink, BuildSettings, Config, SecretProvider, SecretStore, brand, build,
 };
+use permguard_host::composition::{RingCustody, RingId};
 use permguard_host::identity::Suite;
 use permguard_host::keys::registry::Opener;
 use permguard_host::keys::ring::{Policy, Ring};
-use permguard_host_core::ids::PlaneId;
-use permguard_host_core::rings::{
-    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, in_space,
-};
+use permguard_host_core::rings::{AUTHORITY_TOKENS, HOST_OPERATIONS};
 use permguard_std::catalog::FileCatalog;
 use permguard_std::secrets::{DirectorySecretStore, EnvironmentSecretStore};
 
@@ -77,6 +75,25 @@ pub fn ring_policy(config: &Config) -> Policy {
     }
 }
 
+/// Opens the ring named `name`, the key set `ring` of one Plane, in the space the name says or among
+/// the Host's own, under the rule `custody` its Plane declares: every ring of every Plane, of a
+/// server that starts and of an offline command on its volume, opens here
+/// (`req1-iam-community.md` Keys). It signs that Plane's artifacts and no other's.
+pub fn plane_ring_for(
+    config: &Config,
+    rings: &Opener<'_>,
+    name: &'static str,
+    ring: RingId,
+    custody: RingCustody,
+) -> anyhow::Result<Arc<Ring>> {
+    match custody {
+        RingCustody::Default => {}
+        RingCustody::Credential => credential_custody(config, ring.as_str())?,
+        RingCustody::Tokens => tokens_custody(config, name)?,
+    }
+    Ok(rings.open(name, Suite::Ed25519Sha256V1, ring_policy(config))?)
+}
+
 /// Refuses `ring`, a credential ring that takes the Host's custody, outside a PKCS#11 token or a
 /// KMS under `regulated` (iteration 06, D11). It signs head statements or sealed batches, outside a
 /// decision's wait, so a KMS is allowed; response signing on the decision path keeps its own rule.
@@ -98,77 +115,10 @@ fn credential_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `attest` set of the Control Plane's space `space`, `spaces/<plane_id>/keys/attest`: it signs
-/// what that Control Plane serves, NOTP head statements today, and no other Plane's artifact
-/// (`req1-iam-community.md` Keys).
-pub fn control_signing_keys_for(
-    config: &Config,
-    rings: &Opener<'_>,
-    space: PlaneId,
-) -> anyhow::Result<Option<Arc<Ring>>> {
-    if !config.control_signing_keys_enabled() {
-        return Ok(None);
-    }
-    credential_custody(config, CONTROL_ATTEST)?;
-
-    Ok(Some(rings.open(
-        in_space(space, CONTROL_ATTEST),
-        Suite::Ed25519Sha256V1,
-        ring_policy(config),
-    )?))
-}
-
-/// The `attest` set of the Data Plane's space `space`, `spaces/<plane_id>/keys/attest`: it signs
-/// that Data Plane's decision and event batches and, when asked, its decision responses.
-pub fn data_signing_keys_for(
-    config: &Config,
-    rings: &Opener<'_>,
-    space: PlaneId,
-) -> anyhow::Result<Option<Arc<Ring>>> {
-    if !config.data_signing_keys_enabled() {
-        return Ok(None);
-    }
-    credential_custody(config, DATA_ATTEST)?;
-
-    Ok(Some(rings.open(
-        in_space(space, DATA_ATTEST),
-        Suite::Ed25519Sha256V1,
-        ring_policy(config),
-    )?))
-}
-
-/// The `tokens` set of the Authority Plane's space `space`, `spaces/<plane_id>/keys/tokens`: it
-/// signs access tokens and status list tokens at the token endpoint, never on a decision path, so
-/// any custody may hold it; `regulated` keeps it in a PKCS#11 token or a KMS, and no profile but
-/// `development` keeps it in plaintext. Opened only by the Host of a Server running the Authority
-/// Plane.
-pub fn authority_tokens_keys_for(
-    config: &Config,
-    rings: &Opener<'_>,
-    space: PlaneId,
-) -> anyhow::Result<Arc<Ring>> {
-    authority_keys_for(config, rings, in_space(space, AUTHORITY_TOKENS))
-}
-
-/// The `trust` set of the Authority Plane's space `space`, `spaces/<plane_id>/keys/trust`: it signs
-/// the published Identity Sources, and nothing else, so every Plane trusts a server
-/// by it (`req1-iam-community.md` Who the server is). It is kept under the custody of
-/// `authority.tokens`, by the same rules: no setting of its own. Opened only by the Host of a
-/// Server running the Authority Plane.
-pub fn authority_trust_keys_for(
-    config: &Config,
-    rings: &Opener<'_>,
-    space: PlaneId,
-) -> anyhow::Result<Arc<Ring>> {
-    authority_keys_for(config, rings, in_space(space, AUTHORITY_TRUST))
-}
-
-/// One of the Authority Plane's rings, `ring`, under the custody of `authority.tokens`.
-fn authority_keys_for(
-    config: &Config,
-    rings: &Opener<'_>,
-    ring: &'static str,
-) -> anyhow::Result<Arc<Ring>> {
+/// Refuses `ring`, one that takes the custody of `authority.tokens`, in plaintext outside
+/// `development`, and outside a PKCS#11 token or a KMS under `regulated`: what it signs decides on
+/// every Plane, never on a decision path, so any other custody may hold it.
+fn tokens_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
 
@@ -191,7 +141,7 @@ fn authority_keys_for(
             profile.as_str()
         );
     }
-    Ok(rings.open(ring, Suite::Ed25519Sha256V1, ring_policy(config))?)
+    Ok(())
 }
 
 /// The capability a Host reports degraded while `authority.tokens` is kept in files on its volume.
@@ -262,6 +212,7 @@ mod tests {
         Layers, SETTING_ASSURANCE_PROFILE, SETTING_KEYS_CUSTODY, SETTING_KEYS_TOKENS_CUSTODY,
     };
     use permguard_core::identifier::HostId;
+    use permguard_host_core::rings::{CONTROL_ATTEST, DATA_ATTEST, in_space};
     use permguard_host_core::storage::volume::Volume;
 
     fn config(settings: &[(&str, &str)]) -> Config {
@@ -279,6 +230,35 @@ mod tests {
     }
 
     fn opened(tag: &str, config: &Config) -> anyhow::Result<Arc<Ring>> {
+        opened_as(
+            tag,
+            config,
+            in_space(
+                permguard_host::authz::testing::AUTHORITY_SPACE,
+                AUTHORITY_TOKENS,
+            ),
+            permguard_host::composition::AUTHORITY_TOKENS,
+            RingCustody::Tokens,
+        )
+    }
+
+    /// The ring `ring` of a Plane that runs in no space.
+    fn opened_under(
+        tag: &str,
+        config: &Config,
+        ring: RingId,
+        custody: RingCustody,
+    ) -> anyhow::Result<Arc<Ring>> {
+        opened_as(tag, config, ring.as_str(), ring, custody)
+    }
+
+    fn opened_as(
+        tag: &str,
+        config: &Config,
+        name: &'static str,
+        ring: RingId,
+        custody: RingCustody,
+    ) -> anyhow::Result<Arc<Ring>> {
         let root = std::env::temp_dir().join(format!(
             "pg-authority-tokens-{tag}-{}-{:?}",
             std::process::id(),
@@ -301,11 +281,7 @@ mod tests {
             binder: None,
             recorder: None,
         };
-        authority_tokens_keys_for(
-            config,
-            &opener,
-            permguard_host::authz::testing::AUTHORITY_SPACE,
-        )
+        plane_ring_for(config, &opener, name, ring, custody)
     }
 
     /// `production` admits `authority.tokens` in `file` custody and says so; no other custody or
@@ -380,6 +356,28 @@ mod tests {
             )
             .expect("production keeps file");
         }
+    }
+
+    /// ISO-007: a ring is opened under the rule its Plane declares, whoever the Plane is: the
+    /// Host's custody is enough for one, refused for another.
+    #[test]
+    fn iso_007_a_ring_is_opened_under_the_rule_its_plane_declares() {
+        let regulated = config(&[
+            (SETTING_ASSURANCE_PROFILE, "regulated"),
+            (SETTING_KEYS_CUSTODY, "file"),
+        ]);
+        let ring = RingId::new("edge.attest");
+        let refused = opened_under("edge-credential", &regulated, ring, RingCustody::Credential)
+            .expect_err("in files under `regulated`");
+        assert_eq!(
+            refused.to_string(),
+            "the `regulated` profile keeps `edge.attest` in a PKCS#11 token or a KMS, and its \
+             custody, the Host's, is `file`: set PERMGUARD_KEYS_CUSTODY \
+             (operations.keys.custody)"
+        );
+        let opened = opened_under("edge-default", &regulated, ring, RingCustody::Default)
+            .expect("the Host's custody");
+        assert_eq!(opened.id(), "edge.attest");
     }
 
     /// `regulated` keeps the ring in a token or a KMS, whatever the Host's custody; and no profile

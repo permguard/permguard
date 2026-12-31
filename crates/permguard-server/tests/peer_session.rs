@@ -3508,9 +3508,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     use permguard_host::composition::Declaration;
     use permguard_host::membership::record::{Role, TaskType};
     use permguard_runtime::Composition;
-    use permguard_server::plane::factories::{
-        data_signing_keys_for, key_manager_for, secret_store_for,
-    };
+    use permguard_server::plane::factories::{key_manager_for, secret_store_for};
 
     /// A service of the application's own: it hands the test the Operations API the composition
     /// built in process, which no listener serves.
@@ -3629,16 +3627,20 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         ])
         .with_secrets_factory(secret_store_for)
         .with_keys_factory(key_manager_for)
-        .with_data_signing_keys_factory(data_signing_keys_for)
         // The Data Plane's part in a membership: it ships its decisions as a member.
         .with_plane_declaration(|_| {
             Some((
                 "data",
                 true,
-                Declaration::new("data").task(
-                    &permguard_host::membership::contracts::DECISIONS_SHIP,
-                    permguard_host::membership::record::ContractRole::Provider,
-                ),
+                Declaration::new("data")
+                    .keeps_ring(
+                        permguard_host::composition::DATA_ATTEST,
+                        permguard_host::composition::RingCustody::Credential,
+                    )
+                    .task(
+                        &permguard_host::membership::contracts::DECISIONS_SHIP,
+                        permguard_host::membership::record::ContractRole::Provider,
+                    ),
             ))
         })
         .with_peer_connector({

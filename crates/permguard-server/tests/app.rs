@@ -759,7 +759,7 @@ fn test_the_context_carries_the_registered_services() {
 
 #[tokio::test]
 async fn test_two_planes_declaring_one_artifact_do_not_start() {
-    use permguard_host::composition::{DecisionBatchV1, Declaration};
+    use permguard_host::composition::{Declaration, LedgerExportV1};
 
     let path = config_file("collision", SERVABLE);
     let app = app()
@@ -767,14 +767,14 @@ async fn test_two_planes_declaring_one_artifact_do_not_start() {
             Some((
                 "edge",
                 true,
-                Declaration::new("edge").signs::<DecisionBatchV1>(),
+                Declaration::new("edge").signs::<LedgerExportV1>(),
             ))
         })
         .with_plane_declaration(|_| {
             Some((
                 "other",
                 true,
-                Declaration::new("other").signs::<DecisionBatchV1>(),
+                Declaration::new("other").signs::<LedgerExportV1>(),
             ))
         });
 

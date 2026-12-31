@@ -168,7 +168,10 @@ pub fn audit_for_tests(
     permguard_host::composition::Host::builder()
         .audit(recorder)
         .build()
-        .register(permguard_control_plane::handles::declaration())
+        .register(
+            Declaration::new(crate::PLANE)
+                .audits::<permguard_control_plane::handles::ControlPlaneAudit>(),
+        )
         .ok()
         .and_then(|registration| {
             registration

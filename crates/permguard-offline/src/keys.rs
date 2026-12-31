@@ -424,52 +424,49 @@ pub fn rings(
     held: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
     use permguard_core::identifier::Kind;
-    use permguard_host_core::rings::{
-        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
+    use permguard_host::composition::{
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, RingCustody,
     };
-    // A space's set the configuration does not enable, opened as its Plane opens it.
-    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
-        if !held(ring) {
-            return Ok(None);
-        }
-        Ok(Some(rings.open(
-            ring,
-            permguard_host::identity::Suite::Ed25519Sha256V1,
-            crate::factories::ring_policy(config),
-        )?))
-    };
-    let mut opened = vec![crate::factories::key_manager_for(config, rings)?];
+
+    let mut opened: Vec<Arc<permguard_host::keys::ring::Ring>> =
+        crate::factories::key_manager_for(config, rings)?
+            .into_iter()
+            .collect();
     for space in spaces {
-        let plane_id = space.plane_id();
-        match space.kind() {
-            Kind::ControlPlane => opened.push(
-                match crate::factories::control_signing_keys_for(config, rings, plane_id)? {
-                    Some(ring) => Some(ring),
-                    None => open_held(in_space(plane_id, CONTROL_ATTEST))?,
-                },
-            ),
-            Kind::DataPlane => opened.push(
-                match crate::factories::data_signing_keys_for(config, rings, plane_id)? {
-                    Some(ring) => Some(ring),
-                    None => open_held(in_space(plane_id, DATA_ATTEST))?,
-                },
-            ),
-            Kind::AuthorityPlane => {
-                if held(in_space(plane_id, AUTHORITY_TOKENS)) {
-                    opened.push(Some(crate::factories::authority_tokens_keys_for(
-                        config, rings, plane_id,
-                    )?));
-                }
-                if held(in_space(plane_id, AUTHORITY_TRUST)) {
-                    opened.push(Some(crate::factories::authority_trust_keys_for(
-                        config, rings, plane_id,
-                    )?));
-                }
-            }
-            _ => {}
+        // The sets of the space's Plane, each under the rule that Plane declares, and whether the
+        // configuration enables it: the Authority Plane's are always kept once held.
+        let sets = match space.kind() {
+            Kind::ControlPlane => vec![(
+                CONTROL_ATTEST,
+                RingCustody::Credential,
+                config.control_signing_keys_enabled(),
+            )],
+            Kind::DataPlane => vec![(
+                DATA_ATTEST,
+                RingCustody::Credential,
+                config.data_signing_keys_enabled(),
+            )],
+            Kind::AuthorityPlane => vec![
+                (AUTHORITY_TOKENS, RingCustody::Tokens, false),
+                (AUTHORITY_TRUST, RingCustody::Tokens, false),
+            ],
+            _ => Vec::new(),
+        };
+        for (ring, custody, enabled) in sets {
+            let name = permguard_host_core::rings::in_space(space.plane_id(), ring.as_str());
+            let custody = match (enabled, held(name), custody) {
+                (true, _, custody) | (false, true, custody @ RingCustody::Tokens) => custody,
+                // A set the configuration does not enable, still held: opened as it is kept, to
+                // be read, revoked or retired.
+                (false, true, _) => RingCustody::Default,
+                (false, false, _) => continue,
+            };
+            opened.push(crate::factories::plane_ring_for(
+                config, rings, name, ring, custody,
+            )?);
         }
     }
-    Ok(opened.into_iter().flatten().collect())
+    Ok(opened)
 }
 
 /// A build without the `kms` feature carries no client to a KMS: a configuration that names that
