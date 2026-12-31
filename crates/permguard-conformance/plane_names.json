@@ -435,7 +435,7 @@
     {
       "source": "crates/permguard-host/src/inventory.rs",
       "names": {
-        "decisions": 5,
+        "decisions": 4,
         "inventory plane": 6
       },
       "part": "platform",
@@ -1117,28 +1117,6 @@
         "mirror": 6,
         "permguard_stream": 1,
         "permguard_sync_mirror_age_seconds": 1
-      }
-    },
-    {
-      "source": "crates/permguard-runtime/src/reporting.rs",
-      "until": "WP-04",
-      "names": {
-        "decisions": 2
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/app/cli.rs",
-      "until": "WP-04",
-      "names": {
-        "permguard_decisions": 1,
-        "permguard_events": 1
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/plane/discovery.rs",
-      "until": "WP-04",
-      "names": {
-        "\"authority\"": 1
       }
     },
     {

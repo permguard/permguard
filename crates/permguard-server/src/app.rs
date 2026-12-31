@@ -60,6 +60,8 @@ pub struct App {
     #[cfg(feature = "cli")]
     verified_trees: Vec<VerifiedTree>,
     #[cfg(feature = "cli")]
+    stream_verifiers: Vec<Box<dyn permguard_host::streams::StreamVerifier>>,
+    #[cfg(feature = "cli")]
     keys_exporter: Option<KeysExporter>,
 }
 
@@ -104,6 +106,8 @@ impl App {
             audit_verifier: None,
             #[cfg(feature = "cli")]
             verified_trees: Vec::new(),
+            #[cfg(feature = "cli")]
+            stream_verifiers: Vec::new(),
             #[cfg(feature = "cli")]
             keys_exporter: None,
         }

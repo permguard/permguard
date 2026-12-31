@@ -73,6 +73,11 @@ is cut.
   No signed batch, run or file changes.
 - **For Rust callers, what the Control and the Data Plane read from their sections beyond flat settings is theirs.**
   `permguard_server::plane::control_plane_section` and `data_plane_section` are `permguard_control_plane::plane::section` and `permguard_data_plane::plane::section`.
+- **A server that carries no stream has no `streams` command.**
+  The Authority, Audit, Inventory and Platform servers refuse `streams verify` as they refuse any command they do not know, with status `2`; no volume of theirs ever held a stream.
+  The Control Plane, the Data Plane and the all-in-one servers keep it, and check the streams they checked, with the same report and exit status.
+  A binary built from the kit has it when one of its Planes gives `PlaneModule::stream_verifier`, whose check reads a copy of that Plane's streams; `App::with_stream_verifiers` takes the checks of a program that composes its own `App`, and `App::parse_from` reads a command line handed to it.
+  `permguard-server` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
 - **For Rust callers, a Plane declares its part in what a Host does as a whole.**
   `Declaration::storage` says what its space holds past a backup's barrier and whether a restore for disaster recovery leaves it awaiting `restore reconcile`.
   `Declaration::holds_tenants` says which tenants the Host reports for it, `Declaration::spools` which gauge and bounds `spool_headroom` is judged by, and `Declaration::keeps_files_alone` that it runs on no shared backend.

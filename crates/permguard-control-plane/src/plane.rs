@@ -965,6 +965,16 @@ pub fn section(
     Ok(config.with_event_producer_keys(settings::event_producer_keys(value)?))
 }
 
+/// The offline check of the streams this plane receives.
+pub fn stream_verifier() -> Option<Box<dyn permguard_host::streams::StreamVerifier>> {
+    let verifier = permguard_stream::engine::verify::Verifier::over(vec![
+        permguard_decisions::stream::descriptor(),
+        permguard_events::stream::descriptor(),
+    ])?;
+
+    Some(Box::new(verifier))
+}
+
 /// The content-addressed trees this plane keeps on the volume, for deep verification: below
 /// `spaces/`, every space's ledgers' objects, `<plane_id>/data/tenants/<tenant>/zones/<zone>/
 /// ledgers/<ledger>/objects/`, whichever plane id the Host gave it.

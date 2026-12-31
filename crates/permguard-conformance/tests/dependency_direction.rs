@@ -1106,7 +1106,7 @@ fn the_command_line_library_links_only_what_a_program_selects() {
 
 /// The server is a kit until a program selects what it owns (phase 6): built with no feature it
 /// links no argument parser and no OTLP exporter, and each Plane's adapter, as a library, links
-/// the kit and no more. A feature brings what it names: `cli` the parser, `otel` the exporter.
+/// the kit and no more. Whatever is selected, it links no engine of a Plane's evidence. A feature brings what it names: `cli` the parser, `otel` the exporter.
 #[test]
 fn the_server_kit_links_nothing_a_program_owns_until_it_is_selected() {
     const PARSER: &[&str] = &["clap"];
@@ -1116,22 +1116,44 @@ fn the_server_kit_links_nothing_a_program_owns_until_it_is_selected() {
         "opentelemetry-sdk",
         "tracing-opentelemetry",
     ];
+    // What only a Plane that keeps evidence links (ISO-003, iteration 6 WP-04): the engine of its
+    // streams and their records. The kit asks a Plane's module how one of its streams is checked.
+    const EVIDENCE: &[&str] = &[
+        "permguard-stream",
+        "permguard-decisions",
+        "permguard-events",
+    ];
     let mut problems = Vec::new();
     for (package, features, carried, absent) in [
-        ("permguard-server", "", &[][..], &[PARSER, EXPORTER][..]),
-        ("permguard-server", "cli", &[PARSER][..], &[EXPORTER][..]),
-        ("permguard-server", "otel", &[EXPORTER][..], &[PARSER][..]),
+        (
+            "permguard-server",
+            "",
+            &[][..],
+            &[PARSER, EXPORTER, EVIDENCE][..],
+        ),
+        (
+            "permguard-server",
+            "cli",
+            &[PARSER][..],
+            &[EXPORTER, EVIDENCE][..],
+        ),
+        (
+            "permguard-server",
+            "otel",
+            &[EXPORTER][..],
+            &[PARSER, EVIDENCE][..],
+        ),
         (
             "permguard-server",
             "signals,authority-refresh,kms",
             &[][..],
-            &[PARSER, EXPORTER][..],
+            &[PARSER, EXPORTER, EVIDENCE][..],
         ),
         (
             "permguard-authority-plane-server",
             "",
             &[][..],
-            &[PARSER, EXPORTER][..],
+            &[PARSER, EXPORTER, EVIDENCE][..],
         ),
         (
             "permguard-control-plane-server",

@@ -11,7 +11,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Resource;
 use permguard_core::{BuildSettings, KeyManager as _, ProductIdentity};
@@ -19,12 +18,14 @@ use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host::streams::StreamVerifier;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
-use permguard_server::{App, Cli, DefaultServerHost};
+use permguard_server::{App, DefaultServerHost};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
+use permguard_stream::engine::verify::Verifier;
 use permguard_stream::engine::{RecordCodec, Sealing, Streams};
 
 fn scratch(tag: &str) -> PathBuf {
@@ -159,7 +160,20 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     (copy, keys)
 }
 
+/// An app over the streams of two Planes, as a composition of the events' and the decisions' would
+/// be: the directory says which of the two checks it.
 fn app() -> App {
+    let over = |descriptor| -> Box<dyn StreamVerifier> {
+        Box::new(Verifier::over(vec![descriptor]).expect("one stream"))
+    };
+    bare().with_stream_verifiers(vec![
+        over(permguard_events::stream::descriptor()),
+        over(permguard_decisions::stream::descriptor()),
+    ])
+}
+
+/// An app whose Planes carry no stream.
+fn bare() -> App {
     App::new(
         ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
@@ -189,7 +203,8 @@ async fn verify_with(
     if let Some(run_keys) = run_keys {
         args.extend(["--run-keys".to_owned(), run_keys.display().to_string()]);
     }
-    let action = Cli::try_parse_from(args)
+    let action = app()
+        .parse_from(args)
         .expect("the command parses")
         .action()
         .expect("an action");
@@ -238,6 +253,33 @@ async fn an_altered_record_in_a_copied_stream_exits_two() {
         permguard_server::app::exit_code_of(&failed),
         ExitCode::FAILURE
     );
+}
+
+/// Only a build whose Planes carry a stream has the command: elsewhere its name is unknown,
+/// whatever follows it, and the help lists nothing of it.
+#[test]
+fn iso_003_a_build_that_carries_no_stream_has_no_streams_command() {
+    for args in [
+        &["demo-x", "streams"][..],
+        &["demo-x", "streams", "--help"],
+        &["demo-x", "streams", "verify", "/copy", "--keys", "/keys"],
+    ] {
+        let refused = bare().parse_from(args).expect_err("no such command");
+        assert_eq!(refused.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        assert!(
+            refused
+                .to_string()
+                .contains("unrecognized subcommand 'streams'"),
+            "{refused}"
+        );
+    }
+    let help = |app: App| {
+        app.parse_from(["demo-x", "--help"])
+            .expect_err("the help")
+            .to_string()
+    };
+    assert!(help(app()).contains("streams"));
+    assert!(!help(bare()).contains("streams"));
 }
 
 /// BUG-0116: `--run-keys` takes the producer's `host.operations` keys and verifies every run

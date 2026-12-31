@@ -127,6 +127,19 @@ fn holds(dir: &Path, needle: &[u8]) -> bool {
     })
 }
 
+/// The only directory `levels` below `dir`.
+fn below(dir: &Path, levels: usize) -> PathBuf {
+    (0..levels).fold(dir.to_owned(), |dir, _| {
+        let mut held = std::fs::read_dir(&dir)
+            .expect("listed")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.is_dir());
+        let only = held.next().expect("one directory");
+        assert!(held.next().is_none(), "{} holds one", dir.display());
+        only
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
     let (fixture_http, fixture_grpc) = (free_address(), free_address());
@@ -180,6 +193,7 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
             .filter_map(|key| key["kid"].as_str())
             .collect();
         assert!(!published.is_empty(), "{keys}");
+        std::fs::write(dir.join("fixture-keys.json"), &body).expect("the published keys are kept");
 
         // Granted publicly, the receipt is the Host's to sign under the Plane's ring, with the
         // header it writes.
@@ -243,6 +257,28 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
         "{} holds the receipt's line",
         streams.display()
     );
+    // `streams verify` checks it with what the Plane's module gives, and no other Plane's would.
+    let written = below(&streams.join("1/producer"), 2);
+    let keys = dir.join("fixture-keys.json");
+    let verifier = FixturePlane {
+        working: Arc::default(),
+    }
+    .stream_verifier()
+    .expect("the check of its stream");
+    let data = permguard_data_plane_server::module().stream_verifier();
+    assert!(verifier.describes(&written), "{}", written.display());
+    assert!(data.is_none_or(|data| !data.describes(&written)));
+    let sound = verifier.verify(&written, &keys, None).expect("read");
+    assert_eq!(sound.findings, 0, "{}", sound.report);
+    let state = written.join("STATE");
+    let mut bytes = std::fs::read(&state).expect("the stream's state");
+    let last = bytes.last_mut().expect("a state that is not empty");
+    *last ^= 1;
+    std::fs::write(&state, &bytes).expect("altered");
+    let altered = verifier.verify(&written, &keys, None).expect("read");
+    assert!(altered.findings > 0, "{}", altered.report);
+    *bytes.last_mut().expect("the same") ^= 1;
+    std::fs::write(&state, bytes).expect("put back");
 
     // The next start opens what this one kept.
     let volume = Volume::claim(&dir.join("volume"), AssuranceProfile::Development)

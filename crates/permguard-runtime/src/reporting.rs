@@ -224,17 +224,13 @@ impl Reporting {
         let counted = self.counted.of(*space.plane_id.as_bytes());
         zones
             .into_iter()
-            .map(|(tenant, zoned)| {
-                let (decisions, events) = counted.get(&tenant).copied().unwrap_or_default();
-                TenantServed {
-                    usage: Usage {
-                        bytes: held.get(&tenant).map_or(0, |held| held.bytes),
-                        decisions,
-                        events,
-                    },
-                    zones: zoned.into_iter().collect(),
-                    tenant,
-                }
+            .map(|(tenant, zoned)| TenantServed {
+                usage: Usage {
+                    bytes: held.get(&tenant).map_or(0, |held| held.bytes),
+                    ..counted.get(&tenant).copied().unwrap_or_default()
+                },
+                zones: zoned.into_iter().collect(),
+                tenant,
             })
             .collect()
     }

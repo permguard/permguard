@@ -16,8 +16,9 @@ use std::sync::Arc;
 use permguard_core::Config;
 use permguard_core::authz::Resource;
 use permguard_host::composition::{Opening, StreamProducer};
-use permguard_host::streams::{Role, Served, StreamDescriptor, StreamIdentity};
+use permguard_host::streams::{Role, Served, StreamDescriptor, StreamIdentity, StreamVerifier};
 use permguard_stream::engine::open::PlaneStreams;
+use permguard_stream::engine::verify::Verifier;
 use permguard_stream::engine::{Descriptor, RecordCodec, ResourceShape, Retention};
 use permguard_stream::layout::stream_directory;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,13 @@ pub fn open(opening: &Opening<'_>) -> anyhow::Result<Served> {
         Some(lines) => Served::default().with(STREAM, Arc::new(lines)),
         None => Served::default(),
     })
+}
+
+/// How a copy of the stream is checked offline, by the engine that wrote it.
+pub fn verifier() -> Option<Box<dyn StreamVerifier>> {
+    let verifier = Verifier::over(vec![descriptor()])?;
+
+    Some(Box::new(verifier))
 }
 
 /// Writes the line of `receipt`, durable once this answers. It writes to the disk: a route calls it

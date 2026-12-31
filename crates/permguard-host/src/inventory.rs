@@ -430,34 +430,34 @@ pub trait InventoryPlane: Send + Sync {
 /// `boot_id`, kept in memory and read by each report. A context's extension, which the Planes that
 /// decide and take events count into.
 #[derive(Debug, Default)]
-pub struct Counted(std::sync::Mutex<std::collections::BTreeMap<SpaceTenant, (u64, u64)>>);
+pub struct Counted(std::sync::Mutex<std::collections::BTreeMap<SpaceTenant, Usage>>);
 
 /// A space, by its plane id, and a tenant it serves.
 type SpaceTenant = ([u8; 16], String);
 
 impl Counted {
-    fn add(&self, plane_id: [u8; 16], tenant: &str, decisions: u64, events: u64) {
+    fn add(&self, plane_id: [u8; 16], tenant: &str, counter: fn(&mut Usage) -> &mut u64) {
         let mut held = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let counted = held.entry((plane_id, tenant.to_owned())).or_default();
-        counted.0 = counted.0.saturating_add(decisions);
-        counted.1 = counted.1.saturating_add(events);
+        let counted = counter(held.entry((plane_id, tenant.to_owned())).or_default());
+        *counted = counted.saturating_add(1);
     }
 
     /// One decision evaluated by the space `plane_id` for `tenant`.
     pub fn decision(&self, plane_id: [u8; 16], tenant: &str) {
-        self.add(plane_id, tenant, 1, 0);
+        self.add(plane_id, tenant, |used| &mut used.decisions);
     }
 
     /// One event submitted to the space `plane_id` for `tenant`.
     pub fn event(&self, plane_id: [u8; 16], tenant: &str) {
-        self.add(plane_id, tenant, 0, 1);
+        self.add(plane_id, tenant, |used| &mut used.events);
     }
 
-    /// The decisions and events of the space `plane_id` since this process started, by tenant.
-    pub fn of(&self, plane_id: [u8; 16]) -> std::collections::BTreeMap<String, (u64, u64)> {
+    /// What the space `plane_id` counted since this process started, by tenant: its counters alone,
+    /// no `bytes`, which its Plane measures.
+    pub fn of(&self, plane_id: [u8; 16]) -> std::collections::BTreeMap<String, Usage> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

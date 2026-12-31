@@ -19,7 +19,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | a ring of its own and its custody rule         | the ring opened, rotated, journaled and published              |
 | an artifact signed under that ring             | the protected header and the signature                         |
 | what it keeps of its own                       | opened in its space, handed back to its routes and tasks alone |
-| a stream of its own, sealed under that ring    | the stream run, collected and shown as Permguard's are         |
+| a stream of its own, sealed under that ring    | the stream run, shown and verified as Permguard's are          |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
 | the contract of a task of its own              | the task granted, approved and leased as Permguard's are       |
@@ -71,6 +71,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    A stream's batch `typ`, its record domain, its ring and its task are named under the Plane, `reme.<name>`, and the engine refuses any that is not.
    The start is refused when the Plane opens a stream it does not declare, or seals one under a key set it does not declare.
    A Plane that runs in no space keeps its streams in the Host's, and `GET /host/v1/streams` shows them beside Permguard's.
+   Give the engine's check of them in `PlaneModule::stream_verifier`: the binary's `streams verify` reads a copy of one with it, and a binary none of whose Planes gives one has no such command.
 7. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
 8. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
 

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use permguard_core::Config;
+use permguard_host::streams::StreamVerifier;
 
 use super::{App, VerifiedTree};
 use crate::banner::Banner;
@@ -20,6 +21,9 @@ use crate::command::{
     Action, AuditCommand, Cli, Command, KeysCommand, StreamsCommand, VolumeCommand,
 };
 use crate::logging;
+
+/// The command over the streams' directories, which only a build that carries streams has.
+const STREAMS: &str = "streams";
 
 impl App {
     /// Supplies how this build checks an audit trail.
@@ -31,6 +35,14 @@ impl App {
         F: Fn(&Path, Option<&Path>, Option<&Path>) -> Result<String> + Send + Sync + 'static,
     {
         self.audit_verifier = Some(Box::new(verifier));
+
+        self
+    }
+
+    /// Supplies how this build checks a stream's directory: the verifier of each Plane that carries
+    /// streams. A build with none has no `streams` command.
+    pub fn with_stream_verifiers(mut self, verifiers: Vec<Box<dyn StreamVerifier>>) -> Self {
+        self.stream_verifiers = verifiers;
 
         self
     }
@@ -72,12 +84,44 @@ impl App {
 
     /// Parses this application's own command set, exiting the process on a usage error.
     pub fn parse(&self) -> Cli {
-        let matches = self.decorate(Cli::command()).get_matches();
-
-        match Cli::from_arg_matches(&matches) {
+        match self.parse_from(std::env::args_os()) {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         }
+    }
+
+    /// Parses `arguments`, the program's name first, as [`Self::parse`] parses the process's.
+    pub fn parse_from<I, T>(&self, arguments: I) -> std::result::Result<Cli, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let mut command = self.decorate(Cli::command());
+        let carries_streams = !self.stream_verifiers.is_empty();
+        if !carries_streams {
+            // No Plane of this build carries a stream: the command is not listed, and whatever
+            // follows its name is not read.
+            command = command.mut_subcommand(STREAMS, |_| {
+                ClapCommand::new(STREAMS)
+                    .hide(true)
+                    .disable_help_flag(true)
+                    .arg(
+                        clap::Arg::new("rest")
+                            .num_args(0..)
+                            .trailing_var_arg(true)
+                            .allow_hyphen_values(true),
+                    )
+            });
+        }
+        let matches = command.try_get_matches_from_mut(arguments)?;
+        if !carries_streams && matches.subcommand_name() == Some(STREAMS) {
+            return Err(command.error(
+                clap::error::ErrorKind::InvalidSubcommand,
+                format!("unrecognized subcommand '{STREAMS}'"),
+            ));
+        }
+
+        Cli::from_arg_matches(&matches)
     }
 
     /// Parses the command line and runs what it resolved to, mapping the outcome to an exit code.
@@ -267,7 +311,7 @@ impl App {
                         keys,
                         run_keys,
                     },
-            }) => verify_streams(directory, keys, run_keys.as_deref(), out),
+            }) => self.verify_streams(directory, keys, run_keys.as_deref(), out),
             Action::Named(Command::Volume {
                 what:
                     VolumeCommand::Claim {
@@ -306,6 +350,36 @@ impl App {
             .with_context(|| format!("checking the audit trail in {}", directory.display()))?;
 
         writeln!(out, "{summary}").context("writing the result")?;
+
+        Ok(())
+    }
+
+    /// `streams verify <dir> --keys <file> [--run-keys <file>]` (WP-5.7c): the report of the Plane
+    /// that carries the stream the directory names, or of the first one where none does, and a
+    /// [`NegativeCheck`](crate::command::NegativeCheck) when a check found an alteration.
+    fn verify_streams(
+        &self,
+        directory: &Path,
+        keys: &Path,
+        run_keys: Option<&Path>,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let verifier = self
+            .stream_verifiers
+            .iter()
+            .find(|verifier| verifier.describes(directory))
+            .or(self.stream_verifiers.first())
+            .context("this build cannot check a stream")?;
+
+        let verdict = verifier.verify(directory, keys, run_keys)?;
+        writeln!(out, "{}", verdict.report).context("writing the result")?;
+        if verdict.findings > 0 {
+            return Err(anyhow::Error::new(crate::command::NegativeCheck(format!(
+                "the stream in {} does not verify: {} finding(s)",
+                directory.display(),
+                verdict.findings
+            ))));
+        }
 
         Ok(())
     }
@@ -361,63 +435,6 @@ fn acts_on_a_volume(action: &Action) -> Option<&'static str> {
         }) => Some("a volume verification"),
         _ => None,
     }
-}
-
-/// `streams verify <dir> --keys <file> [--run-keys <file>]` (WP-5.7c): the report, and a
-/// [`NegativeCheck`] when a check found an alteration. The run statements are verified under the
-/// `host.operations` keys when given (BUG-0116).
-fn verify_streams(
-    directory: &Path,
-    keys: &Path,
-    run_keys: Option<&Path>,
-    out: &mut dyn Write,
-) -> Result<()> {
-    let descriptors = [
-        permguard_decisions::stream::descriptor(),
-        permguard_events::stream::descriptor(),
-    ];
-    let text = std::fs::read_to_string(keys)
-        .with_context(|| format!("reading the keys in {}", keys.display()))?;
-    // Both streams are signed under one ring, `data.attest`.
-    debug_assert!(
-        descriptors
-            .iter()
-            .all(|descriptor| descriptor.ring == descriptors[0].ring)
-    );
-    let keys = permguard_stream::engine::verify::Keys::from_document(&text, descriptors[0].ring)
-        .map_err(anyhow::Error::msg)
-        .with_context(|| format!("reading the keys in {}", keys.display()))?;
-    let run_keys = match run_keys {
-        Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("reading the run keys in {}", path.display()))?;
-            permguard_stream::engine::verify::Keys::from_document(
-                &text,
-                permguard_host_core::rings::HOST_OPERATIONS,
-            )
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("reading the run keys in {}", path.display()))?
-            .keys
-        }
-        None => Vec::new(),
-    };
-    let report = permguard_stream::engine::verify::verify_directory_under(
-        directory,
-        &keys,
-        &run_keys,
-        &descriptors,
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))
-    .with_context(|| format!("checking the stream in {}", directory.display()))?;
-    writeln!(out, "{}", report.render()).context("writing the result")?;
-    if !report.sound() {
-        return Err(anyhow::Error::new(crate::command::NegativeCheck(format!(
-            "the stream in {} does not verify: {} finding(s)",
-            directory.display(),
-            report.findings.len()
-        ))));
-    }
-    Ok(())
 }
 
 /// The exit status of a failed run: an incomplete drain is its own status, `75`, so an

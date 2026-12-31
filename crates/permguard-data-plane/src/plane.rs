@@ -32,6 +32,19 @@ pub fn section(
     config.with_log_destination(destination, include)
 }
 
+/// The offline check of the streams this plane produces, those of the evidence this build carries.
+#[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+pub fn stream_verifier() -> Option<Box<dyn permguard_host::streams::StreamVerifier>> {
+    let verifier = permguard_stream::engine::verify::Verifier::over(vec![
+        #[cfg(feature = "decision-evidence")]
+        permguard_decisions::stream::descriptor(),
+        #[cfg(feature = "event-evidence")]
+        permguard_events::stream::descriptor(),
+    ])?;
+
+    Some(Box::new(verifier))
+}
+
 /// The evidence streams this plane serves under `config`, enabled or not: those of the evidence
 /// this build carries.
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]

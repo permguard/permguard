@@ -140,16 +140,10 @@ pub struct PlaneConfiguration {
 /// Interfaces are added by whoever serves them — the plane knows its own name and keys, and only
 /// the module that mounts an interface knows that it did.
 pub fn plane_configuration(config: &Config, plane: PlaneName) -> PlaneConfiguration {
-    // The Authority Plane publishes the key set every token verifies under at its API's own path.
-    let keys_path = if plane == PlaneName::AUTHORITY {
-        "authority"
-    } else {
-        plane.public_name()
-    };
     let jwks_uri = discovered_planes(config)
         .into_iter()
         .find(|held| held.id == plane.public_name())
-        .map(|held| format!("{}/{keys_path}/v1/keys", held.http_base))
+        .map(|held| format!("{}/{}/v1/keys", held.http_base, plane.public_name()))
         .unwrap_or_default();
 
     let streams_endpoint = discovered_planes(config)

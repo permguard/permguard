@@ -3834,6 +3834,7 @@ sections:
     tests:
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_stream_commands_answer_the_same_over_both_transports
       - crates/permguard-server/tests/streams_verify.rs::an_altered_record_in_a_copied_stream_exits_two
+      - crates/permguard-server/tests/streams_verify.rs::iso_003_a_build_that_carries_no_stream_has_no_streams_command
       - crates/permguard-stream/src/engine/tests.rs::an_altered_record_fails_the_offline_check
     gaps:
       - "recorded divergence: `streams verify <dir> --keys` is served by each server binary, not the permguard CLI, and is tested in permguard-server"

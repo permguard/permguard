@@ -86,15 +86,7 @@ const KIT: &[Held] = &[
     ("transport", ""),
 ];
 
-/// The evidence engines, which the runtime and the kit link for the Planes that keep them.
-const EVIDENCE_UNTIL_04: &[Held] = &[
-    ("decisions", "stream"),
-    ("events", "storage stream"),
-    ("stream", ""),
-];
-/// The same but for the stream engine, which the shared backend's adapter links too.
-const EVIDENCE_UNTIL_04_STREAM_ASIDE: &[Held] =
-    &[("decisions", "stream"), ("events", "storage stream")];
+/// The stream engine, whose consumers the shared backend's adapter keeps.
 const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
 
 /// What a binary adds to the kit: its command line, its signals, its custodies and its exporter.
@@ -283,10 +275,7 @@ const BUILDS: &[Build] = &[
                 ("audit-plane-server", "bin default"),
             ],
         ],
-        until: &[
-            ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
-            ("WP-06", STREAM_UNTIL_06),
-        ],
+        until: &[("WP-06", STREAM_UNTIL_06)],
     },
     Build {
         package: "permguard-authority-plane-server",
@@ -302,10 +291,7 @@ const BUILDS: &[Build] = &[
                 ("authority-plane-server", "bin default"),
             ],
         ],
-        until: &[
-            ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
-            ("WP-06", STREAM_UNTIL_06),
-        ],
+        until: &[("WP-06", STREAM_UNTIL_06)],
     },
     Build {
         package: "permguard-control-plane-server",
@@ -322,7 +308,6 @@ const BUILDS: &[Build] = &[
             ],
         ],
         until: &[
-            ("WP-04", &[("events", "storage")]),
             // The Authority Plane the binary may serve beside it (`runtime.planes`).
             ("WP-09", AUTHORITY),
             ("WP-09", &[("authority-plane-postgres-s3", "")]),
@@ -348,10 +333,7 @@ const BUILDS: &[Build] = &[
                 ("inventory-plane-server", "bin default"),
             ],
         ],
-        until: &[
-            ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
-            ("WP-06", STREAM_UNTIL_06),
-        ],
+        until: &[("WP-06", STREAM_UNTIL_06)],
     },
     Build {
         package: "permguard-platform-plane-server",
@@ -362,7 +344,7 @@ const BUILDS: &[Build] = &[
             PLATFORM,
             &[("platform-plane-server", "bin default")],
         ],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     // Every Plane in one process.
     Build {
@@ -446,45 +428,45 @@ const BUILDS: &[Build] = &[
         package: "permguard-server",
         selected: Selected::Only(""),
         holds: &[KIT],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-server",
         selected: Selected::Only("authority-refresh cli kms otel signals"),
         holds: &[KIT, BINARY],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     // The custody no released binary selects.
     Build {
         package: "permguard-server",
         selected: Selected::Only("pkcs11"),
         holds: &[KIT, &[("offline", "pkcs11"), ("server", "pkcs11")]],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     // A Plane with a database of its own, as those of the Enterprise platform.
     Build {
         package: "permguard-server",
         selected: Selected::Only("database"),
         holds: &[KIT, TABLES, &[("server", "database")]],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-audit-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, AUDIT],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-authority-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, AUTHORITY],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, CONTROL],
-        until: &[("WP-04", &[("events", "storage")])],
+        until: &[],
     },
     Build {
         package: "permguard-data-plane-server",
@@ -496,13 +478,13 @@ const BUILDS: &[Build] = &[
         package: "permguard-inventory-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, INVENTORY],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     Build {
         package: "permguard-platform-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, PLATFORM],
-        until: &[("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[],
     },
     // The client's library, under each of its features (ISO-008).
     Build {

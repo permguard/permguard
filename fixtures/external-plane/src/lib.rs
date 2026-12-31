@@ -16,7 +16,7 @@
 //! | a ring of its own and its custody rule   | the ring opened, rotated and published             |
 //! | an artifact signed under that ring       | the protected header and the signature             |
 //! | what it keeps of its own                 | opened in its space, handed back to it alone       |
-//! | a stream of its own under that ring      | run, collected and shown as Permguard's are        |
+//! | a stream of its own under that ring      | run, shown and verified as Permguard's are         |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
 //! | the operations its routes authorize      | tokens and public grants decided by the Host       |
 //! | the contract of a task of its own        | granted, approved and leased as Permguard's are    |
@@ -44,6 +44,7 @@ use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
 use permguard_host::composition::{Declaration, Opened, Opening, Registration, RingCustody};
 use permguard_host::membership::record::ContractRole;
+use permguard_host::streams::StreamVerifier;
 use permguard_server::App;
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
 
@@ -103,6 +104,11 @@ impl PlaneModule for FixturePlane {
     /// What it keeps, opened before it serves: the routes read it back with `PlaneContext::state`.
     fn open(&self, opening: &Opening<'_>) -> anyhow::Result<Opened> {
         Ok(Opened::with_state(Receipts::open(opening)?).with_streams(journal::open(opening)?))
+    }
+
+    /// What `streams verify` checks a copy of its stream with, in a binary with a command line.
+    fn stream_verifier(&self) -> Option<Box<dyn StreamVerifier>> {
+        journal::verifier()
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {

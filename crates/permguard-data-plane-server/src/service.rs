@@ -196,6 +196,10 @@ impl PlaneModule for DataPlaneModule {
         permguard_data_plane::plane::section(config, section)
     }
 
+    fn stream_verifier(&self) -> Option<Box<dyn permguard_host::streams::StreamVerifier>> {
+        permguard_data_plane::plane::stream_verifier()
+    }
+
     fn http_routes(&self, context: &PlaneContext<'_>) -> Routes {
         let state = plane_state(context);
 

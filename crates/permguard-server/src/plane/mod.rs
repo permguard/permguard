@@ -185,6 +185,13 @@ pub trait PlaneModule: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// How a copy of one of the streams this plane carries is checked offline: what `streams
+    /// verify` runs over a directory of one. A plane that carries none, the default, gives none,
+    /// and a build none of whose planes gives one has no such command.
+    fn stream_verifier(&self) -> Option<Box<dyn permguard_host::streams::StreamVerifier>> {
+        None
+    }
+
     /// The paths where `Authorization` is answered by the route, not read as a bearer token: a
     /// token endpoint, which the boundary hands it to unread and which refuses a client secret
     /// itself, `invalid_client`. The default names none.
@@ -889,7 +896,7 @@ impl PlaneServer {
         // What the offline commands read on a stopped volume: a ring's journal for
         // `keys export --directory` (WP-3.4), the Host's trails, their checkpoints and anchors for
         // `audit verify --directory` (WP-3.7), the Planes' content-addressed trees for
-        // `volume verify`.
+        // `volume verify`, and their streams' own checks for `streams verify`.
         #[cfg(feature = "cli")]
         let app = app
             .with_keys_exporter(|directory| {
@@ -900,6 +907,12 @@ impl PlaneServer {
                 self.planes
                     .iter()
                     .flat_map(|plane| plane.module().verified_trees())
+                    .collect(),
+            )
+            .with_stream_verifiers(
+                self.planes
+                    .iter()
+                    .filter_map(|plane| plane.module().stream_verifier())
                     .collect(),
             );
         let mut app = app

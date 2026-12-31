@@ -137,6 +137,10 @@ impl PlaneModule for ControlPlaneModule {
         permguard_control_plane::plane::verified_trees()
     }
 
+    fn stream_verifier(&self) -> Option<Box<dyn permguard_host::streams::StreamVerifier>> {
+        permguard_control_plane::plane::stream_verifier()
+    }
+
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
         let mut services = permguard_control_plane::plane::services(&self.composition);
         // The Hosts the Authority Plane revoked, their memberships here suspended.

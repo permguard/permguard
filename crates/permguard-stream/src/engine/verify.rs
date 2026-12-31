@@ -33,12 +33,14 @@
 //! and every other check still runs (BUG-0117). An error is only a directory, a file or a key
 //! document that cannot be read.
 
+use anyhow::Context as _;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, read_hex};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use permguard_core::keys::Jwk;
+use permguard_host::streams::{StreamVerifier, Verdict};
 use permguard_host_core::storage::write::read_view;
 use permguard_host_core::storage::{Dir, format};
 
@@ -828,6 +830,126 @@ fn verify_consumer(
         ));
     }
     Ok(())
+}
+
+/// The stream the directory `path` holds, as its own files name it, nothing verified: the first
+/// run its journal opens, the one its STATE keeps, its anchor's checkpoint or its first batch that
+/// reads. `None` where no file of it names a stream.
+fn stream_named(path: &Path) -> Option<KeyView> {
+    let dir = Dir::open(path).ok()?;
+    let of_statement = |envelope: &[u8]| {
+        statement_of(envelope)
+            .ok()
+            .map(|statement| KeyView::of(&statement.key))
+    };
+    let of_batch = |bytes: &[u8]| {
+        SealedBatch::decode(bytes)
+            .and_then(|batch| batch.envelope_unverified())
+            .ok()
+            .map(|envelope| envelope.stream_key)
+    };
+    let view = |name: &str| read_view(&dir, name, format::VIEW).ok().flatten();
+
+    if let Ok((frames, _)) = dir
+        .subdir("records", false)
+        .and_then(|records| permguard_host_core::storage::journal::read_frames_and_tail(&records))
+        && let Some(key) = frames
+            .iter()
+            .filter(|frame| frame.kind == RUN_OPEN)
+            .find_map(|frame| of_statement(&frame.payload))
+    {
+        return Some(key);
+    }
+    if let Some(base) = view("STATE")
+        .and_then(|bytes| super::state::State::decode(&bytes).ok())
+        .and_then(|state| state.base)
+        && let Some(key) = of_statement(&base.statement)
+    {
+        return Some(key);
+    }
+    if let Some(anchor) = view(ANCHOR).and_then(|bytes| Anchor::decode(&bytes).ok())
+        && let Some(key) = of_batch(&anchor.checkpoint)
+    {
+        return Some(key);
+    }
+    let batches = dir.subdir("batches", false).ok()?;
+    let runs = batches.subdirs().unwrap_or_default();
+    let held = runs
+        .iter()
+        .filter_map(|run| batches.subdir(run, false).ok());
+    std::iter::once(&batches)
+        .chain(held.collect::<Vec<_>>().iter())
+        .find_map(|dir| {
+            batch_files(dir)
+                .unwrap_or_default()
+                .into_iter()
+                .find_map(|(_, _, name)| of_batch(&dir.read(&name).ok()??))
+        })
+}
+
+/// The offline check of the streams `descriptors` describe, one Plane's: what its module gives
+/// `streams verify`.
+pub struct Verifier {
+    descriptors: Vec<Descriptor>,
+}
+
+impl Verifier {
+    /// The check over `descriptors`; `None` over none, for a build that carries no stream.
+    pub fn over(descriptors: Vec<Descriptor>) -> Option<Self> {
+        (!descriptors.is_empty()).then_some(Self { descriptors })
+    }
+
+    /// The descriptor of the stream `directory` names.
+    fn described(&self, directory: &Path) -> Option<&Descriptor> {
+        let named = stream_named(directory)?;
+        self.descriptors.iter().find(|descriptor| {
+            descriptor.plane == named.plane && descriptor.stream_type == named.stream_type
+        })
+    }
+}
+
+impl StreamVerifier for Verifier {
+    fn describes(&self, directory: &Path) -> bool {
+        self.described(directory).is_some()
+    }
+
+    fn verify(
+        &self,
+        directory: &Path,
+        keys: &Path,
+        run_keys: Option<&Path>,
+    ) -> anyhow::Result<Verdict> {
+        let text = std::fs::read_to_string(keys)
+            .with_context(|| format!("reading the keys in {}", keys.display()))?;
+        // A directory that names none of these streams is read as the first one's: what is wrong
+        // with it is a finding, and its keys are still those of a ring this build knows.
+        let ring = self
+            .described(directory)
+            .or(self.descriptors.first())
+            .map_or("", |descriptor| descriptor.ring);
+        let keys = Keys::from_document(&text, ring)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("reading the keys in {}", keys.display()))?;
+        let run_keys = match run_keys {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .with_context(|| format!("reading the run keys in {}", path.display()))?;
+                Keys::from_document(&text, permguard_host_core::rings::HOST_OPERATIONS)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("reading the run keys in {}", path.display()))?
+                    .keys
+            }
+            None => Vec::new(),
+        };
+        let report = verify_directory_under(directory, &keys, &run_keys, &self.descriptors)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+            .with_context(|| format!("checking the stream in {}", directory.display()))?;
+
+        Ok(Verdict {
+            report: report.render(),
+            findings: report.findings.len(),
+        })
+    }
 }
 
 /// The descriptor a batch names, among `descriptors`.
