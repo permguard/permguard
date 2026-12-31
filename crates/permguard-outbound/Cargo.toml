@@ -1,0 +1,105 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-outbound"
+description = "What a Host asks of other servers: the platform record and what the Authority Plane publishes, read into the trust it verifies with; its registrations, its reports and its trails, sent; the sessions of the memberships it follows. A Host dials out with it and listens nowhere."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+# Nothing by default: a composition selects what its Host asks of others.
+[features]
+# The Platform Plane's document, read into the platform record, and the Authority Plane's key set
+# and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
+# request, over https, each server proved by its credential under `platform.anchor`.
+authority-refresh = [
+    "permguard-peer-client/http",
+    "permguard-peer-client/resolve",
+    "dep:permguard-authority-contract",
+    "dep:permguard-tls",
+    "dep:anyhow",
+    "dep:http",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    # A connection to the Plane's addresses, each within a bound of its own (req5 P6).
+    "dep:permguard-net",
+    # Its tasks run on the caller's runtime.
+    "dep:tokio",
+    "dep:tokio-rustls",
+    "dep:bytes",
+]
+# The Host's Key registration at the Control Plane a space follows, and the tokens of its
+# credentials, its own and each space's, which the calls below carry.
+registration = ["permguard-peer-client/http", "permguard-peer-client/authority"]
+# A credential that is an X.509-SVID, read from the SPIFFE Workload API, which answers over gRPC: a
+# build without it refuses such a credential by name.
+svid = ["permguard-peer-client/grpc"]
+# The Host's calls at the partition's Audit and Inventory Plane in another process
+# (`shared_planes::peers`): enrolment, key registration, the trail shipped and the report sent, on
+# their Peer API over REST, each with the caller's token from its credential.
+# Each delivery runs as blocking work on the caller's runtime, never on its workers (req5 P2).
+shared-planes = ["registration", "dep:anyhow", "dep:tokio"]
+# The membership session's member half: how a member space reaches the Control Plane it follows,
+# one TLS 1.3 connection and one session per exchange, each with the space's token from its
+# credential. A Host that only dials out links this and no listener.
+peer = [
+    # A server Host reaches its shared Planes beside its memberships.
+    "shared-planes",
+    "svid",
+    "dep:permguard-contracts",
+    "dep:permguard-tls",
+    "dep:tonic",
+    "dep:hyper-util",
+    "dep:tokio-rustls",
+    "dep:futures-core",
+    "dep:tower",
+]
+
+[dependencies]
+permguard-core.workspace = true
+# The Host the calls are made for: its trust, its record, its trails, its sessions.
+permguard-host.workspace = true
+permguard-host-core.workspace = true
+# How a peer is reached, trusted and shown a credential.
+permguard-peer-client.workspace = true
+# The paths of the Authority Plane's documents.
+permguard-authority-contract = { workspace = true, optional = true }
+# The Peer API's contract, which is the Host's.
+permguard-contracts = { workspace = true, features = ["host-client"], optional = true }
+permguard-net = { workspace = true, optional = true }
+permguard-tls = { workspace = true, optional = true }
+base64.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+anyhow = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"], optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
+
+[dev-dependencies]
+# The tests drive every call.
+permguard-outbound = { path = ".", features = ["authority-refresh", "peer"] }
+permguard-host = { workspace = true, features = ["test-support"] }
+# An address that drops every connection (`testing::Blackhole`).
+permguard-net = { workspace = true, features = ["test-support"] }
+rcgen.workspace = true
+# A signature and a secret of a test's own.
+ring.workspace = true
+zeroize.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

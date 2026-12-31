@@ -16,7 +16,7 @@
 #   what it links     no server, Plane server adapter, listener, transport, telemetry exporter,
 #                     generated contract or argument parser; no engine it did not select; the
 #                     round over the Host's tasks only with `sync`; and the one network client
-#                     every Host needs since IAM Community, the client library's REST half over
+#                     every Host needs since IAM Community, `permguard-outbound` over REST and
 #                     TLS, which reads the Platform Plane and reaches the partition's Audit and
 #                     Inventory Plane (`authority-refresh`, `shared-planes`)
 #   how much          no more packages than the profile's budget: the count measured when the
@@ -36,8 +36,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target/native-fixture}"
 # What no profile of the application links, by library name as `cargo tree` prints it.
 NEVER="permguard_server permguard_transport permguard_telemetry permguard_data_plane_server
 permguard_control_plane_server permguard_authority_plane_server permguard_all_in_one
-permguard_control_plane permguard_authority_plane permguard_contracts permguard_cli axum tonic
-tower_http opentelemetry clap"
+permguard_control_plane permguard_authority_plane permguard_contracts permguard_client permguard_cli
+axum tonic tower_http opentelemetry clap"
 
 # What each selection brings.
 brings() {
@@ -51,10 +51,11 @@ brings() {
 # Everything a selection can bring: what a profile that did not select it may not link.
 SELECTABLE="permguard_language_cedar permguard_language_rego cedar_policy regorus permguard_sync"
 
-# What every profile links: the composition the application asked for, and the client its Host
-# reads the Platform Plane with and reaches the shared Planes with, over TLS.
+# What every profile links: the composition the application asked for, and what its Host reads the
+# Platform Plane with and reaches the shared Planes with, over TLS.
 ALWAYS="permguard_embedded permguard_data_plane permguard_host permguard_runtime permguard_std
-permguard_mirror permguard_evaluator permguard_client permguard_peer_client permguard_tls hyper rustls"
+permguard_mirror permguard_evaluator permguard_outbound permguard_peer_client permguard_tls hyper
+rustls"
 
 budget_of() {
     case "$1" in
@@ -67,7 +68,7 @@ budget_of() {
 # The most packages a profile may link, the application counted: measured on 2026-12-18 at
 # 139, 206 and 207 (136, 203 and 204 resolved for Linux). IAM Community grew each profile by the
 # X.509 parser every Host reads its credentials with, `x509-parser` and its ASN.1 and time crates,
-# and by the Platform Plane's client every Host needs, `permguard-client` over hyper and rustls; on
+# and by the Platform Plane's client every Host needs, over hyper and rustls; on
 # 2026-11-17 they were 83, 156 and 157.
 BUDGET_NONE=146
 BUDGET_CEDAR=216

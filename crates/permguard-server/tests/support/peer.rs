@@ -749,7 +749,7 @@ impl permguard_core::Service for Registers {
                 .and_then(|held| held.of(&data.identifier).and_then(|held| held.space))
                 .expect("the Data Plane's space");
             let trusted = Arc::clone(&self.trusted);
-            let coordinator = permguard_client::registration::PeerCoordinator::new(
+            let coordinator = permguard_outbound::registration::PeerCoordinator::new(
                 self.identifier.clone(),
                 &self.url,
                 Arc::new(move |space| {

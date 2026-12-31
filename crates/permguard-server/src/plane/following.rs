@@ -14,12 +14,12 @@
 
 use std::sync::Arc;
 
-use permguard_client::registration::PeerCoordinator;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::server::UnderPublished;
 use permguard_host::credential::SpaceCredentials;
 use permguard_host::membership::registration::host::Followed;
+use permguard_outbound::registration::PeerCoordinator;
 
 use super::in_process::{Parts, Registrants};
 

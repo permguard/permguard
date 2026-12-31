@@ -74,6 +74,7 @@ const KIT: &[Held] = &[
     ("id", ""),
     ("objects", ""),
     ("offline", ""),
+    ("outbound", "peer registration shared-planes svid"),
     ("owner-only", ""),
     ("peer-client", "authority grpc http resolve"),
     ("runtime", ""),
@@ -83,27 +84,6 @@ const KIT: &[Held] = &[
     ("tls", ""),
     ("transport", ""),
 ];
-
-/// What the kit speaks to a peer with: the client's library, with the contracts and the mirror it
-/// brings whatever is asked of it.
-const CLIENT_UNTIL_03: &[Held] = &[
-    ("client", "authority grpc http peer shared-planes"),
-    ("contracts", "control control-client data data-client"),
-    ("language-core", ""),
-    ("mirror", ""),
-    ("notp", ""),
-];
-const CONTROL_CLIENT_UNTIL_03: &[Held] = &[
-    ("client", "authority grpc http peer shared-planes"),
-    ("contracts", "control-client data data-client"),
-    ("mirror", ""),
-];
-const DATA_CLIENT_UNTIL_03: &[Held] = &[
-    ("client", "authority grpc http peer shared-planes"),
-    ("contracts", "control control-client"),
-];
-/// The same in a binary, which also reads the Platform Plane's document with it.
-const REFRESH_UNTIL_03: &[Held] = &[("client", "authority-refresh")];
 
 /// The evidence engines and the file catalog, which the runtime and the kit link for the Planes
 /// that keep them.
@@ -126,6 +106,7 @@ const CATALOG_UNTIL_04: &[Held] = &[("std", "catalog")];
 const BINARY: &[Held] = &[
     ("net", ""),
     ("offline", "kms"),
+    ("outbound", "authority-refresh"),
     ("server", "authority-refresh cli kms otel signals"),
 ];
 
@@ -216,8 +197,8 @@ const TRANSPORTS: &[Held] = &[("peer-client", "grpc http resolve")];
 const CLIENT_FULL: &[Held] = &[
     (
         "client",
-        "audit authority authority-refresh catalog decisions documents events full grpc host http \
-         inventory notp pdp temporal",
+        "audit authority catalog decisions documents events full grpc host http inventory notp pdp \
+         temporal",
     ),
     (
         "contracts",
@@ -226,7 +207,6 @@ const CLIENT_FULL: &[Held] = &[
     ),
     ("language-core", ""),
     ("mirror", ""),
-    ("net", ""),
     ("notp", ""),
     ("peer-client", "authority grpc http resolve"),
 ];
@@ -247,7 +227,9 @@ const COMMANDS: &[Held] = &[
     ("host", ""),
     ("host-core", ""),
     ("languages", "evaluate"),
+    ("net", ""),
     ("offline", "kms"),
+    ("outbound", "authority-refresh"),
     ("std", "secrets"),
     ("stream", ""),
 ];
@@ -296,8 +278,6 @@ const BUILDS: &[Build] = &[
             ],
         ],
         until: &[
-            ("WP-03", CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
             ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
             ("WP-06", STREAM_UNTIL_06),
         ],
@@ -317,8 +297,6 @@ const BUILDS: &[Build] = &[
             ],
         ],
         until: &[
-            ("WP-03", CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
             ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
             ("WP-06", STREAM_UNTIL_06),
         ],
@@ -338,8 +316,6 @@ const BUILDS: &[Build] = &[
             ],
         ],
         until: &[
-            ("WP-03", CONTROL_CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
             ("WP-04", &[("events", "storage")]),
             ("WP-04", CATALOG_UNTIL_04),
             // The Authority Plane the binary may serve beside it (`runtime.planes`).
@@ -351,11 +327,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-data-plane-server",
         selected: Selected::Released,
         holds: &[KIT, BINARY, DATA, &[("data-plane-server", "bin default")]],
-        until: &[
-            ("WP-03", DATA_CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
-            ("WP-04", CATALOG_UNTIL_04),
-        ],
+        until: &[("WP-04", CATALOG_UNTIL_04)],
     },
     Build {
         package: "permguard-inventory-plane-server",
@@ -372,8 +344,6 @@ const BUILDS: &[Build] = &[
             ],
         ],
         until: &[
-            ("WP-03", CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
             ("WP-04", EVIDENCE_UNTIL_04_STREAM_ASIDE),
             ("WP-06", STREAM_UNTIL_06),
         ],
@@ -387,11 +357,7 @@ const BUILDS: &[Build] = &[
             PLATFORM,
             &[("platform-plane-server", "bin default")],
         ],
-        until: &[
-            ("WP-03", CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
-            ("WP-04", EVIDENCE_UNTIL_04),
-        ],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     // Every Plane in one process.
     Build {
@@ -422,17 +388,7 @@ const BUILDS: &[Build] = &[
                 ("platform-plane-server", "bin"),
             ],
         ],
-        until: &[
-            (
-                "WP-03",
-                &[
-                    ("client", "authority grpc http peer shared-planes"),
-                    ("contracts", "control-client"),
-                ],
-            ),
-            ("WP-03", REFRESH_UNTIL_03),
-            ("WP-04", CATALOG_UNTIL_04),
-        ],
+        until: &[("WP-04", CATALOG_UNTIL_04)],
     },
     // The operator's command line: every surface of the client, every language, and what it does
     // offline on the stores of every Plane, on either backend.
@@ -485,50 +441,45 @@ const BUILDS: &[Build] = &[
         package: "permguard-server",
         selected: Selected::Only(""),
         holds: &[KIT],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-server",
         selected: Selected::Only("authority-refresh cli kms otel signals"),
         holds: &[KIT, BINARY],
-        until: &[
-            ("WP-03", CLIENT_UNTIL_03),
-            ("WP-03", REFRESH_UNTIL_03),
-            ("WP-04", EVIDENCE_UNTIL_04),
-        ],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     // The custody no released binary selects.
     Build {
         package: "permguard-server",
         selected: Selected::Only("pkcs11"),
         holds: &[KIT, &[("offline", "pkcs11"), ("server", "pkcs11")]],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     // A Plane with a database of its own, as those of the Enterprise platform.
     Build {
         package: "permguard-server",
         selected: Selected::Only("database"),
         holds: &[KIT, TABLES, &[("server", "database")]],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-audit-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, AUDIT],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-authority-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, AUTHORITY],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, CONTROL],
         until: &[
-            ("WP-03", CONTROL_CLIENT_UNTIL_03),
             ("WP-04", &[("events", "storage")]),
             ("WP-04", CATALOG_UNTIL_04),
         ],
@@ -537,19 +488,19 @@ const BUILDS: &[Build] = &[
         package: "permguard-data-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, DATA],
-        until: &[("WP-03", DATA_CLIENT_UNTIL_03), ("WP-04", CATALOG_UNTIL_04)],
+        until: &[("WP-04", CATALOG_UNTIL_04)],
     },
     Build {
         package: "permguard-inventory-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, TABLES, INVENTORY],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-platform-plane-server",
         selected: Selected::Only(""),
         holds: &[KIT, PLATFORM],
-        until: &[("WP-03", CLIENT_UNTIL_03), ("WP-04", EVIDENCE_UNTIL_04)],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     // The client's library, under each of its features (ISO-008).
     Build {
@@ -760,64 +711,6 @@ const BUILDS: &[Build] = &[
         ],
         until: &[("WP-03", TRANSFER_UNTIL_03), ("WP-03", HOST_UNTIL_03)],
     },
-    // What a server reads the Platform and the Authority Plane with, and reaches a peer with.
-    Build {
-        package: "permguard-client",
-        selected: Selected::Only("http grpc authority-refresh"),
-        holds: &[
-            CLIENT,
-            TRANSPORTS,
-            &[
-                ("client", "authority-refresh grpc http"),
-                ("contracts", "authority authority-client"),
-                ("net", ""),
-            ],
-        ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
-    },
-    Build {
-        package: "permguard-client",
-        selected: Selected::Only("http grpc shared-planes"),
-        holds: &[
-            CLIENT,
-            TRANSPORTS,
-            &[
-                ("client", "authority grpc http shared-planes"),
-                ("contracts", "authority authority-client"),
-                ("peer-client", "authority"),
-            ],
-        ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-03", HOST_UNTIL_03),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
-    },
-    Build {
-        package: "permguard-client",
-        selected: Selected::Only("peer"),
-        holds: &[
-            CLIENT,
-            TRANSPORTS,
-            &[
-                ("client", "authority grpc http peer shared-planes"),
-                ("contracts", "authority authority-client host host-client"),
-                ("peer-client", "authority"),
-            ],
-        ],
-        until: &[
-            ("WP-03", TRANSFER_UNTIL_03),
-            ("WP-05", HOST_UNTIL_05),
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-        ],
-    },
     // Every surface, as the command line and Permguard Admin link it.
     Build {
         package: "permguard-client",
@@ -923,9 +816,9 @@ const BUILDS: &[Build] = &[
         holds: &[
             EMBEDDED,
             &[
-                ("client", "authority-refresh http"),
                 ("embedded", "authority-refresh"),
                 ("net", ""),
+                ("outbound", "authority-refresh"),
                 ("peer-client", "http resolve"),
                 ("tls", ""),
             ],
@@ -938,18 +831,14 @@ const BUILDS: &[Build] = &[
         holds: &[
             EMBEDDED,
             &[
-                ("client", "authority grpc http peer shared-planes"),
                 ("contracts", "authority authority-client host host-client"),
                 ("embedded", "membership"),
+                ("outbound", "peer registration shared-planes svid"),
                 ("peer-client", "authority grpc http resolve"),
                 ("tls", ""),
             ],
         ],
-        until: &[
-            ("WP-03", CONTROL_CONTRACT),
-            ("WP-03", DATA_CONTRACT),
-            ("WP-04", EVIDENCE_UNTIL_04),
-        ],
+        until: &[("WP-04", EVIDENCE_UNTIL_04)],
     },
     Build {
         package: "permguard-embedded",
@@ -957,8 +846,8 @@ const BUILDS: &[Build] = &[
         holds: &[
             EMBEDDED,
             &[
-                ("client", "authority http shared-planes"),
                 ("embedded", "shared-planes"),
+                ("outbound", "registration shared-planes"),
                 ("peer-client", "authority http"),
                 ("tls", ""),
             ],

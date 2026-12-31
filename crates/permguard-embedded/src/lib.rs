@@ -189,7 +189,7 @@ impl Builder {
         // The Audit and Inventory Plane the platform record names in another process, reached on
         // their Peer API as a server Host reaches them (D-889).
         #[cfg(feature = "shared-planes")]
-        let composition = composition.with_shared_peers(permguard_client::shared_planes::peers);
+        let composition = composition.with_shared_peers(permguard_outbound::shared_planes::peers);
 
         Ok((
             Embedded {
@@ -229,11 +229,11 @@ impl permguard_core::Service for Following {
 /// Publishes the Control Plane the Data Plane of `context` follows, when it follows one.
 #[cfg(feature = "membership")]
 fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
-    use permguard_client::registration::{PeerCoordinator, SpaceSources};
     use permguard_host::authz::AuthorityTrust;
     use permguard_host::authz::server::UnderPublished;
     use permguard_host::credential::SpaceCredentials;
     use permguard_host::membership::registration::host::Followed;
+    use permguard_outbound::registration::{PeerCoordinator, SpaceSources};
 
     let Some(followed) = context.extension::<Followed>() else {
         return Ok(());
@@ -368,11 +368,11 @@ impl Embedded {
     }
 
     /// Reads the Platform Plane's document into the platform record, and fetches the Authority
-    /// Plane's key set and status lists it names with the client library, over https, each server
+    /// Plane's key set and status lists it names with `permguard-outbound`, over https, each server
     /// proved under `platform.anchor`: every Host reads them, so without it the start is refused.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_refresh(self) -> Self {
-        use permguard_client::authority_refresh;
+        use permguard_outbound::authority_refresh;
 
         self.compose(|composition| {
             composition.with_authority_refresh(|trust, source, observing| {
@@ -412,7 +412,7 @@ impl Embedded {
     pub fn with_membership(self) -> Self {
         self.compose(|composition| {
             composition
-                .with_peer_connector(permguard_client::peer::connector)
+                .with_peer_connector(permguard_outbound::peer::connector)
                 // The Control Plane the Data Plane follows, where the Host registers its keys
                 // before any session.
                 .with_service(Box::new(Following))

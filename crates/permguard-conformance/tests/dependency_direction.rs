@@ -239,6 +239,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "permguard-net",
             "permguard-client",
             "permguard-peer-client",
+            "permguard-outbound",
         ],
     ),
     // Generated contracts have one owner, and a domain selects none of them (RD-9): only an
@@ -270,6 +271,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "permguard-runtime",
             "permguard-client",
             "permguard-peer-client",
+            "permguard-outbound",
             "permguard-std",
             "tokio",
         ],
@@ -283,6 +285,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "tokio",
             "permguard-client",
             "permguard-peer-client",
+            "permguard-outbound",
         ],
     ),
     // A client speaks the request model and compiles no policy language (RD-6).
@@ -354,6 +357,7 @@ const NOT_A_DECISION: &[&str] = &[
     "permguard-stream",
     "permguard-client",
     "permguard-peer-client",
+    "permguard-outbound",
     "permguard-contracts",
     "permguard-tls",
     "permguard-languages",
@@ -445,6 +449,7 @@ const SERVER_SIDE: &[&str] = &[
 const NO_CLIENT: &[&str] = &[
     "permguard-client",
     "permguard-peer-client",
+    "permguard-outbound",
     "permguard-contracts",
     "rustls",
 ];
@@ -858,6 +863,7 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
         "permguard-peer-client",
+        "permguard-outbound",
         "permguard-contracts",
         "rustls",
         "tokio-rustls",
@@ -924,7 +930,7 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
 
 /// The Data Plane embedded over a Host composed for it (`permguard-embedded`) links the headless
 /// runtime and no server: built by itself, no listener, no transport, no telemetry exporter, no
-/// network client, no generated contract, no TLS stack and no argument parser. A client arrives
+/// network client, no generated contract, no TLS stack and no argument parser. What dials out arrives
 /// only with the adapter an application selects, the Authority refresh, and never a server's; a
 /// shared Plane only with the feature that composes it, its domain and never its server.
 #[test]
@@ -935,6 +941,7 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
         "permguard-peer-client",
+        "permguard-outbound",
         "permguard-contracts",
         "permguard-audit-plane",
         "permguard-inventory-plane",
@@ -985,12 +992,14 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     // The member side is a client too: the peer channel's initiator, over the shared TLS policy.
     let member = carried_with("permguard-embedded", "membership");
     for (feature, linked) in [("authority-refresh", &refreshing), ("membership", &member)] {
-        if !linked.contains("permguard-client") {
+        if !linked.contains("permguard-outbound") {
             problems.push(format!(
-                "with `{feature}`, it does not link permguard-client"
+                "with `{feature}`, it does not link permguard-outbound"
             ));
         }
         for name in [
+            // What a Host asks of other servers is not a client's library, with its surfaces.
+            "permguard-client",
             "permguard-server",
             "permguard-transport",
             "permguard-telemetry",
@@ -1262,6 +1271,7 @@ const NOT_A_RECORD: &[&str] = &[
     "permguard-embedded",
     "permguard-client",
     "permguard-peer-client",
+    "permguard-outbound",
     "permguard-contracts",
     "permguard-tls",
     "permguard-languages",
@@ -1453,6 +1463,7 @@ fn an_embedded_data_plane_links_only_the_languages_it_selects() {
         "permguard-std",
         "permguard-client",
         "permguard-peer-client",
+        "permguard-outbound",
         "permguard-contracts",
         "axum",
         "tonic",
@@ -1535,9 +1546,9 @@ fn an_embedded_data_plane_links_only_the_languages_it_selects() {
 #[test]
 fn a_client_links_only_the_transports_it_selects() {
     const SURFACES: &str = "catalog,notp,decisions,events,pdp,temporal,host,authority,documents";
-    // The peer channel's initiator is a client too: it links the shared TLS policy, and neither
-    // the listener side nor a server.
-    let peer = carried_with("permguard-client", "peer");
+    // The peer channel's initiator dials out too, for its Host: it links the shared TLS policy, and
+    // neither the listener side nor a server.
+    let peer = carried_with("permguard-outbound", "peer");
     assert!(
         peer.contains("permguard-tls")
             && !peer.contains("permguard-transport")

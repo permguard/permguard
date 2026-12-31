@@ -550,7 +550,7 @@
       ],
       "paths": [
         "crates/permguard-host/src/authz/authority.rs",
-        "crates/permguard-client/src/authority_refresh.rs",
+        "crates/permguard-outbound/src/authority_refresh.rs",
         "crates/permguard-runtime/src/composition.rs"
       ],
       "line": "Contact::Attested|Self::Attested =>|^\\s*Attested,$",

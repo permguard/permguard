@@ -94,10 +94,10 @@ impl App {
                 // How this Host, as a member, reaches the Control Planes its spaces follow: each
                 // session with the token of the space it acts for, the server proved by its
                 // credential as the identifier the space's configuration names.
-                .with_peer_connector(permguard_client::peer::connector)
+                .with_peer_connector(permguard_outbound::peer::connector)
                 // How this Host reaches the Audit and Inventory Plane its platform record names
                 // when they run elsewhere: on their Peer API, each proved under `platform.anchor`.
-                .with_shared_peers(permguard_client::shared_planes::peers)
+                .with_shared_peers(permguard_outbound::shared_planes::peers)
                 // Every listener and what it demands of its clients (WP-2.11).
                 .with_listeners(crate::plane::listeners::listeners),
             #[cfg(feature = "cli")]
@@ -159,9 +159,9 @@ impl App {
     }
 
     /// The Platform Plane's document, read into the platform record, and the Authority Plane's key
-    /// set and lists it names, fetched by the client library over https, each server proved under
+    /// set and lists it names, fetched by `permguard-outbound` over https, each server proved under
     /// `platform.anchor` (RD-11; `req1-iam-community.md` Platform Plane): every Host reads them.
-    /// The same library reads a space's X.509-SVID and the published mapping that names it.
+    /// So are a space's X.509-SVID and the published mapping that names it (`svid`).
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_client(mut self) -> Self {
         self.composition = self

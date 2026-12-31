@@ -13,7 +13,6 @@
 //! | [`remote`], [`catalog`] | what can be asked: the six NOTP verbs, and the zone/ledger catalog |
 //! | [`host`] | the Operations API over REST and gRPC: status and identity today (TC-1) |
 //! | [`credentials`], [`dpop`], `token_source` | what a connection shows and a request carries: the client's credential, its key's DPoP proofs, and the tokens it gets per destination and listener profile |
-//! | `registration` | a Host's Key registration at the Control Plane a space follows, on its Peer API, its server proved under the published Identity Sources |
 //! | [`store`], [`objects`], [`checkpoint`] | where the local half lives, and what it holds |
 //! | [`verify`], [`pull`] | the proof discipline, and the fetch cycle that respects it |
 //!
@@ -53,16 +52,9 @@ compile_error!(
 pub mod grpc;
 
 // The generated contracts the gRPC transport speaks, where the surfaces name them.
-#[cfg(all(
-    feature = "grpc",
-    any(
-        feature = "authority",
-        feature = "documents",
-        feature = "authority-refresh"
-    )
-))]
+#[cfg(all(feature = "grpc", any(feature = "authority", feature = "documents")))]
 pub mod authority_v1;
-#[cfg(all(feature = "grpc", any(feature = "host", feature = "peer")))]
+#[cfg(all(feature = "grpc", feature = "host"))]
 pub mod host_v1;
 #[cfg(feature = "grpc")]
 pub mod pdp_v1;
@@ -76,8 +68,6 @@ pub mod attestation;
 pub mod audit;
 #[cfg(feature = "authority")]
 pub mod authority;
-#[cfg(feature = "authority-refresh")]
-pub mod authority_refresh;
 #[cfg(feature = "catalog")]
 pub mod catalog;
 #[cfg(feature = "notp")]
@@ -100,14 +90,8 @@ mod host_proto;
 pub mod inventory;
 #[cfg(feature = "pdp")]
 pub mod pdp;
-#[cfg(feature = "peer")]
-pub mod peer;
-#[cfg(all(feature = "authority", feature = "http"))]
-pub mod registration;
 #[cfg(all(feature = "notp", feature = "http"))]
 pub mod remote_http;
-#[cfg(feature = "shared-planes")]
-pub mod shared_planes;
 #[cfg(feature = "temporal")]
 pub mod temporal;
 

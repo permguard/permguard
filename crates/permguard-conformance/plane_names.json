@@ -601,6 +601,75 @@
       "reason": "a signed type"
     },
     {
+      "source": "crates/permguard-outbound/Cargo.toml",
+      "names": {
+        "authority_…": 1
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane: the feature that reads what it publishes"
+    },
+    {
+      "source": "crates/permguard-outbound/src/authority_refresh.rs",
+      "names": {
+        "::authority": 1,
+        "authority plane": 13,
+        "permguard_authority": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
+      "source": "crates/permguard-outbound/src/authority_refresh.rs",
+      "names": {
+        ".well-known/permguard-platform": 1,
+        "permguard_platform": 3,
+        "platform plane": 5
+      },
+      "part": "platform",
+      "reason": "the platform record"
+    },
+    {
+      "source": "crates/permguard-outbound/src/registration.rs",
+      "names": {
+        "authority plane": 2
+      },
+      "part": "authorization",
+      "reason": "how a Host reaches and trusts the Authority Plane"
+    },
+    {
+      "source": "crates/permguard-outbound/src/registration.rs",
+      "names": {
+        "control plane": 1
+      },
+      "part": "platform",
+      "reason": "the registration every Host makes, at the shared Planes too"
+    },
+    {
+      "source": "crates/permguard-outbound/src/registration.rs",
+      "names": {
+        "platform plane": 1
+      },
+      "part": "platform",
+      "reason": "the platform record"
+    },
+    {
+      "source": "crates/permguard-outbound/src/shared_planes.rs",
+      "names": {
+        "audit plane": 7,
+        "inventory plane": 7
+      },
+      "part": "platform",
+      "reason": "the shipping and the reports every Host makes"
+    },
+    {
+      "source": "crates/permguard-outbound/src/shared_planes.rs",
+      "names": {
+        "platform plane": 1
+      },
+      "part": "platform",
+      "reason": "the platform record"
+    },
+    {
       "source": "crates/permguard-peer-client/Cargo.toml",
       "names": {
         "\"authority\"": 1

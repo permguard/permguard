@@ -53,6 +53,9 @@ permguard-decisions = { workspace = true, features = ["stream"] }
 # The event record and its chain, for `permguard events --verify`.
 permguard-events = { workspace = true, features = ["stream"] }
 permguard-client = { workspace = true, features = ["full"] }
+# The Identity Sources the Authority Plane publishes, which a remote's credential is proved under
+# (`proof`), read as a Host reads them.
+permguard-outbound = { workspace = true, features = ["authority-refresh"] }
 permguard-notp.workspace = true
 permguard-objects.workspace = true
 # Offline volume administration, the same code the server runs: no server, no listener.

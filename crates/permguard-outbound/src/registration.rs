@@ -159,14 +159,14 @@ impl SpaceSources {
                 // map to when an external PKI issued it (An external PKI).
                 files.naming(credential.identifier.to_string())
             }
-            #[cfg(feature = "grpc")]
+            #[cfg(feature = "svid")]
             Source::Svid { socket, id } => CertificateCredential::svid(socket, Some(id))?,
             // The Workload API answers over gRPC: a build without that transport refuses the
             // source by name rather than show no credential.
-            #[cfg(not(feature = "grpc"))]
+            #[cfg(not(feature = "svid"))]
             Source::Svid { .. } => {
                 return Err(
-                    "the space's credential is an X.509-SVID of the Workload API, which needs permguard-client's `grpc` feature"
+                    "the space's credential is an X.509-SVID of the Workload API, which needs permguard-outbound's `svid` feature"
                         .to_owned(),
                 );
             }

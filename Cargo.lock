@@ -2511,6 +2511,7 @@ dependencies = [
  "permguard-mirror",
  "permguard-notp",
  "permguard-objects",
+ "permguard-outbound",
  "permguard-peer-client",
  "permguard-platform-plane-server",
  "permguard-postgres",
@@ -2724,6 +2725,7 @@ dependencies = [
  "permguard-notp",
  "permguard-objects",
  "permguard-offline",
+ "permguard-outbound",
  "permguard-owner-only",
  "permguard-peer-client",
  "permguard-postgres",
@@ -2749,15 +2751,9 @@ dependencies = [
 name = "permguard-client"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-stream",
  "base64 0.23.1",
- "bytes",
  "futures-core",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "permguard-authority-contract",
  "permguard-client",
  "permguard-contracts",
@@ -2766,7 +2762,6 @@ dependencies = [
  "permguard-host-core",
  "permguard-language-core",
  "permguard-mirror",
- "permguard-net",
  "permguard-notp",
  "permguard-objects",
  "permguard-peer-client",
@@ -2778,9 +2773,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "tonic",
- "tower",
  "tracing",
  "zeroize",
 ]
@@ -3064,7 +3057,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "permguard-audit-plane",
- "permguard-client",
  "permguard-core",
  "permguard-data-plane",
  "permguard-embedded",
@@ -3076,6 +3068,7 @@ dependencies = [
  "permguard-mirror",
  "permguard-objects",
  "permguard-offline",
+ "permguard-outbound",
  "permguard-runtime",
  "permguard-std",
  "serde",
@@ -3433,6 +3426,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-outbound"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "permguard-authority-contract",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-host-core",
+ "permguard-net",
+ "permguard-outbound",
+ "permguard-peer-client",
+ "permguard-tls",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tonic",
+ "tower",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "permguard-owner-only"
 version = "0.1.0"
 dependencies = [
@@ -3579,7 +3606,6 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "permguard-authority-contract",
- "permguard-client",
  "permguard-conformance",
  "permguard-contracts",
  "permguard-core",
@@ -3590,6 +3616,7 @@ dependencies = [
  "permguard-host-core",
  "permguard-objects",
  "permguard-offline",
+ "permguard-outbound",
  "permguard-peer-client",
  "permguard-postgres",
  "permguard-runtime",

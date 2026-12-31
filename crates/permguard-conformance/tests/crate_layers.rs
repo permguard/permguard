@@ -79,6 +79,7 @@ const LAYERS: &[&[&str]] = &[
         "permguard-host-postgres",
         "permguard-host-postgres-s3",
         "permguard-offline",
+        "permguard-outbound",
         "permguard-runtime",
         "permguard-std",
         "permguard-stream",
@@ -226,6 +227,11 @@ const APART: &[Apart] = &[
         why: "a program with no Host links it",
     },
     Apart {
+        from: &["permguard-client"],
+        to: "permguard-outbound",
+        why: "what a Host asks of other servers brings the Host with it",
+    },
+    Apart {
         from: &[
             "permguard-audit-plane-server",
             "permguard-authority-plane-server",
@@ -252,18 +258,12 @@ struct Exception {
 /// cannot be crossed again unnoticed.
 const KNOWN_EXCEPTIONS: &[Exception] = &[
     // The credentials, certificates and clock the client takes from the Host move beneath it in
-    // WP-03; its `peer` and `host` features keep the Host until the memberships' records are in a
-    // crate of their own.
+    // WP-03; its `host` feature keeps the Host until the memberships' records are in a crate of
+    // their own.
     Exception {
         from: "permguard-client",
         to: "permguard-host",
         until: "WP-05",
-    },
-    // What the server kit speaks to a peer with is the client's library today.
-    Exception {
-        from: "permguard-server",
-        to: "permguard-client",
-        until: "WP-03",
     },
 ];
 

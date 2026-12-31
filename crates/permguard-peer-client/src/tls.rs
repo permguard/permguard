@@ -616,7 +616,8 @@ impl fmt::Display for NotExpected {
 impl std::error::Error for NotExpected {}
 
 /// Why the handshake `refused` was refused, when it is a server that is not the identifier
-/// expected ([`TlsOptions::expect_identifier`]).
+/// expected ([`TlsOptions::expect_identifier`]): what the REST transport answers it as.
+#[cfg(any(feature = "http", test))]
 pub(crate) fn not_expected(refused: &rustls::Error) -> Option<String> {
     match refused {
         rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => other

@@ -30,17 +30,17 @@ event-evidence = ["permguard-data-plane/event-evidence"]
 #
 # The Authority Plane's key set and status lists, fetched over REST or gRPC by the scheme of its
 # URL, for an application whose callers present access tokens.
-authority-refresh = ["dep:permguard-client", "permguard-client/authority-refresh"]
+authority-refresh = ["dep:permguard-outbound", "permguard-outbound/authority-refresh"]
 # The membership side: the Data Plane joins the Control Plane it follows, `dataPlane.control`, from
 # an invitation, and this Host reaches it over sessions it opens itself, each with the Data Plane's
 # credential and token, to mirror its policies and ship its decisions and events. It binds no
 # listener.
-membership = ["dep:permguard-client", "permguard-client/peer"]
+membership = ["dep:permguard-outbound", "permguard-outbound/peer"]
 # The partition's Audit and Inventory Plane when the platform record names them in another
 # process: the Host enrolls and registers there, ships its trails (`audit.ship`) and sends its
 # report (`inventory.report`) on their Peer API, as a server Host does, each server proved under
 # `platform.anchor`. Without it, a record naming one this process does not run refuses the start.
-shared-planes = ["dep:permguard-client", "permguard-client/shared-planes"]
+shared-planes = ["dep:permguard-outbound", "permguard-outbound/shared-planes"]
 # The remote custodies of the Host's keys.
 kms = ["permguard-offline/kms"]
 pkcs11 = ["permguard-offline/pkcs11"]
@@ -65,7 +65,7 @@ permguard-runtime.workspace = true
 # The default storage and audit sink the composition is handed.
 # And the upkeep of the Host's rings: their first key, their rotation.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
-permguard-client = { workspace = true, optional = true }
+permguard-outbound = { workspace = true, optional = true }
 permguard-audit-plane = { workspace = true, optional = true }
 permguard-inventory-plane = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"] }

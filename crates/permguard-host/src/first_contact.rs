@@ -202,7 +202,7 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     Ok((claims, chain))
 }
 
-/// What reads a space's X.509-SVID with its key from the Workload API: the client library's, which
+/// What reads a space's X.509-SVID with its key from the Workload API: `permguard-peer-client`'s, which
 /// the Host crate does not link, handed to the Host's composition as a context extension.
 pub trait SvidKeys: Send + Sync {
     /// The SVID `id` the Workload API at `socket` gives now: its chain and its key, both PEM.

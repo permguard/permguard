@@ -157,7 +157,7 @@ pub fn first_contact<E>(
     // the remote's address is said first.
     let Platform { record, anchor } = platform().map_err(Unproved::Platform)?;
     let authority = record.authority();
-    let document = permguard_client::authority_refresh::published(
+    let document = permguard_outbound::authority_refresh::published(
         &authority.url,
         Arc::new(UnderAnchor::new(anchor, authority.identifier.clone())),
         now,

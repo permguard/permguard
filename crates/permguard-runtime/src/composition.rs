@@ -3483,7 +3483,7 @@ impl Composition {
         // a peer server to be the identifier expected (Who the server is).
         context =
             context.with_extension(Arc::clone(&trust) as Arc<dyn std::any::Any + Send + Sync>);
-        // The SVIDs' keys, read from the Workload API by the client library: what a space attested
+        // The SVIDs' keys, read from the Workload API by what the composition was given: what a space attested
         // by an X.509-SVID signs its first-contact proof and its registrations with.
         let svid_keys = self.svid_client.as_ref().map(|client| {
             permguard_host::first_contact::SvidKeysOf(

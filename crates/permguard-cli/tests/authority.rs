@@ -793,9 +793,9 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
             .expect("a document"),
     );
     runtime.block_on(async {
-        let _refreshing = permguard_client::authority_refresh::drive(
+        let _refreshing = permguard_outbound::authority_refresh::drive(
             Arc::clone(&remote),
-            permguard_client::authority_refresh::Source {
+            permguard_outbound::authority_refresh::Source {
                 platform,
                 url: format!("https://localhost:{}", address.port()),
                 anchor: Arc::new(
@@ -805,7 +805,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
                 refresh: Duration::from_secs(30),
                 fetch_authority: true,
             },
-            permguard_client::authority_refresh::Observing {
+            permguard_outbound::authority_refresh::Observing {
                 health: permguard_core::server::Health::default(),
                 metrics: permguard_core::Metrics::default(),
                 time: Arc::new(permguard_host::time::TimeGuard::system(

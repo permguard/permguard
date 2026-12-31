@@ -39,6 +39,7 @@ members = [
     "crates/permguard-peer-client",
     "crates/permguard-objects",
     "crates/permguard-offline",
+    "crates/permguard-outbound",
     "crates/permguard-owner-only",
     "crates/permguard-platform-plane",
     "crates/permguard-platform-plane-server",
@@ -126,6 +127,7 @@ permguard-client = { path = "crates/permguard-client", version = "0.1.0" }
 permguard-peer-client = { path = "crates/permguard-peer-client", version = "0.1.0" }
 permguard-objects = { path = "crates/permguard-objects", version = "0.1.0" }
 permguard-offline = { path = "crates/permguard-offline", version = "0.1.0" }
+permguard-outbound = { path = "crates/permguard-outbound", version = "0.1.0" }
 permguard-owner-only = { path = "crates/permguard-owner-only", version = "0.1.0" }
 permguard-postgres = { path = "crates/permguard-postgres", version = "0.1.0" }
 permguard-database = { path = "crates/permguard-database", version = "0.1.0" }

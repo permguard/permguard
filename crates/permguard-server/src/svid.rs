@@ -19,7 +19,7 @@ use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_peer_client::workload_api::WorkloadApi;
 use permguard_runtime::composition::Published;
 
-/// The client library's reads of SVIDs and published Identity Sources: each Workload API the one
+/// The reads of SVIDs and of published Identity Sources: each Workload API the one
 /// this process shares for its socket and SPIFFE ID ([`WorkloadApi::shared`]), kept for the life of
 /// this reader so its renewal runs between two reads.
 #[derive(Default)]
@@ -71,14 +71,14 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
                 .enable_all()
                 .build()
                 .map_err(|error| format!("starting the runtime: {error}"))?
-                .block_on(permguard_client::authority_refresh::fetch_platform(
+                .block_on(permguard_outbound::authority_refresh::fetch_platform(
                     url,
                     platform,
                     Arc::clone(&anchor),
                 ))?,
         };
         let authority = record.authority();
-        let document = permguard_client::authority_refresh::published(
+        let document = permguard_outbound::authority_refresh::published(
             &authority.url,
             Arc::new(UnderAnchor::new(anchor, authority.identifier.clone())),
             now,

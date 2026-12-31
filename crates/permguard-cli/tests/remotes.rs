@@ -485,7 +485,7 @@ fn a_program_proves_a_control_plane_by_the_cli_s_first_contact() {
         .enable_all()
         .build()
         .expect("a runtime")
-        .block_on(permguard_client::authority_refresh::fetch_platform(
+        .block_on(permguard_outbound::authority_refresh::fetch_platform(
             &lab.platform,
             &PermguardId::parse(PLATFORM_PLANE).expect("an identifier"),
             Arc::clone(&anchor),

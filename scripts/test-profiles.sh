@@ -108,12 +108,22 @@ for surface in catalog notp decisions events pdp temporal host authority documen
     printf '==> permguard-client, `%s` alone\n' "${surface}"
     cargo check --locked -p permguard-client --no-default-features --features "http,grpc,${surface}"
 done
-# What a server Host and an embedding application take of it: each names the transports it needs.
-for selection in authority-refresh shared-planes peer; do
-    printf '==> permguard-client built with `%s`\n' "${selection}"
-    cargo check --locked -p permguard-client --no-default-features --features "${selection}"
-done
 run "permguard-client, every surface over both transports" -p permguard-client
+
+# How a peer is spoken to, which the client and every Host stand on: each transport alone, then with
+# the tokens asked over it.
+for selection in "" http grpc resolve http,authority grpc,authority; do
+    printf '==> permguard-peer-client built with `%s`\n' "${selection}"
+    cargo check --locked -p permguard-peer-client --no-default-features --features "${selection}"
+done
+run "permguard-peer-client, over both transports" -p permguard-peer-client
+
+# What a server Host and an embedding application ask of other servers: each names its own transports.
+for selection in "" authority-refresh registration registration,svid shared-planes peer; do
+    printf '==> permguard-outbound built with `%s`\n' "${selection}"
+    cargo check --locked -p permguard-outbound --no-default-features --features "${selection}"
+done
+run "permguard-outbound, every call" -p permguard-outbound
 
 # The evidence models: the normative record, chain and envelope with no feature, then each runtime
 # half alone: the registration with the Host's stream engine and, for the event history, what the

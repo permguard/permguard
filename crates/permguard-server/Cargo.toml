@@ -22,12 +22,12 @@ base64.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
-# The Authority surface's refresh of the key set and status lists a Host verifies tokens with.
-# The PeerChannel's frames, which the Peer API and a member's sessions share.
+# What this Host asks of other servers: its registrations, reports and trails, and the PeerChannel's
+# frames, which the Peer API and a member's sessions share.
+permguard-outbound = { workspace = true, features = ["peer"] }
+# How this Host reaches a peer: the transports, their trust and the credentials it shows.
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
-permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
-# How this Host reaches a peer: the transports, their trust and the credentials it shows.
 permguard-peer-client = { workspace = true, features = ["http", "grpc", "authority"] }
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
@@ -101,8 +101,8 @@ rustix = { workspace = true, optional = true }
 cli = ["dep:clap", "dep:rustix"]
 # The process's signals: the server stops on them and reloads on a hangup.
 signals = ["tokio/signal"]
-# The Authority Plane's key set and status lists, fetched by the client library.
-authority-refresh = ["permguard-client/authority-refresh"]
+# The Authority Plane's key set and status lists, fetched into the trust the Host verifies tokens with.
+authority-refresh = ["permguard-outbound/authority-refresh"]
 # The OTLP span exporter `telemetry.otel` turns on.
 otel = [
     "dep:opentelemetry",

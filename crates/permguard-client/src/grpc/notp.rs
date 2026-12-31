@@ -34,11 +34,7 @@ fn other_plane_document(channel: &GrpcChannel) -> Option<String> {
     if let Ok(document) = super::data::discovery(channel) {
         return Some(document);
     }
-    #[cfg(any(
-        feature = "authority",
-        feature = "documents",
-        feature = "authority-refresh"
-    ))]
+    #[cfg(any(feature = "authority", feature = "documents"))]
     {
         use crate::authority_v1 as authority;
         if let Ok(answer) = channel.run(

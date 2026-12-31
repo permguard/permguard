@@ -15,8 +15,8 @@
 //! | unreachable | the held record keeps serving, and the Platform Plane is reported unreachable          |
 //! | credentials | each credential the Host holds of a kind among `infrastructure.sources`, at every start against the record held, at the first against the first document read ([`check_credentials`], [`HeldPlatform::admitting`]) |
 //!
-//! Reaching the Platform Plane, proved under `platform.anchor`, is the client's
-//! (`permguard-client` `platform_refresh`); the record on `postgresql-s3`, a row of the Host's
+//! Reaching the Platform Plane, proved under `platform.anchor`, is
+//! `permguard-outbound`'s (`authority_refresh`); the record on `postgresql-s3`, a row of the Host's
 //! shared state written under its lease, is the shared backend's.
 
 use std::sync::atomic::{AtomicBool, Ordering};

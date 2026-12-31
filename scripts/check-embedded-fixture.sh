@@ -37,7 +37,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target/embedded-fixture}"
 
 # What no embedded profile links, by library name as `cargo tree` prints it.
 NEVER="permguard_server permguard_runtime permguard_offline permguard_transport permguard_telemetry
-permguard_std permguard_client permguard_peer_client
+permguard_std permguard_client permguard_peer_client permguard_outbound
 permguard_contracts axum tonic hyper tower_http opentelemetry rustls
 clap"
 

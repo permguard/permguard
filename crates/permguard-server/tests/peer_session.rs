@@ -425,7 +425,7 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_
         refused.reason
     );
     assert!(
-        refused.reason.contains("did not prove the Control Plane"),
+        refused.reason.contains("did not prove the coordinator"),
         "{}",
         refused.reason
     );
@@ -814,7 +814,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
     assert_ne!(refused.code, permguard_core::codes::common::UNAVAILABLE);
     assert!(
         refused.reason.starts_with(&format!(
-            "the endpoint `{elsewhere}` did not prove the Control Plane `{}`",
+            "the endpoint `{elsewhere}` did not prove the coordinator `{}`",
             coordinator.control.identifier()
         )),
         "{}",
@@ -1983,7 +1983,7 @@ async fn a_member_refuses_a_coordinator_its_published_identity_sources_no_longer
         refused.reason
     );
     assert!(
-        refused.reason.contains("did not prove the Control Plane"),
+        refused.reason.contains("did not prove the coordinator"),
         "{}",
         refused.reason
     );

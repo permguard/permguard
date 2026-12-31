@@ -1914,7 +1914,7 @@ sections:
       - crates/permguard-host/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
       - crates/permguard-data-plane/src/authz/cache.rs::the_commit_is_part_of_the_key_so_a_sync_replaces_nothing
       - crates/permguard-transport/tests/limits.rs::test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol
-      - crates/permguard-client/src/peer.rs::a_decision_never_resolves_or_dials_a_peer
+      - crates/permguard-outbound/src/peer.rs::a_decision_never_resolves_or_dials_a_peer
       - crates/permguard-core/tests/config.rs::test_the_evaluation_pool_defaults_to_the_cores_and_is_configured_apart_from_storage
       - crates/permguard-conformance/src/bench/report.rs::test_capacity_is_the_last_step_every_workload_met_less_the_headroom
   "1-architecture/9-architecture-patterns.md#p6-zero-trust-defense":
@@ -4999,11 +4999,11 @@ sections:
   "2-security/8-security-authority.md#keys-and-lists-on-a-plane":
     paths:
       - crates/permguard-host/src/authz/authority.rs
-      - crates/permguard-client/src/authority_refresh.rs
+      - crates/permguard-outbound/src/authority_refresh.rs
     tests:
       - crates/permguard-host/src/authz/authority.rs::keys_and_lists_are_verified_held_and_restored_after_a_restart
       - crates/permguard-host/src/authz/authority.rs::an_announced_issuer_and_an_unknown_key_are_taken_in_turn
-      - crates/permguard-client/src/authority_refresh.rs::a_list_id_names_no_path
+      - crates/permguard-outbound/src/authority_refresh.rs::a_list_id_names_no_path
     gaps:
       - "open (test): the fetch from authority.url over HTTPS, its schedule and its metrics are proven by the lab, not by a Rust test"
   "2-security/8-security-authority.md#stores":
@@ -5126,11 +5126,11 @@ sections:
   "2-security/9-security-token-status.md#delivery":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
-      - crates/permguard-client/src/authority_refresh.rs
+      - crates/permguard-outbound/src/authority_refresh.rs
       - crates/permguard-host/src/authz/authority.rs
     tests:
       - crates/permguard-host/src/authz/authority.rs::keys_and_lists_are_verified_held_and_restored_after_a_restart
-      - crates/permguard-client/src/authority_refresh.rs::a_list_id_names_no_path
+      - crates/permguard-outbound/src/authority_refresh.rs::a_list_id_names_no_path
     gaps:
       - "open (test): the fetch of the lists over HTTPS on a Plane without the Authority Plane is proven by the lab, not by a Rust test"
   "2-security/9-security-token-status.md#checking-a-token":
@@ -5150,9 +5150,9 @@ sections:
       - crates/permguard-data-plane-server/tests/authz_decision.rs::the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_assertion
   "2-security/9-security-token-status.md#signals":
     paths:
-      - crates/permguard-client/src/authority_refresh.rs
+      - crates/permguard-outbound/src/authority_refresh.rs
     tests:
-      - crates/permguard-client/src/authority_refresh.rs::a_list_id_names_no_path
+      - crates/permguard-outbound/src/authority_refresh.rs::a_list_id_names_no_path
     gaps:
       - "open (test): the age, expiry, failure and rejection metrics are read from the lab's Prometheus, not by a Rust test"
   "2-security/10-security-threat-model.md#assets":
@@ -6015,7 +6015,7 @@ gate:
       - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists
       - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists_on_postgresql
       - crates/permguard-authority-plane/src/replay.rs::sec_013_material_dropped_keeps_the_version_nothing_older_is_taken_under
-      - crates/permguard-client/src/authority_refresh.rs::sec_013_the_published_identity_sources_and_key_sets_are_fetched_and_never_go_back
+      - crates/permguard-outbound/src/authority_refresh.rs::sec_013_the_published_identity_sources_and_key_sets_are_fetched_and_never_go_back
       - crates/permguard-host/src/api/authority/tests.rs::sec_013_host_authority_trust_confirms_a_host_identity_under_identity_admin
       - crates/permguard-host/src/authz/authority.rs::sec_013_key_sets_never_go_back_nor_change_at_the_same_epoch
       - crates/permguard-host/src/authz/authority.rs::sec_013_published_identity_sources_never_go_back_nor_change_at_the_same_revision
@@ -6385,8 +6385,8 @@ gate:
       - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind
       - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_a_restored_authority_plane_waits_for_the_document
       - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier
-      - crates/permguard-client/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
-      - crates/permguard-client/src/authority_refresh.rs::sec_047_the_authority_plane_is_reached_only_under_the_platform_anchor
+      - crates/permguard-outbound/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
+      - crates/permguard-outbound/src/authority_refresh.rs::sec_047_the_authority_plane_is_reached_only_under_the_platform_anchor
       - crates/permguard-core/src/platform/record.rs::sec_047_a_host_follows_only_the_succession_a_record_declares
       - crates/permguard-core/tests/iam_configuration.rs::sec_047_a_host_naming_its_authority_plane_is_refused_naming_platform
       - crates/permguard-host/src/api/replay/tests.rs::sec_047_every_caller_has_an_identifier_a_plan_is_its_planners_under_its_issuer
@@ -6657,7 +6657,7 @@ gate:
     tests:
       - crates/permguard-all-in-one/tests/platform_routes.rs::arch_009_the_platform_plane_serves_its_document_read_only_and_no_grpc
       - crates/permguard-all-in-one/tests/shared_planes_elsewhere.rs::arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with_the_platform_plane_stopped
-      - crates/permguard-client/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
+      - crates/permguard-outbound/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
       - crates/permguard-host/src/platform/tests.rs::arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked
       - crates/permguard-platform-plane/src/tests.rs::arch_009_the_platform_plane_publishes_its_configuration_alone
       - crates/permguard-platform-plane/src/tests.rs::arch_009_under_autogenerate_the_section_is_checked_at_start

@@ -13,10 +13,10 @@
 #![deny(clippy::all, clippy::unwrap_used, clippy::expect_used)]
 
 pub mod app;
-/// The Authority Plane's key set and status lists, fetched by the client library's Authority
-/// surface (RD-11); named here where the composition wires it.
+/// The Authority Plane's key set and status lists, fetched by `permguard-outbound` (RD-11); named
+/// here where the composition wires it.
 #[cfg(feature = "authority-refresh")]
-pub use permguard_client::authority_refresh;
+pub use permguard_outbound::authority_refresh;
 pub use permguard_runtime::banner;
 /// The services a Host runs for itself are `permguard-runtime`'s (RD-15), named here where the
 /// composition starts them.
@@ -39,7 +39,7 @@ pub mod plane;
 pub mod prestop;
 #[cfg(feature = "signals")]
 pub mod signal;
-/// A space's X.509-SVID and the published Identity Sources that name it, read by the client library.
+/// A space's X.509-SVID and the published Identity Sources that name it, read over the network.
 #[cfg(feature = "authority-refresh")]
 pub mod svid;
 pub mod wire;

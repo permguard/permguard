@@ -54,10 +54,10 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
-use crate::host_v1 as v1;
-use crate::host_v1::identity_service_client::IdentityServiceClient;
-use crate::host_v1::peer_frame::Frame as Wire;
 use crate::registration::{Sources, SpaceSources};
+use permguard_contracts::host::v1;
+use permguard_contracts::host::v1::identity_service_client::IdentityServiceClient;
+use permguard_contracts::host::v1::peer_frame::Frame as Wire;
 use permguard_peer_client::credentials::Listener;
 use permguard_peer_client::token_source::TokenSource;
 
@@ -785,7 +785,7 @@ fn unproved(
     Refusal {
         code: refusal.code,
         reason: format!(
-            "the endpoint `{address}` did not prove the Control Plane `{identifier}`, and a \
+            "the endpoint `{address}` did not prove the coordinator `{identifier}`, and a \
              session moves to the next endpoint only when one cannot connect: {}",
             refusal.reason
         ),
@@ -853,7 +853,9 @@ impl Connector for PeerConnector {
         Box::pin(async move {
             tokio::time::timeout(self.bound(&target), self.prove_once(target))
                 .await
-                .map_err(|_| unreachable_peer("the Control Plane did not prove in time"))?
+                .map_err(|_| {
+                    unreachable_peer("the coordinator did not prove its identifier in time")
+                })?
         })
     }
 

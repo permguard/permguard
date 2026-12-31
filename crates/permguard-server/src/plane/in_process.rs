@@ -24,7 +24,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_client::registration::SpaceSources;
 use permguard_core::PlaneContext;
 use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
 use permguard_core::codes;
@@ -36,6 +35,7 @@ use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host_core::ids::PlaneId;
+use permguard_outbound::registration::SpaceSources;
 use permguard_peer_client::Endpoint;
 use permguard_peer_client::credentials::Listener;
 use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
