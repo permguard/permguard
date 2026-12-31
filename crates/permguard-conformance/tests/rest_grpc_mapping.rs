@@ -18,7 +18,7 @@
 //! | `x-grpc-only`          | operation         | input fields no parameter or body carries                     |
 //! | `x-cbor-request`       | operation         | the `contracts/cbor/notp.json` map its CBOR body is           |
 //! | `x-grpc-unmapped`      | document root     | messages no schema names, each with its fields and a `note`   |
-//! | `x-grpc-unmapped-rpcs` | document root     | methods no operation names, each with a `note`                |
+//! | `x-grpc-unmapped-rpcs` | document root     | methods no operation names: a `note`, `x-permguard-endpoint`  |
 //! | `x-grpc-note`          | beside any `null` | why there is no counterpart                                   |
 //!
 //! A CBOR body is mapped in its registry instead: a map names its `grpc_message`, each field its

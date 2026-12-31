@@ -56,9 +56,10 @@ mod shed;
 mod surface;
 
 pub use actor::{ActorLayer, ActorOf, actor_of};
-pub use admission::{AdmissionLayer, AdmittedRoute, Requirement};
+pub use admission::{AdmissionLayer, AdmittedRoute, OpenedRoute, Requirement, covers};
 pub use credentials::{Credentials, Served, ServedCredential, ServedKey, ShownSpace, SvidRead};
 pub use digest::digest;
+pub use gate::unserved;
 pub use guard::LimitedAcceptor;
 pub use idempotency::{Idempotent, idempotency_in, idempotency_of};
 pub use identity::{

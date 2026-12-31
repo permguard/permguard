@@ -10,9 +10,17 @@
 //! binds.
 //!
 //! [`get`], [`post`] and the rest are axum's, kept with the method they answer. A gRPC service is
-//! remembered whole, by its name: the generated code lists no methods, and that each of a
-//! Permguard contract's is stated in its OpenAPI document is what
-//! `permguard-conformance/tests/rest_grpc_mapping.rs` proves.
+//! remembered whole, by its name: the generated code lists no methods, so the start cannot tell one
+//! no contract states, and the transport refuses it when it is asked.
+//!
+//! What answers a path nothing serves is the server's alone to write: a Plane's would be a route
+//! no one is told of, asked by anybody.
+//!
+//! ```compile_fail,E0624
+//! use permguard_server::plane::Routes;
+//!
+//! let _: Routes = Routes::new().fallback(|| async { "served to anybody" });
+//! ```
 
 use std::convert::Infallible;
 
@@ -150,7 +158,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
 
     /// Wraps every route, and what answers a path none serves, in `layer`.
     #[must_use]
-    pub fn layer<L>(mut self, layer: L) -> Self
+    pub(crate) fn layer<L>(mut self, layer: L) -> Self
     where
         L: Layer<Route> + Clone + Send + Sync + 'static,
         L::Service: Service<Request> + Clone + Send + Sync + 'static,
@@ -180,7 +188,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
 
     /// Answers a path no route serves with `handler`.
     #[must_use]
-    pub fn fallback<H, T>(mut self, handler: H) -> Self
+    pub(crate) fn fallback<H, T>(mut self, handler: H) -> Self
     where
         H: Handler<T, S>,
         T: 'static,

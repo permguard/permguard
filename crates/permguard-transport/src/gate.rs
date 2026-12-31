@@ -199,6 +199,56 @@ fn refused_as(
     response
 }
 
+/// The answer for a method the path of a request is not served with: `405`, whose `Allow` the
+/// router writes.
+pub(crate) fn method_unserved() -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    response
+}
+
+/// The answer for a path that names none of its `custom` methods, `{name}:verb` each, where it has
+/// to name one: `400` with the code `invalid_argument`.
+pub(crate) fn custom_method_unserved(custom: &[&str], grpc: bool) -> Response<Body> {
+    refused_as(
+        StatusCode::BAD_REQUEST,
+        permguard_core::GrpcCode::InvalidArgument,
+        permguard_core::codes::common::INVALID_ARGUMENT,
+        format!("the path ends in `{}`", custom.join("` or `")),
+        grpc,
+    )
+}
+
+/// The answer for what a surface does not serve, in the caller's own protocol: `404` with the
+/// code `route_unknown` over HTTP; over gRPC what tonic answers for a method it does not serve,
+/// its status in a header beside the HTTP `200`, which is how gRPC works.
+pub fn unserved(grpc: bool) -> Response<Body> {
+    if grpc {
+        let mut response = Response::new(Body::empty());
+        let headers = response.headers_mut();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/grpc"),
+        );
+        // 12 is UNIMPLEMENTED.
+        headers.insert("grpc-status", http::HeaderValue::from_static("12"));
+        return response;
+    }
+    let body = serde_json::to_vec(&permguard_core::api::WireError {
+        class: permguard_core::ErrorClass::NotFound,
+        code: permguard_core::codes::common::ROUTE_UNKNOWN.to_owned(),
+        message: "this plane serves no such path".to_owned(),
+    })
+    .unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 /// Whether a request speaks gRPC, as an extractor of the shed's handler: one look at the content
 /// type, where a `HeaderMap` extractor would clone every header of every request the surface
 /// serves — the handler's extractors run before the inner service, shed or not.

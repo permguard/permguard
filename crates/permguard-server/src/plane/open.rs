@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use super::PlaneModule;
-use super::routes::Served;
 
 /// A route a Plane answers in every phase, before it is ready too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +72,6 @@ impl OpenRoutes {
             OpenRoute::Service(name) => *name == service,
             OpenRoute::Method(of, name) => *of == service && *name == method,
         })
-    }
-
-    /// Whether `served` is a gRPC service answered whole in every phase: it answers nobody in
-    /// particular, and needs no contract to say who may ask it.
-    pub(crate) fn hold(&self, served: &Served) -> bool {
-        matches!(served, Served::Service(name) if self.0.contains(&OpenRoute::Service(name)))
     }
 }
 

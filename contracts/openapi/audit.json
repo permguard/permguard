@@ -1737,15 +1737,30 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.audit.v1.AuditPlane/GetInfo",
-      "note": "`/` and `/version` of the Audit Plane, as every surface answers them (health.json)"
+      "note": "`/` and `/version` of the Audit Plane, as every surface answers them (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "audit",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.audit.v1.AuditPlane/GetHealth",
-      "note": "`/health` of the Audit Plane, as every surface answers it (health.json)"
+      "note": "`/health` of the Audit Plane, as every surface answers it (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "audit",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.audit.v1.AuditPlane/GetServerConfiguration",
-      "note": "`/.well-known/server-configuration` of the Audit Plane, as every surface answers it (discovery.json)"
+      "note": "`/.well-known/server-configuration` of the Audit Plane, as every surface answers it (discovery.json)",
+      "x-permguard-endpoint": {
+        "plane": "audit",
+        "category": "discovery",
+        "credential": "no"
+      }
     }
   ]
 }

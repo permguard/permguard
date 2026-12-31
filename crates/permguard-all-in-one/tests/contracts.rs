@@ -53,6 +53,15 @@ fn contract(text: &str) -> Contract {
                 .extend(text(&operation["x-permguard-endpoint"]["plane"]));
         }
     }
+    for unmapped in document["x-grpc-unmapped-rpcs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        contract
+            .rpcs
+            .extend(unmapped["rpc"].as_str().map(str::to_owned));
+    }
     contract
 }
 
@@ -121,8 +130,10 @@ fn each_route_open_in_every_phase_is_one_a_contract_states() {
                 OpenRoute::Method(service, method) => stated
                     .iter()
                     .any(|it| it.rpcs.contains(&format!("{service}/{method}"))),
-                // The service that says who the Plane is, whose methods no contract admits.
-                OpenRoute::Service(_) => true,
+                OpenRoute::Service(service) => stated
+                    .iter()
+                    .flat_map(|it| &it.rpcs)
+                    .any(|rpc| rpc.starts_with(&format!("{service}/"))),
             };
             assert!(held, "the {} opens {open:?}", module.description());
         }

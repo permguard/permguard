@@ -983,15 +983,30 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.inventory.v1.InventoryPlane/GetInfo",
-      "note": "`/` and `/version` of the Inventory Plane, as every surface answers them (health.json)"
+      "note": "`/` and `/version` of the Inventory Plane, as every surface answers them (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "inventory",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.inventory.v1.InventoryPlane/GetHealth",
-      "note": "`/health` of the Inventory Plane, as every surface answers it (health.json)"
+      "note": "`/health` of the Inventory Plane, as every surface answers it (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "inventory",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.inventory.v1.InventoryPlane/GetServerConfiguration",
-      "note": "`/.well-known/server-configuration` of the Inventory Plane, as every surface answers it (discovery.json)"
+      "note": "`/.well-known/server-configuration` of the Inventory Plane, as every surface answers it (discovery.json)",
+      "x-permguard-endpoint": {
+        "plane": "inventory",
+        "category": "discovery",
+        "credential": "no"
+      }
     }
   ]
 }

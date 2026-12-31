@@ -101,8 +101,8 @@ impl PlaneModule for FixturePlane {
 
     /// What the Plane asks of the Host, which the Host registers and answers handles for: a ring
     /// of its own, kept as the open-source Planes' are, a signer for its receipts under it, the ring's
-    /// public keys, its audit schema, the
-    /// operation its receipts route authorizes, and the coordinator's side of its own task.
+    /// public keys, its audit schema, the operation its receipts route authorizes, and the
+    /// coordinator's side of its own task.
     fn declaration(&self, _: &permguard_core::Config) -> Declaration {
         Declaration::new(PLANE)
             .keeps_ring(RING, RingCustody::Credential)

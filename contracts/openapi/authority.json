@@ -7365,15 +7365,30 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.authority.v1.AuthorityPlane/GetInfo",
-      "note": "`/` and `/version` of the Authority Plane, as every surface answers them (health.json)"
+      "note": "`/` and `/version` of the Authority Plane, as every surface answers them (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "authority",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.authority.v1.AuthorityPlane/GetHealth",
-      "note": "`/health` of the Authority Plane, as every surface answers it (health.json)"
+      "note": "`/health` of the Authority Plane, as every surface answers it (health.json)",
+      "x-permguard-endpoint": {
+        "plane": "authority",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.authority.v1.AuthorityPlane/GetServerConfiguration",
-      "note": "`/.well-known/server-configuration` of the Authority Plane, as every surface answers it (discovery.json)"
+      "note": "`/.well-known/server-configuration` of the Authority Plane, as every surface answers it (discovery.json)",
+      "x-permguard-endpoint": {
+        "plane": "authority",
+        "category": "discovery",
+        "credential": "no"
+      }
     }
   ]
 }

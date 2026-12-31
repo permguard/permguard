@@ -921,11 +921,21 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.data.v1.DataPlane/GetServerConfiguration",
-      "note": "`/.well-known/server-configuration` of the data plane, which this document's one operation names for the control plane"
+      "note": "`/.well-known/server-configuration` of the data plane, which this document's one operation names for the control plane",
+      "x-permguard-endpoint": {
+        "plane": "data",
+        "category": "discovery",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.data.v1.DataPlane/GetStreams",
-      "note": "`/streams/v1` of the data plane, which this document's one operation names for the control plane"
+      "note": "`/streams/v1` of the data plane, which this document's one operation names for the control plane",
+      "x-permguard-endpoint": {
+        "plane": "data",
+        "category": "discovery",
+        "credential": "no"
+      }
     }
   ]
 }

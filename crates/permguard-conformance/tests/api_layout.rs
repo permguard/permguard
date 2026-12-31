@@ -290,6 +290,39 @@ fn every_mounted_route_is_on_the_layout() {
     );
 }
 
+/// The telemetry listener serves no route a Plane brings, so the server's admission never sees it
+/// (`permguard-server/src/plane/admission.rs`): what it mounts is held here to what the server's
+/// contracts open on every surface.
+#[test]
+fn iso_007_the_telemetry_listener_serves_what_the_contracts_open_everywhere() {
+    let mut files = Vec::new();
+    sources(&root().join("crates/permguard-telemetry/src"), &mut files);
+    let contracts = documents();
+    let mut mounted = 0;
+    for file in files {
+        let whole = std::fs::read_to_string(&file).expect("reads");
+        let text = whole.split("\n#[cfg(test)]").next().unwrap_or_default();
+        let paths = literals_after(text, ".route(");
+        assert_eq!(
+            paths.len(),
+            text.matches(".route(").count(),
+            "{} mounts a path this check does not read",
+            file.display()
+        );
+        for path in paths {
+            mounted += 1;
+            let endpoint = contracts
+                .iter()
+                .map(|(_, document)| &document["paths"][path]["get"]["x-permguard-endpoint"])
+                .find(|endpoint| endpoint.is_object())
+                .unwrap_or_else(|| panic!("no contract states GET {path}"));
+            assert_eq!(endpoint["plane"], "every surface", "{path}");
+            assert_eq!(endpoint["credential"], "no", "{path}");
+        }
+    }
+    assert!(mounted >= 7, "the scan found {mounted} mounted paths");
+}
+
 /// The CSV the contracts imply: one row per operation, in a fixed order.
 fn endpoints_csv() -> String {
     const PLANES: &[&str] = &[
@@ -305,6 +338,17 @@ fn endpoints_csv() -> String {
     let mut rows: Vec<(usize, String, String, usize, String)> = Vec::new();
     let mut missing = Vec::new();
     for (name, document) in documents() {
+        // A gRPC method no operation names is no row, and says who may ask it all the same.
+        for unmapped in document["x-grpc-unmapped-rpcs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let plane = unmapped["x-permguard-endpoint"]["plane"].as_str();
+            if !plane.is_some_and(|plane| PLANES.contains(&plane)) {
+                missing.push(format!("{name}: gRPC {}", unmapped["rpc"]));
+            }
+        }
         let Some(paths) = document["paths"].as_object() else {
             continue;
         };

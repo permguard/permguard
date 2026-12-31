@@ -25,6 +25,10 @@ is cut.
   A Plane written outside this repository hands in its OpenAPI documents with `PlaneModule::contracts`, and builds its routes with `permguard_server::plane::Routes`.
   What it answers before it is ready beside its health, version and discovery, its public keys say, it names with `PlaneModule::open_routes`.
   Otherwise its start fails with `the <plane> serves what no contract states, so nothing says who may ask it: GET /<path>`.
+  The start also fails, naming the operation, when a document the Plane brings states no credential for it, one the server does not know, or a Plane other than its own.
+  A gRPC service is known at the start by its name alone: it starts when a document states one of its methods, and a method no document states is answered `UNIMPLEMENTED` whoever calls it.
+- **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
+  Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**
   Before, a grant that named one was refused `invalid_argument`, and a record that named one was refused as malformed, whoever wrote it.
   A grant, an approval, a join or a revision in force that names a task neither Permguard's own nor one a Plane of the server brings is now refused `task_unserved`, naming the task; a text that is no task's name is still `invalid_argument`.
@@ -43,6 +47,9 @@ is cut.
 
 ### Fixed
 
+- **A caller without standing is refused before the handler on every spelling of a route.**
+  A ref of several segments, `GET /notp/v1/zones/<zone>/ledgers/<ledger>/refs/<a>/<b>`, a custom method with its colon percent-encoded, and a `HEAD` on a route that answers `GET` passed the first of the two checks, and only the handler refused them.
+  Nobody was let in: a caller with no credential is answered `401`, as before.
 - **A server that fails to start stops what it had started.**
   Its services stop in the reverse of the order they started, then the storage is released, then the audit sink, within `shutdown.timeout` of the failure, and `service.stop` and `server.stop` are recorded.
   The Host's own tasks then have one second to end, and a Plane that failed has ten for each piece of its own background work, before the rest is released.

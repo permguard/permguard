@@ -116,9 +116,11 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// Builds this plane's gRPC routes, from the plane's own view of the Host.
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Routes;
 
-    /// The OpenAPI documents that state this plane's routes, beside the server's own: under each operation, `x-permguard-endpoint` says which plane serves it, the credential it
-    /// takes, and the operation and the resource a token must hold to ask it ([`admission`]). A
-    /// route no document states stops the plane's start. None by default.
+    /// The OpenAPI documents that state this plane's routes, beside the server's own: under each
+    /// operation, `x-permguard-endpoint` names this plane, the credential the route takes, and the
+    /// operation and the resource a token must hold to ask it ([`admission`]). A route no document
+    /// states, and a document that leaves one of these out, stop the plane's start. None by
+    /// default.
     fn contracts(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -1290,37 +1292,7 @@ pub const PHASE_HEADER: &str = "permguard-phase";
 
 /// The answer for a path neither surface serves.
 async fn unmatched(headers: HeaderMap) -> Response {
-    let grpc = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/grpc"));
-
-    if grpc {
-        // What tonic answers for a method it does not serve: the status rides in the trailer-style
-        // header, not in the HTTP status, which is how gRPC works.
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/grpc"),
-                (
-                    header::HeaderName::from_static("grpc-status"),
-                    // 12 is UNIMPLEMENTED.
-                    "12",
-                ),
-            ],
-        )
-            .into_response();
-    }
-
-    (
-        StatusCode::NOT_FOUND,
-        [(header::CONTENT_TYPE, "application/json")],
-        format!(
-            r#"{{"class":"not_found","code":"{}","message":"this plane serves no such path"}}"#,
-            permguard_core::codes::common::ROUTE_UNKNOWN
-        ),
-    )
-        .into_response()
+    permguard_transport::unserved(is_grpc(&headers))
 }
 
 /// The key the Host's custody holds for the Plane of `context`'s own credential, which its

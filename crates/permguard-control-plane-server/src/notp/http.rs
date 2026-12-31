@@ -1687,6 +1687,33 @@ mod tests {
         (status, bytes.to_vec())
     }
 
+    /// A ref's name takes every segment left: each spelling of it is asked under what the contract
+    /// states of `refs/{name}`, before the handler, which here would answer anybody.
+    #[tokio::test]
+    async fn iso_007_a_ref_of_several_segments_is_admitted_as_any_ref() {
+        use permguard_server::plane::admission;
+
+        let (facade, zone, ledger) = testing_facade_with(None, None);
+        let stated = admission::Stated::of(crate::service::module().as_ref()).expect("it reads");
+        let served = admission::admitted(
+            super::routes(facade),
+            "control plane",
+            &stated,
+            Arc::new(permguard_host::composition::Authorization::closed()),
+        )
+        .expect("each route is stated")
+        .layer(permguard_transport::ActorLayer::new(Arc::new(
+            permguard_core::NoRules,
+        )));
+        for name in ["main", "heads/main", "heads/team/main", "heads%2Fmain"] {
+            let path = format!("/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name}");
+            let (status, body) = get_of(&served, &path).await;
+            assert_eq!(status, 401, "{name}: {}", String::from_utf8_lossy(&body));
+        }
+        let (status, _) = get_of(&served, "/control-plane/v1/ring-statement").await;
+        assert_ne!(status, 401, "an open route is asked by anybody");
+    }
+
     /// A push negotiation of `head` as a REST client sends it.
     fn negotiation(objects: &[Vec<u8>], head: &Digest, request_id: &str) -> Vec<u8> {
         NegotiatePushRequest {

@@ -14095,7 +14095,12 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.host.v1.IdentityService/PeerChannel",
-      "note": "peer Host sessions (WP-2.3): one bidirectional stream bound to one TLS connection; REST refuses `sessions/hello` and `sessions/prove`, its frames are `contracts/cbor/session.json`"
+      "note": "peer Host sessions (WP-2.3): one bidirectional stream bound to one TLS connection; REST refuses `sessions/hello` and `sessions/prove`, its frames are `contracts/cbor/session.json`",
+      "x-permguard-endpoint": {
+        "plane": "host",
+        "category": "peer",
+        "credential": "peer session"
+      }
     }
   ]
 }

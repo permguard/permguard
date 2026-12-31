@@ -622,11 +622,21 @@
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.data.v1.DataPlane/GetInfo",
-      "note": "the data plane's `/` and `/version`: one REST path is served by both planes, and its operation names the control plane's `ControlPlane/GetInfo`"
+      "note": "the data plane's `/` and `/version`: one REST path is served by both planes, and its operation names the control plane's `ControlPlane/GetInfo`",
+      "x-permguard-endpoint": {
+        "plane": "data",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     },
     {
       "rpc": "permguard.data.v1.DataPlane/GetHealth",
-      "note": "the data plane's `/health`: one REST path is served by both planes, and its operation names the control plane's `ControlPlane/GetHealth`"
+      "note": "the data plane's `/health`: one REST path is served by both planes, and its operation names the control plane's `ControlPlane/GetHealth`",
+      "x-permguard-endpoint": {
+        "plane": "data",
+        "category": "health and metrics",
+        "credential": "no"
+      }
     }
   ],
   "x-grpc-unmapped": [

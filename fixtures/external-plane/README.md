@@ -44,7 +44,10 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 2. Depend on the kit by tag rather than by path: `permguard-server`, `permguard-core` and `permguard-host` from the Permguard repository.
 3. Write the business routes in `src/routes.rs`, and a `PlaneTask` for each piece of background work.
    State each route in the OpenAPI document `PlaneModule::contracts` hands in: its `x-permguard-endpoint` names the Plane, the credential it takes, the operation and the resource.
-   A route or a gRPC service no document states stops the Plane's start, and the refusal names it.
+   The credential is `access token`, or one the transport lets anyone ask under: `no`, and `certificate`, `peer session` and `recovery certificate`, whose proof the route's handler asks for itself.
+   A route or a gRPC service no document states stops the Plane's start, and the refusal names it; so does an operation that states no credential, one of another name, or another Plane.
+   A gRPC method without an HTTP twin is stated in the document's `x-grpc-unmapped-rpcs`, with an `x-permguard-endpoint` of its own.
+   The start knows a gRPC service by its name alone: a method of it no document states is not served, and answers `UNIMPLEMENTED`.
    Name the routes a client reads before the Plane is ready, its public keys say, in `PlaneModule::open_routes`: every other one answers `plane_not_ready` until then.
 4. Declare in `PlaneModule::declaration` which rings the Plane keeps, what it signs under them, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
