@@ -37,6 +37,13 @@
 //! 8. all of it shares one budget, `shutdown.timeout`, its clock started when the stop is asked, and
 //!    when anything did not finish the host returns an `IncompleteDrain` naming it, which the
 //!    process exits with status `75`: never clean.
+//!
+//! # A start that fails
+//!
+//! What it had started is released as a stop releases it, steps 5 to 7: the services in reverse,
+//! the storage, the audit sink. The budget is `shutdown.timeout` again, counted from the failure,
+//! its last `MIN_SHUTDOWN_RELEASE` kept for the storage and the sink. The run answers the failure
+//! of the start; what did not finish is logged beside it.
 
 use std::future::Future;
 
@@ -101,12 +108,37 @@ impl DefaultServerHost {
         Self
     }
 
+    /// Records the start and brings every service up, each kept in `started` from the moment it
+    /// runs: what a failure has to release.
+    async fn start<'a>(
+        &self,
+        context: &'a ServerContext<'a>,
+        started: &mut Vec<&'a dyn Service>,
+    ) -> Result<()> {
+        context
+            .record_audit("server.start", Subject::System(self.name()))
+            .await
+            .context("recording the server start event")?;
+
+        context
+            .storage()
+            .put(LAST_START_KEY, self.name().as_bytes())
+            .await
+            .context("recording the host that started the server")?;
+
+        self.start_services(context, started).await
+    }
+
     /// Starts the Host's services, then the Planes': the Host reaches Ready before any Plane
     /// leaves Bootstrap (P2). Within each group, registration order.
     ///
     /// A Plane's service that fails fails its Plane. A required Plane failing fails the process; an
     /// optional one stays listed as `failed` and the rest starts.
-    async fn start_services(&self, context: &ServerContext<'_>) -> Result<()> {
+    async fn start_services<'a>(
+        &self,
+        context: &'a ServerContext<'a>,
+        started: &mut Vec<&'a dyn Service>,
+    ) -> Result<()> {
         use permguard_core::lifecycle::{HOST, Phase, ServiceState};
 
         let lifecycle = context.health().lifecycle();
@@ -116,13 +148,10 @@ impl DefaultServerHost {
             .iter()
             .filter(|service| service.plane().is_none())
         {
-            self.start_one(context, service.as_ref()).await?;
+            self.start_one(context, service.as_ref(), started).await?;
         }
         lifecycle.advance(HOST, Phase::Ready);
 
-        // The Plane services started so far, so a Plane that fails takes its running duties down
-        // with it: a `failed` Plane never keeps mirroring or shipping (BUG-0063, DEC-0009).
-        let mut started: Vec<&dyn Service> = Vec::new();
         for service in context
             .services()
             .iter()
@@ -151,57 +180,31 @@ impl DefaultServerHost {
                     lifecycle.advance(key, Phase::Load);
                 }
             }
-            if let Err(error) = self.start_one(context, service.as_ref()).await {
+            if let Err(error) = self.start_one(context, service.as_ref(), started).await {
                 for key in &keys {
                     lifecycle.fail(key, format!("{error:#}"));
-                }
-                for done in started
-                    .iter()
-                    .rev()
-                    .filter(|done| done.plane() == Some(plane))
-                {
-                    let stopped = timeout_at(
-                        Instant::now() + std::time::Duration::from_secs(10),
-                        done.stop(context),
-                    )
-                    .await;
-                    let failure = match stopped {
-                        Ok(Ok(())) => None,
-                        Ok(Err(stop_error)) => Some(format!("{stop_error:#}")),
-                        Err(_) => Some("its stop did not finish within 10s".to_owned()),
-                    };
-                    if let Some(failure) = failure {
-                        warn!(
-                            event.name = "plane.service_stop_failed",
-                            component = done.name(),
-                            plane,
-                            error = %failure,
-                            "a service of a failed plane did not stop cleanly"
-                        );
-                    }
-                    // A duty of a failed Plane is never `running`; a Plane's own listener is
-                    // not a service and is not listed here.
-                    if lifecycle.component(done.name()).is_some_and(|component| {
-                        component.kind == permguard_core::lifecycle::Kind::Service
-                    }) {
-                        lifecycle.service(
-                            done.name(),
-                            ServiceState::Failed,
-                            None,
-                            None,
-                            Some(format!("stopped: the {plane} plane failed to start")),
-                        );
-                    }
                 }
                 let required = keys.iter().any(|key| {
                     lifecycle
                         .component(key)
                         .is_some_and(|component| component.required)
                 });
+                let of_plane = |done: &&dyn Service| done.plane() == Some(plane);
+                // A Plane that fails takes its running duties down with it: a `failed` Plane never
+                // keeps mirroring or shipping (BUG-0063, DEC-0009).
                 if required {
-                    // The process fails with it: the Host says so before it exits non-zero.
+                    // The process fails with it: the Host says so before it exits non-zero, and
+                    // the release of this start stops the duties with everything else.
+                    for duty in started.iter().copied().filter(of_plane) {
+                        duty_failed(context, duty, plane);
+                    }
                     lifecycle.fail(HOST, format!("the required {plane} plane failed to start"));
                     return Err(error);
+                }
+                let duties: Vec<_> = started.extract_if(.., |done| of_plane(done)).collect();
+                for duty in duties.into_iter().rev() {
+                    self.stop_duty(context, duty, plane).await;
+                    duty_failed(context, duty, plane);
                 }
                 warn!(
                     event.name = "plane.failed",
@@ -218,21 +221,48 @@ impl DefaultServerHost {
                     None,
                     Some(format!("{error:#}")),
                 );
-            } else {
-                started.push(service.as_ref());
             }
         }
 
         Ok(())
     }
 
-    async fn start_one(&self, context: &ServerContext<'_>, service: &dyn Service) -> Result<()> {
+    /// Stops `duty`, a service of the optional `plane` that failed, within ten seconds: the rest
+    /// of the start goes on whatever it answers.
+    async fn stop_duty(&self, context: &ServerContext<'_>, duty: &dyn Service, plane: &str) {
+        let stopped = within(
+            Instant::now() + std::time::Duration::from_secs(10),
+            duty.stop(context),
+        )
+        .await;
+        let failure = match stopped {
+            Some(Ok(())) => return,
+            Some(Err(error)) => format!("{error:#}"),
+            None => "its stop did not finish within 10s".to_owned(),
+        };
+        warn!(
+            event.name = "plane.service_stop_failed",
+            component = duty.name(),
+            plane,
+            error = %failure,
+            "a service of a failed plane did not stop cleanly"
+        );
+    }
+
+    /// Starts `service`, kept in `started` once it runs, whether or not its start is recorded.
+    async fn start_one<'a>(
+        &self,
+        context: &'a ServerContext<'a>,
+        service: &'a dyn Service,
+        started: &mut Vec<&'a dyn Service>,
+    ) -> Result<()> {
         transition(context, "service.starting", service.name(), "starting");
 
         service
             .start(context)
             .await
             .with_context(|| format!("starting the {} service", service.name()))?;
+        started.push(service);
 
         context
             .record_audit("service.start", Subject::System(service.name()))
@@ -327,15 +357,107 @@ impl DefaultServerHost {
         unfinished
     }
 
-    /// Stops every registered service in the reverse of the order it started them.
+    /// Releases what a start brought up, within `deadline`: `services` in the reverse of their
+    /// order, none past `stopped_by`, then the storage, the last record and the audit sink.
+    /// Returns what did not finish.
+    async fn release(
+        &self,
+        context: &ServerContext<'_>,
+        services: &[&dyn Service],
+        stopped_by: Instant,
+        deadline: Instant,
+    ) -> Vec<String> {
+        let mut unfinished = self.stop_services(context, services, stopped_by).await;
+
+        match within(deadline, context.storage().shutdown()).await {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                warn!(
+                    event.name = "storage.shutdown.failed",
+                    component = context.storage().name(),
+                    error = %error,
+                    "the store did not release cleanly"
+                );
+                unfinished.push(context.storage().name().to_owned());
+            }
+            None => unfinished.push(context.storage().name().to_owned()),
+        }
+
+        let stop_recorded = context
+            .record_audit("server.stop", Subject::System(self.name()))
+            .await
+            .context("recording the server stop event");
+        // An unrecorded stop is something that did not finish, not a different failure: the
+        // run still ends as an incomplete drain, so the exit status says so.
+        if let Err(error) = stop_recorded {
+            unfinished.push(format!("audit: server.stop unrecorded: {error:#}"));
+        }
+
+        // Stopped: the services are down and the store released, whatever did not finish in
+        // the budget is named by the caller. The Host goes last, after its Planes.
+        self.planes_enter(context, permguard_core::lifecycle::Phase::Stopped);
+        context.health().lifecycle().advance(
+            permguard_core::lifecycle::HOST,
+            permguard_core::lifecycle::Phase::Stopped,
+        );
+        state(context, "server.stopped", COMPONENT, "stopped");
+
+        // Last, and after the final record: a sink flushed before the last write loses it.
+        match within(deadline, context.audit().shutdown()).await {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                warn!(
+                    event.name = "audit.shutdown.failed",
+                    component = context.audit().name(),
+                    error = %error,
+                    "the audit sink did not release cleanly"
+                );
+                unfinished.push(context.audit().name().to_owned());
+            }
+            None => unfinished.push(context.audit().name().to_owned()),
+        }
+
+        unfinished
+    }
+
+    /// Releases what a start that failed had `started`, within `shutdown.timeout` of the failure.
+    /// What did not finish is logged: the run answers why it did not start.
+    async fn release_failed_start(&self, context: &ServerContext<'_>, started: &[&dyn Service]) {
+        let deadline = Instant::now() + context.config().shutdown_timeout();
+        for service in started.iter().rev() {
+            service.stop_intake(context);
+        }
+        // Nobody waited for what a start that failed was serving: a service that holds on to it
+        // never takes the time the storage and the sink are released in.
+        let stopped_by = deadline
+            .checked_sub(permguard_core::config::MIN_SHUTDOWN_RELEASE)
+            .unwrap_or(deadline);
+        let unfinished = self.release(context, started, stopped_by, deadline).await;
+        if !unfinished.is_empty() {
+            warn!(
+                event.name = "server.start_release_incomplete",
+                component = COMPONENT,
+                unfinished = %unfinished.join("; "),
+                "the start failed, and what it had started was not all released within the \
+                 shutdown budget"
+            );
+        }
+    }
+
+    /// Stops `services`, in the order they started, in the reverse of it.
     ///
     /// Returns the names of whatever did not finish: a service that failed, and every service the
     /// budget never reached. A failure does not stop the ones before it from being stopped — the
     /// point of a shutdown is to release as much as it can, not to give up at the first problem.
-    async fn stop_services(&self, context: &ServerContext<'_>, deadline: Instant) -> Vec<String> {
+    async fn stop_services(
+        &self,
+        context: &ServerContext<'_>,
+        services: &[&dyn Service],
+        deadline: Instant,
+    ) -> Vec<String> {
         let mut unfinished = Vec::new();
 
-        for service in context.services().iter().rev() {
+        for service in services.iter().rev() {
             transition(context, "service.stopping", service.name(), "stopping");
 
             match within(deadline, service.stop(context)).await {
@@ -374,6 +496,26 @@ impl DefaultServerHost {
     }
 }
 
+/// Lists `duty`, a service of the `plane` that failed, as failed with it. A duty of a failed Plane
+/// is never `running`; a Plane's own listener is not a service and is not listed here.
+fn duty_failed(context: &ServerContext<'_>, duty: &dyn Service, plane: &str) {
+    use permguard_core::lifecycle::{Kind, ServiceState};
+
+    let lifecycle = context.health().lifecycle();
+    if lifecycle
+        .component(duty.name())
+        .is_some_and(|component| component.kind == Kind::Service)
+    {
+        lifecycle.service(
+            duty.name(),
+            ServiceState::Failed,
+            None,
+            None,
+            Some(format!("stopped: the {plane} plane failed to start")),
+        );
+    }
+}
+
 impl ServerHost for DefaultServerHost {
     fn name(&self) -> &'static str {
         "default"
@@ -396,18 +538,11 @@ impl ServerHost for DefaultServerHost {
         Box::pin(async move {
             transition(context, "server.starting", COMPONENT, "starting");
 
-            context
-                .record_audit("server.start", Subject::System(self.name()))
-                .await
-                .context("recording the server start event")?;
-
-            context
-                .storage()
-                .put(LAST_START_KEY, self.name().as_bytes())
-                .await
-                .context("recording the host that started the server")?;
-
-            self.start_services(context).await?;
+            let mut started = Vec::new();
+            if let Err(error) = self.start(context, &mut started).await {
+                self.release_failed_start(context, &started).await;
+                return Err(error);
+            }
 
             // The Host serves; each Plane reaches Ready on its own, and readiness waits for the
             // required ones.
@@ -467,55 +602,9 @@ impl ServerHost for DefaultServerHost {
             }
             self.planes_enter(context, permguard_core::lifecycle::Phase::Draining);
             let mut unfinished = self.drain_services(context, drain_deadline, deadline).await;
-            unfinished.extend(self.stop_services(context, deadline).await);
-
-            match within(deadline, context.storage().shutdown()).await {
-                Some(Ok(())) => {}
-                Some(Err(error)) => {
-                    warn!(
-                        event.name = "storage.shutdown.failed",
-                        component = context.storage().name(),
-                        error = %error,
-                        "the store did not release cleanly"
-                    );
-                    unfinished.push(context.storage().name().to_owned());
-                }
-                None => unfinished.push(context.storage().name().to_owned()),
-            }
-
-            let stop_recorded = context
-                .record_audit("server.stop", Subject::System(self.name()))
-                .await
-                .context("recording the server stop event");
-            // An unrecorded stop is something that did not finish, not a different failure: the
-            // run still ends as an incomplete drain, so the exit status says so.
-            if let Err(error) = stop_recorded {
-                unfinished.push(format!("audit: server.stop unrecorded: {error:#}"));
-            }
-
-            // Stopped: the services are down and the store released, whatever did not finish in
-            // the budget is named below. The Host goes last, after its Planes.
-            self.planes_enter(context, permguard_core::lifecycle::Phase::Stopped);
-            context.health().lifecycle().advance(
-                permguard_core::lifecycle::HOST,
-                permguard_core::lifecycle::Phase::Stopped,
-            );
-            state(context, "server.stopped", COMPONENT, "stopped");
-
-            // Last, and after the final record: a sink flushed before the last write loses it.
-            match within(deadline, context.audit().shutdown()).await {
-                Some(Ok(())) => {}
-                Some(Err(error)) => {
-                    warn!(
-                        event.name = "audit.shutdown.failed",
-                        component = context.audit().name(),
-                        error = %error,
-                        "the audit sink did not release cleanly"
-                    );
-                    unfinished.push(context.audit().name().to_owned());
-                }
-                None => unfinished.push(context.audit().name().to_owned()),
-            }
+            let services: Vec<&dyn Service> =
+                context.services().iter().map(AsRef::as_ref).collect();
+            unfinished.extend(self.release(context, &services, deadline, deadline).await);
 
             if unfinished.is_empty() {
                 state(context, "server.drained", COMPONENT, "drained");

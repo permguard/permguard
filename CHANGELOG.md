@@ -17,7 +17,17 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A server that fails to start stops what it had started.**
+  Its services stop in the reverse of the order they started, then the storage is released, then the audit sink, within `shutdown.timeout` of the failure, and `service.stop` and `server.stop` are recorded.
+  Before, it exited on top of them: a shared store or an audit writer was left as a crash leaves it.
+  What was not released in time is logged as `server.start_release_incomplete`; the exit status is the failed start's, as before.
+- **A Plane that fails partway through its start closes the listeners it had already bound.**
+  An optional Plane with separate HTTP and gRPC addresses kept the first listener open when the second could not bind, answering `plane_not_ready` for as long as the server ran.
+- **A task still running when a stop is over makes it an incomplete drain.**
+  The certificate reload listener and the recovery principal's timer end with the server on every way out, a failed start among them.
+  A task of the Host that does not end within `shutdown.timeout` is logged as `server.tasks_left`, and the process exits with status `75`.
 
 ## [0.4.4] - 2026-12-30
 

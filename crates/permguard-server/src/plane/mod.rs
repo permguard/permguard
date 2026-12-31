@@ -17,6 +17,7 @@
 #[cfg(all(feature = "cli", feature = "signals", feature = "authority-refresh"))]
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
@@ -355,50 +356,22 @@ impl Service for PlaneService {
                 return Ok(());
             }
 
-            // One Plane of the kind, under its id, unless the Host runs several, each in its
-            // space under its own key (`req1-iam-community.md` Host, several Planes of one kind).
-            let instances = context.plane_instances(self.module.id());
-            if instances.is_empty() {
-                return self
-                    .start_instance(context, self.module.id(), &self.module)
-                    .await;
-            }
-            for (at, instance) in instances.iter().enumerate() {
-                if at == 0 {
-                    self.start_instance(context, instance.key, &self.module)
-                        .await?;
-                    continue;
+            let started = self.start_instances(context).await;
+            if started.is_err() {
+                // The Host stops what started, and this did not: what it had brought up ends here,
+                // its listeners at once, since nothing they took was ready to be served.
+                if let Err(error) = self.take_down(context, Duration::ZERO).await {
+                    warn!(
+                        event.name = "plane.withdraw_failed",
+                        component = self.module.component(),
+                        plane = self.module.id(),
+                        error = %format!("{error:#}"),
+                        "what a plane that failed to start had brought up did not end cleanly"
+                    );
                 }
-                let module: std::sync::Arc<dyn PlaneModule> =
-                    std::sync::Arc::from(self.module.another().ok_or_else(|| {
-                        anyhow!(
-                            "the {} runs once per Host: its section is one mapping",
-                            self.module.description()
-                        )
-                    })?);
-                // Its background work first, as the first Plane's: it starts before the
-                // listeners it feeds, and stops after them.
-                let tasks = module.services();
-                let plane_context = PlaneContext::new(context, instance.key);
-                for task in &tasks {
-                    task.start(&plane_context).await?;
-                }
-                self.others
-                    .lock()
-                    .map_err(|_| {
-                        anyhow!(
-                            "the {} instances lock is poisoned",
-                            self.module.description()
-                        )
-                    })?
-                    .push(Other {
-                        key: instance.key,
-                        tasks,
-                    });
-                self.start_instance(context, instance.key, &module).await?;
             }
 
-            Ok(())
+            started
         })
     }
 
@@ -458,59 +431,100 @@ impl Service for PlaneService {
     }
 
     fn stop<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
-        let surfaces = match self.running.lock() {
-            Ok(mut running) => std::mem::take(&mut *running),
-            Err(_) => {
-                return ready(Err(anyhow!(
-                    "the {} surface lock is poisoned",
-                    self.module.description()
-                )));
-            }
-        };
-        let others = match self.others.lock() {
-            Ok(mut others) => std::mem::take(&mut *others),
-            Err(_) => {
-                return ready(Err(anyhow!(
-                    "the {} instances lock is poisoned",
-                    self.module.description()
-                )));
-            }
-        };
+        Box::pin(self.take_down(context, context.config().shutdown_timeout()))
+    }
+}
 
-        Box::pin(async move {
-            for surface in surfaces {
-                let address = surface
-                    .stop(context.config().shutdown_timeout())
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "waiting for the {} surface to finish",
-                            self.module.description()
-                        )
-                    })?;
+impl PlaneService {
+    /// Starts every Plane of the kind: one, under its id, unless the Host runs several, each in its
+    /// space under its own key (`req1-iam-community.md` Host, several Planes of one kind).
+    async fn start_instances(&self, context: &ServerContext<'_>) -> Result<()> {
+        let instances = context.plane_instances(self.module.id());
+        if instances.is_empty() {
+            return self
+                .start_instance(context, self.module.id(), &self.module)
+                .await;
+        }
+        for (at, instance) in instances.iter().enumerate() {
+            if at == 0 {
+                self.start_instance(context, instance.key, &self.module)
+                    .await?;
+                continue;
+            }
+            let module: std::sync::Arc<dyn PlaneModule> =
+                std::sync::Arc::from(self.module.another().ok_or_else(|| {
+                    anyhow!(
+                        "the {} runs once per Host: its section is one mapping",
+                        self.module.description()
+                    )
+                })?);
+            // Its background work first, as the first Plane's: it starts before the
+            // listeners it feeds, and stops after them.
+            let plane_context = PlaneContext::new(context, instance.key);
+            let mut tasks = Vec::new();
+            let mut refused = Ok(());
+            for task in module.services() {
+                refused = task.start(&plane_context).await;
+                if refused.is_err() {
+                    break;
+                }
+                tasks.push(task);
+            }
+            self.others
+                .lock()
+                .map_err(|_| {
+                    anyhow!(
+                        "the {} instances lock is poisoned",
+                        self.module.description()
+                    )
+                })?
+                .push(Other {
+                    key: instance.key,
+                    tasks,
+                });
+            refused?;
+            self.start_instance(context, instance.key, &module).await?;
+        }
 
-                info!(
+        Ok(())
+    }
+
+    /// Ends the listeners, each within `grace`, then the background work of the Planes beside the
+    /// first. One that fails keeps none of the others from ending: the first failure is answered.
+    async fn take_down(&self, context: &ServerContext<'_>, grace: Duration) -> Result<()> {
+        let poisoned =
+            |what: &str| anyhow!("the {} {what} lock is poisoned", self.module.description());
+        let surfaces = std::mem::take(&mut *self.running.lock().map_err(|_| poisoned("surface"))?);
+        let others = std::mem::take(&mut *self.others.lock().map_err(|_| poisoned("instances"))?);
+
+        let mut outcome = Ok(());
+        for surface in surfaces {
+            match surface.stop(grace).await {
+                Ok(address) => info!(
                     event.name = "plane.stopped_listening",
                     component = self.module.component(),
                     plane = self.module.id(),
                     address = %address,
                     "stopped listening"
-                );
-            }
-            // The background work of the Planes beside the first, after their listeners.
-            for other in others {
-                let plane_context = PlaneContext::new(context, other.key);
-                for task in &other.tasks {
-                    task.stop(&plane_context).await?;
+                ),
+                Err(error) => {
+                    outcome = outcome.and(Err(error.context(format!(
+                        "waiting for the {} surface to finish",
+                        self.module.description()
+                    ))));
                 }
             }
+        }
+        for other in others {
+            let plane_context = PlaneContext::new(context, other.key);
+            for task in &other.tasks {
+                outcome = outcome.and(task.stop(&plane_context).await);
+            }
+        }
 
-            Ok(())
-        })
+        outcome
     }
-}
 
-impl PlaneService {
     /// Binds the listeners of the Plane `module` serves under `key`, from that Plane's own
     /// configuration, and settles its phase once they are up.
     async fn start_instance(
