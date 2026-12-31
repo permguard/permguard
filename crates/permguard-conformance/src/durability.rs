@@ -84,8 +84,13 @@ pub fn allowlist(root: &Path) -> Result<Allowlist, String> {
 
 /// Every Rust source under `src/` of the crate `package`, in order.
 pub fn sources_of(root: &Path, package: &str) -> Vec<PathBuf> {
+    sources_in(&root.join("crates").join(package).join("src"))
+}
+
+/// Every Rust source under `folder`, in order.
+pub(crate) fn sources_in(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    collect(&root.join("crates").join(package).join("src"), &mut found);
+    collect(folder, &mut found);
     found.sort();
     found
 }

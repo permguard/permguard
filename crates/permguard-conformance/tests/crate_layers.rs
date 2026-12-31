@@ -23,8 +23,9 @@
 //! What counts is a crate's declared dependencies, normal and build, the optional ones included:
 //! an edge behind a feature is an edge. Of the dev-dependencies, those on a Plane's packages and on
 //! what composes them count too, and no other: they reach no build, and still a manifest that names
-//! a package stops resolving when the package goes. So a Plane is removed by deleting its packages
-//! and its line in each composition (ISO-012). `build_graphs.rs` reads what each build holds once
+//! a package stops resolving when the package goes. A file taken from another crate by its path,
+//! `#[path]` or `include!`, is an edge as well, though no manifest says it. So a Plane is removed by
+//! deleting its packages and its line in each composition (ISO-012). `build_graphs.rs` reads what each build holds once
 //! resolved, and `dependency_direction.rs` the narrower rules, transitive ones included.
 
 #![allow(clippy::expect_used)]
@@ -32,6 +33,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+
+use permguard_conformance::planes::{OF_A_PLANE, plane_of};
+use permguard_conformance::taken_files::{Taken, taken};
 
 /// Every crate of the workspace, by layer, the lowest first.
 const LAYERS: &[&[&str]] = &[
@@ -110,24 +114,6 @@ const LAYERS: &[&[&str]] = &[
 
 /// The layer of what composes.
 const COMPOSING: usize = 4;
-
-/// The Planes: every package named `permguard-<plane>` or `permguard-<plane>-…` is that Plane's,
-/// and so is each of [`OF_A_PLANE`].
-const PLANES: &[&str] = &[
-    "audit-plane",
-    "authority-plane",
-    "control-plane",
-    "data-plane",
-    "inventory-plane",
-    "platform-plane",
-];
-
-/// The packages of a Plane whose name does not say it.
-const OF_A_PLANE: &[(&str, &str)] = &[
-    // The executable an embedded Data Plane starts to evaluate policies apart from its own
-    // process: nothing else starts it, and it goes with the Data Plane.
-    ("permguard-evaluation-worker", "data-plane"),
-];
 
 /// A crate that composes Planes that are not its own.
 struct Composition {
@@ -380,18 +366,6 @@ fn layer(name: &str) -> Option<usize> {
     LAYERS.iter().position(|crates| crates.contains(&name))
 }
 
-/// The Plane whose package `name` is, if it is one's.
-fn plane(name: &str) -> Option<&'static str> {
-    if let Some((_, plane)) = OF_A_PLANE.iter().find(|(package, _)| *package == name) {
-        return Some(plane);
-    }
-    let rest = name.strip_prefix("permguard-")?;
-    PLANES.iter().copied().find(|plane| {
-        rest.strip_prefix(plane)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-    })
-}
-
 /// Everything `graph` does that the rules refuse, one sentence each.
 fn problems(graph: &Graph) -> Vec<String> {
     let mut problems = Vec::new();
@@ -454,18 +428,39 @@ fn problems(graph: &Graph) -> Vec<String> {
     problems
 }
 
+/// Everything the rules refuse of the files `taken` by their path: each is an edge its manifest
+/// does not declare, and no feature is known to bring it.
+fn taken_problems(taken: &[Taken]) -> Vec<String> {
+    taken
+        .iter()
+        .flat_map(|file| {
+            let edge = Edge {
+                to: file.from.clone(),
+                under: None,
+                test: file.test,
+            };
+            refused(&file.by, &edge).into_iter().map(|why| {
+                format!(
+                    "{}:{}: by the path of a file, {why}",
+                    file.source, file.line
+                )
+            })
+        })
+        .collect()
+}
+
 /// Why the rules refuse `edge` of `from`, if they do.
 fn refused(from: &str, edge: &Edge) -> Vec<String> {
     let to = edge.to.as_str();
-    let (Some(above), Some(beneath)) = (layer(from), layer(to)) else {
-        // Refused already, as a crate with no layer.
-        return Vec::new();
-    };
     if edge.test {
         return refused_in_tests(from, to).into_iter().collect();
     }
     let mut why = Vec::new();
-    if beneath > above {
+    // A crate with no layer is refused as such, and what it links by the other rules.
+    let layers = layer(from).zip(layer(to));
+    if let Some((above, beneath)) = layers
+        && beneath > above
+    {
         why.push(format!(
             "{from} (L{above}) links {to} (L{beneath}), a layer above its own"
         ));
@@ -483,10 +478,10 @@ fn refused(from: &str, edge: &Edge) -> Vec<String> {
                 ));
             }
         }
-        None if above == COMPOSING && beneath == COMPOSING => why.push(format!(
+        None if layers == Some((COMPOSING, COMPOSING)) => why.push(format!(
             "{from} links {to}, and both compose: no composition is recorded"
         )),
-        None if plane(to).is_some() && plane(from) != plane(to) => why.push(format!(
+        None if plane_of(to).is_some() && plane_of(from) != plane_of(to) => why.push(format!(
             "{from} links {to}, a package of a Plane not its own: no composition is recorded"
         )),
         None => {}
@@ -507,7 +502,9 @@ fn refused(from: &str, edge: &Edge) -> Vec<String> {
 /// one that composes several, is named by that Plane's own and by what composes it.
 fn refused_in_tests(from: &str, to: &str) -> Option<String> {
     let composes = COMPOSITIONS.iter().any(|composition| composition.by == to);
-    if (plane(to).is_none() && !composes) || (plane(to).is_some() && plane(from) == plane(to)) {
+    if (plane_of(to).is_none() && !composes)
+        || (plane_of(to).is_some() && plane_of(from) == plane_of(to))
+    {
         return None;
     }
     let recorded = COMPOSITIONS
@@ -525,7 +522,12 @@ fn refused_in_tests(from: &str, to: &str) -> Option<String> {
 
 #[test]
 fn every_crate_has_a_layer_and_links_only_what_it_allows() {
-    let problems = problems(&workspace());
+    let mut problems = problems(&workspace());
+    let taken = taken(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("every source of the workspace reads");
+    // Read whole: the tests share helpers by their path, and none found is none looked for.
+    assert!(taken.len() > 10, "only {} files taken", taken.len());
+    problems.extend(taken_problems(&taken));
     assert!(
         problems.is_empty(),
         "the layers of the workspace are crossed:\n  {}",
@@ -615,6 +617,32 @@ fn each_rule_refuses_what_crosses_it() {
              client's library"
         ]
     );
+    // A Plane added is one by its name: nobody links it, whatever is not said of it yet.
+    let treaty = |from: &str, test: bool| {
+        changed(&|graph| {
+            graph.insert("permguard-treaty-plane-server".to_owned(), Vec::new());
+            graph.get_mut(from).expect("a crate").push(Edge {
+                test,
+                ..always("permguard-treaty-plane-server")
+            });
+        })
+    };
+    assert_eq!(
+        treaty("permguard-host", false),
+        [
+            "permguard-treaty-plane-server has no layer: give it one in LAYERS",
+            "permguard-host links permguard-treaty-plane-server, a package of a Plane not its own: \
+             no composition is recorded",
+        ]
+    );
+    assert_eq!(
+        treaty("permguard-control-plane", true),
+        [
+            "permguard-treaty-plane-server has no layer: give it one in LAYERS",
+            "permguard-control-plane names permguard-treaty-plane-server in its tests, a package \
+             of a Plane not its own: a test that crosses two Planes lives beside what composes them",
+        ]
+    );
     // Not optional any more, and optional under a second feature too.
     for under in [
         None,
@@ -687,4 +715,84 @@ fn each_rule_refuses_what_crosses_it() {
              strike it from TEST_COMPOSITIONS"
         ]
     );
+}
+
+/// A file taken by its path is found however it is taken, and held to the rules of a dependency.
+#[test]
+fn a_file_taken_from_another_crate_is_an_edge() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crate-layers-taken");
+    let _ = std::fs::remove_dir_all(&root);
+    for (path, text) in [
+        ("permguard-host/Cargo.toml", ""),
+        (
+            "permguard-host/src/lib.rs",
+            "// include_str!(\"../../permguard-data-plane/src/a.rs\")\n\
+             const A: &str = include_str!(\"../../permguard-data-plane/src/a.rs\");\n\
+             #[cfg(test)]\nmod tests {\n    \
+             include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../permguard-control-plane/x.rs\"));\n}\n\
+             const B: &[u8] = include_bytes!(\"../../../contracts/openapi/host.json\");\n\
+             fn path() { let path = \"../permguard-data-plane\"; }\n\
+             #[cfg(test)]\nmod suite;\n",
+        ),
+        (
+            "permguard-host/src/suite.rs",
+            "#[path = \"../../permguard-data-plane/tests/support/a.rs\"]\nmod a;",
+        ),
+        (
+            "permguard-host/build.rs",
+            "include!(\"../permguard-control-plane/build.rs\");",
+        ),
+        ("permguard-data-plane/Cargo.toml", ""),
+        (
+            "permguard-data-plane/tests/a.rs",
+            "#[cfg_attr(unix, path = \"../../permguard-control-plane/tests/support/a.rs\")]\n\
+             mod a;\n#[path = \"../../permguard-data-plane/tests/support/a.rs\"]\nmod own;\n\
+             #[path = \"../../permguard-host/tests/support/a.rs\"]\nmod shared;\n",
+        ),
+        ("permguard-control-plane/Cargo.toml", ""),
+        ("permguard-control-plane/src/lib.rs", ""),
+    ] {
+        let path = root.join("crates").join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        std::fs::write(&path, text).expect("the file");
+    }
+    let taken = taken(&root).expect("the sources read");
+    std::fs::remove_dir_all(&root).expect("the folder is removed");
+
+    let not_its_own = "a package of a Plane not its own";
+    let of_a_test = "a test that crosses two Planes lives beside what composes them";
+    assert_eq!(
+        taken_problems(&taken),
+        [
+            format!(
+                "crates/permguard-data-plane/tests/a.rs:1: by the path of a file, \
+                 permguard-data-plane names permguard-control-plane in its tests, {not_its_own}: \
+                 {of_a_test}"
+            ),
+            "crates/permguard-host/build.rs:1: by the path of a file, permguard-host (L2) \
+                 links permguard-control-plane (L3), a layer above its own"
+                .to_owned(),
+            format!(
+                "crates/permguard-host/build.rs:1: by the path of a file, permguard-host links \
+                 permguard-control-plane, {not_its_own}: no composition is recorded"
+            ),
+            "crates/permguard-host/src/lib.rs:2: by the path of a file, permguard-host (L2) \
+                 links permguard-data-plane (L3), a layer above its own"
+                .to_owned(),
+            format!(
+                "crates/permguard-host/src/lib.rs:2: by the path of a file, permguard-host links \
+                 permguard-data-plane, {not_its_own}: no composition is recorded"
+            ),
+            format!(
+                "crates/permguard-host/src/lib.rs:5: by the path of a file, permguard-host names \
+                 permguard-control-plane in its tests, {not_its_own}: {of_a_test}"
+            ),
+            format!(
+                "crates/permguard-host/src/suite.rs:1: by the path of a file, permguard-host names \
+                 permguard-data-plane in its tests, {not_its_own}: {of_a_test}"
+            ),
+        ]
+    );
+    // What is shared is taken by whoever tests with it.
+    assert!(taken.iter().any(|file| file.from == "permguard-host"));
 }

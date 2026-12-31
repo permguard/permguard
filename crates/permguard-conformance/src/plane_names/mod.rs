@@ -50,7 +50,8 @@ pub use names::{Name, names};
 pub use scan::{Hit, scan};
 use scan::{Reading, constants, scan_migration, scan_tokens, tokens_of};
 
-use crate::source_tokens::under;
+use crate::planes::{packages, plane_of};
+use crate::source_tokens::{test_files, under};
 
 /// What a crate is to the rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,68 +71,63 @@ pub enum Scope {
     Root,
 }
 
-/// The crates that are no Plane's package, which [`scope_of`] tells by its name.
+/// The crates that are no Plane's package, which [`plane_of`] tells.
 const SCOPES: &[(&str, Scope)] = &[
-    ("canonical", Scope::Shared),
-    ("core", Scope::Shared),
-    ("database", Scope::Shared),
-    ("host", Scope::Shared),
-    ("host-postgres", Scope::Shared),
-    ("host-postgres-s3", Scope::Shared),
-    ("net", Scope::Shared),
-    ("objects", Scope::Shared),
-    ("offline", Scope::Shared),
-    ("owner-only", Scope::Shared),
-    ("postgres", Scope::Shared),
-    ("runtime", Scope::Shared),
-    ("s3", Scope::Shared),
-    ("server", Scope::Shared),
-    ("std", Scope::Shared),
-    ("telemetry", Scope::Shared),
-    ("tls", Scope::Shared),
-    ("transport", Scope::Shared),
-    ("decisions", Scope::Capability),
-    ("evaluator", Scope::Capability),
-    ("events", Scope::Capability),
-    ("language-cedar", Scope::Capability),
-    ("language-core", Scope::Capability),
-    ("language-dogwood", Scope::Capability),
-    ("language-rego", Scope::Capability),
-    ("languages", Scope::Capability),
-    ("mirror", Scope::Capability),
-    ("notp", Scope::Capability),
-    ("stream", Scope::Capability),
-    ("sync", Scope::Capability),
+    ("permguard-canonical", Scope::Shared),
+    ("permguard-core", Scope::Shared),
+    ("permguard-database", Scope::Shared),
+    ("permguard-host", Scope::Shared),
+    ("permguard-host-postgres", Scope::Shared),
+    ("permguard-host-postgres-s3", Scope::Shared),
+    ("permguard-net", Scope::Shared),
+    ("permguard-objects", Scope::Shared),
+    ("permguard-offline", Scope::Shared),
+    ("permguard-owner-only", Scope::Shared),
+    ("permguard-postgres", Scope::Shared),
+    ("permguard-runtime", Scope::Shared),
+    ("permguard-s3", Scope::Shared),
+    ("permguard-server", Scope::Shared),
+    ("permguard-std", Scope::Shared),
+    ("permguard-telemetry", Scope::Shared),
+    ("permguard-tls", Scope::Shared),
+    ("permguard-transport", Scope::Shared),
+    ("permguard-decisions", Scope::Capability),
+    ("permguard-evaluator", Scope::Capability),
+    ("permguard-events", Scope::Capability),
+    ("permguard-language-cedar", Scope::Capability),
+    ("permguard-language-core", Scope::Capability),
+    ("permguard-language-dogwood", Scope::Capability),
+    ("permguard-language-rego", Scope::Capability),
+    ("permguard-languages", Scope::Capability),
+    ("permguard-mirror", Scope::Capability),
+    ("permguard-notp", Scope::Capability),
+    ("permguard-stream", Scope::Capability),
+    ("permguard-sync", Scope::Capability),
     (
-        "authority-contract",
+        "permguard-authority-contract",
         Scope::Names("the Authority Plane's runtime contract, shared on purpose"),
     ),
-    ("contracts", Scope::Names("the generated contracts")),
-    ("id", Scope::Names("the ids and their kinds")),
-    // Started by the Data Plane alone, for one evaluation.
-    ("evaluation-worker", Scope::OfAPlane),
-    ("client", Scope::ByPlane),
-    ("all-in-one", Scope::Root),
-    ("cli", Scope::Root),
-    ("conformance", Scope::Root),
-    ("embedded", Scope::Root),
+    (
+        "permguard-contracts",
+        Scope::Names("the generated contracts"),
+    ),
+    ("permguard-id", Scope::Names("the ids and their kinds")),
+    ("permguard-client", Scope::ByPlane),
+    ("permguard-all-in-one", Scope::Root),
+    ("permguard-cli", Scope::Root),
+    ("permguard-conformance", Scope::Root),
+    ("permguard-embedded", Scope::Root),
 ];
 
-/// The scope of the crate in `crates/permguard-<name>`, `None` when it has none.
+/// The scope of the crate `name`, `None` when it has none.
 pub fn scope_of(name: &str) -> Option<Scope> {
-    if kind_of(name).is_some() {
+    if plane_of(name).is_some() {
         return Some(Scope::OfAPlane);
     }
     SCOPES
         .iter()
         .find(|(known, _)| *known == name)
         .map(|(_, scope)| *scope)
-}
-
-/// The kind of the Plane whose package `<name>` is: `control` of `control-plane-server`.
-fn kind_of(name: &str) -> Option<&str> {
-    let (kind, rest) = name.split_once("-plane")?;
-    (rest.is_empty() || rest.starts_with('-')).then_some(kind)
 }
 
 /// What the scan read and what it found.
@@ -149,22 +145,17 @@ pub fn find(root: &Path) -> Result<Report, String> {
     let names = names(root)?;
     let mut sources = Vec::new();
     let mut migrated = Vec::new();
-    let mut tests = BTreeSet::new();
     for package in packages(root)? {
         let of = match scope_of(&package) {
             Some(Scope::Shared) => None,
             Some(Scope::Capability) => Some(Of::Plane),
             Some(_) => continue,
             None => {
-                return Err(format!(
-                    "permguard-{package} has no scope: give it one in SCOPES"
-                ));
+                return Err(format!("{package} has no scope: give it one in SCOPES"));
             }
         };
-        for path in crate::durability::sources_of(root, &format!("permguard-{package}")) {
+        for path in crate::durability::sources_of(root, &package) {
             let text = read(&path)?;
-            tests.extend(crate::durability::test_module_files(&path, &text));
-            tests.extend(crate::identifiers::test_support_files(&path, &text));
             sources.push((path, text, of));
         }
         for path in migrations(root, &package) {
@@ -172,7 +163,12 @@ pub fn find(root: &Path) -> Result<Report, String> {
             migrated.push((path, text, of));
         }
     }
-    sources.retain(|(path, _, _)| !under(&tests, path));
+    let tests = test_files(
+        sources
+            .iter()
+            .map(|(path, text, _)| (path.as_path(), text.as_str())),
+    );
+    sources.retain(|(path, _, _): &(PathBuf, String, Option<Of>)| !under(&tests, path));
     let mut report = Report {
         files: sources.len() + migrated.len(),
         hits: Vec::new(),
@@ -227,22 +223,6 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The workspace's crates, without `permguard-`.
-pub fn packages(root: &Path) -> Result<Vec<String>, String> {
-    let crates = root.join("crates");
-    let entries = std::fs::read_dir(&crates).map_err(|e| format!("{}: {e}", crates.display()))?;
-    let mut packages: Vec<String> = entries
-        .flatten()
-        .filter(|entry| entry.path().join("Cargo.toml").is_file())
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.strip_prefix("permguard-").unwrap_or(&name).to_owned()
-        })
-        .collect();
-    packages.sort();
-    Ok(packages)
-}
-
 /// The scopes given to crates that are not there.
 pub fn stale_scopes(root: &Path) -> Result<Vec<&'static str>, String> {
     let packages = packages(root)?;
@@ -255,7 +235,7 @@ pub fn stale_scopes(root: &Path) -> Result<Vec<&'static str>, String> {
 
 fn migrations(root: &Path, package: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut directories = vec![root.join(format!("crates/permguard-{package}/migrations"))];
+    let mut directories = vec![root.join(format!("crates/{package}/migrations"))];
     while let Some(directory) = directories.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;

@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{kind_of, migrations, packages, read};
+use super::{migrations, read};
+use crate::planes::{packages, plane_of};
 
 /// Where a name is looked for, and how it is compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +217,7 @@ pub fn names(root: &Path) -> Result<Vec<Name>, String> {
     let mut kinds = BTreeSet::new();
     let mut tables = BTreeSet::new();
     for package in packages(root)? {
-        let Some(kind) = kind_of(&package) else {
+        let Some(kind) = plane_of(&package) else {
             continue;
         };
         kinds.insert(kind.to_owned());

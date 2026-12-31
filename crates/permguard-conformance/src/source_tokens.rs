@@ -102,6 +102,18 @@ fn after_item(trees: &[TokenTree], mut at: usize) -> usize {
     at
 }
 
+/// The files the `mod name;` items of `sources`, each with its text, load as test code.
+pub(crate) fn test_files<'a>(
+    sources: impl IntoIterator<Item = (&'a Path, &'a str)>,
+) -> BTreeSet<PathBuf> {
+    let mut files = BTreeSet::new();
+    for (path, text) in sources {
+        files.extend(crate::durability::test_module_files(path, text));
+        files.extend(crate::identifiers::test_support_files(path, text));
+    }
+    files
+}
+
 /// Whether `path` is one of `tests` or lies in the directory of a module that is: `suite/mod.rs`
 /// makes test code of `suite/`.
 pub(crate) fn under(tests: &BTreeSet<PathBuf>, path: &Path) -> bool {
