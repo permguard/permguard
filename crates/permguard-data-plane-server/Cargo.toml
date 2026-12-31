@@ -84,7 +84,6 @@ base64.workspace = true
 permguard-conformance.workspace = true
 # Capturing what a decision logs, to prove identifiers stay out of it (P10, H-13).
 tracing-subscriber.workspace = true
-permguard-control-plane.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 http.workspace = true
 http-body-util.workspace = true

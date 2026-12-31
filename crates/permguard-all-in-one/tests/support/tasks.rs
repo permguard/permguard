@@ -6,6 +6,8 @@
 //! listing, the authority-qualified layout and the pull over a task session; the provider's own
 //! handler has its tests in the control plane.
 
+#![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
+
 use std::sync::{Arc, Mutex};
 
 use permguard_client::{AnyRemote, TlsOptions};

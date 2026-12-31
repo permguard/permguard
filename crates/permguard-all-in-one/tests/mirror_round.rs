@@ -23,10 +23,12 @@ use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
 use permguard_data_plane::mirrors::layout::{self, Mirror};
 use permguard_data_plane::mirrors::{round, source};
 
-mod support;
+#[path = "support/plane.rs"]
+mod plane;
+#[path = "support/tasks.rs"]
+mod tasks;
 
-use support::plane::{self, provision};
-use support::tasks;
+use plane::provision;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

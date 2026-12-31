@@ -7,6 +7,8 @@
 //! deployment runs — so what this suite exercises is the product's listing
 //! and transfer, not a stand-in for them.
 
+#![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;

@@ -106,3 +106,22 @@ http.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 tower.workspace = true
+# The tests that cross two Planes live beside this composition, which links them both, so that a
+# Plane's own packages depend on no other Plane, their tests included
+# (`permguard-conformance/tests/crate_layers.rs`): the Data Plane's rounds over a served Control
+# Plane (`tests/mirror_round.rs`, `tests/embedded_sync.rs`), both registered on one Host
+# (`tests/planes_on_one_host.rs`), and an application's embedded Data Plane as a member of a
+# served coordinator (`tests/embedded_member.rs`), with the repository's examples as its mirror.
+permguard-data-plane = { workspace = true, features = ["sync", "decision-evidence", "event-evidence"] }
+permguard-embedded = { workspace = true, features = ["authority-refresh", "cedar", "rego", "membership", "shared-planes", "sync", "decision-evidence", "event-evidence"] }
+permguard-decisions = { workspace = true, features = ["stream"] }
+permguard-events = { workspace = true, features = ["stream"] }
+permguard-stream.workspace = true
+permguard-mirror.workspace = true
+permguard-objects.workspace = true
+permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage", "test-support"] }
+permguard-transport.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_norway.workspace = true

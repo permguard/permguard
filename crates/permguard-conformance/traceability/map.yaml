@@ -28,7 +28,7 @@ sections:
     tests:
       - crates/permguard-host/src/composition.rs::a_plane_signs_what_it_declared_with_the_ring_the_artifact_names
       - crates/permguard-host/src/composition.rs::an_audit_handle_records_only_its_schemas_actions
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
       - crates/permguard-host/src/membership/local.rs::a_local_session_calls_the_handler_in_process_under_the_hosts_own_ring
       - crates/permguard-host/src/composition.rs::a_task_contract_is_declared_by_one_plane_alone
@@ -154,7 +154,7 @@ sections:
       - crates/permguard-server/src/host_api/mod.rs
       - crates/permguard-host/src/storage/layout.rs
     tests:
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-host/src/composition.rs::a_plane_receives_the_producer_of_a_stream_it_declared
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id
       - crates/permguard-core/src/authz.rs::authorize_is_deny_by_default_and_matches_principal_operation_selector_and_type
@@ -1169,7 +1169,7 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::the_consumer_tests_pass_with_runs_opened_for_each_hold
       - crates/permguard-host-postgres-s3/tests/streams.rs::a_consumers_runs_keep_their_contract_on_postgresql_and_s3
       - crates/permguard-conformance/tests/dal.rs::test_no_source_reaches_storage_outside_the_lists
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
     gaps:
       - "open (code): the engine's second implementation, on PostgreSQL and S3, is WP-27.4; until then its sources are listed as direct access under that package"
   "1-architecture/6-architecture-server-host-streams.md#files-on-disk":
@@ -1229,7 +1229,7 @@ sections:
       - crates/permguard-conformance/src/boundaries.rs
       - crates/permguard-host/src/operations/backup.rs
     tests:
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
       - crates/permguard-conformance/tests/boundaries.rs::test_the_boundary_registry_matches_the_exported_decoders_and_the_fuzz_targets
       - crates/permguard-host/src/api/backups/tests.rs::a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consistent
@@ -1845,7 +1845,7 @@ sections:
       - crates/permguard-host/src/composition.rs
       - crates/permguard-server/src/app.rs
     tests:
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-host/src/composition.rs::colliding_declarations_fail_registration
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_cannot_declare_what_only_the_host_identity_signs
@@ -1987,8 +1987,8 @@ sections:
       - crates/permguard-control-plane/src/notp/mod.rs
       - crates/permguard-control-plane/src/evidence.rs
     tests:
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
-      - crates/permguard-control-plane-server/tests/composition.rs::both_planes_register_on_one_host_without_colliding
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::both_planes_register_on_one_host_without_colliding
       - crates/permguard-control-plane/src/handles.rs::the_plane_declares_its_task_contracts
   "3-control-plane/1-control-plane.md#host-capabilities":
     paths:
@@ -1996,7 +1996,7 @@ sections:
       - crates/permguard-host/src/composition.rs
       - crates/permguard-control-plane/src/gc.rs
     tests:
-      - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_gets_what_it_declared_and_nothing_else
+      - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-control-plane-server/tests/composition.rs::the_control_plane_cannot_declare_what_only_the_host_identity_signs
       - crates/permguard-control-plane/src/handles.rs::the_plane_declares_its_task_contracts
       - crates/permguard-control-plane/src/handles.rs::every_action_of_the_schema_is_registered_with_the_host_under_this_plane
@@ -2527,7 +2527,7 @@ sections:
     tests:
       - crates/permguard-mirror/src/state.rs::a_mirror_of_another_layout_is_refused
       - crates/permguard-mirror/src/state.rs::the_journal_is_the_switch_and_the_views_follow_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
       - crates/permguard-mirror/src/tombstone.rs::a_tombstone_round_trips_is_closed_and_is_cleared
       - crates/permguard-stream/src/layout.rs::the_directory_is_plane_then_type_then_role
     gaps:
@@ -2551,8 +2551,8 @@ sections:
       - crates/permguard-data-plane/src/temporal/imported.rs
       - crates/permguard-host/src/gc.rs
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_held_ledger_keeps_its_mirror
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_held_ledger_keeps_its_mirror
       - crates/permguard-stream/src/engine/tests.rs::a_pass_anchors_audits_then_deletes_what_was_acknowledged
       - crates/permguard-stream/src/engine/tests.rs::a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor
     gaps:
@@ -2590,8 +2590,8 @@ sections:
       - crates/permguard-data-plane/src/authz/gate.rs
     tests:
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_decision_names_the_host_and_its_run
       - crates/permguard-stream/src/engine/tests.rs::each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required
       - crates/permguard-data-plane-server/tests/temporal_host.rs::an_event_names_the_host_and_its_run_on_the_real_engine
@@ -2602,7 +2602,7 @@ sections:
       - crates/permguard-data-plane/src/handles.rs
     tests:
       - crates/permguard-host/src/membership/tests.rs::a_control_planes_space_joins_none_and_the_data_plane_beside_it_joins
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
       - crates/permguard-data-plane/tests/decision_log_zone_keys.rs::a_member_records_under_the_zone_keys_delivered_after_it_started
       - crates/permguard-host/src/api/members/tests.rs::zone_keys_received_from_several_coordinators_are_named_on_health
   "4-data-plane/1-data-plane.md#what-ends-with-a-membership":
@@ -2610,7 +2610,7 @@ sections:
       - crates/permguard-host/src/membership/member.rs
       - crates/permguard-data-plane/src/mirrors/mod.rs
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_suspended_task_costs_none_of_its_mirrors_to_another_task_of_its_coordinator
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_suspended_task_costs_none_of_its_mirrors_to_another_task_of_its_coordinator
       - crates/permguard-server/tests/peer_session.rs::a_control_replace_drains_first_and_a_release_leaves_the_trail_whole
       - crates/permguard-host/src/membership/task/tests.rs::an_upgraded_member_of_two_coordinators_runs_the_tasks_of_the_oldest_alone
   "4-data-plane/1-data-plane.md#replace-and-release":
@@ -2748,9 +2748,9 @@ sections:
       - crates/permguard-mirror/src/held.rs
       - crates/permguard-core/src/mirrors.rs
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
-      - crates/permguard-data-plane/tests/mirror_round.rs::the_file_narrows_the_tasks_followed_by_membership_task_and_pattern
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
+      - crates/permguard-all-in-one/tests/mirror_round.rs::the_file_narrows_the_tasks_followed_by_membership_task_and_pattern
       - crates/permguard-sync/src/source.rs::patterns_describe_whole_names
       - crates/permguard-conformance/tests/legacy_trust.rs::the_configuration_carries_no_server_list
   "4-data-plane/3-data-plane-mirrors-notp.md#round":
@@ -2762,10 +2762,10 @@ sections:
     tests:
       - crates/permguard-data-plane/src/mirrors/mod.rs::jitter_spreads_the_whole_fraction_over_both_halves
       - crates/permguard-data-plane/src/mirrors/mod.rs::a_round_skips_every_tick_it_outlasts
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_stalled_ledger_is_abandoned_at_its_deadline_and_its_permit_stays_with_the_work
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_stalled_ledger_is_abandoned_at_its_deadline_and_its_permit_stays_with_the_work
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound
       - crates/permguard-sync/src/task.rs::a_read_is_sent_up_to_the_task_bound_and_never_past_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::only_a_complete_listing_of_its_own_task_removes_a_task_mirror
+      - crates/permguard-all-in-one/tests/mirror_round.rs::only_a_complete_listing_of_its_own_task_removes_a_task_mirror
   "4-data-plane/3-data-plane-mirrors-notp.md#change-signal":
     paths:
       - crates/permguard-sync/src/hints.rs
@@ -2790,7 +2790,7 @@ sections:
       - crates/permguard-client/tests/verify_negative.rs::a_replayed_older_head_is_rollback
       - crates/permguard-client/tests/verify_negative.rs::two_heads_for_one_counter_is_equivocation
       - crates/permguard-client/tests/verify_negative.rs::seeing_the_same_head_again_is_not_an_attack
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_task_whose_membership_pins_no_ring_is_not_mirrored
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_task_whose_membership_pins_no_ring_is_not_mirrored
   "4-data-plane/3-data-plane-mirrors-notp.md#atomic-checkpoint":
     paths:
       - crates/permguard-mirror/src/state.rs
@@ -2809,9 +2809,9 @@ sections:
       - crates/permguard-mirror/src/layout.rs
     tests:
       - crates/permguard-data-plane-server/tests/authz_decision.rs::two_coordinators_with_one_name_are_refused_until_an_alias_names_one
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_held_ledger_keeps_its_mirror
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_held_ledger_keeps_its_mirror
       - crates/permguard-mirror/src/layout.rs::mirrors_sharing_an_object_hold_it_apart
     gaps:
       - "open (code): reaping does not check a required-PDP declaration or an active request pin, neither of which exists (owner question in status.md)"
@@ -2834,12 +2834,12 @@ sections:
       - crates/permguard-mirror/src/pull.rs
       - crates/permguard-mirror/src/held.rs
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
       - crates/permguard-conformance/tests/legacy_trust.rs::no_plane_reaches_a_control_plane_over_a_url_to_mirror_it
       - crates/permguard-sync/src/task.rs::a_statement_under_the_pinned_set_and_its_coordinator_pulls
       - crates/permguard-mirror/src/pull.rs::the_checkpoint_keeps_the_statements_authority_and_ref
       - crates/permguard-data-plane-server/tests/authz_decision.rs::two_coordinators_with_one_name_are_refused_until_an_alias_names_one
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
     gaps:
       - "open (code): the reaping target lacks active request pins"
   "4-data-plane/3-data-plane-mirrors-notp.md#repair-of-a-mirror-damaged-at-rest":
@@ -5434,7 +5434,7 @@ findings:
       - crates/permguard-server/tests/host.rs::test_a_required_plane_waiting_for_a_remote_keeps_readiness_off_and_liveness_on
   "F-14":
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound
       - crates/permguard-data-plane-server/tests/authz_decision.rs::every_request_from_a_stale_mirror_is_answered_and_counted
   "F-15":
     tests:
@@ -5442,7 +5442,7 @@ findings:
       - crates/permguard-host/src/api/members/tests.rs::the_member_view_shows_member_reported_progress_apart_from_receipt
   "F-16":
     tests:
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
       - crates/permguard-core/src/mirrors.rs::the_server_list_is_retired_and_the_local_task_is_narrowed
     gaps:
       - "superseded: URL sources were retired in WP-7.7, so one coordinator is reached over one session per authority; the tests prove that and refuse a server list"
@@ -5838,7 +5838,7 @@ legacy:
       - crates/permguard-core/src/mirrors.rs
     tests:
       - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_a_mirror_in_the_first_shape_is_no_mirror_and_no_round_reads_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
+      - crates/permguard-all-in-one/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
       - crates/permguard-conformance/tests/legacy_trust.rs::no_plane_reaches_a_control_plane_over_a_url_to_mirror_it
       - crates/permguard-conformance/tests/legacy_trust.rs::the_configuration_carries_no_server_list
   "legacy-manifest-inference-outside-development":

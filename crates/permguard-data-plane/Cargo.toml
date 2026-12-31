@@ -74,8 +74,6 @@ permguard-stream = { workspace = true, optional = true }
 [dev-dependencies]
 # The tests exercise every capability, whatever the build under test selected.
 permguard-data-plane = { path = ".", features = ["sync", "decision-evidence", "event-evidence"] }
-# The `policy.mirror` task messages a mirror round carries over its session (WP-7.2a).
-permguard-notp.workspace = true
 # The tests decide in every language, whatever features the build under test selected.
 permguard-languages = { workspace = true, features = ["cedar", "dogwood", "rego", "evaluate"] }
 permguard-host = { workspace = true, features = ["test-support"] }
@@ -85,15 +83,9 @@ base64.workspace = true
 tracing-subscriber.workspace = true
 # Transport parity, fault injection and the boundary registry, shared by every plane.
 permguard-conformance.workspace = true
-# A Control Plane served over HTTP, which a mirror round pulls from.
-permguard-control-plane-server = { workspace = true, features = ["bin"] }
-axum.workspace = true
-# The actor the served Control Plane reads, as its listener sets it.
-permguard-transport.workspace = true
 # The release-pipeline example is read from disk, manifest included, so the test
 # cannot drift from the files the lab's README tells a reader to apply.
 serde_norway.workspace = true
-permguard-client = { workspace = true, features = ["http", "grpc", "catalog", "notp"] }
 # `start_paused` lets the mirror service's wait be tested without waiting (WP-7.2c).
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage", "test-support"] }
+permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "storage", "test-support"] }

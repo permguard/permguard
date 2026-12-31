@@ -23,10 +23,15 @@ use permguard_core::{BuildSettings, Config, Layers, Metrics};
 use permguard_data_plane::embedded::{Capabilities, DataPlane};
 use permguard_host::composition::{Authorization, Host};
 
-mod support;
+#[path = "../../permguard-data-plane/tests/support/embedded.rs"]
+#[allow(dead_code)]
+mod embedded;
+#[path = "support/plane.rs"]
+mod plane;
+#[path = "support/tasks.rs"]
+mod tasks;
 
-use support::plane::{self, provision};
-use support::tasks;
+use plane::provision;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -66,7 +71,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     )
     .expect("the configuration builds");
     // The mirrors live in the Data Plane's space on the application's volume.
-    let root = support::embedded::mirrors(&working);
+    let root = embedded::mirrors(&working);
     let volume = permguard_host::storage::volume::Volume::claim(
         &working,
         permguard_core::assurance::AssuranceProfile::Development,
@@ -76,7 +81,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     let host = Host::builder()
         .host_id(HostId::from_bytes([2; 16]))
         .volume(&volume)
-        .space(permguard_data_plane::PLANE, support::embedded::space())
+        .space(permguard_data_plane::PLANE, embedded::space())
         .authorization(Arc::new(Authorization::permissive()))
         .mirror_tasks(Arc::new(tasks::Held {
             tasks: vec![tasks::task(coordinator, 1, "mirror", true)],
