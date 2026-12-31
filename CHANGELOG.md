@@ -32,6 +32,7 @@ is cut.
 - **A membership's task a server does not know is refused as not served, by its name.**
   Before, a grant that named one was refused `invalid_argument`, and a record that named one was refused as malformed, whoever wrote it.
   A grant, an approval, a join or a revision in force that names a task neither Permguard's own nor one a Plane of the server brings is now refused `task_unserved`, naming the task; a text that is no task's name is still `invalid_argument`.
+  A signed task that names as its provider the role its contract has consume it is refused `task_unserved` too.
   A member records the other memberships of the same join, and a revision that ends a membership is still taken.
   In `contracts/openapi/host.json` a task's `type` is a name with a pattern, before a closed list.
 - **For Rust callers, the tasks of a membership come from the Planes a server runs.**

@@ -235,11 +235,23 @@ impl Contracts {
             .or_else(|| self.of_type(task).next())
     }
 
-    /// The first of `tasks` no contract here states, which nothing of this Host could serve.
-    pub fn unknown<'a>(&self, tasks: &'a [Task]) -> Option<&'a Task> {
-        tasks
-            .iter()
-            .find(|task| self.known(task.task_type, task.version).is_none())
+    /// The contract `task` follows, or why nothing of this Host could serve it: no contract here
+    /// states it, or the one that does has the other role provide it.
+    pub fn followed(&self, task: &Task) -> Result<&'static Contract, String> {
+        let contract = self
+            .known(task.task_type, task.version)
+            .ok_or_else(|| unserved(task.task_type, task.version))?;
+        if contract.provider != task.provider {
+            return Err(format!(
+                "this Host does not serve `{}` version {} provided by the {}: the task's contract \
+                 has the {} provide it",
+                task.task_type.as_str(),
+                task.version,
+                task.provider.as_str(),
+                contract.provider.as_str()
+            ));
+        }
+        Ok(contract)
     }
 
     /// Whether this Host takes the side `role` takes in `task`, at its exact version.
@@ -248,9 +260,7 @@ impl Contracts {
             task_type: task.task_type,
             version: task.version,
             role: ContractRole::of(task.provider, role),
-        }) && self
-            .known(task.task_type, task.version)
-            .is_some_and(|contract| contract.provider == task.provider)
+        }) && self.followed(task).is_ok()
     }
 
     /// Every side taken, in order: what a member declares in its enrollment request.

@@ -459,7 +459,7 @@ pub struct Task {
     pub task_id: String,
     pub task_type: TaskType,
     /// The role that provides it, as the record states it; the other one consumes it. The task's
-    /// contract says the same, or the task is not served ([`super::contracts::Contracts::acts`]).
+    /// contract says the same, or the task is not served ([`super::contracts::Contracts::followed`]).
     pub provider: Role,
     pub selector: Selector,
     pub resource_types: Vec<String>,

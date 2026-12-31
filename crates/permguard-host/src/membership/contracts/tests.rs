@@ -97,8 +97,11 @@ fn a_plane_brings_the_contract_of_its_own_task() {
     let own = granting(TaskType::DECISIONS_SHIP, "plane/data/*");
     let tasks = [own, report.clone()];
     let host = Contracts::of_the_host();
-    assert_eq!(host.unknown(&tasks), Some(&report));
-    assert_eq!(host.unknown(&tasks[..1]), None);
+    assert_eq!(
+        host.followed(&report).expect_err("no Plane brings it"),
+        unserved(REPORT.task_type, 1)
+    );
+    assert_eq!(host.followed(&tasks[0]), Ok(&DECISIONS_SHIP));
     assert!(!host.acts(&report, Role::Coordinator));
 
     let served = host
@@ -106,7 +109,7 @@ fn a_plane_brings_the_contract_of_its_own_task() {
             &crate::composition::Declaration::new("fixture").task(&REPORT, ContractRole::Consumer),
         )
         .expect("a contract of its own");
-    assert_eq!(served.unknown(&tasks), None);
+    assert_eq!(served.followed(&report), Ok(&REPORT));
     assert!(served.acts(&report, Role::Coordinator));
     assert!(!served.acts(&report, Role::Member));
     // It makes no kind: alone the membership has none, beside a task of `control` it is one.
@@ -119,6 +122,11 @@ fn a_plane_brings_the_contract_of_its_own_task() {
         ..report
     };
     assert!(!served.acts(&swapped, Role::Member));
+    assert_eq!(
+        served.followed(&swapped).expect_err("the other role"),
+        "this Host does not serve `fixture.report` version 1 provided by the coordinator: the \
+         task's contract has the member provide it"
+    );
 }
 
 /// A side is taken at its exact version, while the kind and the provider hold at every one.
@@ -130,7 +138,7 @@ fn a_side_is_taken_at_its_version_and_a_task_is_known_at_any() {
         ..granting(TaskType::DECISIONS_SHIP, "plane/data/*")
     };
     assert!(!contracts.acts(&second, Role::Coordinator));
-    assert_eq!(contracts.unknown(std::slice::from_ref(&second)), None);
+    assert_eq!(contracts.followed(&second), Ok(&DECISIONS_SHIP));
     assert_eq!(
         contracts.kind_of(std::slice::from_ref(&second)),
         Some(MembershipKind::Control)

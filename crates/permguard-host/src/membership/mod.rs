@@ -3252,16 +3252,16 @@ impl Store {
         Ok(accepted)
     }
 
-    /// Refuses `tasks` when one of them is a task no contract of this Host states, naming it:
-    /// what enters is refused as not served, never kept and ignored.
+    /// Refuses `tasks` when one of them follows no contract of this Host, in its name or in the
+    /// role that provides it, naming it: what enters is refused as not served, never kept and
+    /// ignored.
     fn states(&self, tasks: &[Task]) -> Result<(), MembershipError> {
-        match self.contracts.unknown(tasks) {
-            Some(task) => Err(MembershipError::TaskUnserved(contracts::unserved(
-                task.task_type,
-                task.version,
-            ))),
-            None => Ok(()),
-        }
+        tasks.iter().try_for_each(|task| {
+            self.contracts
+                .followed(task)
+                .map(|_| ())
+                .map_err(MembershipError::TaskUnserved)
+        })
     }
 
     /// The task contracts of this Host, as the composition gave them.

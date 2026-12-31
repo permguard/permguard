@@ -3534,6 +3534,99 @@ fn a_manifest_in_force_with_an_unknown_task_is_refused_and_its_end_is_taken() {
     );
 }
 
+/// ISO-007: a signed task of Permguard with both roles swapped is not the one its contract states.
+/// A member refuses it as not served, at the join and in a revision in force, and still takes the
+/// revision that ends the membership.
+#[test]
+fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
+    let (c, m) = (Host::new("swapped-c"), Host::new("swapped-m"));
+    let now = permguard_core::time::unix_now();
+    let mirror = granting(TaskType::POLICY_MIRROR, "plane/data/*");
+    let swapped = Task {
+        provider: Role::Member,
+        ..mirror.clone()
+    };
+    let text = "this Host does not serve `policy.mirror` version 1 provided by the member: the \
+                task's contract has the coordinator provide it";
+    let refused = unserved(m.store.join(
+        &Applying::for_tests(3),
+        &pending_of(0x21, &c, &m, vec![swapped.clone()]),
+        now,
+    ));
+    assert_eq!(refused, text);
+    assert!(m.store.memberships().is_empty(), "nothing is kept");
+
+    let id = enroll_task(&c, &m, mirror, member_capabilities());
+    m.store
+        .join(
+            &Applying::for_tests(4),
+            &c.store.membership(&id).expect("held").request,
+            now,
+        )
+        .expect("the task as its contract states it");
+    let (active, _) = c
+        .store
+        .check_approve(
+            &c.coordinator(),
+            &crate::membership::contracts::testing::all(),
+            &id,
+            None,
+            None,
+            &offered_nothing(),
+            None,
+            now,
+        )
+        .expect("approvable");
+    let operations = c
+        .rings
+        .iter()
+        .find(|ring| ring.id() == HOST_OPERATIONS)
+        .expect("the operations ring");
+    let sync = |status, manifests| {
+        m.store.check_sync(
+            &id,
+            &c.verified(),
+            &MembershipAnswer {
+                status,
+                manifests,
+                ring_statements: vec![c.statement(HOST_OPERATIONS)],
+                authority: None,
+            },
+            now,
+        )
+    };
+    let stated = sign_manifest(operations, &active).expect("signed");
+    assert_eq!(
+        sync(Status::Active, vec![stated])
+            .expect("as granted")
+            .len(),
+        1
+    );
+    let active = Manifest {
+        tasks: vec![swapped],
+        ..active
+    };
+    let envelope = sign_manifest(operations, &active).expect("signed");
+    assert_eq!(unserved(sync(Status::Active, vec![envelope.clone()])), text);
+
+    let ended = Manifest {
+        epoch: active.epoch + 1,
+        previous: Some(super::record::manifest_digest(&envelope)),
+        status: Status::Revoked,
+        ..active
+    };
+    assert_eq!(
+        sync(
+            Status::Revoked,
+            vec![envelope, sign_manifest(operations, &ended).expect("signed")],
+        )
+        .expect("the membership ends")
+        .last()
+        .map(|(manifest, ..)| manifest.status),
+        Some(Status::Revoked)
+    );
+}
+
 /// WP-4.4: the member's side of a task is what it declared in its request: none, or the wrong
 /// side, refuses the approval.
 #[test]
