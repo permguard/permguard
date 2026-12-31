@@ -656,7 +656,7 @@ impl NotpFacade {
     ) {
         if let Some(hints) = &self.hints {
             hints.publish(
-                permguard_host::membership::record::TaskType::PolicyMirror,
+                permguard_host::membership::record::TaskType::POLICY_MIRROR,
                 &permguard_core::authz::Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id),
                 &permguard_host::membership::record::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),

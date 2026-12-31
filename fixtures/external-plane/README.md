@@ -19,6 +19,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | an artifact signed under a ring of its own     | the ring opened, rotated and published; the JWS header         |
 | an audit schema and the actions it registers   | the Host's audit trail, sealed, refusing undeclared actions    |
 | the operations its routes authorize            | the caller authenticated; tokens and public grants decided     |
+| the contract of a task of its own              | the task granted, approved and leased as Permguard's are       |
 | an OpenAPI document of its routes              | a caller without standing refused before a route reads it      |
 | nothing                                        | discovery and key routes, health, metrics, the Authority Plane |
 
@@ -29,6 +30,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 | `src/lib.rs`             | the Plane's module, its operation, its background task, and the edition     |
 | `src/settings.rs`        | the Plane's listener keys and section, and its typed business settings      |
 | `src/evidence.rs`        | the receipt it signs under `fixture.attest`, and its audit schema           |
+| `src/reports.rs`         | the contract of its own task, `fixture.report`, and what answers it         |
 | `src/routes.rs`          | its business routes, authorized, beside the discovery routes the kit writes |
 | `contracts/fixture.json` | its routes as OpenAPI, each with who may ask it                             |
 | `tests/edition.rs`       | the whole server served, asked, and stopped, from a program that owns it    |
@@ -36,8 +38,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 ## Starting a new host from it
 
 1. Copy this workspace into the new repository and rename `fixture` to the Plane's id, `reme` for instance.
-   The id names everything the Plane owns: `runtime.planes`, its section `remePlane:`, its settings `PERMGUARD_REME_*`, its rings `reme.<purpose>`, its audit actions `reme.<verb>` and its operations `reme.<verb>`.
-   The Host refuses a ring, an action or an operation that is not named under the Plane.
+   The id names everything the Plane owns: `runtime.planes`, its section `remePlane:`, its settings `PERMGUARD_REME_*`, its rings `reme.<purpose>`, its audit actions `reme.<verb>`, its operations `reme.<verb>` and its tasks `reme.<verb>`.
+   The Host refuses a ring, an action, an operation or a task that is not named under the Plane.
 2. Depend on the kit by tag rather than by path: `permguard-server`, `permguard-core` and `permguard-host` from the Permguard repository.
 3. Write the business routes in `src/routes.rs`, and a `PlaneTask` for each piece of background work.
    State each route in the OpenAPI document `PlaneModule::contracts` hands in: its `x-permguard-endpoint` names the Plane, the credential it takes, the operation and the resource.
@@ -45,6 +47,10 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    Name the routes a client reads before the Plane is ready, its public keys say, in `PlaneModule::open_routes`: every other one answers `plane_not_ready` until then.
 4. Declare in `PlaneModule::declaration` what the Plane signs, which public keys it reads, which audit schema it records under and which operations its routes authorize.
    A handle the Plane did not declare is refused.
+   A task of its own is a static `Contract`: its name, its version, which role provides it and the kind of membership a grant of it makes, if any.
+   `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
+   Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.
+   The kit has no client yet for the member's side of such a task: only a coordinator's side is answered.
 5. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
 6. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
 

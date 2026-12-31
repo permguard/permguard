@@ -107,7 +107,8 @@ fn task(id: &str, requirements: &[Control]) -> Task {
     Task {
         version: 1,
         task_id: id.to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
+        provider: crate::membership::record::Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,

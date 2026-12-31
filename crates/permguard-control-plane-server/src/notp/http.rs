@@ -636,7 +636,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::PolicyMirror,
+            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource: "plane/control".to_owned(),
@@ -736,7 +736,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::PolicyMirror,
+            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
@@ -879,7 +879,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::PolicyMirror,
+            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource,
@@ -1490,8 +1490,10 @@ mod tests {
             .watch_hub(Arc::clone(&hub))
             .build()
             .register(
-                permguard_host::composition::Declaration::new("control")
-                    .handles_task(TaskType::PolicyMirror, 1),
+                permguard_host::composition::Declaration::new("control").task(
+                    &permguard_host::membership::contracts::POLICY_MIRROR,
+                    permguard_host::membership::record::ContractRole::Provider,
+                ),
             )
             .expect("registers")
             .hints();
@@ -1526,7 +1528,7 @@ mod tests {
         };
         let queue = hub
             .subscribe(
-                TaskType::PolicyMirror,
+                TaskType::POLICY_MIRROR,
                 &lease,
                 &WatchRequest {
                     positions: Vec::new(),

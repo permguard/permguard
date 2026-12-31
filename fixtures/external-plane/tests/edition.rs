@@ -13,6 +13,7 @@
 //! | asks its Plane's discovery and keys        | it is published as the Planes of the kit are      |
 //! | asks for a receipt                         | the Host signs under the Plane's ring and audits  |
 //! | grants its operation publicly, or does not | the Host decides on the Plane's own operation     |
+//! | sends its own task a member's report       | the Plane brings a task Permguard does not know   |
 //! | asks the Data Plane's discovery            | an open-source Plane is reused as it is           |
 //! | reads its task's flag                      | its background work starts and stops with it      |
 //! | resolves its shutdown future               | drained and stopped in order                      |
@@ -27,9 +28,16 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use permguard_external_plane_fixture::edition;
+use permguard_core::authz::{Resource, Selector};
+use permguard_core::codes::common::INVALID_ARGUMENT;
+use permguard_core::identifier::HostId;
 use permguard_external_plane_fixture::evidence::RECEIPT_ISSUED;
-use permguard_server::plane::{SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
+use permguard_external_plane_fixture::reports::{self, REPORT, Report};
+use permguard_external_plane_fixture::{FixturePlane, edition};
+use permguard_host::composition::Host;
+use permguard_host::membership::record::Limits;
+use permguard_host::membership::task::{Deferred, TaskContext, TaskHandler as _};
+use permguard_server::plane::{PlaneModule as _, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A loopback address nothing listens on yet.
@@ -283,5 +291,53 @@ async fn a_receipt_needs_the_plane_s_own_operation() {
     assert!(
         format!("{refused:#}").contains("fixture.receipt.forge"),
         "{refused:#}"
+    );
+}
+
+/// The task is the Plane's own: the Host registers it from the declaration alone, and a
+/// coordinator's session hands its messages to the Plane.
+#[test]
+fn a_task_of_the_plane_s_own_reaches_the_plane() {
+    let slot = Arc::new(Deferred::default());
+    let host = Host::builder()
+        .task_slot(REPORT.task_type, REPORT.version, Arc::clone(&slot))
+        .build();
+    let plane = FixturePlane {
+        working: Arc::default(),
+    };
+    let registration = host
+        .register(plane.declaration(&permguard_core::Config::default()))
+        .expect("the Host takes the Plane's own task");
+    assert!(reports::serve(&registration).expect("declared"));
+
+    let resource = Resource::plane("fixture");
+    let context = TaskContext {
+        membership_id: [1; 16],
+        task_id: "report".to_owned(),
+        task_type: REPORT.task_type,
+        version: REPORT.version,
+        epoch: 1,
+        resource: resource.to_string(),
+        selector: Selector::under(resource),
+        member: HostId::from_bytes([2; 16]),
+        member_plane_id: [3; 16],
+        request_id: "one".to_owned(),
+        limits: Limits {
+            max_body_bytes: 1024,
+            max_concurrency: 1,
+            max_rate_per_minute: 1,
+            max_batch_records: 1,
+            retention_seconds: 1,
+        },
+        channel_binding: [0; 32],
+    };
+    let answer = slot.handle(&context, br#"{"receipts":3}"#).expect("noted");
+    assert_eq!(
+        serde_json::from_slice::<Report>(&answer).expect("a report"),
+        Report { receipts: 3 }
+    );
+    assert_eq!(
+        slot.handle(&context, b"three").expect_err("no report").code,
+        INVALID_ARGUMENT
     );
 }

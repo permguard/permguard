@@ -24,14 +24,14 @@
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
 
+use super::contracts::Contracts;
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
     MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, TaskAnswer,
     TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
-    AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
-    MembershipError, SYNC, Store,
+    AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, DOMAIN, Held, JOIN, MembershipError, SYNC, Store,
 };
 use crate::identity::Identity;
 use crate::operations::journal::Initiator;
@@ -373,7 +373,7 @@ pub struct Member<'a> {
     pub store: &'a Store,
     pub mutations: &'a dyn crate::operations::mutation::Engine,
     pub identity: &'a Identity,
-    pub capabilities: &'a Capabilities,
+    pub contracts: &'a Contracts,
     pub connector: &'a dyn Connector,
     pub declared_assurance: AssuranceProfile,
     pub time: &'a TimeGuard,
@@ -527,7 +527,7 @@ impl Member<'_> {
         let me = self.party();
         let request = EnrollRequest {
             member: me.clone(),
-            capabilities: self.capabilities.list(),
+            capabilities: self.contracts.taken(),
             authority: self.store.authority(),
             endpoints: Some(self.store.endpoints()),
         };
@@ -588,7 +588,7 @@ impl Member<'_> {
                 requested_at: now,
                 coordinator_address: Some(coordinator.address.clone()),
                 identity: None,
-                capabilities: self.capabilities.list(),
+                capabilities: self.contracts.taken(),
                 name: None,
                 groups: None,
                 // The coordinator's pair, as its answers to this membership name it.
@@ -946,7 +946,7 @@ impl Member<'_> {
             for task in manifest.tasks.iter().filter(|task| {
                 matches!(
                     task.task_type,
-                    super::record::TaskType::DecisionsShip | super::record::TaskType::EventsShip
+                    super::record::TaskType::DECISIONS_SHIP | super::record::TaskType::EVENTS_SHIP
                 )
             }) {
                 engine.due(&crate::composition::Subscribed {
@@ -1025,8 +1025,8 @@ impl Member<'_> {
                 .filter(|task| {
                     matches!(
                         task.task_type,
-                        super::record::TaskType::DecisionsShip
-                            | super::record::TaskType::EventsShip
+                        super::record::TaskType::DECISIONS_SHIP
+                            | super::record::TaskType::EVENTS_SHIP
                     )
                 })
                 .collect();
@@ -1517,10 +1517,14 @@ impl Member<'_> {
         // An ignored `control` membership runs no task of the `control` kind: refused here,
         // before anything is sent (iteration 05, decision C6).
         if let Some(coordinator) = self.store.ignored().get(id)
-            && held
-                .granted()
-                .iter()
-                .any(|task| task.task_id == task_id && task.task_type.kind().is_some())
+            && held.granted().iter().any(|task| {
+                task.task_id == task_id
+                    && self
+                        .store
+                        .contracts()
+                        .kind_of(std::slice::from_ref(task))
+                        .is_some()
+            })
         {
             return Err(MembershipError::MembershipConflict(format!(
                 "the `control` membership {} of the coordinator {} is ignored: this Host's \

@@ -1086,9 +1086,7 @@
       "source": "crates/permguard-host/src/composition.rs",
       "until": "WP-04",
       "names": {
-        "events import": 2,
-        "mirror": 67,
-        "policy mirror": 3
+        "mirror": 67
       }
     },
     {
@@ -1127,18 +1125,15 @@
         "data plane": 6,
         "data_…": 10,
         "decisions": 30,
-        "decisions ship": 2,
-        "events import": 2,
-        "events ship": 2,
         "inventory plane": 2,
-        "mirror": 18,
+        "mirror": 15,
         "mirrors": 6,
         "permguard_decisions": 15,
         "permguard_events": 13,
         "plane/data": 1,
         "platform plane": 2,
-        "policy mirror": 2,
-        "zone secrets": 4
+        "policy mirror": 1,
+        "zone secrets": 1
       }
     },
     {
@@ -1211,13 +1206,6 @@
       }
     },
     {
-      "source": "crates/permguard-stream/src/engine/mod.rs",
-      "until": "WP-04",
-      "names": {
-        "zone secrets": 1
-      }
-    },
-    {
       "source": "crates/permguard-host/src/api/imports.rs",
       "until": "WP-05",
       "names": {
@@ -1281,14 +1269,12 @@
       "source": "crates/permguard-host/src/membership/contracts.rs",
       "until": "WP-05",
       "names": {
-        "\"control\"": 4,
-        "\"data\"": 3,
-        "decisions ship": 1,
-        "events import": 1,
-        "events ship": 1,
+        "decisions ship": 3,
+        "events import": 4,
+        "events ship": 3,
         "notp": 1,
-        "policy mirror": 1,
-        "zone secrets": 1
+        "policy mirror": 3,
+        "zone secrets": 6
       }
     },
     {
@@ -1362,11 +1348,11 @@
         "\"control\"": 1,
         "::control": 5,
         "authority plane": 1,
-        "decisions ship": 6,
-        "events import": 6,
-        "events ship": 6,
-        "policy mirror": 6,
-        "zone secrets": 6
+        "decisions ship": 3,
+        "events import": 3,
+        "events ship": 3,
+        "policy mirror": 3,
+        "zone secrets": 3
       }
     },
     {
@@ -1412,7 +1398,7 @@
       "source": "crates/permguard-host/src/membership/zone.rs",
       "until": "WP-05",
       "names": {
-        "zone secrets": 16
+        "zone secrets": 18
       }
     },
     {

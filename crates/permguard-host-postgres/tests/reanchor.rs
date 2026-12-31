@@ -21,9 +21,7 @@ use permguard_core::authz::Selector;
 use permguard_host::identity::{self, Identity, Suite};
 use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::membership::record::{EnrollRequest, Limits, Role, Status, Task, TaskType};
-use permguard_host::membership::{
-    self, Capabilities, Coordinator, Enrolling, Offered, REANCHOR_EPOCHS, Store,
-};
+use permguard_host::membership::{self, Coordinator, Enrolling, Offered, REANCHOR_EPOCHS, Store};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::restore::{Marker, Mode, RestoreStore as _};
@@ -146,7 +144,8 @@ fn decisions() -> Task {
     Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
+        provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,
@@ -204,6 +203,7 @@ fn side(database: &Database) -> Arc<Store> {
             database.clone(),
             permguard_host::membership::sides::testing::SPACE,
         )),
+        std::sync::Arc::default(),
         anchor,
     )
     .expect("the side opens")
@@ -263,14 +263,10 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
     }
     .encode()
     .expect("a presentation");
-    let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
-    let member_capabilities = TaskType::ALL
-        .into_iter()
-        .fold(Capabilities::default(), |held, task| {
-            held.declare(task, Role::Coordinator)
-                .declare(task, Role::Member)
-        })
-        .list();
+    let contracts = permguard_host::membership::contracts::testing::acting([(
+        TaskType::DECISIONS_SHIP,
+        Role::Coordinator,
+    )]);
     let (pending, _) = store
         .check_join(
             &c.coordinator(),
@@ -283,7 +279,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
             },
             &EnrollRequest {
                 endpoints: None,
-                capabilities: member_capabilities,
+                capabilities: permguard_host::membership::contracts::testing::all().taken(),
                 member: m.space_ref(),
                 authority: None,
             },
@@ -309,7 +305,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
     let (manifest, _) = store
         .check_approve(
             &c.coordinator(),
-            &capabilities,
+            &contracts,
             &id,
             None,
             None,
@@ -505,6 +501,7 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     let restored = || {
         Store::open_in(
             Arc::new(PostgresMembers::new(database.clone(), SNAPSHOT)),
+            std::sync::Arc::default(),
             None,
         )
         .expect("the snapshot opens")

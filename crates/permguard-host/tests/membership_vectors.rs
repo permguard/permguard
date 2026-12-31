@@ -14,12 +14,12 @@ use permguard_host::membership::record::{
     Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, LeasePolicy, Limits,
     Manifest, Pending, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
 };
-use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
+use permguard_host::membership::record::{Capability, ContractRole, MessageKind, Role};
 
 /// The member's one contract: the provider of `decisions.ship`, version 1 (WP-4.4).
 fn capability() -> Capability {
     Capability {
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         version: 1,
         role: ContractRole::Provider,
     }
@@ -84,7 +84,8 @@ fn task() -> Task {
     Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
+        provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,

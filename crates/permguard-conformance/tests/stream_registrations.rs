@@ -28,7 +28,7 @@ fn registrations() -> [Registration; 2] {
             record_domain: "permguard.decision.v1\n",
             batch_typ: "permguard.decision.batch.v1",
             retention: Retention::Evidence,
-            task: TaskType::DecisionsShip,
+            task: TaskType::DECISIONS_SHIP,
             task_name: "decisions.ship",
         },
         Registration {
@@ -37,7 +37,7 @@ fn registrations() -> [Registration; 2] {
             record_domain: "permguard.event.record.v1\n",
             batch_typ: "permguard.event.batch.v1",
             retention: Retention::History,
-            task: TaskType::EventsShip,
+            task: TaskType::EVENTS_SHIP,
             task_name: "events.ship",
         },
     ]

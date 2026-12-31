@@ -3848,7 +3848,7 @@ mod host_log {
     pub(super) fn shipping(selector: &Selector) -> Subscribed<'_> {
         Subscribed {
             membership_id: [7; 16],
-            task_type: TaskType::DecisionsShip,
+            task_type: TaskType::DECISIONS_SHIP,
             task_id: "decisions",
             required: true,
             epoch: 1,

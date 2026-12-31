@@ -84,9 +84,9 @@ pub fn memberships(config: &Config) -> permguard_host::composition::PlaneMembers
 /// The member side of `policy.mirror`, in a build that runs the round.
 fn sync_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "sync")]
-    let declaration = declaration.uses_task(
-        permguard_host::membership::record::TaskType::PolicyMirror,
-        1,
+    let declaration = declaration.task(
+        &permguard_host::membership::contracts::POLICY_MIRROR,
+        permguard_host::membership::record::ContractRole::Consumer,
     );
     declaration
 }
@@ -94,9 +94,9 @@ fn sync_contract(declaration: Declaration) -> Declaration {
 /// The provider side of `decisions.ship`, in a build that keeps the decision log.
 fn decision_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "decision-evidence")]
-    let declaration = declaration.handles_task(
-        permguard_host::membership::record::TaskType::DecisionsShip,
-        1,
+    let declaration = declaration.task(
+        &permguard_host::membership::contracts::DECISIONS_SHIP,
+        permguard_host::membership::record::ContractRole::Provider,
     );
     declaration
 }
@@ -104,8 +104,10 @@ fn decision_contract(declaration: Declaration) -> Declaration {
 /// The provider side of `events.ship`, in a build that serves the temporal interface.
 fn event_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "event-evidence")]
-    let declaration =
-        declaration.handles_task(permguard_host::membership::record::TaskType::EventsShip, 1);
+    let declaration = declaration.task(
+        &permguard_host::membership::contracts::EVENTS_SHIP,
+        permguard_host::membership::record::ContractRole::Provider,
+    );
     declaration
 }
 
@@ -427,19 +429,19 @@ mod task_contract_tests {
     fn the_plane_declares_its_task_contracts() {
         let declaration = super::declaration(&permguard_core::Config::default());
         let contracts: Vec<(TaskType, ContractRole)> = declaration
-            .task_contracts()
+            .tasks()
             .iter()
-            .map(|contract| {
+            .map(|(contract, side)| {
                 assert_eq!(contract.version, 1);
-                (contract.task_type, contract.role)
+                (contract.task_type, *side)
             })
             .collect();
         assert_eq!(
             contracts,
             vec![
-                (TaskType::PolicyMirror, ContractRole::Consumer),
-                (TaskType::DecisionsShip, ContractRole::Provider),
-                (TaskType::EventsShip, ContractRole::Provider),
+                (TaskType::POLICY_MIRROR, ContractRole::Consumer),
+                (TaskType::DECISIONS_SHIP, ContractRole::Provider),
+                (TaskType::EVENTS_SHIP, ContractRole::Provider),
             ]
         );
     }

@@ -85,7 +85,7 @@ fn coordinating(c: &Side) -> Coordinating {
             Some(Arc::clone(&c.host.identity)),
             c.host.rings.clone(),
         )),
-        capabilities: harness(Role::Coordinator),
+        contracts: Arc::new(harness(Role::Coordinator)),
         time: Arc::clone(&c.context.time),
         tasks: Arc::clone(&c.tasks),
     }
@@ -453,9 +453,12 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
     let (clocks, c) = timed_coordinator("restart-c");
     let id = active(&c, &m, Some(policy())).await;
     let approved_at = c.host.store.active_since(&id).expect("active");
-    let reopened =
-        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
-            .expect("reopens");
+    let reopened = crate::membership::Store::open(
+        c.host.volume(),
+        crate::membership::sides::testing::SPACE,
+        std::sync::Arc::default(),
+    )
+    .expect("reopens");
     assert_eq!(reopened.active_since(&id), Some(approved_at));
     assert_eq!(
         reopened.dormant_since(&id).expect("read"),
@@ -469,9 +472,12 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
         .await
         .expect("leased");
     let leased_at = task.lease.issued_at;
-    let reopened =
-        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
-            .expect("reopens");
+    let reopened = crate::membership::Store::open(
+        c.host.volume(),
+        crate::membership::sides::testing::SPACE,
+        std::sync::Arc::default(),
+    )
+    .expect("reopens");
     assert_eq!(reopened.dormant_since(&id).expect("read"), Some(leased_at));
     assert_eq!(
         reopened
@@ -722,8 +728,12 @@ async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resu
         crate::membership::service::code_of(&resumed.expect_err("refused")),
         codes::host::MEMBERSHIP_TRANSITION_REFUSED
     );
-    let restarted = Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
-        .expect("the side opens again");
+    let restarted = Store::open(
+        c.host.volume(),
+        crate::membership::sides::testing::SPACE,
+        std::sync::Arc::default(),
+    )
+    .expect("the side opens again");
     assert!(
         restarted.host_revoked(&host_id),
         "revoked from the journal, before any reading"

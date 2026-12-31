@@ -266,7 +266,7 @@ impl Current {
 /// ledger by ids, and its `resource_types` name exactly the purpose that resource takes; `*` is
 /// refused, so a grant's scope reads as what it grants. Any other task type passes.
 pub fn check_offer(task: &Task) -> Result<(), String> {
-    if task.task_type != TaskType::ZoneSecrets {
+    if task.task_type != TaskType::ZONE_SECRETS {
         return Ok(());
     }
     let resource = task.selector.resource();
@@ -440,7 +440,7 @@ pub fn grant(task: &Task, resource: &Resource, version: u64) -> Result<Vec<Tuple
         ),
         _ => return Err("a zone key is granted over a zone or a ledger".to_owned()),
     };
-    if task.task_type != TaskType::ZoneSecrets {
+    if task.task_type != TaskType::ZONE_SECRETS {
         return Err("only a `zone.secrets` task grants zone keys".to_owned());
     }
     if !task
@@ -694,7 +694,7 @@ impl Store {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::ZoneSecrets)
+                .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
             {
                 for receipt in self.zone_receipts(&id, &task.task_id)? {
                     for tuple in receipt.tuples {
@@ -752,6 +752,16 @@ pub struct ZoneSecrets {
     /// The tenant fences a session is held to: no zone key of a tenant its fence does not serve
     /// (Tenants; `zone.secrets` is a call on the zone it names).
     pub fences: Arc<crate::composition::FenceGate>,
+}
+
+impl ZoneSecrets {
+    /// `handlers` and this one: the coordinator's side of the one task the Host provides itself.
+    pub fn served_by(
+        self,
+        handlers: super::task::TaskHandlers,
+    ) -> Result<super::task::TaskHandlers, MembershipError> {
+        handlers.register(TaskType::ZONE_SECRETS, VERSION, Arc::new(self))
+    }
 }
 
 impl std::fmt::Debug for ZoneSecrets {
@@ -1046,7 +1056,7 @@ impl Member<'_> {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::ZoneSecrets)
+                .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
             {
                 let Some(resource) = task.selector.resource().filter(|resource| {
                     matches!(resource, Resource::Zone { .. } | Resource::Ledger { .. })

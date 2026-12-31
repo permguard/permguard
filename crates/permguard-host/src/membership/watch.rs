@@ -370,12 +370,12 @@ mod relay_tests {
             head: "sha256:ab".to_owned(),
             counter: 3,
         };
-        hub.publish(TaskType::PolicyMirror, &resource, &hint);
-        hub.deliver(TaskType::PolicyMirror, &resource, &hint);
+        hub.publish(TaskType::POLICY_MIRROR, &resource, &hint);
+        hub.deliver(TaskType::POLICY_MIRROR, &resource, &hint);
         let sent = relay.0.lock().expect("held");
         assert_eq!(
             *sent,
-            vec![(TaskType::PolicyMirror, resource.to_string(), hint)]
+            vec![(TaskType::POLICY_MIRROR, resource.to_string(), hint)]
         );
     }
 }

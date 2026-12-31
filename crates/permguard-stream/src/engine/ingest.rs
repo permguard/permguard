@@ -195,6 +195,23 @@ pub struct Ingest<C> {
     pub receipt: Option<Arc<dyn permguard_host::composition::RunReceipt>>,
 }
 
+impl<C: RecordCodec + Send + Sync + 'static> Ingest<C> {
+    /// `handlers` and this one, for the task its consumer's descriptor is shipped by: a stream
+    /// shipped by none has no batch to take.
+    pub fn served_by(
+        self,
+        handlers: permguard_host::membership::task::TaskHandlers,
+    ) -> Result<
+        permguard_host::membership::task::TaskHandlers,
+        permguard_host::membership::MembershipError,
+    > {
+        match self.consumer.task() {
+            Some(task) => handlers.register(task, VERSION, Arc::new(self)),
+            None => Ok(handlers),
+        }
+    }
+}
+
 impl<C: RecordCodec> Ingest<C> {
     fn answer(
         &self,

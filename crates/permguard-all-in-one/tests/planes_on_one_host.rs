@@ -114,7 +114,7 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
         .expect("the ring is composed");
     assert_eq!(
         control
-            .import_origins(&ledger)
+            .import_origins(TaskType::EVENTS_IMPORT, &ledger)
             .expect("the provider of events.import")
             .expect("read")
             .revision,
@@ -123,14 +123,24 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     let data = host
         .register(permguard_data_plane::plane::declaration(&config))
         .expect("the data plane registers");
-    assert!(data.import_origins(&ledger).is_none(), "not its task");
-    assert!(data.serving_members(&ledger).is_empty());
+    assert!(
+        data.import_origins(TaskType::EVENTS_IMPORT, &ledger)
+            .is_none(),
+        "not its task"
+    );
+    assert!(
+        data.serving_members(TaskType::POLICY_MIRROR, &ledger)
+            .is_empty()
+    );
     assert!(matches!(
         data.signer::<ImportCheckpointV1>(),
         Err(CompositionError::Undeclared { .. })
     ));
     let claiming = host
-        .register(Declaration::new("rival").uses_task(TaskType::EventsImport, 1))
+        .register(Declaration::new("rival").task(
+            &permguard_host::membership::contracts::EVENTS_IMPORT,
+            permguard_host::membership::record::ContractRole::Consumer,
+        ))
         .expect_err("the member's Host consumes events.import");
     assert!(
         matches!(&claiming, CompositionError::Collision { first, .. } if first == "host"),

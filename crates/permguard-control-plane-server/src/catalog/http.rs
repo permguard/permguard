@@ -2824,14 +2824,21 @@ mod tests {
             .memberships(Arc::clone(&named) as Arc<dyn ServingMembers>)
             .build();
         let provider = host
-            .register(Declaration::new("control").handles_task(TaskType::PolicyMirror, 1))
+            .register(Declaration::new("control").task(
+                &permguard_host::membership::contracts::POLICY_MIRROR,
+                permguard_host::membership::record::ContractRole::Provider,
+            ))
             .expect("registered");
         let other = host
-            .register(Declaration::new("data").uses_task(TaskType::PolicyMirror, 1))
+            .register(Declaration::new("data").task(
+                &permguard_host::membership::contracts::POLICY_MIRROR,
+                permguard_host::membership::record::ContractRole::Consumer,
+            ))
             .expect("registered");
         assert!(
             other
                 .serving_members(
+                    TaskType::POLICY_MIRROR,
                     &permguard_core::authz::Resource::parse("plane/data").expect("a resource")
                 )
                 .is_empty(),

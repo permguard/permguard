@@ -9,7 +9,7 @@ use std::time::Duration;
 use permguard_core::authz::Selector;
 
 use super::*;
-use crate::membership::Capabilities;
+use crate::membership::contracts::Contracts;
 use crate::membership::member::Connector;
 use crate::membership::record::{Limits, Role, Status};
 use crate::membership::task::TaskHandlers;
@@ -53,7 +53,8 @@ fn zone_task(purposes: &[&str]) -> Task {
     Task {
         version: 1,
         task_id: TASK.to_owned(),
-        task_type: TaskType::ZoneSecrets,
+        task_type: TaskType::ZONE_SECRETS,
+        provider: Role::Coordinator,
         selector: Selector::parse(&format!("{}/*", zone_resource())).expect("a selector"),
         resource_types: purposes
             .iter()
@@ -78,7 +79,7 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
         store: &side.host.store,
         mutations: side.mutations.as_ref(),
         identity: &side.host.identity,
-        capabilities: Box::leak(Box::new(Capabilities::host())),
+        contracts: Box::leak(Box::new(Contracts::of_the_host())),
         connector,
         declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
         time: &side.context.time,
@@ -110,7 +111,7 @@ fn serving(tag: &str) -> Side {
     Side::handling(Host::new(tag), true, time, |host, time| {
         TaskHandlers::default()
             .register(
-                TaskType::ZoneSecrets,
+                TaskType::ZONE_SECRETS,
                 VERSION,
                 Arc::new(ZoneSecrets {
                     coordinator: coordinator_of(host),
@@ -150,7 +151,7 @@ async fn zoned_with(c: &Side, m: &Side, tasks: Vec<Task>) -> [u8; 16] {
         .store
         .check_approve(
             &c.host.coordinator(),
-            &Capabilities::host(),
+            &Contracts::of_the_host(),
             &id,
             None,
             None,
@@ -179,7 +180,7 @@ fn context(c: &Side, id: &[u8; 16], resource: &str, nonce: [u8; 32]) -> TaskCont
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: *id,
         task_id: TASK.to_owned(),
-        task_type: TaskType::ZoneSecrets,
+        task_type: TaskType::ZONE_SECRETS,
         version: VERSION,
         epoch: held.epoch(),
         resource: resource.to_owned(),
@@ -241,7 +242,8 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
         .is_err()
     );
     let mut other = both.clone();
-    other.task_type = TaskType::DecisionsShip;
+    other.task_type = TaskType::DECISIONS_SHIP;
+    other.provider = Role::Member;
     assert!(grant(&other, &zone, 1).is_err());
 }
 
@@ -771,7 +773,7 @@ async fn a_member_refuses_an_ungranted_key_and_a_receipt_of_another_transcript()
         let c = Side::handling(Host::new("tamper-c"), true, time, |host, time| {
             TaskHandlers::default()
                 .register(
-                    TaskType::ZoneSecrets,
+                    TaskType::ZONE_SECRETS,
                     VERSION,
                     Arc::new(Tampering {
                         inner: ZoneSecrets {
@@ -901,13 +903,13 @@ fn a_contract_takes_one_handler() {
         })
     };
     let handlers = TaskHandlers::default()
-        .register(TaskType::ZoneSecrets, VERSION, handler())
+        .register(TaskType::ZONE_SECRETS, VERSION, handler())
         .expect("the first");
-    assert!(handlers.serves(TaskType::ZoneSecrets, VERSION));
-    assert!(!handlers.serves(TaskType::ZoneSecrets, 2));
+    assert!(handlers.serves(TaskType::ZONE_SECRETS, VERSION));
+    assert!(!handlers.serves(TaskType::ZONE_SECRETS, 2));
     assert!(
         handlers
-            .register(TaskType::ZoneSecrets, VERSION, handler())
+            .register(TaskType::ZONE_SECRETS, VERSION, handler())
             .is_err()
     );
 }
@@ -1242,7 +1244,7 @@ async fn a_current_member_is_alive_and_receives_a_moved_root_within_one_pass() {
         };
         TaskHandlers::default()
             .register(
-                TaskType::ZoneSecrets,
+                TaskType::ZONE_SECRETS,
                 VERSION,
                 Arc::new(Rotating {
                     first: secrets(1),

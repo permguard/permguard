@@ -80,7 +80,7 @@ impl Member<'_> {
                     held.manifest.as_ref().is_some_and(|(manifest, ..)| {
                         manifest.selector.contains(ledger)
                             && manifest.tasks.iter().any(|task| {
-                                task.task_type == TaskType::EventsImport
+                                task.task_type == TaskType::EVENTS_IMPORT
                                     && task.selector.contains(ledger)
                             })
                     })
@@ -98,7 +98,7 @@ impl Member<'_> {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::EventsImport)
+                .filter(|task| task.task_type == TaskType::EVENTS_IMPORT)
             {
                 for ledger in importing.ledgers.iter().filter(|ledger| {
                     manifest.selector.contains(ledger) && task.selector.contains(ledger)

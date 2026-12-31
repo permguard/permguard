@@ -109,9 +109,8 @@ fn hint_of(
         return None;
     }
     Some((
-        TaskType::ALL
-            .into_iter()
-            .find(|task| Some(task.as_str()) == hint["task"].as_str())?,
+        // By the grammar of its name: a watch of a task no Plane here serves is held by nobody.
+        hint["task"].as_str()?.parse::<TaskType>().ok()?,
         permguard_core::authz::Resource::parse(hint["resource"].as_str()?).ok()?,
         WatchHint {
             key: hint["key"].as_str()?.to_owned(),
@@ -140,10 +139,10 @@ mod tests {
             head: "sha256:ab".to_owned(),
             counter: 7,
         };
-        let payload = hint_payload("one", TaskType::PolicyMirror, &resource, &hint);
+        let payload = hint_payload("one", TaskType::POLICY_MIRROR, &resource, &hint);
         assert_eq!(
             hint_of(&payload, "other"),
-            Some((TaskType::PolicyMirror, resource, hint))
+            Some((TaskType::POLICY_MIRROR, resource, hint))
         );
         assert_eq!(hint_of(&payload, "one"), None);
         assert_eq!(hint_of("not json", "other"), None);

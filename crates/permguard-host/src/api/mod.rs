@@ -1337,9 +1337,12 @@ pub(crate) mod testing {
         mutations
             .recover(&registry)
             .expect("the key mutations recover");
-        let memberships =
-            crate::membership::Store::open(&volume, crate::membership::sides::testing::SPACE)
-                .expect("the memberships open");
+        let memberships = crate::membership::Store::open(
+            &volume,
+            crate::membership::sides::testing::SPACE,
+            Arc::default(),
+        )
+        .expect("the memberships open");
         mutations
             .recover(&crate::membership::Memberships(&memberships))
             .expect("the membership mutations recover");
@@ -1399,19 +1402,20 @@ pub(crate) mod testing {
                 store: memberships,
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
-                capabilities: crate::membership::Capabilities::default()
-                    .declare(
-                        crate::membership::record::TaskType::DecisionsShip,
-                        crate::membership::record::Role::Coordinator,
-                    )
-                    .declare(
-                        crate::membership::record::TaskType::EventsShip,
-                        crate::membership::record::Role::Coordinator,
-                    )
-                    .declare(
-                        crate::membership::record::TaskType::PolicyMirror,
+                contracts: Arc::new(crate::membership::contracts::testing::acting([
+                    (
+                        crate::membership::record::TaskType::DECISIONS_SHIP,
                         crate::membership::record::Role::Coordinator,
                     ),
+                    (
+                        crate::membership::record::TaskType::EVENTS_SHIP,
+                        crate::membership::record::Role::Coordinator,
+                    ),
+                    (
+                        crate::membership::record::TaskType::POLICY_MIRROR,
+                        crate::membership::record::Role::Coordinator,
+                    ),
+                ])),
                 connector: None,
                 // A fixed policy and a verifier that checks its nonce: tasks requiring none of
                 // these controls are untouched (WP-4.2).

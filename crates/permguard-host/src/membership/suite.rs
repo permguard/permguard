@@ -123,7 +123,7 @@ pub fn revoked_hosts_survive_a_restart(
     operate: Operate<'_>,
 ) {
     const REVOKED: HostId = HostId::from_bytes([0x0c; 16]);
-    let side = super::Store::open_in(open(), None).expect("the side opens");
+    let side = super::Store::open_in(open(), Arc::default(), None).expect("the side opens");
     assert!(!side.host_revoked(&REVOKED));
     let mut recorded = Vec::new();
     operate(&mut |applying| {
@@ -133,7 +133,8 @@ pub fn revoked_hosts_survive_a_restart(
         );
     });
     assert_eq!(recorded.last(), Some(&true));
-    let restarted = super::Store::open_in(open(), None).expect("the side opens again");
+    let restarted =
+        super::Store::open_in(open(), Arc::default(), None).expect("the side opens again");
     assert!(
         restarted.host_revoked(&REVOKED),
         "revoked from what the backend keeps, before any reading"

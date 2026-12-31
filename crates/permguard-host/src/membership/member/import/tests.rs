@@ -20,7 +20,7 @@ use crate::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Ori
 use crate::membership::record::Task;
 use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};
 use crate::membership::tests::protocol::{Loopback, Side, active_with, member};
-use crate::membership::tests::{Host, decisions};
+use crate::membership::tests::{Host, granting};
 use crate::session::Refusal;
 use crate::time::TimeGuard;
 
@@ -34,9 +34,8 @@ fn who() -> Initiator {
 fn task(task_type: TaskType, task_id: &str) -> Task {
     Task {
         task_id: task_id.to_owned(),
-        task_type,
         resource_types: vec!["ledger".to_owned()],
-        ..decisions("plane/data/*")
+        ..granting(task_type, "plane/data/*")
     }
 }
 
@@ -256,14 +255,14 @@ async fn world_of(tag: &str) -> World {
         Arc::new(TimeGuard::system(Duration::from_secs(30))),
         move |_, _| {
             TaskHandlers::default()
-                .register(TaskType::EventsImport, 1, provider)
+                .register(TaskType::EVENTS_IMPORT, 1, provider)
                 .expect("one handler")
         },
     );
     let m = Side::new(&format!("{tag}-m"), false);
     let o = Side::new(&format!("{tag}-o"), false);
-    let import_id = active_with(&c, &m, task(TaskType::EventsImport, "import"), &[], &[]).await;
-    let ship_id = active_with(&c, &o, task(TaskType::EventsShip, "events"), &[], &[]).await;
+    let import_id = active_with(&c, &m, task(TaskType::EVENTS_IMPORT, "import"), &[], &[]).await;
+    let ship_id = active_with(&c, &o, task(TaskType::EVENTS_SHIP, "events"), &[], &[]).await;
     let (_, envelope, _) = c
         .host
         .store
@@ -658,7 +657,7 @@ async fn an_origin_whose_manifest_is_not_its_own_shipping_one_is_left_out() {
     let decisions_id = active_with(
         &world.c,
         &decisions_host,
-        task(TaskType::DecisionsShip, "decisions"),
+        task(TaskType::DECISIONS_SHIP, "decisions"),
         &[],
         &[],
     )
@@ -788,7 +787,7 @@ async fn a_ledger_two_memberships_import_or_full_of_gaps_is_not_imported() {
     active_with(
         &world.c,
         &world.m,
-        task(TaskType::EventsImport, "import"),
+        task(TaskType::EVENTS_IMPORT, "import"),
         &[],
         &[],
     )

@@ -16,6 +16,7 @@
 //! | an artifact under its own ring           | the ring opened, rotated and published, the header |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
 //! | the operations its routes authorize      | tokens and public grants decided by the Host       |
+//! | the contract of a task of its own        | granted, approved and leased as Permguard's are    |
 //! | nothing                                  | discovery, health, metrics, the volume             |
 //!
 //! Everything it touches is public: [`PlaneModule`] for what a Plane serves, declares and runs,
@@ -26,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod evidence;
+pub mod reports;
 pub mod routes;
 pub mod settings;
 
@@ -35,11 +37,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_host::composition::Declaration;
+use permguard_host::composition::{Declaration, Registration};
+use permguard_host::membership::record::ContractRole;
 use permguard_server::App;
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
 
 use crate::evidence::{FixtureAudit, RING, ReceiptV1};
+use crate::reports::REPORT;
 use crate::settings::FixtureSettings;
 
 /// The Plane's id, as `runtime.planes` would name it.
@@ -95,14 +99,15 @@ impl PlaneModule for FixturePlane {
     }
 
     /// What the Plane asks of the Host, which the Host registers and answers handles for: a
-    /// signer for its receipts under its own ring, the ring's public keys, its audit schema, and
-    /// the operation its receipts route authorizes.
+    /// signer for its receipts under its own ring, the ring's public keys, its audit schema, the
+    /// operation its receipts route authorizes, and the coordinator's side of its own task.
     fn declaration(&self, _: &permguard_core::Config) -> Declaration {
         Declaration::new(PLANE)
             .signs::<ReceiptV1>()
             .reads_public_keys(RING)
             .audits::<FixtureAudit>()
             .authorizes(&[ISSUE_RECEIPT])
+            .task(&REPORT, ContractRole::Consumer)
     }
 }
 
@@ -114,9 +119,14 @@ impl PlaneTask for Working {
         "fixture-work"
     }
 
-    fn start<'a>(&'a self, _: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
-        self.0.store(true, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(())))
+    fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            if let Some(registration) = context.handles::<Registration>() {
+                reports::serve(&registration)?;
+            }
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        })
     }
 
     fn stop<'a>(&'a self, _: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {

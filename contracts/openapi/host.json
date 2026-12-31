@@ -3996,7 +3996,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the manifest in force grants a task neither Permguard's own nor one a Plane of this Host brings, named (`task_unserved`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6610,7 +6610,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a task, a selector, a prefix or a time that does not read, a grant that is not bounded (`invalid_argument`, `invalid_selector`); a grant outside its parent (`grant_outside_lineage`); a task this Host cannot serve (`task_unserved`).",
+            "description": "The body is not the request's shape, a task, a selector, a prefix or a time that does not read, a grant that is not bounded (`invalid_argument`, `invalid_selector`); a grant outside its parent (`grant_outside_lineage`); a task neither Permguard's own nor one a Plane of this Host brings, named, or `zone.secrets` where no space derives zone keys (`task_unserved`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9281,15 +9281,9 @@
           },
           "type": {
             "type": "string",
-            "enum": [
-              "policy.mirror",
-              "decisions.ship",
-              "events.ship",
-              "events.import",
-              "zone.secrets",
-              "token.status"
-            ],
-            "description": "The task type, a closed set.",
+            "maxLength": 63,
+            "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$",
+            "description": "The task type. Permguard's own are `policy.mirror`, `decisions.ship`, `events.ship`, `events.import` and `zone.secrets`; a Plane of another repository names its own `<plane>.<verb>`. A task that is neither Permguard's own nor one a Plane of the Host brings is refused `task_unserved`, naming it.",
             "x-grpc-field": "type"
           },
           "provider_role": {

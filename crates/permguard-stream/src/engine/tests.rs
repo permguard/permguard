@@ -186,7 +186,7 @@ fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::DecisionsShip),
+        task: Some(TaskType::DECISIONS_SHIP),
     }
 }
 
@@ -241,7 +241,7 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     refused(|d| d.max_record_bytes = MAX_RECORD_BYTES + 1);
     refused(|d| d.ring = "audit.sign");
     refused(|d| d.ring = CONTROL_ATTEST);
-    refused(|d| d.task = Some(TaskType::PolicyMirror));
+    refused(|d| d.task = Some(TaskType::POLICY_MIRROR));
 
     let host = Host::new("descriptor");
     host.streams()
@@ -4007,7 +4007,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         version: super::ingest::VERSION,
         epoch: 1,
         resource: ledger(1).to_string(),
@@ -4064,7 +4064,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         version: super::ingest::VERSION,
         epoch: 1,
         resource: ledger(1).to_string(),
@@ -4138,7 +4138,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         version: super::ingest::VERSION,
         epoch: 1,
         resource: ledger(1).to_string(),
@@ -4508,7 +4508,7 @@ static NO_STREAM: std::sync::LazyLock<permguard_core::authz::Selector> =
 fn subscribed(task_id: &str, required: bool, epoch: u64) -> Subscribed<'_> {
     Subscribed {
         membership_id: MEMBERSHIP,
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         task_id,
         required,
         epoch,
@@ -5493,7 +5493,7 @@ fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound()
     producer
         .append(&ledger(1), &"x".repeat(cap))
         .expect("a record at the stream's bound");
-    let floor = permguard_host::membership::shipping::ship_floor(TaskType::DecisionsShip)
+    let floor = permguard_host::membership::shipping::ship_floor(TaskType::DECISIONS_SHIP)
         .expect("a ship task has a floor");
     assert!(
         floor <= permguard_host::membership::record::MAX_BODY_BYTES as u64,
@@ -5974,11 +5974,6 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
     assert!(producer.settle_unshipped().expect("settled").is_empty());
 }
 
-/// One garbage collection pass over `handle`, every record accepted (WP-5.6b).
-/// The task that ships the streams of these tests.
-const SHIPPED: permguard_host::membership::record::TaskType =
-    permguard_host::membership::record::TaskType::DecisionsShip;
-
 /// A retention that answers one thing of every stream.
 struct Kept(Option<u64>);
 
@@ -5997,6 +5992,7 @@ impl permguard_host::streams::Retention for Kept {
     }
 }
 
+/// One garbage collection pass over `handle`, every record accepted (WP-5.6b).
 fn gc(handle: &dyn permguard_host::streams::Pass) -> Vec<permguard_host::streams::Passed> {
     handle
         .run(u64::MAX / 4, &|_| Ok(()))
@@ -6306,7 +6302,7 @@ fn a_consumer_pass_deletes_more_than_one_step_past_its_retention() {
     let (host, wall, mono) = manual_host("prune-consumer-steps");
     let (producer, run, batches) = shipped(&host, bound as usize + 3, 1);
     drop(producer);
-    let consumer = consumer_on(&host).with_retention(Arc::new(Kept(Some(60))), SHIPPED);
+    let consumer = consumer_on(&host).with_retention(Arc::new(Kept(Some(60))));
     for body in &batches {
         ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
     }
@@ -6383,7 +6379,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
             .with_segment_bytes(256)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention(Arc::new(Kept(source)), SHIPPED)
+            .with_retention(Arc::new(Kept(source)))
     };
     let (producer, run, batches) = shipped(&host, 8, 2);
     drop(producer);
@@ -6612,7 +6608,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
             .with_segment_bytes(1)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention(Arc::new(Kept(Some(1))), SHIPPED)
+            .with_retention(Arc::new(Kept(Some(1))))
     };
     let (producer, run, batches) = shipped(&host, 10, 2);
     drop(producer);
@@ -6835,7 +6831,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
             .with_segment_bytes(256)
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention(Arc::new(Kept(Some(1))), SHIPPED)
+            .with_retention(Arc::new(Kept(Some(1))))
     };
     let (producer, run, batches) = shipped(&host, 6, 2);
     drop(producer);
@@ -6938,7 +6934,7 @@ fn a_replay_signed_by_another_key_is_gone() {
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(1))));
     let (producer, run, batches) = shipped(&host, 4, 2);
     drop(producer);
     for body in &batches {
@@ -6989,7 +6985,7 @@ fn the_operations_api_reads_what_the_engine_holds() {
         host.streams()
             .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
-            .with_retention(Arc::new(Kept(Some(1))), SHIPPED),
+            .with_retention(Arc::new(Kept(Some(1)))),
     );
     let producer = Arc::new(small_sealer(&host, descriptor()));
     let run = acknowledged(&producer, &consumer, &host, 6);
@@ -7326,7 +7322,7 @@ fn an_altered_record_fails_the_offline_check() {
         .with_segment_bytes(256)
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(1))));
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     for at in 6..8 {
@@ -7490,7 +7486,7 @@ fn the_offline_check_finds_each_alteration() {
         .with_segment_bytes(1)
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(1))));
     // One frame a segment: each journal frame is its own file.
     let producer = host
         .streams()
@@ -7640,7 +7636,7 @@ fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(1))));
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     for at in 6..10 {
@@ -7816,7 +7812,7 @@ fn the_offline_check_refuses_well_signed_lies() {
         .streams()
         .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(1))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(1))));
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
     let keys = super::verify::Keys::from_document(
@@ -8249,7 +8245,7 @@ fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
         .streams()
         .register_consumer(SPACE, history.clone(), Text)
         .expect("registered")
-        .with_retention(Arc::new(Kept(Some(0))), SHIPPED);
+        .with_retention(Arc::new(Kept(Some(0))));
     let producer = small_sealer(&host, history);
     acknowledged(&producer, &consumer, &host, 8);
     let floor = Arc::new(Measured(std::sync::Mutex::new(None)));
@@ -9150,7 +9146,7 @@ fn subscribed_by<'a>(
 ) -> Subscribed<'a> {
     Subscribed {
         membership_id,
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         task_id: "decisions",
         required: true,
         epoch,

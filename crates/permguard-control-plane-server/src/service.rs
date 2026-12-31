@@ -948,7 +948,9 @@ mod tests {
                 member: vec![permguard_host::composition::KindTakenPart {
                     kind: "control",
                     cardinality: Some("unique"),
-                    tasks: vec!["policy.mirror", "decisions.ship", "events.ship"],
+                    tasks: ["policy.mirror", "decisions.ship", "events.ship"]
+                        .map(str::to_owned)
+                        .to_vec(),
                 }],
                 coordinator: Vec::new(),
             },

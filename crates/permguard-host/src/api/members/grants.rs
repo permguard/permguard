@@ -234,17 +234,14 @@ impl HostApi {
         let selector = selector(&create.selector)?;
         let admitted = self.admit_selector(actor, operations::MEMBERS_GRANT, &selector)?;
         let principal = admitted.principal.clone();
-        let offered = tasks(&create.tasks)?;
+        let offered = tasks(&create.tasks, &side.contracts)?;
         // `zone.secrets` is offered only by a Host that serves it (BUG-0096): an approval would
         // refuse it `task_unserved` otherwise.
         for task in offered
             .iter()
-            .filter(|task| task.task_type == TaskType::ZoneSecrets)
+            .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
         {
-            if !side
-                .capabilities
-                .acts(task.task_type, task.version, Role::Coordinator)
-            {
+            if !side.contracts.acts(task, Role::Coordinator) {
                 return Err(Refusal::new(
                     ErrorClass::Validation,
                     codes::host::TASK_UNSERVED,

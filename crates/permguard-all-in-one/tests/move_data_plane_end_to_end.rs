@@ -383,6 +383,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
             permguard_host::membership::files::FileMembers::open(&volume, space.plane_id())
                 .expect("the Data Plane's side opens"),
         ),
+        std::sync::Arc::default(),
         None,
     )
     .expect("its journal replays");

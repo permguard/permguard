@@ -336,9 +336,10 @@ impl Descriptor {
         if let Some(task) = self.task {
             // The ring the task's provider signs with: its registered key's purpose.
             let ring = match task {
-                TaskType::DecisionsShip | TaskType::EventsShip => DATA_ATTEST,
-                TaskType::PolicyMirror | TaskType::EventsImport => CONTROL_ATTEST,
-                TaskType::ZoneSecrets => HOST_OPERATIONS,
+                TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP => DATA_ATTEST,
+                TaskType::POLICY_MIRROR | TaskType::EVENTS_IMPORT => CONTROL_ATTEST,
+                // A provider that keeps no ring for its evidence signs with the Host's.
+                _ => HOST_OPERATIONS,
             };
             if ring != self.ring {
                 return refused(format!(
@@ -367,7 +368,7 @@ impl Descriptor {
             Value::Text(self.resource_shape.as_str().to_owned()),
             Value::Text(self.retention.as_str().to_owned()),
             Value::Text(self.ring.to_owned()),
-            Value::Text(self.task.map_or("", TaskType::as_str).to_owned()),
+            Value::Text(self.task.as_ref().map_or("", TaskType::as_str).to_owned()),
         ]);
         let bytes = permguard_objects::cbor::encode(&tuple).unwrap_or_default();
         Sha256::digest(bytes).into()

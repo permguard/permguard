@@ -42,6 +42,7 @@ use super::replay::Plan;
 use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
+use crate::membership::contracts::Contracts;
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::{
     AssuranceBinding, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef, Status,
@@ -51,9 +52,9 @@ use crate::membership::service::code_of;
 use crate::membership::{
     APPRAISE, APPROVE, AUDIT_APPRAISED, AUDIT_APPROVED, AUDIT_ASSURANCE_APPROVED,
     AUDIT_ASSURANCE_REVOKED, AUDIT_FENCED, AUDIT_MEMBER_RECORD, AUDIT_REJECTED, AUDIT_RESUMED,
-    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_SUSPENDED, AUDIT_VERIFIED, Capabilities,
-    Coordinator, DOMAIN, FENCE, Held, MEMBER_RECORD, MembershipError, Narrow, Offered, REJECT,
-    RESUME, REVOKE_PLAN, REVOKE_RUN, SUSPEND, Store, VERIFY,
+    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_SUSPENDED, AUDIT_VERIFIED, Coordinator, DOMAIN,
+    FENCE, Held, MEMBER_RECORD, MembershipError, Narrow, Offered, REJECT, RESUME, REVOKE_PLAN,
+    REVOKE_RUN, SUSPEND, Store, VERIFY,
 };
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
@@ -93,7 +94,7 @@ pub struct MembershipService {
     pub control: Option<permguard_core::planes::settings::FollowedControl>,
     pub store: Arc<Store>,
     /// The task contracts this Host and its Planes registered (WP-4.4).
-    pub capabilities: Capabilities,
+    pub contracts: Arc<Contracts>,
     /// How this Host reaches a coordinator; without one, a join and a sync are
     /// `peer_client_unconfigured`.
     pub connector: Option<Arc<dyn Connector>>,
@@ -165,8 +166,8 @@ impl From<&Task> for TaskView {
         Self {
             task_id: task.task_id.clone(),
             task_type: task.task_type.as_str().to_owned(),
-            provider_role: Some(task.task_type.provider().as_str().to_owned()),
-            consumer_role: Some(task.task_type.consumer().as_str().to_owned()),
+            provider_role: Some(task.provider.as_str().to_owned()),
+            consumer_role: Some(task.provider.other().as_str().to_owned()),
             selector: task.selector.to_string(),
             resource_types: task.resource_types.clone(),
             required: task.required,
@@ -192,27 +193,41 @@ fn invalid(detail: impl Into<String>) -> Refusal {
 }
 
 impl TaskView {
-    fn task(&self) -> Result<Task, Refusal> {
+    /// The task it spells, under the contract `contracts` states of it: refused as not served,
+    /// naming it, when they state none.
+    fn task(&self, contracts: &Contracts) -> Result<Task, Refusal> {
         let task_type: TaskType = self
             .task_type
             .parse()
-            .map_err(|_| invalid(format!("`{}` is not a task type", self.task_type)))?;
+            .map_err(|error: permguard_host_core::records::RecordError| invalid(error.0))?;
+        let version = self.version.unwrap_or(1);
+        let provider = contracts
+            .known(task_type, version)
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::Validation,
+                    codes::host::TASK_UNSERVED,
+                    crate::membership::contracts::unserved(task_type, version),
+                )
+            })?
+            .provider;
         for (named, role) in [
-            (&self.provider_role, task_type.provider()),
-            (&self.consumer_role, task_type.consumer()),
+            (&self.provider_role, provider),
+            (&self.consumer_role, provider.other()),
         ] {
             if named.as_deref().is_some_and(|named| named != role.as_str()) {
                 return Err(invalid(format!(
                     "`{}` is provided by the {} and consumed by the {}",
                     self.task_type,
-                    task_type.provider().as_str(),
-                    task_type.consumer().as_str()
+                    provider.as_str(),
+                    provider.other().as_str()
                 )));
             }
         }
         let task = Task {
             task_id: self.task_id.clone(),
             task_type,
+            provider,
             selector: selector(&self.selector)?,
             resource_types: self.resource_types.clone(),
             required: self.required,
@@ -224,7 +239,7 @@ impl TaskView {
                 retention_seconds: self.limits.retention_seconds,
             },
             assurance_requirements: self.assurance_requirements.clone(),
-            version: self.version.unwrap_or(1),
+            version,
         };
         task.check().map_err(|error| invalid(error.0))?;
         // A task that could never deliver is refused when it is offered, not when a session
@@ -268,8 +283,8 @@ fn selector(text: &str) -> Result<Selector, Refusal> {
     })
 }
 
-fn tasks(views: &[TaskView]) -> Result<Vec<Task>, Refusal> {
-    views.iter().map(TaskView::task).collect()
+fn tasks(views: &[TaskView], contracts: &Contracts) -> Result<Vec<Task>, Refusal> {
+    views.iter().map(|view| view.task(contracts)).collect()
 }
 
 fn profile(text: &str) -> Result<AssuranceProfile, Refusal> {
@@ -756,7 +771,7 @@ impl MemberView {
             None => (&held.request.selector, &held.request.tasks),
         };
         let id = &held.request.membership_id;
-        let kind = MembershipKind::of(tasks);
+        let kind = viewing.store.contracts().kind_of(tasks);
         let binding = held
             .manifest
             .as_ref()
@@ -1791,7 +1806,7 @@ impl HostApi {
                 || held.status != Status::Active
                 || held.held_epoch.is_some()
                 || !manifest.tasks.iter().any(|task| {
-                    task.task_type == TaskType::EventsShip && task.selector.contains(resource)
+                    task.task_type == TaskType::EVENTS_SHIP && task.selector.contains(resource)
                 })
             {
                 continue;
@@ -1868,7 +1883,7 @@ impl HostApi {
                 .observed(manifest, viewing.now)
                 .unwrap_or_default();
             for task in manifest.tasks.iter().filter(|task| {
-                task.task_type == TaskType::PolicyMirror && task.selector.contains(resource)
+                task.task_type == TaskType::POLICY_MIRROR && task.selector.contains(resource)
             }) {
                 let observed = observed_all
                     .iter()
@@ -1978,7 +1993,7 @@ impl HostApi {
             .map(|narrow| {
                 Ok::<_, Refusal>(Narrow {
                     selector: selector(&narrow.selector)?,
-                    tasks: tasks(&narrow.tasks)?,
+                    tasks: tasks(&narrow.tasks, &memberships.contracts)?,
                     name: approve.name.clone(),
                     groups: approve.groups.clone(),
                 })
@@ -2033,7 +2048,7 @@ impl HostApi {
         let check = || {
             memberships.store.check_approve(
                 &coordinator,
-                &memberships.capabilities,
+                &memberships.contracts,
                 &membership_id,
                 narrow.as_ref(),
                 lease_policy,
@@ -3271,7 +3286,7 @@ impl HostApi {
                 continue;
             };
             for task in &manifest.tasks {
-                if task.task_type != crate::membership::record::TaskType::PolicyMirror {
+                if task.task_type != crate::membership::record::TaskType::POLICY_MIRROR {
                     continue;
                 }
                 // A mirror runs over the zone or the ledger its selector names.
@@ -3619,7 +3634,7 @@ impl HostApi {
             store: &memberships.store,
             mutations: self.mutations()?,
             identity: self.host_identity()?,
-            capabilities: &memberships.capabilities,
+            contracts: &memberships.contracts,
             connector,
             declared_assurance: self.declared_assurance()?,
             time: &self.time,

@@ -28,11 +28,11 @@ use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host::membership::Store;
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
 use permguard_host::membership::record::{Role, SpaceRef, TaskType};
-use permguard_host::membership::{Capabilities, Store};
 use permguard_host::session::Context;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
@@ -348,12 +348,19 @@ fn launch_host(
                 Some(Arc::clone(&identity)),
                 rings,
             ));
-            let members = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
-                .expect("the membership store opens");
-            let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, role);
+            let members = Store::open(
+                &volume,
+                permguard_host::membership::sides::testing::SPACE,
+                Arc::default(),
+            )
+            .expect("the membership store opens");
+            let contracts = Arc::new(permguard_host::membership::contracts::testing::acting([(
+                TaskType::DECISIONS_SHIP,
+                role,
+            )]));
             let tasks = Arc::new(permguard_host::membership::task::Tasks {
                 handlers: permguard_host::membership::task::TaskHandlers::default()
-                    .register(TaskType::DecisionsShip, 1, Arc::new(Echo))
+                    .register(TaskType::DECISIONS_SHIP, 1, Arc::new(Echo))
                     .expect("the task handler registers"),
                 ..permguard_host::membership::task::Tasks::default()
             });
@@ -390,7 +397,7 @@ fn launch_host(
                         mutations: Arc::clone(&mutations) as _,
                         identity: Arc::clone(&identity),
                         keys: Arc::clone(&keys),
-                        capabilities: capabilities.clone(),
+                        contracts: Arc::clone(&contracts),
                         time: Arc::clone(&time),
                         tasks: Arc::clone(&tasks),
                     }),
@@ -457,7 +464,7 @@ fn launch_host(
                             }
                         }),
                         store: members,
-                        capabilities,
+                        contracts,
                         connector: Some(connector),
                         appraisal: golden_appraisal(),
                         live: Arc::clone(&tasks.live),

@@ -107,7 +107,8 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
             NewGrant {
                 selector: Selector::parse("plane/control/*").expect("a selector"),
                 tasks: vec![Task {
-                    task_type: TaskType::PolicyMirror,
+                    task_type: TaskType::POLICY_MIRROR,
+                    provider: Role::Coordinator,
                     ..decisions("plane/control/*")
                 }],
                 ..under(&parent)
@@ -339,8 +340,12 @@ fn sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it() {
     ));
     assert!(c.store.lineage_of(&held, now()).is_err());
     // What the journal holds reads back the same.
-    let reopened =
-        Store::open(c.volume(), crate::membership::sides::testing::SPACE).expect("reopens");
+    let reopened = Store::open(
+        c.volume(),
+        crate::membership::sides::testing::SPACE,
+        std::sync::Arc::default(),
+    )
+    .expect("reopens");
     assert_eq!(reopened.grants(), c.store.grants());
 }
 

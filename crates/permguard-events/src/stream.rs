@@ -30,7 +30,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::History,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(TaskType::EventsShip),
+        task: Some(TaskType::EVENTS_SHIP),
     }
 }
 

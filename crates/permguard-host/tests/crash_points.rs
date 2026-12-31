@@ -2059,10 +2059,12 @@ mod ringing {
 mod membering {
     use super::*;
 
+    use std::sync::Arc;
+
     use permguard_core::authz::Selector;
     use permguard_host::membership::grants::NewGrant;
     use permguard_host::membership::record::{Admits, Approval};
-    use permguard_host::membership::record::{Limits, Task, TaskType};
+    use permguard_host::membership::record::{Limits, Role, Task, TaskType};
     use permguard_host::membership::{self, Memberships, Store};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
@@ -2081,7 +2083,8 @@ mod membering {
     #[ignore = "started by its parent, with a crash point"]
     fn child_invite() {
         let volume = claim_volume(&root());
-        let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open");
+        let store =
+            Store::open(&volume, MEMBERS_SPACE, Arc::default()).expect("the memberships open");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
         let space = permguard_host::spaces::Space::new(
             MEMBERS_SPACE,
@@ -2122,7 +2125,8 @@ mod membering {
                                 tasks: vec![Task {
                                     version: 1,
                                     task_id: "decisions".to_owned(),
-                                    task_type: TaskType::DecisionsShip,
+                                    task_type: TaskType::DECISIONS_SHIP,
+                                    provider: Role::Member,
                                     selector: Selector::parse("plane/data/*").expect("a selector"),
                                     resource_types: vec!["decision".to_owned()],
                                     required: true,
@@ -2176,7 +2180,8 @@ mod membering {
                 "{point}: the child died of the abort there"
             );
             let volume = claim_volume(&path);
-            let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open again");
+            let store = Store::open(&volume, MEMBERS_SPACE, Arc::default())
+                .expect("the memberships open again");
             let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");

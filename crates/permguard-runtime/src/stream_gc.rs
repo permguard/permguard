@@ -177,7 +177,7 @@ impl Retention for EventRetention {
             return Some(seconds);
         }
         let consumer = self.consumer.get()?.upgrade()?;
-        (consumer.plane_floor_registered() && self.receives(TaskType::EventsImport, resource))
+        (consumer.plane_floor_registered() && self.receives(TaskType::EVENTS_IMPORT, resource))
             .then_some(0)
     }
 
@@ -236,6 +236,10 @@ mod tests {
         Task {
             task_id: format!("{}-{retention_seconds}", task_type.as_str()),
             task_type,
+            provider: permguard_host::membership::contracts::Contracts::default()
+                .known(task_type, 1)
+                .expect("one of Permguard's own")
+                .provider,
             selector: Selector::parse(selector).expect("a selector"),
             resource_types: Vec::new(),
             required: true,
@@ -309,13 +313,13 @@ mod tests {
             HostId::from_bytes([3; 16]),
             "plane/data/*",
             vec![task(
-                TaskType::EventsImport,
+                TaskType::EVENTS_IMPORT,
                 "plane/data/tenant/platform/profile/native/zone/z/*",
                 0,
             )],
         );
         let imported = |manifests: &[Manifest], resource: &str| {
-            received(manifests, TaskType::EventsImport, resource)
+            received(manifests, TaskType::EVENTS_IMPORT, resource)
         };
         assert!(imported(std::slice::from_ref(&importing), resource));
         assert!(!imported(
@@ -325,7 +329,7 @@ mod tests {
         let shipping = manifest(
             HostId::from_bytes([3; 16]),
             "plane/data/*",
-            vec![task(TaskType::EventsShip, "plane/data/*", 60)],
+            vec![task(TaskType::EVENTS_SHIP, "plane/data/*", 60)],
         );
         assert!(
             !imported(&[shipping], resource),
@@ -334,7 +338,7 @@ mod tests {
         let narrow = manifest(
             HostId::from_bytes([3; 16]),
             "plane/data/tenant/platform/profile/native/zone/other/*",
-            vec![task(TaskType::EventsImport, "plane/data/*", 0)],
+            vec![task(TaskType::EVENTS_IMPORT, "plane/data/*", 0)],
         );
         assert!(
             !imported(&[narrow], resource),
@@ -352,7 +356,7 @@ mod tests {
         };
         assert_eq!(
             retention.seconds(
-                TaskType::EventsShip,
+                TaskType::EVENTS_SHIP,
                 "plane/data/tenant/platform/profile/native/zone/z/ledger/l",
                 &PRODUCER
             ),
@@ -368,43 +372,43 @@ mod tests {
                 PRODUCER,
                 "plane/data/*",
                 vec![
-                    task(TaskType::DecisionsShip, "plane/data/*", 60),
+                    task(TaskType::DECISIONS_SHIP, "plane/data/*", 60),
                     task(
-                        TaskType::DecisionsShip,
+                        TaskType::DECISIONS_SHIP,
                         "plane/data/tenant/platform/profile/native/zone/z/*",
                         600,
                     ),
                     task(
-                        TaskType::DecisionsShip,
+                        TaskType::DECISIONS_SHIP,
                         "plane/data/tenant/platform/profile/native/zone/other/*",
                         6000,
                     ),
-                    task(TaskType::EventsShip, "plane/data/*", 60_000),
+                    task(TaskType::EVENTS_SHIP, "plane/data/*", 60_000),
                 ],
             ),
             manifest(
                 HostId::from_bytes([9; 16]),
                 "plane/data/*",
-                vec![task(TaskType::DecisionsShip, "plane/data/*", 1)],
+                vec![task(TaskType::DECISIONS_SHIP, "plane/data/*", 1)],
             ),
             manifest(
                 PRODUCER,
                 "plane/control",
-                vec![task(TaskType::DecisionsShip, "plane/data/*", 9)],
+                vec![task(TaskType::DECISIONS_SHIP, "plane/data/*", 9)],
             ),
         ];
         assert_eq!(
-            retention_of(&manifests, TaskType::DecisionsShip, resource, &PRODUCER),
+            retention_of(&manifests, TaskType::DECISIONS_SHIP, resource, &PRODUCER),
             Some(600)
         );
         assert_eq!(
-            retention_of(&manifests, TaskType::EventsShip, resource, &PRODUCER),
+            retention_of(&manifests, TaskType::EVENTS_SHIP, resource, &PRODUCER),
             Some(60_000)
         );
         assert_eq!(
             retention_of(
                 &manifests,
-                TaskType::DecisionsShip,
+                TaskType::DECISIONS_SHIP,
                 resource,
                 &HostId::from_bytes([8; 16])
             ),
@@ -413,7 +417,7 @@ mod tests {
         assert_eq!(
             retention_of(
                 &manifests,
-                TaskType::DecisionsShip,
+                TaskType::DECISIONS_SHIP,
                 "not a resource",
                 &PRODUCER
             ),
@@ -422,10 +426,10 @@ mod tests {
         // Before the memberships are bound, nothing.
         let unbound = Memberships(Arc::new(OnceLock::new()));
         assert_eq!(
-            unbound.seconds(TaskType::DecisionsShip, resource, &PRODUCER),
+            unbound.seconds(TaskType::DECISIONS_SHIP, resource, &PRODUCER),
             None
         );
-        assert!(!unbound.receives(TaskType::EventsImport, resource));
+        assert!(!unbound.receives(TaskType::EVENTS_IMPORT, resource));
     }
 
     struct Fixed(Result<Option<Vec<Passed>>, ()>, &'static str);

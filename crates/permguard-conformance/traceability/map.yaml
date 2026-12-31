@@ -436,8 +436,8 @@ sections:
       - crates/permguard-host/src/membership/contracts.rs
       - crates/permguard-host/src/composition.rs
     tests:
-      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_carries_its_roles_and_an_unknown_one_is_refused
-      - crates/permguard-host/src/membership/contracts/tests.rs::every_task_type_has_one_v1_contract_with_its_roles_and_server
+      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
+      - crates/permguard-host/src/membership/contracts/tests.rs::every_task_of_permguard_has_one_contract_with_its_provider_and_kind
       - crates/permguard-host/src/composition.rs::a_task_contract_is_declared_by_one_plane_alone
       - crates/permguard-host/src/composition.rs::no_plane_claims_a_contract_the_host_serves
       - crates/permguard-host/src/membership/tests.rs::the_lifecycle_between_two_hosts
@@ -5292,7 +5292,7 @@ sections:
       - crates/permguard-host/src/composition.rs
     tests:
       - crates/permguard-host/src/membership/tests.rs::a_member_records_one_control_coordinator
-      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_carries_its_roles_and_an_unknown_one_is_refused
+      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
       - crates/permguard-host/src/membership/tests.rs::a_second_control_coordinator_receives_no_enrollment
   "1-architecture/3-architecture-server-host-membership.md#what-unique-means":
     paths:

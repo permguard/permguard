@@ -73,7 +73,8 @@ pub type Audit = AuditHandle<ControlPlaneAudit>;
 
 /// What this plane declares to the Host.
 pub fn declaration() -> Declaration {
-    use permguard_host::membership::record::TaskType;
+    use permguard_host::membership::contracts;
+    use permguard_host::membership::record::ContractRole;
 
     // The task contracts this plane serves at the Host's listener (WP-4.4, owner decision): their
     // bodies answer `not_served_yet` until their packages bring the semantics.
@@ -109,10 +110,10 @@ pub fn declaration() -> Declaration {
         // change an operation of the transaction (Memberships, step 3).
         .mutates(permguard_host::membership::registration::registrar::DOMAIN)
         .coordinates_registrations()
-        .handles_task(TaskType::PolicyMirror, 1)
-        .handles_task(TaskType::EventsImport, 1)
-        .uses_task(TaskType::DecisionsShip, 1)
-        .uses_task(TaskType::EventsShip, 1)
+        .task(&contracts::POLICY_MIRROR, ContractRole::Provider)
+        .task(&contracts::EVENTS_IMPORT, ContractRole::Provider)
+        .task(&contracts::DECISIONS_SHIP, ContractRole::Consumer)
+        .task(&contracts::EVENTS_SHIP, ContractRole::Consumer)
         // The public decision reads answer from the Host's consumer (WP-6.1b).
         .reads_stream(permguard_decisions::stream::STREAM)
         .reads_stream(permguard_events::stream::STREAM)
@@ -480,20 +481,20 @@ mod task_contract_tests {
     fn the_plane_declares_its_task_contracts() {
         let declaration = super::declaration();
         let contracts: Vec<(TaskType, ContractRole)> = declaration
-            .task_contracts()
+            .tasks()
             .iter()
-            .map(|contract| {
+            .map(|(contract, side)| {
                 assert_eq!(contract.version, 1);
-                (contract.task_type, contract.role)
+                (contract.task_type, *side)
             })
             .collect();
         assert_eq!(
             contracts,
             vec![
-                (TaskType::PolicyMirror, ContractRole::Provider),
-                (TaskType::EventsImport, ContractRole::Provider),
-                (TaskType::DecisionsShip, ContractRole::Consumer),
-                (TaskType::EventsShip, ContractRole::Consumer),
+                (TaskType::POLICY_MIRROR, ContractRole::Provider),
+                (TaskType::EVENTS_IMPORT, ContractRole::Provider),
+                (TaskType::DECISIONS_SHIP, ContractRole::Consumer),
+                (TaskType::EVENTS_SHIP, ContractRole::Consumer),
             ]
         );
     }

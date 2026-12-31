@@ -179,7 +179,10 @@ impl Composition {
                 consumer,
                 origins: std::sync::Arc::new(move |resource| {
                     origins
-                        .import_origins(resource)
+                        .import_origins(
+                            permguard_host::membership::record::TaskType::EVENTS_IMPORT,
+                            resource,
+                        )
                         .unwrap_or_else(|| Ok(Default::default()))
                 }),
                 signer,
@@ -190,7 +193,7 @@ impl Composition {
                     .map(|fences| std::sync::Arc::clone(&fences.store)),
             });
             if let Err(error) = registration.serve_task(
-                permguard_host::membership::record::TaskType::EventsImport,
+                permguard_host::membership::record::TaskType::EVENTS_IMPORT,
                 crate::events::import::VERSION,
                 import,
             ) {
@@ -378,7 +381,7 @@ impl Composition {
                     facade: std::sync::Arc::new(facade.clone()),
                 });
                 if let Err(error) = registration.serve_task(
-                    permguard_host::membership::record::TaskType::PolicyMirror,
+                    permguard_host::membership::record::TaskType::POLICY_MIRROR,
                     crate::notp::mirror::VERSION,
                     mirror,
                 ) {
@@ -669,7 +672,7 @@ fn build_event_facade(
         authorization: crate::handles::authorization(context),
         members: crate::handles::member_names(
             context,
-            permguard_host::membership::record::TaskType::EventsShip,
+            permguard_host::membership::record::TaskType::EVENTS_SHIP,
         ),
         arrivals,
     };
@@ -731,7 +734,7 @@ fn build_decision_facade(
         authorization: crate::handles::authorization(context),
         members: crate::handles::member_names(
             context,
-            permguard_host::membership::record::TaskType::DecisionsShip,
+            permguard_host::membership::record::TaskType::DECISIONS_SHIP,
         ),
         arrivals,
     };

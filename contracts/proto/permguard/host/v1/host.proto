@@ -484,8 +484,9 @@ message MembershipAuthority {
 // One task a membership grants.
 message MembershipTask {
   string task_id = 1;
-  // `policy.mirror`, `decisions.ship`, `events.ship`, `events.import`, `zone.secrets`,
-  // `token.status`.
+  // `policy.mirror`, `decisions.ship`, `events.ship`, `events.import`, `zone.secrets`, or another
+  // Plane's own, `<plane>.<verb>`: at most 63 bytes. One that is neither Permguard's own
+  // nor one a Plane of the Host brings is refused `task_unserved`.
   string type = 2;
   // The roles the type fixes: answered; on a request, empty or the type's own.
   string provider_role = 3;

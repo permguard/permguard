@@ -95,6 +95,14 @@ impl Role {
             Self::Member => "member",
         }
     }
+
+    /// The other side of a membership.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Coordinator => Self::Member,
+            Self::Member => Self::Coordinator,
+        }
+    }
 }
 
 impl FromStr for Role {
@@ -109,66 +117,123 @@ impl FromStr for Role {
     }
 }
 
-/// The task types and the roles that provide and consume them (the membership model's table).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TaskType {
-    PolicyMirror,
-    DecisionsShip,
-    EventsShip,
-    EventsImport,
-    ZoneSecrets,
+/// The longest name a task type takes.
+pub const MAX_TASK_TYPE_BYTES: usize = 63;
+
+/// The name of a task: `policy.mirror`, or another Plane's `<plane>.<verb>`. Two or more labels
+/// joined by `.`, each of lowercase letters, digits and `-` and starting with a letter, at most
+/// [`MAX_TASK_TYPE_BYTES`] bytes in all.
+///
+/// A record is read with no list of tasks at hand, so the name alone says nothing of who serves
+/// it: the contracts of the Host do ([`super::contracts::Contracts`]). It is kept inline, so it
+/// is copied as the closed list it replaces was.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TaskType {
+    bytes: [u8; MAX_TASK_TYPE_BYTES],
+    len: u8,
 }
 
 impl TaskType {
-    pub const ALL: [Self; 5] = [
-        Self::PolicyMirror,
-        Self::DecisionsShip,
-        Self::EventsShip,
-        Self::EventsImport,
-        Self::ZoneSecrets,
+    pub const POLICY_MIRROR: Self = Self::named("policy.mirror");
+    pub const DECISIONS_SHIP: Self = Self::named("decisions.ship");
+    pub const EVENTS_SHIP: Self = Self::named("events.ship");
+    pub const EVENTS_IMPORT: Self = Self::named("events.import");
+    pub const ZONE_SECRETS: Self = Self::named("zone.secrets");
+
+    /// Permguard's own task types, in the order a signed record lists them.
+    const ORDERED: [Self; 5] = [
+        Self::POLICY_MIRROR,
+        Self::DECISIONS_SHIP,
+        Self::EVENTS_SHIP,
+        Self::EVENTS_IMPORT,
+        Self::ZONE_SECRETS,
     ];
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PolicyMirror => "policy.mirror",
-            Self::DecisionsShip => "decisions.ship",
-            Self::EventsShip => "events.ship",
-            Self::EventsImport => "events.import",
-            Self::ZoneSecrets => "zone.secrets",
+    /// A task type named in the source, for a `const`: a text that is no task type stops the
+    /// build. A text read from outside is parsed.
+    #[allow(clippy::panic)]
+    pub const fn named(text: &str) -> Self {
+        match Self::read(text.as_bytes()) {
+            Some(task) => task,
+            None => panic!("not the name of a task type"),
         }
     }
 
-    /// The role that provides the task.
-    pub fn provider(self) -> Role {
-        match self {
-            Self::PolicyMirror | Self::EventsImport | Self::ZoneSecrets => Role::Coordinator,
-            Self::DecisionsShip | Self::EventsShip => Role::Member,
+    const fn read(text: &[u8]) -> Option<Self> {
+        if text.len() > MAX_TASK_TYPE_BYTES {
+            return None;
         }
+        let mut bytes = [0; MAX_TASK_TYPE_BYTES];
+        let mut labels = 1;
+        let mut starts = true;
+        let mut at = 0;
+        while at < text.len() {
+            let byte = text[at];
+            let taken = match byte {
+                b'a'..=b'z' => true,
+                b'0'..=b'9' | b'-' | b'.' => !starts,
+                _ => false,
+            };
+            if !taken {
+                return None;
+            }
+            starts = byte == b'.';
+            if starts {
+                labels += 1;
+            }
+            bytes[at] = byte;
+            at += 1;
+        }
+        if starts || labels < 2 {
+            return None;
+        }
+        Some(Self {
+            bytes,
+            len: text.len() as u8,
+        })
     }
 
-    /// The role that consumes it: the other one.
-    pub fn consumer(self) -> Role {
-        match self.provider() {
-            Role::Coordinator => Role::Member,
-            Role::Member => Role::Coordinator,
-        }
+    pub fn as_str(&self) -> &str {
+        // The bytes are ASCII: nothing else is read.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
     }
 
-    /// The kind of membership a grant of the task makes (iteration 05, decision C1).
-    pub fn kind(self) -> Option<MembershipKind> {
-        match self {
-            Self::PolicyMirror
-            | Self::DecisionsShip
-            | Self::EventsShip
-            | Self::EventsImport
-            | Self::ZoneSecrets => Some(MembershipKind::Control),
-        }
+    /// Where the type stands in a signed record: Permguard's own first, in the order they were
+    /// always listed in, then the others by name.
+    fn place(&self) -> usize {
+        Self::ORDERED
+            .iter()
+            .position(|own| own == self)
+            .unwrap_or(Self::ORDERED.len())
+    }
+}
+
+/// The order of a signed record's list of capabilities, which a reader refuses out of order: the
+/// five types a build before the names were open knew keep the places it gave them.
+impl Ord for TaskType {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.place()
+            .cmp(&other.place())
+            .then_with(|| self.as_str().cmp(other.as_str()))
+    }
+}
+
+impl PartialOrd for TaskType {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Debug for TaskType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TaskType({})", self.as_str())
     }
 }
 
 /// What a relationship between two Hosts is for (iteration 05, decisions C1 and C2): a property
-/// of task types, never a field, so a membership's kind follows from the tasks it grants and no
-/// record can state one kind and grant the tasks of another.
+/// of a task's contract, never a field, so a membership's kind follows from the tasks it grants
+/// and no record can state one kind and grant the tasks of another
+/// ([`super::contracts::Contracts::kind_of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MembershipKind {
     /// The coordinator whose policies a member serves, whose zone keys it holds and to which it
@@ -178,6 +243,8 @@ pub enum MembershipKind {
 
 impl MembershipKind {
     pub const ALL: [Self; 1] = [Self::Control];
+    /// What a grant of any of Permguard's own tasks makes.
+    pub const PERMGUARD: Self = Self::Control;
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -191,30 +258,14 @@ impl MembershipKind {
             Self::Control => "unique",
         }
     }
-
-    /// The task types of the kind, in order.
-    pub fn tasks(self) -> Vec<TaskType> {
-        TaskType::ALL
-            .into_iter()
-            .filter(|task| task.kind() == Some(self))
-            .collect()
-    }
-
-    /// The kind of a membership granting `tasks`: the kind of a task that has one; a membership
-    /// granting only tasks of no kind has none.
-    pub fn of(tasks: &[Task]) -> Option<Self> {
-        tasks.iter().find_map(|task| task.task_type.kind())
-    }
 }
 
 impl FromStr for TaskType {
     type Err = RecordError;
 
     fn from_str(text: &str) -> Result<Self, RecordError> {
-        Self::ALL
-            .into_iter()
-            .find(|task| task.as_str() == text)
-            .ok_or_else(|| RecordError(format!("`{text}` is not a task type")))
+        Self::read(text.as_bytes())
+            .ok_or_else(|| RecordError(format!("`{text}` is not the name of a task type")))
     }
 }
 
@@ -407,6 +458,9 @@ impl Limits {
 pub struct Task {
     pub task_id: String,
     pub task_type: TaskType,
+    /// The role that provides it, as the record states it; the other one consumes it. The task's
+    /// contract says the same, or the task is not served ([`super::contracts::Contracts::acts`]).
+    pub provider: Role,
     pub selector: Selector,
     pub resource_types: Vec<String>,
     pub required: bool,
@@ -439,11 +493,11 @@ impl Task {
             ),
             (
                 Value::Int(3),
-                Value::Text(self.task_type.provider().as_str().to_owned()),
+                Value::Text(self.provider.as_str().to_owned()),
             ),
             (
                 Value::Int(4),
-                Value::Text(self.task_type.consumer().as_str().to_owned()),
+                Value::Text(self.provider.other().as_str().to_owned()),
             ),
             (Value::Int(5), Value::Text(self.selector.to_string())),
             (Value::Int(6), names(&self.resource_types)),
@@ -465,6 +519,7 @@ impl Task {
         let task = Self {
             task_id,
             task_type,
+            provider,
             selector,
             resource_types: map.texts(6)?,
             required: map.boolean(7)?,
@@ -473,12 +528,11 @@ impl Task {
             version: map.uint(10)?,
         };
         map.finish()?;
-        if provider != task_type.provider() || consumer != task_type.consumer() {
+        if provider == consumer {
             return Err(RecordError(format!(
-                "`{}` is provided by the {} and consumed by the {}",
+                "`{}` names the {} as its provider and as its consumer",
                 task_type.as_str(),
-                task_type.provider().as_str(),
-                task_type.consumer().as_str()
+                provider.as_str()
             )));
         }
         task.check()?;
@@ -549,9 +603,9 @@ impl ContractRole {
         }
     }
 
-    /// The side `role` takes in `task`.
-    pub fn of(task: TaskType, role: Role) -> Self {
-        if task.provider() == role {
+    /// The side `role` takes in a task `provider` provides.
+    pub fn of(provider: Role, role: Role) -> Self {
+        if provider == role {
             Self::Provider
         } else {
             Self::Consumer

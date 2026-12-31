@@ -232,7 +232,7 @@ pub async fn side(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    capabilities: permguard_host::membership::Capabilities,
+    contracts: permguard_host::membership::contracts::Contracts,
     follows: Option<&Side>,
 ) -> Side {
     side_with(
@@ -240,7 +240,7 @@ pub async fn side(
         trusted,
         stem,
         ring,
-        capabilities,
+        contracts,
         false,
         "127.0.0.1:0",
         follows,
@@ -256,7 +256,7 @@ pub async fn streaming_side(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    capabilities: permguard_host::membership::Capabilities,
+    contracts: permguard_host::membership::contracts::Contracts,
     follows: Option<&Side>,
 ) -> Side {
     side_with(
@@ -264,7 +264,7 @@ pub async fn streaming_side(
         trusted,
         stem,
         ring,
-        capabilities,
+        contracts,
         true,
         "127.0.0.1:0",
         follows,
@@ -279,10 +279,10 @@ pub async fn streaming_side_at(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    capabilities: permguard_host::membership::Capabilities,
+    contracts: permguard_host::membership::contracts::Contracts,
     address: &str,
 ) -> Side {
-    side_with(root, trusted, stem, ring, capabilities, true, address, None).await
+    side_with(root, trusted, stem, ring, contracts, true, address, None).await
 }
 
 /// A side, its listener bound to `address`, its Data Plane following the Control Plane of
@@ -293,11 +293,12 @@ pub async fn side_with(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    capabilities: permguard_host::membership::Capabilities,
+    contracts: permguard_host::membership::contracts::Contracts,
     streaming: bool,
     address: &str,
     follows: Option<&Side>,
 ) -> Side {
+    let contracts = Arc::new(contracts);
     let host = host(root);
     // One audit engine for the mutations and the checkpoints, as the server composes it.
     let audit = Arc::new(
@@ -421,6 +422,7 @@ pub async fn side_with(
     let members = permguard_host::membership::Store::open(
         &host.volume,
         permguard_host::membership::sides::testing::SPACE,
+        Arc::default(),
     )
     .expect("the memberships");
     // The keys the members registered here: filled once the coordinating space's registrations
@@ -437,7 +439,7 @@ pub async fn side_with(
     let tasks = Arc::new(permguard_host::membership::task::Tasks {
         handlers: permguard_host::membership::task::TaskHandlers::default()
             .register(
-                permguard_host::membership::record::TaskType::DecisionsShip,
+                permguard_host::membership::record::TaskType::DECISIONS_SHIP,
                 1,
                 ship,
             )
@@ -445,7 +447,7 @@ pub async fn side_with(
                 // A `policy.mirror` provider that echoes what a member's session carries
                 // (WP-7.2a).
                 handlers.register(
-                    permguard_host::membership::record::TaskType::PolicyMirror,
+                    permguard_host::membership::record::TaskType::POLICY_MIRROR,
                     1,
                     Arc::new(Echo),
                 )
@@ -453,7 +455,7 @@ pub async fn side_with(
             .and_then(|handlers| {
                 // The zone keys of its zones, under the roots its space mints per tenant (D-617).
                 handlers.register(
-                    permguard_host::membership::record::TaskType::ZoneSecrets,
+                    permguard_host::membership::record::TaskType::ZONE_SECRETS,
                     permguard_host::membership::zone::VERSION,
                     Arc::new(permguard_host::membership::zone::ZoneSecrets {
                         coordinator: permguard_host::secrets::Coordinator::new(
@@ -517,7 +519,7 @@ pub async fn side_with(
                 mutations: Arc::clone(&mutations) as _,
                 identity: Arc::clone(&host.identity),
                 keys: Arc::clone(&keys),
-                capabilities: capabilities.clone(),
+                contracts: Arc::clone(&contracts),
                 time: Arc::clone(&host.time),
                 tasks: Arc::clone(&tasks),
             }),
@@ -573,7 +575,7 @@ pub async fn side_with(
                 },
             ),
             store: Arc::clone(&members),
-            capabilities,
+            contracts,
             connector: connector.clone(),
             appraisal: permguard_host::membership::appraisal::Appraisal::default(),
             live: Arc::clone(&tasks.live),

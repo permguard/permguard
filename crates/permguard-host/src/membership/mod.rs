@@ -74,9 +74,10 @@ use permguard_host_core::statement::{RingStatement, StatementError, verify_state
 
 use store::{Doc, MemberStore};
 
+use contracts::Contracts;
 use record::{
     Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, Role, SpaceRef, Status, Task,
-    TaskType, chain, manifest_digest,
+    chain, manifest_digest,
 };
 
 pub use sides::{Side, Sides, keeps_a_side};
@@ -356,86 +357,6 @@ pub fn named_tenant(selector: &Selector) -> Option<permguard_core::identifier::T
 /// grammar is the configuration's too, which names a coordinator's endpoints (WP-28.7).
 pub use permguard_core::peer::peer_address;
 
-/// The task contracts this Host registered (WP-4.4, owner decisions of 2026-10-11): each a type,
-/// the version it speaks and whether it is the provider's handler or the consumer's client, as
-/// the Planes and the Host declare them in the composition. Approval refuses a task unless the
-/// coordinator registered its side of the task's exact version and the member declared the other
-/// side in its request (the task-capability invariant); a member refuses to ask for a task it
-/// registered no side of.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Capabilities(BTreeSet<record::Capability>);
-
-impl Capabilities {
-    /// Registers a contract.
-    pub fn register(mut self, capability: record::Capability) -> Self {
-        self.0.insert(capability);
-        self
-    }
-
-    /// Declares that this Host acts as `role` in `task` at version 1: the side the role takes.
-    pub fn declare(self, task: TaskType, role: Role) -> Self {
-        self.register(record::Capability {
-            task_type: task,
-            version: 1,
-            role: record::ContractRole::of(task, role),
-        })
-    }
-
-    /// The same contracts without the side `role` takes in `task`: a side this Host cannot serve,
-    /// as `zone.secrets` on a Host that runs no Control Plane (BUG-0096).
-    pub fn without(mut self, task: TaskType, role: Role) -> Self {
-        self.0.retain(|held| {
-            !(held.task_type == task && held.role == record::ContractRole::of(task, role))
-        });
-        self
-    }
-
-    /// Whether this Host registered the side `role` takes in `task` at `version`.
-    pub fn acts(&self, task: TaskType, version: u64, role: Role) -> bool {
-        self.0.contains(&record::Capability {
-            task_type: task,
-            version,
-            role: record::ContractRole::of(task, role),
-        })
-    }
-
-    /// Every contract registered, in order.
-    pub fn list(&self) -> Vec<record::Capability> {
-        self.0.iter().copied().collect()
-    }
-
-    /// The contract sides the Host itself serves at version 1 (WP-4.4, owner decision): both
-    /// sides of `zone.secrets`, whose provider is no Plane, and the consumer side of
-    /// `events.import`, the member's Host (WP-6.2c1).
-    pub fn host() -> Self {
-        contracts::CONTRACTS
-            .iter()
-            .fold(Self::default(), |capabilities, contract| {
-                let task = contract.task_type;
-                let capabilities = if contracts::host_side(task, record::ContractRole::Provider) {
-                    capabilities.declare(task, task.provider())
-                } else {
-                    capabilities
-                };
-                if contracts::host_side(task, record::ContractRole::Consumer) {
-                    capabilities.declare(task, task.consumer())
-                } else {
-                    capabilities
-                }
-            })
-    }
-
-    /// These and the contracts `declaration` registers.
-    pub fn with_declared(self, declaration: &crate::composition::Declaration) -> Self {
-        declaration
-            .task_contracts()
-            .iter()
-            .fold(self, |capabilities, contract| {
-                capabilities.register(*contract)
-            })
-    }
-}
-
 /// One membership as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -463,10 +384,10 @@ impl Held {
 
     /// Whether it is a live `control` membership this Host holds as a member: the ones the
     /// `control` rule counts (iteration 05, decision C3).
-    fn live_control(&self) -> bool {
+    fn live_control(&self, contracts: &Contracts) -> bool {
         self.role == Role::Member
             && !self.status.is_terminal()
-            && record::MembershipKind::of(self.granted()) == Some(record::MembershipKind::Control)
+            && contracts.kind_of(self.granted()) == Some(record::MembershipKind::Control)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -506,11 +427,15 @@ struct State {
 /// C6): on a Host running a Control Plane, every live one, since that Control Plane is its
 /// coordinator; otherwise those naming another coordinator than the live `control` membership
 /// with the lowest id. Membership ids are UUIDv7, so the lowest is the oldest, at every start.
-fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], HostId> {
+fn ignored(
+    contracts: &Contracts,
+    state: &State,
+    runs_a_control_plane: bool,
+) -> BTreeMap<[u8; 16], HostId> {
     let live = state
         .memberships
         .iter()
-        .filter(|(_, held)| held.live_control())
+        .filter(|(_, held)| held.live_control(contracts))
         .map(|(id, held)| (*id, held.request.coordinator.host_id));
     let mut in_force = None;
     live.filter(|(_, coordinator)| {
@@ -528,18 +453,18 @@ fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], Host
 /// same type over a selector that overlaps, one containing the other's prefix. The answer names
 /// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
 fn control_conflict(
+    contracts: &Contracts,
     state: &State,
     coordinator: &permguard_core::identifier::PermguardId,
     tasks: &[Task],
     ending: &std::collections::BTreeSet<[u8; 16]>,
 ) -> Option<String> {
-    use record::MembershipKind;
-    if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
+    if contracts.kind_of(tasks) != Some(record::MembershipKind::Control) {
         return None;
     }
     let overlap = |left: &Selector, right: &Selector| left.overlaps(right);
     state.memberships.iter().find_map(|(id, held)| {
-        if !held.live_control() || ending.contains(id) {
+        if !held.live_control(contracts) || ending.contains(id) {
             return None;
         }
         let granted = held.granted();
@@ -575,6 +500,9 @@ fn control_conflict(
 /// The membership store of one Host.
 pub struct Store {
     store: Arc<dyn MemberStore>,
+    /// The task contracts of this Host: what a membership's tasks are, so its kind, and which of
+    /// them nothing here serves.
+    contracts: Arc<Contracts>,
     /// The state of the entries kept: what every reader is answered.
     state: Arc<RwLock<State>>,
     /// The state an attempt wrote and has not seen kept, by attempt (decision X68 of iteration
@@ -1073,14 +1001,17 @@ fn replay(store: &dyn MemberStore) -> Result<State, MembershipError> {
 
 impl Store {
     /// Opens the memberships `store` keeps and replays their entries, checking their chain.
-    /// `restored` is the `dr` restore of where they are kept, when it was restored.
+    /// `contracts` is what this Host knows of the tasks they grant, and `restored` the `dr`
+    /// restore of where they are kept, when it was restored.
     pub fn open_in(
         store: Arc<dyn MemberStore>,
+        contracts: Arc<Contracts>,
         restored: Option<record::RestoreAnchor>,
     ) -> Result<Arc<Self>, MembershipError> {
         let state = replay(store.as_ref())?;
         Ok(Arc::new(Self {
             store,
+            contracts,
             state: Arc::new(RwLock::new(state)),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
             writing: Mutex::new(()),
@@ -1460,7 +1391,7 @@ impl Store {
     /// compared.
     pub(crate) fn note_authority(&self, id: &[u8; 16], theirs: Option<&record::Authority>) {
         let control = self.read().memberships.get(id).is_some_and(|held| {
-            record::MembershipKind::of(held.granted()) == Some(record::MembershipKind::Control)
+            self.contracts.kind_of(held.granted()) == Some(record::MembershipKind::Control)
         });
         let theirs = theirs.filter(|_| control);
         let mut drift = self
@@ -1501,6 +1432,7 @@ impl Store {
     /// coordinator (iteration 05, decision C6): chosen at every read, never stored.
     pub fn ignored(&self) -> BTreeMap<[u8; 16], HostId> {
         ignored(
+            &self.contracts,
             &self.read(),
             self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
         )
@@ -1512,7 +1444,7 @@ impl Store {
         self.read()
             .memberships
             .iter()
-            .filter(|(_, held)| held.live_control())
+            .filter(|(_, held)| held.live_control(&self.contracts))
             .map(|(id, held)| (*id, held.request.coordinator.host_id))
             .collect()
     }
@@ -1522,6 +1454,7 @@ impl Store {
     pub fn memberships_in_force(&self) -> Vec<([u8; 16], Held)> {
         let state = self.read();
         let ignored = ignored(
+            &self.contracts,
             &state,
             self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
         );
@@ -2020,7 +1953,7 @@ impl Store {
                     .filter(|task| {
                         matches!(
                             task.task_type,
-                            record::TaskType::DecisionsShip | record::TaskType::EventsShip
+                            record::TaskType::DECISIONS_SHIP | record::TaskType::EVENTS_SHIP
                         )
                     })
                     .map(|task| task.task_id.clone())
@@ -2531,7 +2464,7 @@ impl Store {
     pub fn check_approve(
         &self,
         coordinator: &Coordinator<'_>,
-        capabilities: &Capabilities,
+        contracts: &Contracts,
         id: &[u8; 16],
         narrow: Option<&Narrow>,
         lease_policy: Option<LeasePolicy>,
@@ -2562,7 +2495,7 @@ impl Store {
         self.tenants_take(&selector, &tasks, "approval")?;
         // Checked again at approval, against the pair this Host trusts now, for the tasks
         // approved (iteration 05, decision C7).
-        if record::MembershipKind::of(&tasks) == Some(record::MembershipKind::Control)
+        if self.contracts.kind_of(&tasks) == Some(record::MembershipKind::Control)
             && let Some(why) = held
                 .request
                 .authority
@@ -2571,11 +2504,12 @@ impl Store {
         {
             return Err(MembershipError::AuthorityMismatch(why));
         }
-        // The task-capability invariant: the coordinator's side registered here, the member's
-        // declared in its request, both at the task's exact version.
+        // The task-capability invariant: the coordinator's side taken here, the member's declared
+        // in its request, both at the task's exact version. A task no contract here states is one
+        // whose side nothing takes.
         for task in &tasks {
-            let ours = record::ContractRole::of(task.task_type, Role::Coordinator);
-            if !capabilities.acts(task.task_type, task.version, Role::Coordinator) {
+            let ours = record::ContractRole::of(task.provider, Role::Coordinator);
+            if !contracts.acts(task, Role::Coordinator) {
                 return Err(MembershipError::TaskUnserved(format!(
                     "no Plane of this Host registered the {} of `{}` version {}",
                     ours.as_str(),
@@ -2586,7 +2520,7 @@ impl Store {
             let theirs = record::Capability {
                 task_type: task.task_type,
                 version: task.version,
-                role: record::ContractRole::of(task.task_type, Role::Member),
+                role: record::ContractRole::of(task.provider, Role::Member),
             };
             if !held.request.capabilities.contains(&theirs) {
                 return Err(MembershipError::TaskUnserved(format!(
@@ -3126,6 +3060,7 @@ impl Store {
         pending: &Pending,
         now: u64,
     ) -> Result<(), MembershipError> {
+        self.states(&pending.tasks)?;
         let writing = self.begin();
         self.unfenced()?;
         // Under the writing lock, after every entry another instance added: of two joins racing
@@ -3194,7 +3129,7 @@ impl Store {
         {
             return None;
         }
-        control_conflict(state, coordinator, tasks, ending)
+        control_conflict(&self.contracts, state, coordinator, tasks, ending)
     }
 
     /// The live `control` membership the space `plane_id` holds as a member of another Control
@@ -3217,7 +3152,7 @@ impl Store {
             .memberships
             .iter()
             .find(|(_, held)| {
-                held.live_control()
+                held.live_control(&self.contracts)
                     && held.request.member.plane_id == *plane_id
                     && held.request.coordinator.identifier != *coordinator
             })
@@ -3307,7 +3242,31 @@ impl Store {
                 }
             }
         }
+        // Only of the last one: a membership whose task this Host stopped serving still ends.
+        if let Some((manifest, ..)) = accepted
+            .last()
+            .filter(|(manifest, ..)| manifest.status == Status::Active)
+        {
+            self.states(&manifest.tasks)?;
+        }
         Ok(accepted)
+    }
+
+    /// Refuses `tasks` when one of them is a task no contract of this Host states, naming it:
+    /// what enters is refused as not served, never kept and ignored.
+    fn states(&self, tasks: &[Task]) -> Result<(), MembershipError> {
+        match self.contracts.unknown(tasks) {
+            Some(task) => Err(MembershipError::TaskUnserved(contracts::unserved(
+                task.task_type,
+                task.version,
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The task contracts of this Host, as the composition gave them.
+    pub fn contracts(&self) -> &Contracts {
+        &self.contracts
     }
 
     /// Records a manifest accepted by [`Self::check_sync`].

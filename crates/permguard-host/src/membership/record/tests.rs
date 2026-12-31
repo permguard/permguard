@@ -36,14 +36,9 @@ fn limits() -> Limits {
 
 pub(crate) fn task(id: &str, task_type: TaskType, selector: &str) -> Task {
     Task {
-        version: 1,
         task_id: id.to_owned(),
-        task_type,
-        selector: Selector::parse(selector).expect("a selector"),
-        resource_types: vec!["decision".to_owned()],
-        required: true,
         limits: limits(),
-        assurance_requirements: Vec::new(),
+        ..crate::membership::tests::granting(task_type, selector)
     }
 }
 
@@ -63,7 +58,7 @@ fn manifest(epoch: u64) -> Manifest {
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+        tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
         member_assurance: AssuranceProfile::Production,
         min_assurance: Some(AssuranceProfile::Development),
         assurance_binding: None,
@@ -103,7 +98,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+        tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
         member_assurance: AssuranceProfile::Production,
         requested_at: 5,
         coordinator_address: Some("https://coordinator:7443".to_owned()),
@@ -124,7 +119,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         admits: Admits::parse("permguard://cluster.local/global/local-region/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+        tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
         approval: Approval::Automatic,
         auto_approve_limit: Some(4),
         max_instances: None,
@@ -165,7 +160,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
             grant_id: *host(0x33).host_id.as_bytes(),
             status: Status::Pending,
             selector: Selector::parse("plane/data/*").expect("a selector"),
-            tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+            tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
         }],
         coordinator: host(0x11),
     };
@@ -220,20 +215,62 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     assert!(EnrollAnswer::decode(&foreign(&enroll_answer.encode().expect("e"))).is_err());
 }
 
+/// ISO-007: a task type is read by its grammar, so a record names a task this Host has no contract
+/// of; what is no name is malformed.
 #[test]
-fn a_task_type_carries_its_roles_and_an_unknown_one_is_refused() {
-    assert_eq!(TaskType::PolicyMirror.provider(), Role::Coordinator);
-    assert_eq!(TaskType::DecisionsShip.provider(), Role::Member);
-    assert_eq!(TaskType::EventsShip.provider(), Role::Member);
-    assert_eq!(TaskType::EventsImport.provider(), Role::Coordinator);
-    assert_eq!(TaskType::ZoneSecrets.provider(), Role::Coordinator);
-    for task in TaskType::ALL {
-        assert_ne!(task.provider(), task.consumer());
-        assert_eq!(task.as_str().parse::<TaskType>().expect("reads"), task);
+fn a_task_type_is_a_name_and_what_is_none_is_refused() {
+    let longest = format!("fixture.{}", "r".repeat(MAX_TASK_TYPE_BYTES - 8));
+    for name in [
+        "policy.mirror",
+        "fixture.report",
+        "acme-billing.usage.v2",
+        longest.as_str(),
+    ] {
+        assert_eq!(name.parse::<TaskType>().expect(name).as_str(), name);
     }
-    assert!("policy.push".parse::<TaskType>().is_err());
+    for name in [
+        "",
+        "mirror",
+        ".mirror",
+        "policy.",
+        "policy..mirror",
+        "Policy.mirror",
+        "policy.2mirror",
+        "policy.-mirror",
+        "policy.mirror ",
+        "policy/mirror",
+        "pol\u{ee}cy.mirror",
+        format!("{longest}r").as_str(),
+    ] {
+        let refused = name.parse::<TaskType>().expect_err(name).to_string();
+        assert!(
+            refused.contains("is not the name of a task type"),
+            "{refused}"
+        );
+    }
+}
 
-    // A task whose roles are not its type's is refused.
+/// ISO-007: capabilities are signed in the order of their types, so Permguard's five keep the
+/// order the records in force have, and any other sorts after them by its name.
+#[test]
+fn permguards_own_task_types_sort_first_in_the_order_the_records_have() {
+    let ordered = [
+        TaskType::POLICY_MIRROR,
+        TaskType::DECISIONS_SHIP,
+        TaskType::EVENTS_SHIP,
+        TaskType::EVENTS_IMPORT,
+        TaskType::ZONE_SECRETS,
+        TaskType::named("acme.audit"),
+        TaskType::named("fixture.report"),
+    ];
+    let mut sorted = ordered;
+    sorted.reverse();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ordered);
+}
+
+#[test]
+fn a_task_names_a_provider_and_the_other_role_its_consumer() {
     let bytes = manifest(1).encode().expect("encodes");
     let mut value = cbor::decode_canonical(&bytes).expect("canonical");
     if let Value::Map(pairs) = &mut value
@@ -346,7 +383,7 @@ fn binding() -> AssuranceBinding {
 #[test]
 fn a_binding_round_trips_and_refuses_what_it_does_not_name() {
     // The binding's task requires both controls it claims.
-    let mut requiring = task("decisions", TaskType::DecisionsShip, "plane/data/*");
+    let mut requiring = task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*");
     requiring.assurance_requirements = vec![
         Control::CustodyEncrypted.name().to_owned(),
         Control::OperationsDualControl.name().to_owned(),
@@ -810,7 +847,7 @@ fn a_watch_request_and_its_hints_round_trip() {
 #[test]
 fn capabilities_are_listed_in_order_and_each_once() {
     let capability = |version| Capability {
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
         version,
         role: ContractRole::Provider,
     };
@@ -831,11 +868,11 @@ fn capabilities_are_listed_in_order_and_each_once() {
     assert!(read_capabilities(values).is_err(), "out of order");
     assert!(Capability::read(capability(0).value().expect("encodes")).is_err());
     assert_eq!(
-        ContractRole::of(TaskType::PolicyMirror, Role::Coordinator),
+        ContractRole::of(Role::Coordinator, Role::Coordinator),
         ContractRole::Provider
     );
     assert_eq!(
-        ContractRole::of(TaskType::DecisionsShip, Role::Coordinator),
+        ContractRole::of(Role::Member, Role::Coordinator),
         ContractRole::Consumer
     );
 }
@@ -852,7 +889,8 @@ fn a_task_refuses_a_zero_concurrency_or_rate() {
         Task {
             version: 1,
             task_id: "decisions".to_owned(),
-            task_type: TaskType::DecisionsShip,
+            task_type: TaskType::DECISIONS_SHIP,
+            provider: Role::Member,
             selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
             resource_types: Vec::new(),
             required: true,

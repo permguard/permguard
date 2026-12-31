@@ -151,10 +151,13 @@ pub fn get_served<'z>(
         .host
         .as_ref()
         .map(|host| {
-            host.serving_members(&super::ledger_resource(zone.tenant, zone.id, ledger.id))
-                .into_iter()
-                .map(super::serving::ServingMember::from)
-                .collect()
+            host.serving_members(
+                permguard_host::membership::record::TaskType::POLICY_MIRROR,
+                &super::ledger_resource(zone.tenant, zone.id, ledger.id),
+            )
+            .into_iter()
+            .map(super::serving::ServingMember::from)
+            .collect()
         })
         .unwrap_or_default();
     Ok(super::serving::LedgerServed {

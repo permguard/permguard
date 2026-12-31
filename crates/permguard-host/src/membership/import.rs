@@ -753,7 +753,7 @@ pub fn verify_origins(
                 && held.not_after > now
                 && held.selector.contains(resource)
                 && held.tasks.iter().any(|task| {
-                    task.task_type == TaskType::EventsShip && task.selector.contains(resource)
+                    task.task_type == TaskType::EVENTS_SHIP && task.selector.contains(resource)
                 })
         });
         let keys = checkpoint

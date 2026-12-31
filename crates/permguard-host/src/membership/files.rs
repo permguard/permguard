@@ -583,11 +583,20 @@ impl Store {
     /// Opens the membership side of the space `plane_id` on `volume`, laying
     /// `spaces/<plane_id>/members/` out when absent, and replays its entries, checking their
     /// chain: the file backend's way in.
-    pub fn open(volume: &Volume, plane_id: PlaneId) -> Result<Arc<Self>, MembershipError> {
+    /// `contracts` is what this Host knows of the tasks they grant.
+    pub fn open(
+        volume: &Volume,
+        plane_id: PlaneId,
+        contracts: Arc<super::contracts::Contracts>,
+    ) -> Result<Arc<Self>, MembershipError> {
         // A coordinator restored for disaster recovery re-anchors each membership's chain at its
         // first revision since (BUG-0199).
         let restored = crate::restore::marked(volume)?.and_then(|marker| marker.anchor());
-        Self::open_in(Arc::new(FileMembers::open(volume, plane_id)?), restored)
+        Self::open_in(
+            Arc::new(FileMembers::open(volume, plane_id)?),
+            contracts,
+            restored,
+        )
     }
 }
 
@@ -600,13 +609,15 @@ impl Sides {
             .load()
             .map_err(MembershipError::Storage)?
             .unwrap_or_default();
+        // An offline command runs no Plane: it reads Permguard's own tasks, and serves none.
+        let contracts = Arc::new(super::contracts::Contracts::default());
         let mut sides = Vec::new();
         for space in registry.iter().filter(|space| {
             super::keeps_a_side(space.kind()) && FileMembers::held(volume, space.plane_id())
         }) {
             sides.push(super::Side {
                 space: space.clone(),
-                store: Store::open(volume, space.plane_id())?,
+                store: Store::open(volume, space.plane_id(), Arc::clone(&contracts))?,
             });
         }
         Ok(Self::new(sides))

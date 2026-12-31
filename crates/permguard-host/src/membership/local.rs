@@ -218,7 +218,7 @@ impl MirrorSession for LocalSession {
         let context = TaskContext {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
-            task_type: TaskType::PolicyMirror,
+            task_type: TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 0,
             resource: Resource::plane("control").to_string(),
@@ -355,8 +355,8 @@ impl LocalShipping {
 
     fn tasks(&self) -> [(TaskType, &Arc<dyn TaskHandler>); 2] {
         [
-            (TaskType::DecisionsShip, &self.decisions),
-            (TaskType::EventsShip, &self.events),
+            (TaskType::DECISIONS_SHIP, &self.decisions),
+            (TaskType::EVENTS_SHIP, &self.events),
         ]
     }
 
@@ -769,7 +769,7 @@ mod tests {
         let context = &seen[0];
         assert_eq!(context.membership_id, LOCAL_MEMBERSHIP);
         assert_eq!(context.task_id, LOCAL_TASK);
-        assert_eq!(context.task_type, TaskType::PolicyMirror);
+        assert_eq!(context.task_type, TaskType::POLICY_MIRROR);
         assert_eq!(context.member, identity.host_id());
         assert_eq!(context.resource, "plane/control");
         assert!(
@@ -810,11 +810,13 @@ mod tests {
     impl StreamShipping for Batches {
         fn due(&self, subscription: &Subscribed<'_>) -> Result<Vec<String>, String> {
             self.log.lock().expect("the log").push(format!(
-                "due {:?} {} {}",
-                subscription.task_type, subscription.task_id, subscription.required
+                "due {} {} {}",
+                subscription.task_type.as_str(),
+                subscription.task_id,
+                subscription.required
             ));
             Ok(match subscription.task_type {
-                TaskType::DecisionsShip => {
+                TaskType::DECISIONS_SHIP => {
                     vec!["plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned()]
                 }
                 _ => Vec::new(),
@@ -913,10 +915,10 @@ mod tests {
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "due DecisionsShip local true",
+                "due decisions.ship local true",
                 "answered 1",
                 "answered 2",
-                "due EventsShip local true",
+                "due events.ship local true",
             ]
         );
         let seen = decisions.seen.lock().expect("the log").clone();
@@ -924,7 +926,7 @@ mod tests {
         for context in &seen {
             assert_eq!(context.membership_id, LOCAL_MEMBERSHIP);
             assert_eq!(context.task_id, LOCAL_TASK);
-            assert_eq!(context.task_type, TaskType::DecisionsShip);
+            assert_eq!(context.task_type, TaskType::DECISIONS_SHIP);
             assert_eq!(context.epoch, epoch);
             assert_eq!(context.member, identity.host_id());
             assert_eq!(
@@ -948,9 +950,9 @@ mod tests {
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "due DecisionsShip local true",
+                "due decisions.ship local true",
                 "deferred plane/data/tenant/platform/profile/native/zone/z/ledger/l",
-                "due EventsShip local true",
+                "due events.ship local true",
             ]
         );
     }

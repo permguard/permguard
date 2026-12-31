@@ -316,11 +316,8 @@ pub struct Consumer<C> {
     /// Whether a Plane registered its floor through the composition: what a retention that waits
     /// for one reads (WP-6.2c2b1).
     plane_floor: std::sync::atomic::AtomicBool,
-    /// What says how long the streams are kept, and the task that ships them.
-    retention: Option<(
-        std::sync::Arc<dyn permguard_host::streams::Retention>,
-        permguard_host::membership::record::TaskType,
-    )>,
+    /// What says how long the streams are kept.
+    retention: Option<std::sync::Arc<dyn permguard_host::streams::Retention>>,
     /// Keeps the garbage collection's passes from overlapping.
     lease: super::retention::Lease,
     /// The runs held open, by `(resource component, producer, run)`; the lock serializes
@@ -446,15 +443,19 @@ impl<C: RecordCodec> Consumer<C> {
         self.plane_floor.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// This consumer's streams deleted past what `retention` answers of `task`, the one that
-    /// ships them (WP-5.6b): without one, nothing is deleted.
+    /// This consumer's streams deleted past what `retention` answers of the task its descriptor
+    /// names, the one that ships them (WP-5.6b): without either, nothing is deleted.
     pub fn with_retention(
         mut self,
         retention: std::sync::Arc<dyn permguard_host::streams::Retention>,
-        task: permguard_host::membership::record::TaskType,
     ) -> Self {
-        self.retention = Some((retention, task));
+        self.retention = Some(retention);
         self
+    }
+
+    /// The task the descriptor's batches are shipped by.
+    pub fn task(&self) -> Option<permguard_host::membership::record::TaskType> {
+        self.descriptor.task
     }
 
     /// The ring the descriptor's batches are signed under.

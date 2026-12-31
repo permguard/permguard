@@ -22,12 +22,13 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
 use permguard_core::identifier::Uuid;
 
+use super::contracts::Contracts;
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending, Status,
 };
 use super::{
-    APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN,
-    ENROLL, Enrolling, MembershipError, Offered, REVOKE_PEER, Store,
+    APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Coordinator, DOMAIN, ENROLL, Enrolling,
+    MembershipError, Offered, REVOKE_PEER, Store,
 };
 use crate::identity::Identity;
 use crate::keys::registry::Registry;
@@ -47,7 +48,7 @@ pub struct Coordinating {
     pub mutations: Arc<dyn crate::operations::mutation::Engine>,
     pub identity: Arc<Identity>,
     pub keys: Arc<Registry>,
-    pub capabilities: Capabilities,
+    pub contracts: Arc<Contracts>,
     pub time: Arc<TimeGuard>,
     /// The open task sessions, the appraisal and the task handlers (WP-4.3).
     pub tasks: Arc<super::task::Tasks>,
@@ -269,7 +270,7 @@ impl Coordinating {
                     .store
                     .check_approve(
                         coordinator,
-                        &self.capabilities,
+                        &self.contracts,
                         &id,
                         None,
                         None,

@@ -1439,8 +1439,8 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_host::membership::record::{
         Action, Admits, Approval, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry,
         Grant, Joined, Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest,
-        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, SpaceRef, Status, Task,
-        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
+        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, Role, SpaceRef, Status,
+        Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
         result_digest,
     };
     use permguard_host_core::statement::RingStatement;
@@ -1460,7 +1460,8 @@ fn membership_samples() -> Vec<Sample> {
     let task = Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DecisionsShip,
+        task_type: TaskType::DECISIONS_SHIP,
+        provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,
@@ -1597,7 +1598,7 @@ fn membership_samples() -> Vec<Sample> {
     };
     let pending = |optional: bool| Pending {
         capabilities: vec![permguard_host::membership::record::Capability {
-            task_type: permguard_host::membership::record::TaskType::DecisionsShip,
+            task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
             version: 1,
             role: permguard_host::membership::record::ContractRole::Provider,
         }],
@@ -2156,7 +2157,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DecisionsShip,
+                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
@@ -2184,7 +2185,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DecisionsShip,
+                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
@@ -2205,7 +2206,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DecisionsShip,
+                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],

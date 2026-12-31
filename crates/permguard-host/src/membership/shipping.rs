@@ -45,8 +45,8 @@ pub const SHIP_OVERHEAD_BYTES: usize = 4096;
 pub fn ship_floor(task: super::record::TaskType) -> Option<u64> {
     use super::record::TaskType;
     let record = match task {
-        TaskType::DecisionsShip => permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
-        TaskType::EventsShip => permguard_core::config::EVENTS_STREAM_MAX_RECORD_BYTES,
+        TaskType::DECISIONS_SHIP => permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
+        TaskType::EVENTS_SHIP => permguard_core::config::EVENTS_STREAM_MAX_RECORD_BYTES,
         _ => return None,
     };
     let record = record.div_ceil(3).saturating_mul(4).saturating_add(3);
@@ -509,8 +509,8 @@ mod tests {
     fn a_ship_tasks_floor_is_the_one_the_contract_states() {
         use crate::membership::record::TaskType;
         let record = (256 * 1024_u64).div_ceil(3) * 4 + 3;
-        let floor = ship_floor(TaskType::DecisionsShip).expect("a floor");
-        assert_eq!(floor, ship_floor(TaskType::EventsShip).expect("a floor"));
+        let floor = ship_floor(TaskType::DECISIONS_SHIP).expect("a floor");
+        assert_eq!(floor, ship_floor(TaskType::EVENTS_SHIP).expect("a floor"));
         assert_eq!(
             floor - record - SHIP_OVERHEAD_BYTES as u64,
             largest_statement_bytes()

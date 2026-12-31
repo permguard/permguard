@@ -25,6 +25,15 @@ is cut.
   A Plane written outside this repository hands in its OpenAPI documents with `PlaneModule::contracts`, and builds its routes with `permguard_server::plane::Routes`.
   What it answers before it is ready beside its health, version and discovery, its public keys say, it names with `PlaneModule::open_routes`.
   Otherwise its start fails with `the <plane> serves what no contract states, so nothing says who may ask it: GET /<path>`.
+- **A membership's task a server does not know is refused as not served, by its name.**
+  Before, a grant that named one was refused `invalid_argument`, and a record that named one was refused as malformed, whoever wrote it.
+  A grant, an approval, a join or a revision in force that names a task neither Permguard's own nor one a Plane of the server brings is now refused `task_unserved`, naming the task; a text that is no task's name is still `invalid_argument`.
+  A member records the other memberships of the same join, and a revision that ends a membership is still taken.
+  In `contracts/openapi/host.json` a task's `type` is a name with a pattern, before a closed list.
+- **For Rust callers, the tasks of a membership come from the Planes a server runs.**
+  A Plane declares its side of a contract with `Declaration::task`, in place of `handles_task` and `uses_task`; a task of its own is named `<plane>.<verb>`, and any other is refused when the Plane registers.
+  `TaskType` is a name, `TaskType::POLICY_MIRROR` and its like for Permguard's own; `Task` says which role provides it; `permguard_host::membership::contracts::Contracts` takes the place of `Capabilities`.
+  No signed record changes: those in force read, sign and verify as before.
 
 ### Fixed
 
