@@ -166,6 +166,15 @@ pub struct Driving {
     pub metrics: permguard_core::Metrics,
 }
 
+impl Driving {
+    /// How long a pass holds the job: two of the longer interval, so its holder asks again while it
+    /// still holds it: the same generation, extended, and no registration made again only because a
+    /// holding lapsed between two passes.
+    fn hold(&self) -> Duration {
+        self.every.max(self.report_every).saturating_mul(2)
+    }
+}
+
 /// The coordinators reached: the Audit and the Inventory Plane, by identifier, and how many spaces
 /// follow a Control Plane published.
 type Reached = (Option<String>, Option<String>, usize);
@@ -257,11 +266,7 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> (Reach
         return (reached, Asked::default());
     }
     let mut asked = Asked::default();
-    // Held two of the longer interval, so its holder asks again while it still holds it: the same
-    // generation, extended, and no registration made again only because a holding lapsed between
-    // two passes.
-    let hold = driving.every.max(driving.report_every).saturating_mul(2);
-    driving.jobs.run_fenced(JOB, hold, &mut |lease| {
+    driving.jobs.run_fenced(JOB, driving.hold(), &mut |lease| {
         let generation = lease.map_or_else(
             || Generation::Claim(driving.identity.generation()),
             Generation::Lease,
@@ -636,66 +641,102 @@ impl Drop for Driven {
 }
 
 impl Driven {
-    /// Ends the pass, and with it this boot's `audit.ship` sessions at the Audit Plane the record
-    /// names: a graceful stop's last word, so the next boot under the same claim registers at
-    /// once, never refused as a clone (`req1-iam-community.md` Key registration, "once the last
-    /// holder's session has ended, closed or past its lease"). The membership sessions at the
-    /// Control Planes live as long as their connections, which the stop has closed. A crash says
-    /// nothing: its sessions stay live until their tokens expire.
-    pub async fn close(self) {
+    /// Ends the driving within `within`, and with it this boot's `audit.ship` sessions at the Audit
+    /// Plane the record names, once what that Plane has not acknowledged has shipped
+    /// ([`crate::audit_ship::stop`]): a graceful stop's last word, so the next boot under the same
+    /// claim registers at once, never refused as a clone (`req1-iam-community.md` Key registration,
+    /// "once the last holder's session has ended, closed or past its lease"). The membership
+    /// sessions at the Control Planes live as long as their connections, which the stop has closed.
+    /// A crash says nothing: its sessions stay live until their tokens expire.
+    ///
+    /// The last batch leaves in the first half of `within`; the other half is the last heartbeat's.
+    /// The caller cuts the close at `within`, and nothing of it goes on past that.
+    pub async fn close(self, within: Duration) {
+        let ship_until = tokio::time::Instant::now() + within / 2;
         self.0.abort();
         let driving = Arc::clone(&self.1);
         let passing = Arc::clone(&self.2);
         drop(self);
         // A pass under way runs on to its end: nothing of it ships after the close.
         let _passing = passing.lock().await;
-        let (Some(shipping), Some(record)) = (&driving.shipping, driving.platform.current()) else {
-            return;
-        };
-        let (Some(audit), _) = shared(&driving) else {
-            return;
-        };
-        let Some(link) = audit_link(&driving, audit.as_ref()) else {
-            return;
-        };
-        let registered = match driving.store.load() {
-            Ok(registered) => registered,
-            Err(error) => {
-                tracing::warn!(
-                    event.name = "host.audit_ship_close_failed",
-                    component = "host",
-                    error = %error,
-                    "the Host's registrations could not be read: its audit.ship sessions end at \
-                     their tokens' expiry"
-                );
-                return;
-            }
-        };
-        match crate::audit_ship::stop(
-            shipping,
-            &record,
-            link.as_ref(),
-            &registered,
-            driving.identity.boot_id(),
-        )
-        .await
-        {
-            Ok(()) => tracing::info!(
-                event.name = "host.audit_ship_closed",
-                component = "host",
-                audit_plane = %audit.identifier(),
-                "this boot's audit.ship sessions ended at the Audit Plane: the next boot registers \
-                 at once"
-            ),
-            Err(error) => tracing::warn!(
+        let runtime = tokio::runtime::Handle::current();
+        // Dropped with this future when the close is cut: the job's thread then stops waiting.
+        let (_waiting, cut) = tokio::sync::oneshot::channel();
+        // Off the async workers, as every pass: it reads and writes the Host's trails.
+        let closed =
+            tokio::task::spawn_blocking(move || close(&driving, &runtime, ship_until, cut));
+        if let Err(error) = closed.await {
+            tracing::error!(
                 event.name = "host.audit_ship_close_failed",
                 component = "host",
-                audit_plane = %audit.identifier(),
                 error = %error,
-                "this boot's audit.ship sessions could not be ended: they end at their tokens' \
-                 expiry, the next boot refused as a clone until then"
-            ),
+                "ending this boot's audit.ship sessions stopped: they end at their tokens' expiry, \
+                 the next boot refused as a clone until then"
+            );
         }
+    }
+}
+
+/// The last word of [`Driven::close`], on this thread: the last passes and the last heartbeat under
+/// the job, which it then gives up, so another instance of a shared Host goes on at its next turn.
+/// While another instance holds the job, that one ships, and this one only ends its own sessions.
+/// `cut` ends the wait on the Audit Plane.
+fn close(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    ship_until: tokio::time::Instant,
+    mut cut: tokio::sync::oneshot::Receiver<()>,
+) {
+    let (Some(shipping), Some(record)) = (&driving.shipping, driving.platform.current()) else {
+        return;
+    };
+    let (Some(audit), _) = shared(driving) else {
+        return;
+    };
+    let Some(link) = audit_link(driving, audit.as_ref()) else {
+        return;
+    };
+    let mut stop = |ship_until| {
+        let registered = driving
+            .store
+            .load()
+            .map_err(|error| format!("the Host's registrations could not be read: {error}"))?;
+        runtime.block_on(async {
+            tokio::select! {
+                stopped = crate::audit_ship::stop(
+                    shipping,
+                    &record,
+                    link.as_ref(),
+                    &registered,
+                    driving.identity.boot_id(),
+                    ship_until,
+                    driving.time.now_secs(),
+                ) => stopped,
+                _ = &mut cut => Err("the time the stop has for it is over".to_owned()),
+            }
+        })
+    };
+    let mut stopped = None;
+    driving.jobs.run_fenced(JOB, driving.hold(), &mut |_| {
+        stopped = Some(stop(Some(ship_until)));
+        false
+    });
+    match stopped.unwrap_or_else(|| stop(None)) {
+        Ok(()) => tracing::info!(
+            event.name = "host.audit_ship_closed",
+            component = "host",
+            audit_plane = %audit.identifier(),
+            "this boot's audit.ship sessions ended at the Audit Plane: the next boot registers at \
+             once"
+        ),
+        Err(error) => tracing::warn!(
+            event.name = "host.audit_ship_close_failed",
+            component = "host",
+            audit_plane = %audit.identifier(),
+            error = %error,
+            "this boot's audit.ship sessions could not be ended: they end at their tokens' expiry, \
+             the next boot refused as a clone until then"
+        ),
     }
 }
 
@@ -779,9 +820,11 @@ pub fn drive(driving: Driving) -> Driven {
                 }
                 asked = Asked::default();
                 let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
-                let running = Arc::clone(&running);
+                // Taken before the pass is handed to its thread, so a close waits for every pass
+                // handed over, one its thread has not begun included.
+                let running = Arc::clone(&running).lock_owned().await;
                 match tokio::task::spawn_blocking(move || {
-                    let _running = running.blocking_lock();
+                    let _running = running;
                     pass(&held, &runtime, due)
                 })
                 .await
@@ -821,20 +864,23 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use permguard_core::BoxFuture;
     use permguard_host::membership::registration::host::Registered;
     use permguard_host::session::Refusal;
 
     use permguard_host::audit::ship::AuditPlane;
+    use permguard_host::jobs::SingleJobs;
 
     use super::*;
     use crate::audit_ship::Shipped;
-    use crate::audit_ship::tests::{Keeping, World, registered_by, world};
+    use crate::audit_ship::tests::{Keeping, World, registered_by, secured, world};
 
     /// `audit.ship_interval`, longer than a test looks: past the first pass, no other is due.
     const EVERY: Duration = Duration::from_secs(3_600);
+    /// What a stop has for its close.
+    const CLOSING: Duration = Duration::from_secs(5);
 
     /// A backlog drains one pass after another without registering at each; only a trail handed
     /// over whose epochs the registration does not carry, or what a registration follows, makes one.
@@ -979,17 +1025,6 @@ mod tests {
         })
     }
 
-    /// A record of the Host's own `security:host`, `text` in it.
-    fn secured(engine: &permguard_host::audit::Engine, text: &str) {
-        let facts = [("trail", permguard_core::Fact::Text(text))];
-        let event = permguard_core::AuditEvent::new(
-            permguard_host::audit::AUDIT_ROLLBACK,
-            permguard_core::Subject::System("audit-ship"),
-        )
-        .with_facts(&facts);
-        engine.append(&event, None).expect("a record");
-    }
-
     /// The last record of `security:host` the Audit Plane keeps.
     fn kept(keeping: &Keeping) -> Option<u64> {
         let kept = keeping.kept.lock().expect("held");
@@ -1040,5 +1075,174 @@ mod tests {
         );
         tokio::time::sleep(EVERY).await;
         assert_eq!(registered(), 2, "registered again at the interval");
+    }
+
+    /// Key registration, "A Host that stops gracefully"; Restore and clone, `recovery_uncertain`:
+    /// what the Host wrote since its last pass leaves before its last heartbeat, which states no
+    /// trail ahead of what the Audit Plane keeps.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ships_what_was_written_since_the_last_pass() {
+        let world = world("closing");
+        let shipping = world.restarted();
+        let engine = Arc::clone(&shipping.engine);
+        secured(&engine, "before the pass");
+        let keeping = Arc::new(Keeping::default());
+        let link = Arc::clone(&keeping) as Arc<dyn AuditPlane>;
+        let driven = drive(driving(
+            &world,
+            shipping,
+            &asking(),
+            link,
+            Jobs::on_volume(),
+            EVERY,
+        ));
+        tokio::time::sleep(LOOK / 2).await;
+        assert_eq!(kept(&keeping), Some(0), "the pass");
+        secured(&engine, "before the stop");
+
+        driven.close(CLOSING).await;
+        assert_eq!(kept(&keeping), Some(1), "shipped by the stop");
+        let last = keeping.heartbeats.lock().expect("held").pop();
+        let last = last.expect("a heartbeat");
+        assert!(last.stopping, "{last:?}");
+        assert_eq!(stated(&last), Some(1), "what is kept, no more");
+    }
+
+    /// Instances, "one instance at a time": while another instance of a shared Host holds the job,
+    /// a stop ships nothing, and still ends its own sessions, stating what is held; the holder's
+    /// ships, and gives the job up.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ships_only_as_the_holder_of_the_job_and_gives_it_up() {
+        /// A job this instance holds, or another does: what its last work answered.
+        struct Shared {
+            holds: AtomicBool,
+            kept: AtomicBool,
+        }
+
+        impl SingleJobs for Shared {
+            fn run(
+                &self,
+                _name: &str,
+                _every: Duration,
+                work: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, String> {
+                let holds = self.holds.load(Ordering::SeqCst);
+                if holds {
+                    self.kept.store(work(), Ordering::SeqCst);
+                }
+                Ok(holds)
+            }
+        }
+
+        for holds in [true, false] {
+            let world = world(if holds { "holder" } else { "not-holder" });
+            let shipping = world.restarted();
+            let engine = Arc::clone(&shipping.engine);
+            secured(&engine, "before the pass");
+            let keeping = Arc::new(Keeping::default());
+            let link = Arc::clone(&keeping) as Arc<dyn AuditPlane>;
+            let shared = Arc::new(Shared {
+                holds: AtomicBool::new(true),
+                kept: AtomicBool::new(false),
+            });
+            let jobs = Jobs(Arc::clone(&shared) as Arc<dyn SingleJobs>);
+            let driven = drive(driving(&world, shipping, &asking(), link, jobs, EVERY));
+            tokio::time::sleep(LOOK / 2).await;
+            assert!(shared.kept.load(Ordering::SeqCst), "held between passes");
+            secured(&engine, "before the stop");
+            shared.holds.store(holds, Ordering::SeqCst);
+
+            driven.close(CLOSING).await;
+            assert_eq!(kept(&keeping), Some(u64::from(holds)), "holds: {holds}");
+            let last = keeping.heartbeats.lock().expect("held").pop();
+            let last = last.expect("a heartbeat");
+            assert!(last.stopping, "holds: {holds}, {last:?}");
+            assert_eq!(stated(&last), Some(1), "holds: {holds}");
+            assert_eq!(shared.kept.load(Ordering::SeqCst), !holds, "given up");
+        }
+    }
+
+    /// An Audit Plane that takes a batch and does not answer it for minutes: the stop cuts the
+    /// close, and its thread ends with it, holding nothing of the Host's past that.
+    #[tokio::test]
+    async fn a_close_cut_on_an_audit_plane_that_never_answers_leaves_nothing_behind() {
+        struct Silent(AtomicUsize);
+
+        async fn late<T>() -> Result<T, Refusal> {
+            tokio::time::sleep(Duration::from_secs(180)).await;
+            Err(Refusal {
+                code: permguard_core::codes::common::UNAVAILABLE,
+                reason: "too late".to_owned(),
+            })
+        }
+
+        impl AuditPlane for Silent {
+            fn ship<'a>(
+                &'a self,
+                _destination: &'a permguard_host::audit::ship::Destination,
+                _shipper: permguard_host::audit::ship::Shipper,
+                _batch: &'a permguard_host::audit::ship::Batch,
+            ) -> BoxFuture<'a, Result<permguard_host::audit::ship::Ack, Refusal>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(late())
+            }
+
+            fn heartbeat<'a>(
+                &'a self,
+                _destination: &'a permguard_host::audit::ship::Destination,
+                _heartbeat: &'a permguard_host::audit::ship::Heartbeat,
+            ) -> BoxFuture<'a, Result<permguard_host::audit::ship::HeartbeatAck, Refusal>>
+            {
+                Box::pin(late())
+            }
+        }
+
+        let world = world("silent");
+        let shipping = world.restarted();
+        secured(&shipping.engine, "before the stop");
+        let silent = Arc::new(Silent(AtomicUsize::new(0)));
+        let link = Arc::clone(&silent) as Arc<dyn AuditPlane>;
+        let held = Arc::new(driving(
+            &world,
+            shipping,
+            &asking(),
+            link,
+            Jobs::on_volume(),
+            EVERY,
+        ));
+        // Driving, no pass made yet: the close alone reaches the Audit Plane.
+        let driven = Driven(
+            tokio::spawn(std::future::pending()),
+            Arc::clone(&held),
+            Arc::default(),
+        );
+        let asked = async {
+            while silent.0.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            () = driven.close(CLOSING) => panic!("closed with no answer"),
+            () = asked => {}
+        }
+        // The thread's own hold of what the Host drives with is gone.
+        let ended = async {
+            while Arc::strong_count(&held) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(60), ended).await;
+        ended.expect("its thread ended");
+        assert_eq!(silent.0.load(Ordering::SeqCst), 1, "a batch, no other");
+    }
+
+    /// The last record of `security:host` that `heartbeat` states.
+    fn stated(heartbeat: &permguard_host::audit::ship::Heartbeat) -> Option<u64> {
+        let trails = &heartbeat.trails;
+        trails
+            .iter()
+            .find(|head| head.trail == "security:host")
+            .expect("stated")
+            .last_seq
     }
 }

@@ -68,6 +68,12 @@ is cut.
 - **A task still running when a stop is over makes it an incomplete drain.**
   The certificate reload listener and the recovery principal's timer end with the server on every way out, a failed start among them.
   A task of the Host that does not end within `shutdown.timeout` is logged as `server.tasks_left`, and the process exits with status `75`.
+- **A Host asked to stop ships what its Audit Plane has not acknowledged before its last heartbeat.**
+  Before, it stated records written since its last `audit.ship` and never sent them, up to one `audit.ship_interval` of them: `permguard audit hosts` showed those trails `behind` until the Host started again.
+  A `dr` restore in place of that Host was then `recovery_uncertain` with `trail_behind`, and `--accept-risk` was asked after a planned stop that lost nothing.
+  The last heartbeat now states each trail as the last pass read it; one the Audit Plane did not take whole is still stated, and shown `behind`, and `host.audit_ship_left` says so in the Host's log.
+  Shipping and the heartbeat share the time that `shutdown.drain_timeout` leaves of `shutdown.timeout`, as the heartbeat did: no batch leaves past half of it, and an Audit Plane that does not answer holds the stop no longer than before.
+  On `postgresql-s3` the instance that stops gives up the job that ships, so another takes it at its next turn, no longer at the end of its lease.
 - **Ordinary records the Audit Plane holds under no seal no longer put a settled space in doubt at its next restore.**
   A Host stopped or lost before its next seal leaves the Audit Plane ordinary records no seal ever covers: those of at most one `audit.checkpoint_interval`, an hour by default.
   Before, once a restored Host had been started, each later restore of such a space was `recovery_uncertain` with `trail_not_shown`, and `--accept-risk` was asked again.

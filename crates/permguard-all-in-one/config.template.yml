@@ -117,9 +117,10 @@ log:
 # (Kubernetes `terminationGracePeriodSeconds`, 30 s by default); `drain_timeout` is the part of it
 # in which intake stops and in-flight work finishes, at least one second shorter, the rest sealing
 # the trail and releasing the volume. A drain that does not complete exits 75 and is never reported clean.
-# Readiness goes false as soon as the stop is asked; ending this boot's `audit.ship` sessions at the
-# shared Audit Plane comes first, within `timeout` less `drain_timeout`, and is cut past it; the
-# drain then gives up to one second of its own so the release always keeps one.
+# Readiness goes false as soon as the stop is asked; shipping what the shared Audit Plane has not
+# acknowledged and ending this boot's `audit.ship` sessions there come first, within `timeout` less
+# `drain_timeout`, and are cut past it, the last batch leaving in the first half of it; the drain
+# then gives up to one second of its own so the release always keeps one.
 # `deregister_delay` is the start of the drain in which the listeners keep serving, readiness
 # already false, while an orchestrator removes the endpoint: none by default, 3 s in the chart.
 # shutdown:

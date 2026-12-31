@@ -1154,7 +1154,7 @@ impl Shipping {
     }
 
     /// Every trail the Host ships as it stands now, in a heartbeat's order: what the last heartbeat
-    /// of a Host that stops states, no pass following it.
+    /// of a Host that stops states when no pass could run before it.
     pub fn heads(&self) -> Result<Vec<TrailHead>, String> {
         let trails = self.trails()?;
         let mut heads: Vec<TrailHead> = trails.unreadable.iter().map(unread_head).collect();

@@ -20,10 +20,10 @@
 //!    while the process is still able to finish what it already has; the listeners and the Planes
 //!    keep serving for `shutdown.deregister_delay`, the time an orchestrator takes to remove the
 //!    endpoint, and the Planes enter Draining only after it;
-//! 2. what the stop says to other processes, such as ending this boot's sessions at a shared Plane,
-//!    is said next, while the Planes still serve, within the time the drain does not use
-//!    (`shutdown.timeout` less `shutdown.drain_timeout`); past it the stop goes on and logs
-//!    `server.closing_cut` (req5 P2);
+//! 2. what the stop says to other processes, such as shipping the audit records a shared Plane has
+//!    not acknowledged and ending this boot's sessions there, is said next, while the Planes still
+//!    serve, within the time the drain does not use (`shutdown.timeout` less
+//!    `shutdown.drain_timeout`); past it the stop goes on and logs `server.closing_cut` (req5 P2);
 //! 3. every service stops its intake, in reverse order and without waiting, so no listener still
 //!    accepts while another drains (WP-2.7);
 //! 4. every service drains what it has in flight, in reverse order, within `shutdown.drain_timeout`
@@ -654,10 +654,7 @@ impl ServerHost for DefaultServerHost {
             // configuration guarantees it, `MIN_SHUTDOWN_RELEASE`. The close gets the time the
             // drain does not use, at least that second; past it the stop goes on and says so.
             let release = permguard_core::config::MIN_SHUTDOWN_RELEASE;
-            let closing_bound = context
-                .config()
-                .shutdown_timeout()
-                .saturating_sub(context.config().shutdown_drain_timeout());
+            let closing_bound = context.config().shutdown_closing_timeout();
             if within(started + closing_bound, closing).await.is_none() {
                 warn!(
                     event.name = "server.closing_cut",

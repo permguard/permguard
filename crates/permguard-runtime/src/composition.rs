@@ -4650,9 +4650,10 @@ impl Composition {
             }
         }
 
-        // A graceful stop ends this boot's `audit.ship` sessions first, while the Planes still
-        // serve, an Audit Plane of this process among them, so the next boot registers at once; a
-        // crash says nothing and keeps the clone window (D-941).
+        // A graceful stop ships what its Audit Plane has not acknowledged and ends this boot's
+        // `audit.ship` sessions first, while the Planes still serve, an Audit Plane of this process
+        // among them, so the next boot registers at once and the Host is behind on nothing; a crash
+        // says nothing and keeps the clone window (D-941).
         // A Host stops, too, when the first document it reads names no source of a credential it
         // holds (SEC-054): it refuses to start, saying why.
         let mut infrastructure_refused = infrastructure_refused;
@@ -4678,7 +4679,7 @@ impl Composition {
         }) as permguard_core::BoxFuture<'_, ()>;
         let closing = Box::pin(async move {
             if let Some(registering) = registering {
-                registering.close().await;
+                registering.close(config.shutdown_closing_timeout()).await;
             }
         }) as permguard_core::BoxFuture<'_, ()>;
         let outcome = self.server.run_closing(&context, shutdown, closing).await;

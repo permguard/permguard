@@ -11,6 +11,7 @@
 //!                         registration of this boot and generation, acknowledged there
 //! nothing left a pass could move ─▶ a heartbeat: boot, generation, each trail's head as the pass
 //!                         read it
+//! a Host that stops        ─▶ what is not acknowledged ships first, then the last heartbeat
 //! a space restored, not settled  ─▶ nothing of it leaves, and no heartbeat states it
 //! infrastructure_mismatch         ─▶ the Platform Plane's document asked again at once
 //! less kept than acknowledged     ─▶ `audit_rollback`: recorded, in the heartbeat and degraded
@@ -38,13 +39,14 @@ use permguard_core::platform::PlatformRecord;
 use permguard_host::audit::Engine;
 use permguard_host::audit::ship::{
     Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, Pass, RolledBack, Shipper,
-    Shipping, Unreadable,
+    Shipping, TrailHead, Unreadable,
 };
 use permguard_host::membership::registration::host::Registered;
 use permguard_host::membership::registration::record::Generation;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host_core::ids::PlaneId;
+use tokio::time::Instant;
 
 /// The batches a pass sent, by outcome: `ok`, `refused`.
 pub const BATCHES: Metric = Metric::counter(
@@ -267,9 +269,25 @@ struct Registering<'a> {
     registered: &'a Registered,
     boot_id: [u8; 16],
     generation: Generation,
+    /// When the last batch may leave, on a stop, so its last heartbeat keeps its time: a batch
+    /// sent before it is waited for.
+    until: Option<Instant>,
 }
 
 impl Registering<'_> {
+    /// Whether a batch may still leave.
+    fn open(&self) -> Result<(), Refusal> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(Refusal {
+                code: codes::common::UNAVAILABLE,
+                reason:
+                    "the Host stops, and its time to ship is over: the next boot ships the rest"
+                        .to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     fn current(&self, audit_plane: &PermguardId, shipper: Shipper) -> Result<(), Refusal> {
         let plane_id = match shipper {
             Shipper::Host => PlaneId::HOST,
@@ -293,6 +311,7 @@ impl Registering<'_> {
 
 impl AuditPlane for Registering<'_> {
     fn ready(&self, destination: &Destination, shipper: Shipper) -> Result<(), Refusal> {
+        self.open()?;
         self.current(&destination.audit_plane, shipper)?;
         self.link.ready(destination, shipper)
     }
@@ -304,6 +323,7 @@ impl AuditPlane for Registering<'_> {
         batch: &'a Batch,
     ) -> BoxFuture<'a, Result<Ack, Refusal>> {
         Box::pin(async move {
+            self.open()?;
             self.current(&destination.audit_plane, shipper)?;
             self.link.ship(destination, shipper, batch).await
         })
@@ -411,6 +431,7 @@ pub async fn pass(
         registered,
         boot_id,
         generation,
+        until: None,
     };
     let pass = ship(shipped, record, &gated, now).await?;
     let destination = Destination::of(record);
@@ -525,24 +546,44 @@ fn held_generation(
     }
 }
 
-/// The last heartbeat of a Host that stops gracefully, `stopping`: the Audit Plane `record` names
-/// ends every `audit.ship` session of the boot `boot_id`, the Host's own and its spaces', so the
-/// next boot registers at once (`req1-iam-community.md` Key registration). Recorded in the Host's
-/// trail first, so the record ships with the next boot; the heads stated are those before it, for
-/// a Host stopped with nothing left to ship is behind on nothing. Sent only under the Host's
-/// registration of this boot there; without one there is no session of this boot to end.
+/// The end of a Host that stops gracefully, `now` by its clock: what the Audit Plane `record` names
+/// has not acknowledged ships first, then the last heartbeat, `stopping`, ends there every
+/// `audit.ship` session of the boot `boot_id`, the Host's own and its spaces', so the next boot
+/// registers at once (`req1-iam-community.md` Key registration).
+///
+/// | Rule             | Here                                                                     |
+/// | ---------------- | ------------------------------------------------------------------------ |
+/// | what is stated   | each trail as the last pass read it: a Host that shipped it all is behind on nothing, and one that could not is behind, as it states |
+/// | written meanwhile| the Planes still serve: a record written after its trail was read is not stated, and ships with the next boot |
+/// | the close        | recorded in the Host's trail after that, so it ships with the next boot too |
+/// | `ship_until`     | when the last batch may leave, so the heartbeat keeps the time after it. `None` when another instance of a shared Host holds the job: this one ships nothing and states what is held |
+///
+/// Sent only under the Host's registration of this boot there; without one there is no session of
+/// this boot to end.
 pub async fn stop(
     shipped: &Shipped,
     record: &PlatformRecord,
     link: &dyn AuditPlane,
     registered: &Registered,
     boot_id: [u8; 16],
+    ship_until: Option<Instant>,
+    now: u64,
 ) -> Result<(), String> {
     let destination = Destination::of(record);
     let Some(generation) = held_generation(registered, &destination.audit_plane, &boot_id) else {
         return Ok(());
     };
-    let trails = shipped.shipping.heads()?;
+    let gated = Registering {
+        link,
+        registered,
+        boot_id,
+        generation,
+        until: ship_until,
+    };
+    let trails = match ship_until {
+        Some(until) => ship_last(shipped, record, &gated, until, now).await?,
+        None => shipped.shipping.heads()?,
+    };
     let audit_rollback = shipped.rollback.current();
     let audit_plane = destination.audit_plane.to_string();
     let facts = [("audit_plane", permguard_core::Fact::Text(&audit_plane))];
@@ -565,12 +606,6 @@ pub async fn stop(
         stopping: true,
         restored_at: shipped.restored_at,
     };
-    let gated = Registering {
-        link,
-        registered,
-        boot_id,
-        generation,
-    };
     let ack = gated
         .heartbeat(&destination, &heartbeat)
         .await
@@ -579,6 +614,43 @@ pub async fn stop(
         return Err("the Audit Plane answered for another Host or another Plane".to_owned());
     }
     Ok(())
+}
+
+/// The last passes of a Host that stops, one after another while a backlog drains and until
+/// `until`: the trails as the last one read them, or as they are held when it could not run.
+async fn ship_last(
+    shipped: &Shipped,
+    record: &PlatformRecord,
+    link: &Registering<'_>,
+    until: Instant,
+    now: u64,
+) -> Result<Vec<TrailHead>, String> {
+    loop {
+        match ship(shipped, record, link, now).await {
+            Ok(pass) if pass.more && Instant::now() < until => {}
+            Ok(pass) => {
+                if pass.behind > 0 {
+                    tracing::warn!(
+                        event.name = "host.audit_ship_left",
+                        component = "host",
+                        behind = pass.behind,
+                        "the Host stops with audit trails not acknowledged whole: the next boot \
+                         ships the rest"
+                    );
+                }
+                return Ok(pass.heads);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.audit_ship_failed",
+                    component = "host",
+                    error = %error,
+                    "audit.ship could not run before the Host stops: the next boot runs it"
+                );
+                return shipped.shipping.heads();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -701,6 +773,7 @@ pub(crate) mod tests {
             registered: &registered,
             boot_id,
             generation,
+            until: None,
         };
         let batch = Batch {
             audit_plane: Some(destination.audit_plane.clone()),
@@ -989,6 +1062,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// A record of the Host's own `security:host`, `text` in it.
+    pub(crate) fn secured(engine: &Engine, text: &str) {
+        let facts = [("trail", permguard_core::Fact::Text(text))];
+        let event = permguard_core::AuditEvent::new(
+            permguard_host::audit::AUDIT_ROLLBACK,
+            permguard_core::Subject::System("audit-ship"),
+        )
+        .with_facts(&facts);
+        engine.append(&event, None).expect("a record");
+    }
+
     impl World {
         /// A record of the Host's own trail `operations:host`.
         pub(crate) fn write(&self) {
@@ -1025,6 +1109,32 @@ pub(crate) mod tests {
                 &self.platform,
                 self.time.now_secs(),
             ))
+        }
+
+        /// The Host stops, with a minute to ship in.
+        fn stop(&self, link: &dyn AuditPlane) {
+            let until = Instant::now() + std::time::Duration::from_secs(60);
+            block_on(self.stop_until(link, Some(until))).expect("heard");
+        }
+
+        async fn stop_until(
+            &self,
+            link: &dyn AuditPlane,
+            until: Option<Instant>,
+        ) -> Result<(), String> {
+            let record = permguard_host::platform::testing::record("https://localhost:8443")
+                .expect("a record");
+            let now = self.time.now_secs();
+            stop(
+                &self.shipped,
+                &record,
+                link,
+                &registered(),
+                BOOT,
+                until,
+                now,
+            )
+            .await
         }
 
         /// What this Host ships with once started again.
@@ -1140,9 +1250,7 @@ pub(crate) mod tests {
         w.write();
         while w.pass().shipped > 0 {}
         let kept = w.audit.kept.lock().expect("held").clone();
-        let record =
-            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
-        block_on(stop(&w.shipped, &record, &w.audit, &registered(), BOOT)).expect("heard");
+        w.stop(&w.audit);
         let last = w.heartbeats().pop().expect("the last heartbeat");
         assert!(last.stopping);
         assert_eq!(last.trails.len(), kept.len());
@@ -1228,37 +1336,112 @@ pub(crate) mod tests {
         }
     }
 
+    /// The Audit Plane of a Host that writes and seals a record while each batch leaves, and that
+    /// takes a second to answer one when `slow`.
+    struct Busy<'a> {
+        world: &'a World,
+        slow: bool,
+    }
+
+    impl AuditPlane for Busy<'_> {
+        fn ship<'a>(
+            &'a self,
+            destination: &'a Destination,
+            shipper: Shipper,
+            batch: &'a Batch,
+        ) -> BoxFuture<'a, Result<Ack, Refusal>> {
+            Box::pin(async move {
+                if self.slow {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+                self.world.write();
+                self.world.shipped.engine.sweep().expect("sealed");
+                self.world.audit.ship(destination, shipper, batch).await
+            })
+        }
+
+        fn heartbeat<'a>(
+            &'a self,
+            destination: &'a Destination,
+            heartbeat: &'a Heartbeat,
+        ) -> BoxFuture<'a, Result<HeartbeatAck, Refusal>> {
+            self.world.audit.heartbeat(destination, heartbeat)
+        }
+    }
+
+    /// Key registration, "A Host that stops gracefully": a record written while the stop ships is
+    /// not in what its last heartbeat states, which the Audit Plane keeps whole, and leaves with the
+    /// next boot.
+    #[test]
+    fn a_stop_states_no_record_written_while_it_ships() {
+        let w = world("busy-stop");
+        w.write();
+        w.stop(&Busy {
+            world: &w,
+            slow: false,
+        });
+        let last = w.heartbeats().pop().expect("the last heartbeat");
+        assert!(last.stopping, "{last:?}");
+        let kept = w.audit.kept.lock().expect("held").clone();
+        for head in &last.trails {
+            assert_eq!(head.last_seq, kept.get(&head.trail).copied(), "{head:?}");
+        }
+        assert_eq!(kept[OWN], 0);
+        while w.pass().shipped > 0 {}
+        assert_eq!(w.audit.kept.lock().expect("held")[OWN], 1);
+    }
+
+    /// The same, a backlog longer than the stop has time for, in one pass and over several: batches
+    /// leave until its time to ship is over, the one under way waited for, and the last heartbeat
+    /// still leaves, stating all the Host holds, ahead of what the Audit Plane keeps: the doubt is
+    /// real and is not hidden.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_short_of_time_ships_what_it_can_and_states_what_it_holds() {
+        const RECORDS: u64 = 1_200;
+        for batches in [1, permguard_host::audit::ship::PASS_BATCHES] {
+            let mut w = world(&format!("short-stop-{batches}"));
+            // A few hundred of them a batch.
+            let long = "x".repeat(2_048);
+            for _ in 0..RECORDS {
+                secured(&w.shipped.engine, &long);
+            }
+            let restarted = w.restarted();
+            w.shipped = Shipped {
+                shipping: restarted
+                    .shipping
+                    .bounded(batches, permguard_host::audit::ship::LOOK_AHEAD),
+                ..restarted
+            };
+            let began = Instant::now();
+            let until = began + std::time::Duration::from_millis(2_500);
+            let slow = Busy {
+                world: &w,
+                slow: true,
+            };
+            w.stop_until(&slow, Some(until)).await.expect("heard");
+            assert_eq!(began.elapsed(), std::time::Duration::from_secs(3));
+            let last = w.heartbeats().pop().expect("the last heartbeat");
+            assert!(last.stopping, "{last:?}");
+            let mut stated = last.trails.iter();
+            let stated = stated.find(|head| head.trail == "security:host");
+            assert_eq!(stated.expect("stated").last_seq, Some(RECORDS - 1));
+            let kept = w.audit.kept.lock().expect("held")["security:host"];
+            assert!(kept < RECORDS - 1, "{kept}");
+        }
+    }
+
     /// Audit Plane, Heartbeat: a record written and sealed while a pass ships is not in what the
     /// heartbeat after it states, which the Audit Plane keeps whole.
     #[test]
     fn a_heartbeat_states_each_trail_as_its_pass_read_it() {
-        struct Busy<'a>(&'a World);
-
-        impl AuditPlane for Busy<'_> {
-            fn ship<'a>(
-                &'a self,
-                destination: &'a Destination,
-                shipper: Shipper,
-                batch: &'a Batch,
-            ) -> BoxFuture<'a, Result<Ack, Refusal>> {
-                self.0.write();
-                self.0.shipped.engine.sweep().expect("sealed");
-                self.0.audit.ship(destination, shipper, batch)
-            }
-
-            fn heartbeat<'a>(
-                &'a self,
-                destination: &'a Destination,
-                heartbeat: &'a Heartbeat,
-            ) -> BoxFuture<'a, Result<HeartbeatAck, Refusal>> {
-                self.0.audit.heartbeat(destination, heartbeat)
-            }
-        }
-
         let w = world("busy-pass");
         w.write();
         for _ in 0..3 {
-            let passed = w.pass_through(&Busy(&w)).expect("a pass");
+            let busy = Busy {
+                world: &w,
+                slow: false,
+            };
+            let passed = w.pass_through(&busy).expect("a pass");
             assert!(passed.shipped > 0 && passed.heartbeat, "{passed:?}");
             let heartbeat = w.heartbeats().pop().expect("a heartbeat");
             let own = heartbeat.trails.iter().find(|head| head.trail == OWN);
@@ -1277,8 +1460,6 @@ pub(crate) mod tests {
         w.write();
         while w.pass().shipped > 0 {}
         w.write();
-        let record =
-            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
         for settled in [false, true] {
             w.shipped = w.restarted();
             w.shipped.restored_at = Some(7);
@@ -1296,7 +1477,7 @@ pub(crate) mod tests {
                 (settled, 0, true),
                 "{passed:?}"
             );
-            block_on(stop(&w.shipped, &record, &w.audit, &registered(), BOOT)).expect("heard");
+            w.stop(&w.audit);
             let heartbeats = w.heartbeats();
             let [.., heard, last] = heartbeats.as_slice() else {
                 panic!("two heartbeats: {heartbeats:?}");

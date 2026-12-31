@@ -1292,25 +1292,6 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
             snapshot_number + 3,
             Duration::from_secs(if handover { 1_200 } else { 120 }),
         );
-        // The outcome of the last change, an ordinary record written after its number: a Host states
-        // its trails as it stops and ships nothing more, so one stopped before this one left would be
-        // `trail_behind` at every restore (Restore and clone), another test's subject.
-        wait_for(&world.dirs(), "the outcome of the fence shipped", || {
-            let store = audit_store(&audit_dir)?;
-            let mut trails = store.host_trails(&host_id).ok()?.into_iter();
-            let trail = trails.find(|trail| trail.key.name == "security:plane/control")?;
-            let records = store.records(&trail.digest(), trail.first_seq, 10_000);
-            let of_the_fence = |record: &permguard_audit_plane::trail::KeptRecord| {
-                permguard_host::audit::record::AuditRecord::decode(&record.bytes)
-                    .is_ok_and(|record| record.action == "tenants.fence.set")
-            };
-            let kept = records
-                .ok()?
-                .iter()
-                .filter(|kept| of_the_fence(kept))
-                .count();
-            (kept == 2).then_some(())
-        });
         control.stop();
 
         // Everything the space took is at the Audit Plane, sealed: the last number it holds.

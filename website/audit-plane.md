@@ -237,7 +237,7 @@ permguard audit hosts
 ```
 
 </div>
-    <p class="pgx-anatomy__note"><code>permguard audit hosts &lt;host_id&gt; -o json</code> on a development all-in-one, one trail of six and its space shown. A trail is <code>behind</code> when the Host stated more of it than the Audit Plane keeps, or another record at its end, or stated that it cannot read it, and stays so until a heartbeat states it again. <code>stated</code> says when the Host last stated the trails of each space.</p>
+    <p class="pgx-anatomy__note"><code>permguard audit hosts &lt;host_id&gt; -o json</code> on a development all-in-one, one trail of six and its space shown. A trail is <code>behind</code> when the Host stated more of it than the Audit Plane keeps, or another record at its end, or stated that it cannot read it, and stays so until a heartbeat states it again. A Host that is asked to stop ships what is not kept yet before its last heartbeat, so a planned stop leaves no trail <code>behind</code> while the Audit Plane answers in time. <code>stated</code> says when the Host last stated the trails of each space.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="storage">

@@ -3675,6 +3675,13 @@ impl Config {
         self.shutdown_drain_timeout
     }
 
+    /// Returns how long a stop may take over what it says to other processes, before the drain: the
+    /// part of [`Config::shutdown_timeout`] that [`Config::shutdown_drain_timeout`] does not use.
+    pub fn shutdown_closing_timeout(&self) -> Duration {
+        self.shutdown_timeout
+            .saturating_sub(self.shutdown_drain_timeout)
+    }
+
     /// Returns how long the shipper lingers after an append before it ships (iteration 04).
     pub fn ship_linger(&self) -> Duration {
         self.ship_linger

@@ -23,7 +23,8 @@ pub trait SingleJobs: Send + Sync {
     /// now, and answers whether it ran: it does not while another instance holds the job. A
     /// hold is kept to its end, so a job runs once every `every` whichever instance asks;
     /// `work` answers whether it did its work, and one that did not gives the job up, so another
-    /// instance may take it at its next turn rather than wait for a holder that keeps failing.
+    /// instance may take it at its next turn rather than wait for a holder that keeps failing; so
+    /// does the last work of one that stops.
     fn run(
         &self,
         name: &str,
