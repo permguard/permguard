@@ -27,11 +27,10 @@ mod members;
 
 type Answer<T> = Result<Response<T>, Status>;
 
-/// What every rpc reaches: the facades and how much a refusal says.
+/// What every rpc reaches: the Host's facade and how much a refusal says.
 #[derive(Clone)]
 pub struct Served {
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
     disclosure: Disclosure,
     /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
     /// (`req1-iam-community.md` APIs): the Operations API refuses it.
@@ -42,17 +41,11 @@ pub struct Served {
 }
 
 impl Served {
-    /// The services over `api` and `memberships`, refusing as `disclosure` allows, their blocking calls in `pool`.
-    /// For the composition and tests.
-    pub fn new(
-        api: Arc<HostApi>,
-        memberships: Arc<MembershipsApi>,
-        disclosure: Disclosure,
-        pool: Blocking,
-    ) -> Self {
+    /// The services over `api`, refusing as `disclosure` allows, their blocking calls in `pool`. For
+    /// the composition and tests.
+    pub fn new(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Self {
         Self {
             api,
-            memberships,
             disclosure,
             peer_api: false,
             pool,
@@ -97,15 +90,39 @@ impl Served {
             .map_err(|refusal| self.refuse(refusal))
     }
 
+    /// The listener these services answer on, as its records name it.
+    fn component(&self) -> &'static str {
+        if self.peer_api {
+            super::PEER_COMPONENT
+        } else {
+            super::COMPONENT
+        }
+    }
+}
+
+/// What the rpcs of the memberships reach: theirs, beside the Host's.
+#[derive(Clone)]
+pub struct ServedMemberships {
+    host: Served,
+    memberships: Arc<MembershipsApi>,
+}
+
+impl ServedMemberships {
+    /// The services of `memberships`, served as `host` is.
+    pub fn new(host: Served, memberships: Arc<MembershipsApi>) -> Self {
+        Self { host, memberships }
+    }
+
     /// [`Served::blocking`] on the memberships.
     async fn on_memberships<T: Send + 'static>(
         &self,
         call: impl FnOnce(&MembershipsApi) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Status> {
-        self.pool
-            .call(self.component(), &self.memberships, call)
+        self.host
+            .pool
+            .call(self.host.component(), &self.memberships, call)
             .await
-            .map_err(|refusal| self.refuse(refusal))
+            .map_err(|refusal| self.host.refuse(refusal))
     }
 
     /// [`Served::awaited`] on the memberships.
@@ -115,19 +132,27 @@ impl Served {
         F: FnOnce(Arc<MembershipsApi>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T, Refusal>>,
     {
-        self.pool
-            .call_to_end(self.component(), &self.memberships, call)
+        self.host
+            .pool
+            .call_to_end(self.host.component(), &self.memberships, call)
             .await
-            .map_err(|refusal| self.refuse(refusal))
+            .map_err(|refusal| self.host.refuse(refusal))
     }
+}
 
-    /// The listener these services answer on, as its records name it.
-    fn component(&self) -> &'static str {
-        if self.peer_api {
-            super::PEER_COMPONENT
-        } else {
-            super::COMPONENT
-        }
+/// What the rpcs of the identity reach: the Host's, and the memberships whose sessions the
+/// PeerChannel carries.
+#[derive(Clone)]
+pub struct ServedIdentity {
+    host: Served,
+    /// `None` on a Host that has none: it serves no PeerChannel.
+    memberships: Option<ServedMemberships>,
+}
+
+impl ServedIdentity {
+    /// The identity of `host`, its PeerChannel over `memberships` when it has them.
+    pub fn new(host: Served, memberships: Option<ServedMemberships>) -> Self {
+        Self { host, memberships }
     }
 }
 
@@ -406,7 +431,7 @@ fn delivered(answered: &api::peer_planes::Delivered) -> Answer<v1::DeliveryAck> 
 }
 
 #[tonic::async_trait]
-impl IdentityService for Served {
+impl IdentityService for ServedIdentity {
     type PeerChannelStream = tonic::codegen::BoxStream<v1::PeerFrame>;
 
     /// A membership session (`req1-iam-community.md` Memberships, Transport): the stream's
@@ -419,12 +444,17 @@ impl IdentityService for Served {
     ) -> Answer<Self::PeerChannelStream> {
         // Membership requests, joins, key registration and task sessions are the Peer API's,
         // `peer` on its own listener; the Operations API is for operators only.
-        if !self.peer_api {
+        if !self.host.peer_api {
             return Err(Status::unimplemented(
                 "the PeerChannel is served by the Peer API listener, `peer.addr`, not by the \
                  Operations API",
             ));
         }
+        let Some(memberships) = &self.memberships else {
+            return Err(Status::unimplemented(
+                "this Host has no memberships, whose sessions the PeerChannel carries",
+            ));
+        };
         let peer = request
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>()
@@ -434,7 +464,7 @@ impl IdentityService for Served {
             .get::<Arc<permguard_core::ChannelBinding>>()
             .cloned();
         let actor = permguard_transport::actor_of(request.extensions());
-        let responder = self
+        let responder = memberships
             .on_memberships(move |api| {
                 api.peer_responder(&actor, peer.as_deref(), binding.as_deref())
             })
@@ -442,7 +472,7 @@ impl IdentityService for Served {
         Ok(Response::new(super::peer::respond(
             responder,
             request.into_inner(),
-            self.pool.clone(),
+            self.host.pool.clone(),
         )))
     }
 
@@ -451,7 +481,7 @@ impl IdentityService for Served {
         request: Request<v1::GetIdentityRequest>,
     ) -> Answer<v1::GetIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let view = self.blocking(move |api| api.identity(&actor)).await?;
+        let view = self.host.blocking(move |api| api.identity(&actor)).await?;
         Ok(Response::new(v1::GetIdentityResponse {
             document: raw(&view.document)?,
             successions: view
@@ -475,6 +505,7 @@ impl IdentityService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let proved = self
+            .host
             .awaited(move |api| async move {
                 api.verify_identity(
                     &actor,
@@ -507,6 +538,7 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let rotated = self
+            .host
             .awaited(move |api| async move {
                 api.rotate_identity(
                     &actor,
@@ -535,6 +567,7 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let planned = self
+            .host
             .awaited(move |api| async move {
                 api.plan_identity_reset(
                     &actor,
@@ -581,6 +614,7 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let done = self
+            .host
             .awaited(move |api| async move {
                 api.run_identity_reset(
                     &actor,
@@ -635,6 +669,7 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let planned = self
+            .host
             .awaited(move |api| async move {
                 api.plan_authority_trust(
                     &actor,
@@ -668,6 +703,7 @@ impl IdentityService for Served {
         );
         let asked = request.into_inner();
         let trusted = self
+            .host
             .awaited(move |api| async move {
                 api.run_authority_trust(
                     &actor,
@@ -691,7 +727,10 @@ impl IdentityService for Served {
         request: Request<v1::ListCredentialsRequest>,
     ) -> Answer<v1::ListCredentialsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let listed = self.blocking(move |api| api.credentials(&actor)).await?;
+        let listed = self
+            .host
+            .blocking(move |api| api.credentials(&actor))
+            .await?;
         Ok(Response::new(v1::ListCredentialsResponse {
             credentials: listed
                 .credentials
@@ -715,7 +754,10 @@ impl IdentityService for Served {
         request: Request<v1::ListRingBindingsRequest>,
     ) -> Answer<v1::ListRingBindingsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let bindings = self.blocking(move |api| api.ring_bindings(&actor)).await?;
+        let bindings = self
+            .host
+            .blocking(move |api| api.ring_bindings(&actor))
+            .await?;
         Ok(Response::new(v1::ListRingBindingsResponse {
             bindings: bindings
                 .bindings

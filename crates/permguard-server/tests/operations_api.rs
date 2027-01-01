@@ -206,6 +206,31 @@ fn facade(tag: &str) -> Arc<MembershipsApi> {
 
 /// [`facade`], and the volume it keeps its stores on.
 fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
+    let (_, memberships, root) = host_with(tag, Parts::BOTH);
+    (memberships.expect("the Host has memberships"), root)
+}
+
+/// Which parts a Host of these tests has.
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    memberships: bool,
+    streams: bool,
+}
+
+impl Parts {
+    const NONE: Self = Self {
+        memberships: false,
+        streams: false,
+    };
+    const BOTH: Self = Self {
+        memberships: true,
+        streams: true,
+    };
+}
+
+/// The facade of a Host of `parts`, its memberships when it has them, and the volume it keeps its
+/// stores on.
+fn host_with(tag: &str, parts: Parts) -> (Arc<HostApi>, Option<Arc<MembershipsApi>>, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let mutations = Arc::new(
@@ -386,18 +411,27 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
         shipping: None,
         importing: None,
     })];
-    let memberships = Arc::new(MembershipsApi::new(
-        permguard_host::api::PartApi::over(Arc::clone(&api)),
-        sides,
-        PeerSessions::none(),
-    ));
-    api.with_parts(vec![
-        permguard_host::api::Answers {
-            streams: Some(Arc::new(FixedStreams)),
-            ..permguard_host::api::Answers::default()
-        },
-        memberships.answers(),
-    ])
+    let memberships = parts.memberships.then(|| {
+        Arc::new(MembershipsApi::new(
+            permguard_host::api::PartApi::over(Arc::clone(&api)),
+            sides,
+            PeerSessions::none(),
+        ))
+    });
+    let streams = parts.streams.then(|| permguard_host::api::Answers {
+        streams: Some(Arc::new(FixedStreams)),
+        ..permguard_host::api::Answers::default()
+    });
+    api.with_parts(
+        streams
+            .into_iter()
+            .chain(
+                memberships
+                    .as_ref()
+                    .map(|memberships| memberships.answers()),
+            )
+            .collect(),
+    )
     .expect("each answers its own");
     // The object sweep a Control Plane provides (WP-7.11b), answering fixed reports.
     api.gc_jobs()
@@ -408,31 +442,22 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
             Arc::new(FixedSweep) as Arc<dyn permguard_host::gc::GcJob>,
         )
         .expect("the object sweep is provided");
-    (memberships, root)
+    (api, memberships, root)
 }
 
 /// The Operations API over `api` and its Host.
 fn routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::routes(Arc::clone(api.host()), api, disclosure, pool)
+    host_api::routes(Arc::clone(api.host()), Some(api), disclosure, pool)
 }
 
 /// The Operations API's REST routes over `api` and its Host.
 fn rest_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::http::routes(Arc::clone(api.host()), api, disclosure, pool)
+    host_api::http::routes(Arc::clone(api.host()), Some(api), disclosure, pool)
 }
 
 /// The Peer API over `api` and its Host.
 fn peer_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::peer_routes(Arc::clone(api.host()), api, disclosure, pool)
-}
-
-/// The gRPC services over `api` and its Host.
-fn grpc_served(
-    api: Arc<MembershipsApi>,
-    disclosure: Disclosure,
-    pool: Blocking,
-) -> host_api::grpc::Served {
-    host_api::grpc::Served::new(Arc::clone(api.host()), api, disclosure, pool)
+    host_api::peer_routes(Arc::clone(api.host()), Some(api), disclosure, pool)
 }
 
 /// `context` holding `api` and its Host, as the composition hands them to the listeners.
@@ -2429,17 +2454,19 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
     let mut grpc = tonic::service::RoutesBuilder::default();
-    let served = grpc_served(
-        facade("vectors-grpc"),
+    let api = facade("vectors-grpc");
+    let served = host_api::grpc::Served::new(
+        Arc::clone(api.host()),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
     );
+    let memberships = host_api::grpc::ServedMemberships::new(served.clone(), api);
     // The server halves are the server crate's own; the client halves below are the
     // conformance crate's, generated from the same proto, as any caller's would be.
     use permguard_server::host_api::v1 as served_v1;
     grpc.add_service(
         served_v1::identity_service_server::IdentityServiceServer::with_interceptor(
-            served.clone(),
+            host_api::grpc::ServedIdentity::new(served.clone(), Some(memberships.clone())),
             bearer_interceptor,
         ),
     );
@@ -2451,13 +2478,13 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     );
     grpc.add_service(
         served_v1::membership_service_server::MembershipServiceServer::with_interceptor(
-            served.clone(),
+            memberships.clone(),
             bearer_interceptor,
         ),
     );
     grpc.add_service(
         served_v1::grant_service_server::GrantServiceServer::with_interceptor(
-            served.clone(),
+            memberships,
             bearer_interceptor,
         ),
     );
@@ -4101,9 +4128,16 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
 
 /// One gRPC call of `path` through `router`, with an empty message: the `grpc-status` it answers.
 async fn grpc_status_at(router: axum::Router, path: &str) -> Option<String> {
-    let request = Request::builder()
-        .method("POST")
-        .uri(path)
+    grpc_status_as(router, path, None).await
+}
+
+/// [`grpc_status_at`], asked by `bearer` when one is given.
+async fn grpc_status_as(router: axum::Router, path: &str, bearer: Option<&str>) -> Option<String> {
+    let mut builder = Request::builder().method("POST").uri(path);
+    if let Some(bearer) = bearer {
+        builder = builder.header("authorization", format!("Bearer {bearer}"));
+    }
+    let request = builder
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
@@ -4260,25 +4294,9 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
     }
 }
 
-/// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
-/// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
-/// name, since a caller picks a space's credential by its server name.
-#[tokio::test]
-async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
-    use permguard_host::credential::{KeyAt, PeerApiSpaces, Source, SpaceCredential};
-
-    let storage = MemoryStorage::new();
-    let audit = RecordingAuditSink::new();
-    let identity = ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>");
-    let idle = Config::default();
-    let context = ServerContext::new(identity, &idle, &storage, &audit);
-    host_api::PeerApiService::new()
-        .start(&context)
-        .await
-        .expect("no address, no Peer API");
-
-    let root = scratch("peer-api");
-    let config = Config::from_layers(
+/// The configuration of a Host whose Peer API binds a free loopback port, on `root`.
+fn peer_config(root: &std::path::Path) -> Config {
+    Config::from_layers(
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
         Vec::<String>::new(),
         Layers::new().with_file(vec![
@@ -4296,7 +4314,240 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
             ),
         ]),
     )
-    .expect("the config builds");
+    .expect("the config builds")
+}
+
+/// A space the Peer API serves, by a certificate of `names` written on `root` as `stem`.
+fn peer_space(
+    root: &std::path::Path,
+    names: Vec<String>,
+    stem: &str,
+) -> permguard_host::credential::PeerApiSpaces {
+    use permguard_host::credential::{KeyAt, PeerApiSpaces, Source, SpaceCredential};
+
+    let billing = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+    let mut params = rcgen::CertificateParams::new(names).expect("params");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(billing).expect("a URI"),
+    ));
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let certificate = root.join(format!("{stem}.pem"));
+    let key_path = root.join(format!("{stem}.key"));
+    std::fs::write(
+        &certificate,
+        params.self_signed(&key).expect("signed").pem(),
+    )
+    .expect("written");
+    std::fs::write(&key_path, key.serialize_pem()).expect("written");
+    PeerApiSpaces(vec![SpaceCredential {
+        space: Some(permguard_host_core::ids::PlaneId::from_bytes([3; 16])),
+        identifier: permguard_core::identifier::PermguardId::parse(billing).expect("parsed"),
+        source: Source::Files {
+            certificate,
+            chain: None,
+            key: KeyAt::File(key_path),
+        },
+    }])
+}
+
+/// D-040: a Host no Plane brought a part to still serves its own API, on both its listeners.
+#[tokio::test]
+async fn a_host_of_no_part_starts_both_its_listeners() {
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let identity = ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>");
+
+    let root = scratch("no-part-operations");
+    let config = listener_config(&root, "127.0.0.1:0", true);
+    permguard_std::provision::prepare(&config, &[]).expect("the material is generated");
+    let (api, _, _) = host_with("no-part-operations-facade", Parts::NONE);
+    let context = ServerContext::new(identity, &config, &storage, &audit).with_host_handles(api);
+    let operations = OperationsApiService::new();
+    operations
+        .start(&context)
+        .await
+        .expect("the Operations API binds");
+    let authority = root.join("tls/ca.pem");
+    let bound = operations.bound().expect("listening");
+    let answered = speak_tls(
+        bound,
+        &authority,
+        "GET /host/v1/keys/host.operations HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+    operations.stop(&context).await.expect("stops");
+
+    let root = scratch("no-part-peer");
+    let config = peer_config(&root);
+    let (api, _, _) = host_with("no-part-peer-facade", Parts::NONE);
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(api)
+        .with_extension(Arc::new(peer_space(
+            &root,
+            vec!["cp.billing.acme.internal".to_owned()],
+            "billing",
+        )));
+    let peer = host_api::PeerApiService::new();
+    peer.start(&context).await.expect("the Peer API binds");
+    assert!(peer.bound().is_some(), "listening");
+    peer.stop(&context).await.expect("stops");
+}
+
+/// D-040: the Host's API is served whatever parts its Planes brought. Without the memberships their
+/// routes, their services and the PeerChannel are not there, to the administrator either; without
+/// the reads of the streams those are `unavailable`, which is what a Host of no stream answers.
+#[tokio::test]
+async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
+    let served_as_the_listeners_do = |routes: Routes, surface: &str, api: &Arc<HostApi>| {
+        let stated = permguard_server::plane::admission::Stated::of_the_host().expect("stated");
+        let admission = Arc::clone(api.authorization());
+        permguard_server::plane::admission::admitted(routes, surface, &stated, admission)
+            .expect("the contracts state every route")
+            .layer(ActorLayer::new(Arc::new(Bearers)))
+    };
+    let unimplemented = Some("12");
+
+    for (memberships, streams) in [(false, false), (true, false), (false, true), (true, true)] {
+        let parts = Parts {
+            memberships,
+            streams,
+        };
+        let (api, members, _) = host_with(&format!("parts-{memberships}-{streams}"), parts);
+        let operations = served_as_the_listeners_do(
+            host_api::routes(
+                Arc::clone(&api),
+                members.clone(),
+                Disclosure::Full,
+                permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
+            ),
+            "Operations API",
+            &api,
+        );
+        let peer = served_as_the_listeners_do(
+            host_api::peer_routes(
+                Arc::clone(&api),
+                members,
+                Disclosure::Full,
+                permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
+            ),
+            "Peer API",
+            &api,
+        );
+        let get = |router: &axum::Router, path: &'static str| {
+            let asked = router.clone().oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("authorization", format!("Bearer {ADMIN}"))
+                    .body(axum::body::Body::empty())
+                    .expect("a request"),
+            );
+            async move { asked.await.expect("answered").status() }
+        };
+        let when =
+            |there: bool, otherwise: StatusCode| if there { StatusCode::OK } else { otherwise };
+
+        // The Operations API over REST.
+        for (path, expected) in [
+            ("/host/v1/status", StatusCode::OK),
+            ("/host/v1/identity", StatusCode::OK),
+            ("/host/v1/keys/host.operations", StatusCode::OK),
+            (
+                "/host/v1/audit/operations/records?resource=host",
+                StatusCode::OK,
+            ),
+            ("/host/v1/plans", StatusCode::OK),
+            ("/host/v1/members", when(memberships, StatusCode::NOT_FOUND)),
+            (
+                "/host/v1/streams",
+                when(streams, StatusCode::SERVICE_UNAVAILABLE),
+            ),
+        ] {
+            assert_eq!(get(&operations, path).await, expected, "{path}, {parts:?}");
+        }
+        // And over gRPC.
+        for (method, expected) in [
+            ("OperationsService/GetStatus", Some("0")),
+            ("IdentityService/GetIdentity", Some("0")),
+            (
+                "MembershipService/ListMembers",
+                if memberships {
+                    Some("0")
+                } else {
+                    unimplemented
+                },
+            ),
+            (
+                "EvidenceService/ListStreams",
+                if streams { Some("0") } else { Some("14") },
+            ),
+            // The Peer API's, whatever the Host has.
+            ("IdentityService/PeerChannel", unimplemented),
+        ] {
+            let path = format!("/permguard.host.v1.{method}");
+            let answered = grpc_status_as(operations.clone(), &path, Some(ADMIN)).await;
+            assert_eq!(answered.as_deref(), expected, "{method}, {parts:?}");
+        }
+        let grants = grpc_status_as(
+            operations.clone(),
+            "/permguard.host.v1.GrantService/ListGrants",
+            Some(ADMIN),
+        )
+        .await;
+        assert_eq!(
+            grants.as_deref() == unimplemented,
+            !memberships,
+            "{parts:?}"
+        );
+
+        // The Peer API: the Host's identity always, and the PeerChannel of its memberships.
+        assert_eq!(
+            get(&peer, "/host/v1/identity").await,
+            StatusCode::OK,
+            "{parts:?}"
+        );
+        assert_eq!(
+            grpc_status_as(
+                peer.clone(),
+                "/permguard.host.v1.IdentityService/GetIdentity",
+                Some(ADMIN)
+            )
+            .await
+            .as_deref(),
+            Some("0"),
+            "{parts:?}"
+        );
+        let channel = grpc_status_as(
+            peer.clone(),
+            "/permguard.host.v1.IdentityService/PeerChannel",
+            None,
+        )
+        .await;
+        assert_eq!(
+            channel.as_deref() == unimplemented,
+            !memberships,
+            "{parts:?}"
+        );
+    }
+}
+
+/// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
+/// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
+/// name, since a caller picks a space's credential by its server name.
+#[tokio::test]
+async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let identity = ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>");
+    let idle = Config::default();
+    let context = ServerContext::new(identity, &idle, &storage, &audit);
+    host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect("no address, no Peer API");
+
+    let root = scratch("peer-api");
+    let config = peer_config(&root);
     let context = holding(
         ServerContext::new(identity, &config, &storage, &audit),
         facade("peer-api-facade"),
@@ -4310,36 +4561,11 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         "{refused:#}"
     );
 
-    let billing = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
-    let space = |names: Vec<String>, stem: &str| {
-        let mut params = rcgen::CertificateParams::new(names).expect("params");
-        params.subject_alt_names.push(rcgen::SanType::URI(
-            rcgen::string::Ia5String::try_from(billing).expect("a URI"),
-        ));
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-        let certificate = root.join(format!("{stem}.pem"));
-        let key_path = root.join(format!("{stem}.key"));
-        std::fs::write(
-            &certificate,
-            params.self_signed(&key).expect("signed").pem(),
-        )
-        .expect("written");
-        std::fs::write(&key_path, key.serialize_pem()).expect("written");
-        PeerApiSpaces(vec![SpaceCredential {
-            space: Some(permguard_host_core::ids::PlaneId::from_bytes([3; 16])),
-            identifier: permguard_core::identifier::PermguardId::parse(billing).expect("parsed"),
-            source: Source::Files {
-                certificate,
-                chain: None,
-                key: KeyAt::File(key_path),
-            },
-        }])
-    };
     let context = holding(
         ServerContext::new(identity, &config, &storage, &audit),
         facade("peer-api-nameless"),
     )
-    .with_extension(Arc::new(space(Vec::new(), "nameless")));
+    .with_extension(Arc::new(peer_space(&root, Vec::new(), "nameless")));
     let refused = host_api::PeerApiService::new()
         .start(&context)
         .await
@@ -4353,7 +4579,8 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         ServerContext::new(identity, &config, &storage, &audit),
         facade("peer-api-served"),
     )
-    .with_extension(Arc::new(space(
+    .with_extension(Arc::new(peer_space(
+        &root,
         vec!["cp.billing.acme.internal".to_owned()],
         "billing",
     )));

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Path, RawQuery, Request, State};
+use axum::extract::{FromRef, FromRequest, Path, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
@@ -35,11 +35,10 @@ use permguard_transport::{ActorOf, Idempotent};
 use super::WIRE;
 use crate::plane::routes::{Routes, get, post};
 
-/// What every handler reaches: the facades and how much a refusal says.
+/// What every handler reaches: the Host's facade and how much a refusal says.
 #[derive(Clone)]
 pub(crate) struct Served {
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
     disclosure: Disclosure,
     /// The store pool the listener's blocking calls run in (req5 P8, P10).
     pool: Blocking,
@@ -51,31 +50,46 @@ impl Served {
     }
 }
 
-/// The routes of the Operations API.
+/// What the handlers of the memberships reach: theirs, beside the Host's.
+#[derive(Clone)]
+pub(crate) struct ServedMemberships {
+    host: Served,
+    memberships: Arc<MembershipsApi>,
+}
+
+impl FromRef<ServedMemberships> for Served {
+    fn from_ref(served: &ServedMemberships) -> Self {
+        served.host.clone()
+    }
+}
+
+/// The routes of the Operations API: the Host's, and those of its memberships when it has them.
 pub fn routes(
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
+    memberships: Option<Arc<MembershipsApi>>,
     disclosure: Disclosure,
     pool: Blocking,
 ) -> Routes {
-    host_routes().with_state(Served {
+    let host = Served {
         api,
-        memberships,
         disclosure,
         pool,
-    })
+    };
+    let routes = host_routes().with_state(host.clone());
+
+    match memberships {
+        Some(memberships) => {
+            routes.merge(membership_routes().with_state(ServedMemberships { host, memberships }))
+        }
+        None => routes,
+    }
 }
 
 /// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
 /// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
 /// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
-pub fn peer_routes(
-    api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
-    disclosure: Disclosure,
-    pool: Blocking,
-) -> Routes {
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
     Routes::new()
         .route("/host/v1/identity", get(identity))
         .route(
@@ -93,7 +107,6 @@ pub fn peer_routes(
         )
         .with_state(Served {
             api,
-            memberships,
             disclosure,
             pool,
         })
@@ -200,8 +213,6 @@ fn host_routes() -> Routes<Served> {
         .route("/host/v1/authority/trust/run", post(run_authority_trust))
         .route("/host/v1/ring-bindings", get(ring_bindings))
         .route("/host/v1/credentials", get(credentials))
-        .route("/host/v1/sessions/hello", post(session_over_rest))
-        .route("/host/v1/sessions/prove", post(session_over_rest))
         .route("/host/v1/keys", get(list_rings))
         .route("/host/v1/keys/bundle", get(key_bundle))
         .route("/host/v1/keys/{ring}", get(get_ring))
@@ -209,45 +220,6 @@ fn host_routes() -> Routes<Served> {
         .route("/host/v1/keys/{ring}/rotate", post(rotate_ring))
         .route("/host/v1/keys/{ring}/revoke/plan", post(plan_key_revoke))
         .route("/host/v1/keys/{ring}/revoke/run", post(run_key_revoke))
-        .route("/host/v1/members", get(list_members))
-        .route(
-            "/host/v1/members/grants",
-            get(list_grants).post(create_grant),
-        )
-        .route("/host/v1/members/grants/{id}", get(get_grant))
-        .route("/host/v1/members/grants/{id}/suspend", post(suspend_grant))
-        .route("/host/v1/members/grants/{id}/resume", post(resume_grant))
-        .route("/host/v1/members/grants/{id}/revoke", post(revoke_grant))
-        .route("/host/v1/members/enroll", post(enroll_over_rest))
-        .route("/host/v1/members/{id}", get(get_member))
-        .route("/host/v1/members/{id}/verify", post(verify_member))
-        .route("/host/v1/members/{id}/approve", post(approve_member))
-        .route("/host/v1/members/{id}/reject", post(reject_member))
-        .route("/host/v1/members/{id}/suspend", post(suspend_member))
-        .route("/host/v1/members/{id}/resume", post(resume_member))
-        .route("/host/v1/members/{id}/fence", post(fence_member))
-        .route("/host/v1/imports/gaps/accept", post(accept_import_gaps))
-        .route("/host/v1/members/{id}/record", post(change_member_record))
-        .route("/host/v1/members/{id}/appraise", post(appraise_member))
-        .route("/host/v1/members/{id}/sessions", get(member_sessions))
-        .route(
-            "/host/v1/tasks/{task}/session",
-            post(task_session_over_rest),
-        )
-        .route(
-            "/host/v1/members/{id}/revoke/plan",
-            post(plan_member_revoke),
-        )
-        .route("/host/v1/members/{id}/revoke/run", post(run_member_revoke))
-        .route(
-            "/host/v1/memberships/control/replace",
-            post(replace_control),
-        )
-        .route(
-            "/host/v1/memberships/control/release",
-            post(release_control),
-        )
-        .route("/host/v1/memberships/{id}/sync", post(sync_membership))
         .route("/host/v1/audit/{class}/records", get(audit_records))
         .route(
             "/host/v1/audit/{class}/checkpoints",
@@ -292,6 +264,52 @@ fn host_routes() -> Routes<Served> {
         .route("/host/v1/gc/{job}/run", post(run_gc))
 }
 
+/// What a Host with memberships serves of them.
+fn membership_routes() -> Routes<ServedMemberships> {
+    Routes::new()
+        .route("/host/v1/sessions/hello", post(session_over_rest))
+        .route("/host/v1/sessions/prove", post(session_over_rest))
+        .route("/host/v1/members", get(list_members))
+        .route(
+            "/host/v1/members/grants",
+            get(list_grants).post(create_grant),
+        )
+        .route("/host/v1/members/grants/{id}", get(get_grant))
+        .route("/host/v1/members/grants/{id}/suspend", post(suspend_grant))
+        .route("/host/v1/members/grants/{id}/resume", post(resume_grant))
+        .route("/host/v1/members/grants/{id}/revoke", post(revoke_grant))
+        .route("/host/v1/members/enroll", post(enroll_over_rest))
+        .route("/host/v1/members/{id}", get(get_member))
+        .route("/host/v1/members/{id}/verify", post(verify_member))
+        .route("/host/v1/members/{id}/approve", post(approve_member))
+        .route("/host/v1/members/{id}/reject", post(reject_member))
+        .route("/host/v1/members/{id}/suspend", post(suspend_member))
+        .route("/host/v1/members/{id}/resume", post(resume_member))
+        .route("/host/v1/members/{id}/fence", post(fence_member))
+        .route("/host/v1/imports/gaps/accept", post(accept_import_gaps))
+        .route("/host/v1/members/{id}/record", post(change_member_record))
+        .route("/host/v1/members/{id}/appraise", post(appraise_member))
+        .route("/host/v1/members/{id}/sessions", get(member_sessions))
+        .route(
+            "/host/v1/tasks/{task}/session",
+            post(task_session_over_rest),
+        )
+        .route(
+            "/host/v1/members/{id}/revoke/plan",
+            post(plan_member_revoke),
+        )
+        .route("/host/v1/members/{id}/revoke/run", post(run_member_revoke))
+        .route(
+            "/host/v1/memberships/control/replace",
+            post(replace_control),
+        )
+        .route(
+            "/host/v1/memberships/control/release",
+            post(release_control),
+        )
+        .route("/host/v1/memberships/{id}/sync", post(sync_membership))
+}
+
 /// A closed JSON body: declared `application/json`, well formed, no member the shape does not
 /// name. Anything else is `invalid_argument` in the shared shape; the one answer that stays the
 /// framework's is the transport's body limit, a plain-text `413` from the `Surface`, which every
@@ -301,10 +319,16 @@ fn host_routes() -> Routes<Served> {
 /// without a preflight, carrying the client certificate the listener authenticates with.
 struct Closed<T>(T);
 
-impl<T: DeserializeOwned> FromRequest<Served> for Closed<T> {
+impl<T, S> FromRequest<S> for Closed<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+    Served: FromRef<S>,
+{
     type Rejection = Response;
 
-    async fn from_request(request: Request, served: &Served) -> Result<Self, Response> {
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let served = Served::from_ref(state);
         let refuse = |message: String| {
             served.refuse(&Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
@@ -323,7 +347,7 @@ impl<T: DeserializeOwned> FromRequest<Served> for Closed<T> {
                 "the body must be declared `Content-Type: application/json`".to_owned(),
             ));
         }
-        let bytes = Bytes::from_request(request, served)
+        let bytes = Bytes::from_request(request, state)
             .await
             .map_err(IntoResponse::into_response)?;
         serde_json::from_slice(&bytes)
@@ -345,8 +369,8 @@ fn answer<T: serde::Serialize>(
 
 /// Peer sessions are never separate requests: refused whoever asks, before any body is read
 /// (WP-2.3).
-async fn session_over_rest(State(served): State<Served>) -> Response {
-    served.refuse(&served.memberships.session_over_rest())
+async fn session_over_rest(State(served): State<ServedMemberships>) -> Response {
+    served.host.refuse(&served.memberships.session_over_rest())
 }
 
 async fn identity(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
@@ -744,7 +768,7 @@ async fn run_key_revoke(
 }
 
 async fn list_grants(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -754,7 +778,7 @@ async fn list_grants(
         Ok(size) => size,
         Err(_) => {
             return refuse_query(
-                &served,
+                &served.host,
                 &actor,
                 &[operations::MEMBERSHIP_READ],
                 None,
@@ -764,7 +788,7 @@ async fn list_grants(
     };
     if let Some(malformed) = malformed {
         return refuse_query(
-            &served,
+            &served.host,
             &actor,
             &[operations::MEMBERSHIP_READ],
             None,
@@ -778,7 +802,7 @@ async fn list_grants(
 }
 
 async fn create_grant(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Idempotent(idempotency): Idempotent,
     Closed(mut create): Closed<CreateGrant>,
@@ -791,7 +815,7 @@ async fn create_grant(
 }
 
 async fn get_grant(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
@@ -799,7 +823,7 @@ async fn get_grant(
 }
 
 async fn change_grant(
-    served: Served,
+    served: ServedMemberships,
     actor: Arc<permguard_core::authz::Actor>,
     id: String,
     change: permguard_host::membership::grants::GrantChange,
@@ -814,7 +838,7 @@ async fn change_grant(
 }
 
 async fn suspend_grant(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -833,7 +857,7 @@ async fn suspend_grant(
 }
 
 async fn resume_grant(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -844,7 +868,7 @@ async fn resume_grant(
 }
 
 async fn revoke_grant(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -855,16 +879,18 @@ async fn revoke_grant(
 }
 
 /// An enrollment is never a request of its own: refused whoever asks, before any body is read.
-async fn enroll_over_rest(State(served): State<Served>) -> Response {
-    served.refuse(&served.memberships.enroll_over_rest())
+async fn enroll_over_rest(State(served): State<ServedMemberships>) -> Response {
+    served.host.refuse(&served.memberships.enroll_over_rest())
 }
 
-async fn task_session_over_rest(State(served): State<Served>) -> Response {
-    served.refuse(&served.memberships.task_session_over_rest())
+async fn task_session_over_rest(State(served): State<ServedMemberships>) -> Response {
+    served
+        .host
+        .refuse(&served.memberships.task_session_over_rest())
 }
 
 async fn member_sessions(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
@@ -936,28 +962,30 @@ where
 
 /// [`blocking`] on the memberships.
 async fn on_memberships<T: serde::Serialize + Send + 'static>(
-    served: &Served,
+    served: &ServedMemberships,
     call: impl FnOnce(&MembershipsApi) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
     let answered = served
+        .host
         .pool
         .call(super::COMPONENT, &served.memberships, call)
         .await;
-    answer(served, StatusCode::OK, answered)
+    answer(&served.host, StatusCode::OK, answered)
 }
 
 /// [`awaited`] on the memberships.
-async fn awaited_on_memberships<T, F, Fut>(served: &Served, call: F) -> Response
+async fn awaited_on_memberships<T, F, Fut>(served: &ServedMemberships, call: F) -> Response
 where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(Arc<MembershipsApi>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, Refusal>>,
 {
     let answered = served
+        .host
         .pool
         .call_to_end(super::COMPONENT, &served.memberships, call)
         .await;
-    answer(served, StatusCode::OK, answered)
+    answer(&served.host, StatusCode::OK, answered)
 }
 
 /// `POST /host/v1/backup/prepare` (WP-7.8).
@@ -1014,7 +1042,7 @@ async fn run_gc(
 }
 
 async fn list_members(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -1022,7 +1050,7 @@ async fn list_members(
         read_query(query.as_deref(), ["status", "page_size", "page_token"]);
     let Ok(page_size) = page_size.as_deref().map(str::parse::<usize>).transpose() else {
         return refuse_query(
-            &served,
+            &served.host,
             &actor,
             &[operations::MEMBERSHIP_READ],
             None,
@@ -1031,7 +1059,7 @@ async fn list_members(
     };
     if let Some(malformed) = malformed {
         return refuse_query(
-            &served,
+            &served.host,
             &actor,
             &[operations::MEMBERSHIP_READ],
             None,
@@ -1045,7 +1073,7 @@ async fn list_members(
 }
 
 async fn get_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
@@ -1053,7 +1081,7 @@ async fn get_member(
 }
 
 async fn approve_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1067,7 +1095,7 @@ async fn approve_member(
 }
 
 async fn reject_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1081,7 +1109,7 @@ async fn reject_member(
 }
 
 async fn suspend_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1095,7 +1123,7 @@ async fn suspend_member(
 }
 
 async fn resume_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1109,7 +1137,7 @@ async fn resume_member(
 }
 
 async fn fence_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1123,7 +1151,7 @@ async fn fence_member(
 }
 
 async fn accept_import_gaps(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Idempotent(idempotency): Idempotent,
     Closed(mut accept): Closed<permguard_host_core::operations::membership::AcceptImportGaps>,
@@ -1136,7 +1164,7 @@ async fn accept_import_gaps(
 }
 
 async fn change_member_record(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1150,7 +1178,7 @@ async fn change_member_record(
 }
 
 async fn appraise_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1164,7 +1192,7 @@ async fn appraise_member(
 }
 
 async fn plan_member_revoke(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1178,7 +1206,7 @@ async fn plan_member_revoke(
 }
 
 async fn run_member_revoke(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1192,7 +1220,7 @@ async fn run_member_revoke(
 }
 
 async fn replace_control(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Idempotent(idempotency): Idempotent,
     Closed(mut replace): Closed<ReplaceControl>,
@@ -1205,7 +1233,7 @@ async fn replace_control(
 }
 
 async fn release_control(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Idempotent(idempotency): Idempotent,
     Closed(mut release): Closed<ReleaseControl>,
@@ -1218,7 +1246,7 @@ async fn release_control(
 }
 
 async fn sync_membership(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
@@ -1232,7 +1260,7 @@ async fn sync_membership(
 }
 
 async fn verify_member(
-    State(served): State<Served>,
+    State(served): State<ServedMemberships>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,

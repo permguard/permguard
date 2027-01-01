@@ -22,7 +22,7 @@ use permguard_host_core::operations::membership::{
 use super::super::v1;
 use super::super::v1::grant_service_server::GrantService;
 use super::super::v1::membership_service_server::MembershipService;
-use super::{Answer, Served, blank, raw, receipt};
+use super::{Answer, ServedMemberships, blank, raw, receipt};
 use permguard_core::idempotency::Idempotency;
 
 fn task_in(task: v1::MembershipTask) -> TaskView {
@@ -308,7 +308,7 @@ fn changed(changed: MemberChanged) -> Result<Changed, Status> {
 }
 
 #[tonic::async_trait]
-impl MembershipService for Served {
+impl MembershipService for ServedMemberships {
     async fn list_members(
         &self,
         request: Request<v1::ListMembersRequest>,
@@ -904,7 +904,7 @@ fn grant_changed(changed: GrantChanged) -> v1::GrantResponse {
     }
 }
 
-impl Served {
+impl ServedMemberships {
     async fn change_grant(
         &self,
         request: Request<v1::GrantChangeRequest>,
@@ -937,7 +937,7 @@ impl Served {
 /// `permguard.host.v1.GrantService` (Grants and delegation): each rpc one call into the facade
 /// the REST routes call.
 #[tonic::async_trait]
-impl GrantService for Served {
+impl GrantService for ServedMemberships {
     async fn create_grant(
         &self,
         request: Request<v1::CreateGrantRequest>,

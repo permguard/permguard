@@ -103,10 +103,7 @@ impl Service for PeerApiService {
                 );
                 return Ok(());
             };
-            let Some((api, memberships)) = context
-                .host_handles::<HostApi>()
-                .zip(context.host_handles::<MembershipsApi>())
-            else {
+            let Some(api) = context.host_handles::<HostApi>() else {
                 bail!(
                     "`peer.addr` is {configured} and the composition built no Peer API: it has nothing \
                      to serve"
@@ -127,7 +124,7 @@ impl Service for PeerApiService {
                 crate::plane::admission::admitted(
                     super::peer_routes(
                         api,
-                        memberships,
+                        context.host_handles::<MembershipsApi>(),
                         context.config().error_detail(),
                         permguard_host::blocking::store(
                             permguard_host::blocking::Store::PeerApi,

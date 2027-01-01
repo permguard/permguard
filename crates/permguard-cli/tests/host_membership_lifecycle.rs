@@ -537,7 +537,7 @@ fn launch_host(
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(
                     host_api,
-                    Arc::clone(&api),
+                    Some(Arc::clone(&api)),
                     Disclosure::Full,
                     permguard_host::blocking::for_tests(
                         permguard_host::blocking::Store::OperationsApi,

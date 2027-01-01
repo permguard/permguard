@@ -406,7 +406,7 @@ pub async fn peer_api_in(
         address,
         permguard_server::host_api::peer_routes(
             Arc::clone(api.host()),
-            api,
+            Some(api),
             Disclosure::Full,
             pool,
         )

@@ -55,20 +55,21 @@ const WIRE: Wire = Wire::new(COMPONENT);
 pub const PEER_COMPONENT: &str = "peer-api";
 
 /// The Operations API, both transports on one router: the REST routes and the gRPC services, the
-/// path nothing serves answered as the protocol's own "no such thing". The PeerChannel is the Peer
-/// API's: here it is `UNIMPLEMENTED`.
+/// path nothing serves answered as the protocol's own "no such thing". A Host without memberships
+/// serves none of their routes and services. The PeerChannel is the Peer API's: here it is
+/// `UNIMPLEMENTED`.
 ///
 /// Their blocking calls run in `pool`, the Operations API's store pool in a server
 /// ([`permguard_host::blocking::Store::OperationsApi`]).
 pub fn routes(
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
+    memberships: Option<Arc<MembershipsApi>>,
     disclosure: Disclosure,
     pool: Blocking,
 ) -> Routes {
     let rest = http::routes(
         Arc::clone(&api),
-        Arc::clone(&memberships),
+        memberships.clone(),
         disclosure,
         pool.clone(),
     );
@@ -83,24 +84,26 @@ pub fn routes(
 /// `SharedPlaneService` and its REST routes, each call under the token of its caller; every other
 /// path is the Operations API's, `UNIMPLEMENTED` here.
 ///
+/// A Host without memberships serves no PeerChannel: it is `UNIMPLEMENTED` there too.
+///
 /// Its blocking calls and its sessions' frames run in `pool`, the Peer API's store pool in a server
 /// ([`permguard_host::blocking::Store::PeerApi`]).
 pub fn peer_routes(
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
+    memberships: Option<Arc<MembershipsApi>>,
     disclosure: Disclosure,
     pool: Blocking,
 ) -> Routes {
     let mut routes = GrpcServices::default();
-    let peer_served = grpc::Served::new(
-        Arc::clone(&api),
-        Arc::clone(&memberships),
-        disclosure,
-        pool.clone(),
-    )
-    .on_the_peer_api();
+    let peer_served =
+        grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
+    let identity = grpc::ServedIdentity::new(
+        peer_served.clone(),
+        memberships
+            .map(|memberships| grpc::ServedMemberships::new(peer_served.clone(), memberships)),
+    );
     routes.add_service(
-        v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
+        v1::identity_service_server::IdentityServiceServer::new(identity)
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
     );
     routes.add_service(
@@ -148,31 +151,38 @@ pub fn peer_routes(
             }
         },
     ));
-    crate::plane::shared_port(http::peer_routes(api, memberships, disclosure, pool), grpc)
+    crate::plane::shared_port(http::peer_routes(api, disclosure, pool), grpc)
 }
 
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
 pub fn grpc_routes(
     api: Arc<HostApi>,
-    memberships: Arc<MembershipsApi>,
+    memberships: Option<Arc<MembershipsApi>>,
     disclosure: Disclosure,
     pool: Blocking,
 ) -> Routes {
     let mut routes = GrpcServices::default();
-    let served = grpc::Served::new(api, memberships, disclosure, pool);
+    let served = grpc::Served::new(api, disclosure, pool);
+    let memberships =
+        memberships.map(|memberships| grpc::ServedMemberships::new(served.clone(), memberships));
     routes.add_service(
-        v1::identity_service_server::IdentityServiceServer::new(served.clone())
-            .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
+        v1::identity_service_server::IdentityServiceServer::new(grpc::ServedIdentity::new(
+            served.clone(),
+            memberships.clone(),
+        ))
+        .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
     );
     routes.add_service(v1::key_service_server::KeyServiceServer::new(
         served.clone(),
     ));
-    routes.add_service(v1::membership_service_server::MembershipServiceServer::new(
-        served.clone(),
-    ));
-    routes.add_service(v1::grant_service_server::GrantServiceServer::new(
-        served.clone(),
-    ));
+    if let Some(memberships) = memberships {
+        routes.add_service(v1::membership_service_server::MembershipServiceServer::new(
+            memberships.clone(),
+        ));
+        routes.add_service(v1::grant_service_server::GrantServiceServer::new(
+            memberships,
+        ));
+    }
     routes.add_service(v1::evidence_service_server::EvidenceServiceServer::new(
         served.clone(),
     ));

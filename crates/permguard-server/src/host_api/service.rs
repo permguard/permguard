@@ -58,10 +58,7 @@ impl Service for OperationsApiService {
                 );
                 return Ok(());
             };
-            let Some((api, memberships)) = context
-                .host_handles::<HostApi>()
-                .zip(context.host_handles::<MembershipsApi>())
-            else {
+            let Some(api) = context.host_handles::<HostApi>() else {
                 bail!(
                     "`admin.addr` is {configured} and the composition built no Operations API: the \
                      listener has nothing to serve"
@@ -95,7 +92,7 @@ impl Service for OperationsApiService {
                 crate::plane::admission::admitted(
                     super::routes(
                         api,
-                        memberships,
+                        context.host_handles::<MembershipsApi>(),
                         context.config().error_detail(),
                         permguard_host::blocking::store(
                             permguard_host::blocking::Store::OperationsApi,

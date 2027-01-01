@@ -63,6 +63,8 @@ is cut.
   A Host runs one part of each name: one brought by two Planes is the same `Arc` of each, and two different ones refuse the start.
   A `PlaneModule` names the parts its Plane brings in `host_parts`, which has no default: `permguard_server::plane::memberships_and_streams()` gives the memberships and the reads of the streams, as every server had them, and an empty list brings none.
   A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
+  A Host without the memberships serves its own API on both listeners: their routes and services are not there, nor is the PeerChannel on the Peer API.
+  `host_api::routes`, `peer_routes` and `grpc_routes` take the memberships as an `Option` for that.
   The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, and no longer `HostApi`'s.
   What a Host follows is asked of any part: `authz::bootstrap::Joined` is `Coordinators`, and `inventory::SpaceMemberships` is `Followed`.
   A service of the Host reads it with `ServerContext::host_handles`, where each `with_host_handles` adds one handle more; a Plane reads none of them.
