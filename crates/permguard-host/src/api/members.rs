@@ -855,6 +855,18 @@ fn failure(error: MembershipError) -> Failure<Refusal> {
     }
 }
 
+/// The space of this Host `actor`'s token is for: `None` for a token for the Host, and for a
+/// caller without a token.
+fn space_named_by(actor: &Actor) -> Option<permguard_core::identifier::PermguardId> {
+    let audience = match actor {
+        Actor::Authenticated(context) => context.audience(),
+        Actor::Anonymous | Actor::Unmapped { .. } => None,
+    };
+    audience
+        .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok())
+        .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
+}
+
 impl MembershipsApi {
     /// The one membership side of this Host, when it keeps exactly one: what a call that names
     /// no space is about.
@@ -882,14 +894,7 @@ impl MembershipsApi {
     /// APIs: a call to the Operations API carries a token for the space, for its memberships and
     /// grants), or the one side of a Host that keeps one.
     pub(super) fn memberships_of(&self, actor: &Actor) -> Result<&MembershipService, Refusal> {
-        let audience = match actor {
-            Actor::Authenticated(context) => context.audience(),
-            Actor::Anonymous | Actor::Unmapped { .. } => None,
-        };
-        let space = audience
-            .and_then(|audience| permguard_core::identifier::PermguardId::parse(audience).ok())
-            .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
-        match space {
+        match space_named_by(actor) {
             Some(space) => self
                 .sides
                 .iter()
@@ -950,11 +955,7 @@ impl MembershipsApi {
         actor: &Actor,
         id: &[u8; 16],
     ) -> Result<Vec<&MembershipService>, Refusal> {
-        let names_a_space = matches!(actor, Actor::Authenticated(context)
-        if context.audience().is_some_and(|audience| {
-            permguard_core::identifier::PermguardId::parse(audience)
-                .is_ok_and(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
-        }));
+        let names_a_space = space_named_by(actor).is_some();
         let mut sides: Vec<&MembershipService> = self
             .sides()
             .filter(|side| !names_a_space && side.store.membership(id).is_some())
@@ -1217,7 +1218,8 @@ impl MembershipsApi {
     ) -> Result<Members, Refusal> {
         // `membership.read` on the space's selector: each membership it coordinates listed only
         // where its reader reads its whole selector; those it follows as a member, the Host's own,
-        // under `membership.read` on the Host.
+        // under `membership.read` on the Host, in every space of the Host when the call names
+        // none.
         let read = operations::MEMBERSHIP_READ;
         let on_host = self
             .host
@@ -1239,25 +1241,40 @@ impl MembershipsApi {
             .filter(|token| !token.is_empty())
             .map(id_of)
             .transpose()?;
-        let memberships = self.memberships_now_of(actor)?;
-        let viewing = self.viewing(memberships);
-        let mut listed: Vec<MemberView> = memberships
-            .store
-            .memberships()
-            .iter()
-            .filter(|(id, _)| after.is_none_or(|after| *id > after))
-            .filter(|(_, held)| status.is_none_or(|status| held.status == status))
-            .filter(|(_, held)| match held.role {
-                Role::Coordinator => self
-                    .host
-                    .authorization()
-                    .authorize_selector(actor, read, &held.request.selector)
-                    .is_ok(),
-                Role::Member => on_host,
-            })
-            .take(size + 1)
-            .map(|(_, held)| member_view(held, &viewing))
-            .collect();
+        let of_every_side = on_host && self.sides.len() > 1 && space_named_by(actor).is_none();
+        let sides = if of_every_side {
+            self.sides_now()
+        } else {
+            vec![self.memberships_now_of(actor)?]
+        };
+        let mut listed: Vec<MemberView> = Vec::new();
+        for side in sides {
+            let viewing = self.viewing(side);
+            listed.extend(
+                side.store
+                    .memberships()
+                    .iter()
+                    .filter(|(id, _)| after.is_none_or(|after| *id > after))
+                    .filter(|(_, held)| status.is_none_or(|status| held.status == status))
+                    .filter(|(_, held)| match held.role {
+                        // A space's own, never what a call that names none of several is about.
+                        Role::Coordinator => {
+                            !of_every_side
+                                && self
+                                    .host
+                                    .authorization()
+                                    .authorize_selector(actor, read, &held.request.selector)
+                                    .is_ok()
+                        }
+                        Role::Member => on_host,
+                    })
+                    .take(size + 1)
+                    .map(|(_, held)| member_view(held, &viewing)),
+            );
+        }
+        // Each side lists its own by id: one order over them all, so a page ends where the next
+        // one starts whatever side its last row is of.
+        listed.sort_by(|a, b| a.membership_id.cmp(&b.membership_id));
         let next_page_token = if listed.len() > size {
             listed.truncate(size);
             listed

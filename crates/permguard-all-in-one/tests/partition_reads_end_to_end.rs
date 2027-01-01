@@ -732,6 +732,25 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     let released = control(&["release", "--host", &first_host]);
     ok(&released, "released under the Host's token");
     assert_eq!(released.report["ended"], serde_json::json!([]));
+    // What every space of this Host holds as a member, none yet, listed with the Host's token.
+    for (read, answered) in [
+        (
+            "list",
+            serde_json::json!({"members": [], "next_page_token": ""}),
+        ),
+        (
+            "pending",
+            serde_json::json!({"members": [], "next_page_token": ""}),
+        ),
+        ("sessions", serde_json::json!({})),
+    ] {
+        let listed = cli.host(
+            ports.operations,
+            &["host", "members", read, "--host", &first_host],
+        );
+        ok(&listed, read);
+        assert_eq!(listed.report, answered, "{read}");
+    }
     let refused = control(&["release", "--space", DATA_PLANE]);
     assert_eq!(refused.status, 64, "{}", refused.said);
     for named in [&[][..], &["--space", DATA_PLANE][..]] {

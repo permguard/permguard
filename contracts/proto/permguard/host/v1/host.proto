@@ -510,8 +510,10 @@ message TaskLimits {
   uint64 retention_seconds = 5;
 }
 // `GET /host/v1/members?status=&page_size=&page_token=` (WP-4.1), under `membership.read`: empty
-// is every status. Paginated by membership id, as every management list (Management APIs):
-// `page_size` 100 when zero and at most 1 000, `page_token` the last id of the page before.
+// is every status. On a Host of several spaces a token toward the Host lists those each space is a
+// member of, and none a space coordinates. Paginated by membership id, as every management list
+// (Management APIs): `page_size` 100 when zero and at most 1 000, `page_token` the last id of the
+// page before.
 message ListMembersRequest {
   string status = 1;
   uint32 page_size = 2;

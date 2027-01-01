@@ -652,7 +652,7 @@ What a grant allows is the intersection of its whole lineage, read again at ever
 
 A membership is held on two sides, and each answers a token of its own: its coordinator's one for the space, `--space`, its member's one for the Host, `--host`.
 On the member, `list`, `pending`, `get`, `sessions` and `verify` ask `membership.read` on the Host, and `sync`, which only a member runs, `membership.admin`; at the coordinator the first five ask `membership.read` on the membership's selector.
-A Host that holds the memberships of several spaces refuses `list`, `pending` and `sessions` without an id under `--host`, `invalid_argument` naming the spaces: a membership is then named by its id.
+On a Host of several spaces, `list`, `pending` and `sessions` without an id under `--host` answer the memberships every space holds as a member, each naming its space under `member`, and none that a space coordinates.
 `grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence` are the coordinator's alone: they take `--space`, and refuse `--host`.
 Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
 `control release` ends the `control` memberships of every space of the Host.

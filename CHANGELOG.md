@@ -255,7 +255,10 @@ is cut.
   The Operations API answers them on the member's side under a token for its Host, and the command refused `--host`: with a credential that obtains its tokens none of them could be run on a member.
   They now take `--space` at the coordinator or `--host` on the member, as `host members revoke`.
   `grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence`, the coordinator's alone, still refuse `--host`, naming the command and `--space`.
-  On a server of several spaces the API refuses a list under a token for the Host, naming the spaces: a membership is then read by its id.
+- **On a server of several spaces, a token for the Host lists the memberships every space holds as a member.**
+  `GET /host/v1/members`, and `host members list`, `pending` and `sessions` without an id under `--host`, were refused `invalid_argument` naming the spaces, while `get` gave each membership by its id under the same permission, `membership.read` on the Host.
+  They now answer them all, in the order of their ids, each naming its space under `member`.
+  None that a space coordinates is among them: a token for that space lists those, as before.
 - **`host imports gaps accept` takes `--host` too.**
   The Operations API accepts the gaps on the ledger, with a token for the Data Plane that imports it, or on the Host, with a token for the Host, and the command refused `--host`.
 - **An audit action a Plane registers itself keeps the number of the change it records.**

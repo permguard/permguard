@@ -856,8 +856,8 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         assert_eq!(refused.code, "forbidden", "{about:?}: {}", refused.said);
     }
     let on_member = ["--host", member_host.as_str()];
-    // What the member does of its membership takes its Host's token too; a list does not say which
-    // of its two spaces it is about, and what its coordinator alone does is refused by the command.
+    // What the member does of its membership takes its Host's token too, and the lists answer what
+    // both of its spaces hold; what its coordinator alone does is refused by the command.
     let of_member = |args: &[&str]| {
         let mut line = vec!["host", "members", on_member[0], on_member[1]];
         line.extend_from_slice(args);
@@ -871,10 +871,20 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     assert_eq!(held["role"], "member", "{held}");
     assert_eq!(held["status"], "active", "{held}");
     let listed = of_member(&["list"]);
-    assert_eq!(listed.code, "invalid_argument", "{}", listed.said);
+    assert_eq!(listed.status, 0, "{}", listed.said);
+    let rows = listed.report["members"].as_array().expect("the members");
+    assert!(rows.contains(&held), "{rows:?}");
     for space in [BILLING_DP, PAYMENTS_DP] {
-        assert!(listed.said.contains(space), "{space}: {}", listed.said);
+        assert!(
+            rows.iter()
+                .any(|row| row["member"]["identifier"] == space && row["status"] == "active"),
+            "{space}: {rows:?}"
+        );
     }
+    assert!(rows.iter().all(|row| row["role"] == "member"), "{rows:?}");
+    let every = of_member(&["sessions"]);
+    assert_eq!(every.status, 0, "{}", every.said);
+    assert!(every.report.get(&joined).is_some(), "{}", every.report);
     let fenced = of_member(&[
         "fence",
         &joined,

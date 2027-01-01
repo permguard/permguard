@@ -2380,7 +2380,7 @@ pub enum MembersAction {
     },
     /// List pending enrollment requests.
     #[command(
-        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds.\n\nExamples:\n  permguard host members pending --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members pending --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
+        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds, in every space of it.\n\nExamples:\n  permguard host members pending --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members pending --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
     )]
     Pending,
     /// Approve and optionally narrow a pending membership.
@@ -2433,7 +2433,7 @@ pub enum MembersAction {
     Reject(MemberChangeArgs),
     /// List memberships — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds, refused on a Host of several spaces.\n\nExamples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members list --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
+        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds, in every space of it.\n\nExamples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members list --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
     )]
     List {
         /// One page of at most this many memberships, 1 to 1000. Absent, with no --page-token:

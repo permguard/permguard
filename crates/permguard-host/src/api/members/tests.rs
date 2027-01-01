@@ -4086,6 +4086,163 @@ fn two_followers_recorded(tag: &str, trail: Arc<crate::api::testing::Recording>)
     }
 }
 
+/// `req1-iam-community.md` Grants and delegation (`list`, `pending` and `sessions` of what the Host
+/// holds as a member, under `membership.read` on the Host): on a Host of several spaces the Host's
+/// token lists what each space holds as a member, in one order of ids and a page at a time, and
+/// none that a space coordinates, even where the Host holds both sides of one membership.
+#[tokio::test]
+async fn a_hosts_token_lists_what_every_space_of_it_holds_as_a_member() {
+    use crate::api::testing::{DATA_PLANE, admin_toward, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let TwoFollowers {
+        mut api,
+        volume: _volume,
+        one,
+        two,
+        _coordinators: [first, second],
+        stuck: _stuck,
+    } = two_followers("two-listed");
+    // The pages cross the two sides: `70…` and `72…` are of one, `71…` and `73…` of the other.
+    let events = granting(
+        crate::membership::contracts::EVENTS_SHIP.task_type,
+        "plane/data/*",
+    );
+    for (id, coordinator, member) in [(0x70, &second, &two), (0x73, &first, &one)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    member,
+                    vec![events.clone()],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    let reader = bearer(
+        "host-reader",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_READ.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let ids = |members: &[MemberView]| -> Vec<String> {
+        members
+            .iter()
+            .map(|row| row.membership_id.clone())
+            .collect()
+    };
+    let uuid = |byte: u8| Uuid::from_bytes([byte; 16]).to_string();
+    let every = [0x70, 0x71, 0x72, 0x73].map(uuid);
+
+    let listed = api.members(&reader, None, None, None).expect("listed");
+    assert_eq!(ids(&listed.members), every);
+    assert_eq!(listed.next_page_token, "");
+    for (row, member) in listed.members.iter().zip([&two, &one, &two, &one]) {
+        assert_eq!(row.role, "member");
+        assert_eq!(row.member, (&member.host_ref()).into(), "its own space");
+        // The same row a read by its id gives.
+        assert_eq!(api.member(&reader, &row.membership_id).expect("read"), *row);
+        assert!(
+            api.member_sessions(&reader, &row.membership_id)
+                .expect("its sessions")
+                .sessions
+                .is_empty()
+        );
+    }
+
+    // A page at a time, no row lost or repeated.
+    for size in 1..=4 {
+        let mut read = Vec::new();
+        let mut token = String::new();
+        loop {
+            let page = api
+                .members(&reader, None, Some(size), Some(&token))
+                .expect("a page");
+            assert!(page.members.len() <= size);
+            read.extend(ids(&page.members));
+            if page.next_page_token.is_empty() {
+                break;
+            }
+            token = page.next_page_token;
+        }
+        assert_eq!(read, every, "pages of {size}");
+    }
+
+    // By status.
+    let of_status = |api: &MembershipsApi, status: &str| {
+        ids(&api
+            .members(&reader, Some(status), None, None)
+            .expect("listed")
+            .members)
+    };
+    assert_eq!(of_status(&api, "pending"), every);
+    assert!(of_status(&api, "active").is_empty());
+
+    // A token for a space lists that space's alone, under what it carries there.
+    assert!(
+        api.members(&admin_toward(DATA_PLANE), None, None, None)
+            .is_ok_and(|listed| ids(&listed.members) == [uuid(0x71), uuid(0x73)])
+    );
+    // Without `membership.read` on the Host nothing is listed, and a caller that holds it on a
+    // selector alone is still asked which space it means.
+    crate::api::testing::grant_to("no-host", &[operations::MEMBERSHIP_READ], "plane/data/*");
+    let refused = api
+        .members(&actor("no-host"), None, None, None)
+        .expect_err("which space?");
+    assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
+    for space in [IDLE, DATA_PLANE, SHOP] {
+        assert!(format!("{refused:?}").contains(space), "{refused:?}");
+    }
+    let refused = api
+        .members(&actor("nobody"), None, None, None)
+        .expect_err("no right");
+    assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+
+    // Both sides of one membership on this Host: the member's row alone, whatever the caller may
+    // read of the coordinator's.
+    let coordinating = Arc::clone(&api.sides[0]);
+    let third = Host::new("two-listed-m3");
+    let following = Arc::new(MembershipService {
+        space: api.sides[1].space.clone(),
+        store: Arc::clone(&third.store),
+        contracts: Arc::clone(&coordinating.contracts),
+        connector: None,
+        control: None,
+        appraisal: crate::membership::appraisal::tests::appraisal(),
+        live: Arc::default(),
+        shipping: None,
+        importing: None,
+    });
+    give_sides(&mut api, vec![Arc::clone(&coordinating)]);
+    let (id, pending) = enrolled(&api, &third, "two-listed-both").await;
+    third
+        .store
+        .join(
+            &Applying::for_tests(0x74),
+            &pending,
+            permguard_core::time::unix_now(),
+        )
+        .expect("joined");
+    give_sides(&mut api, vec![coordinating, following]);
+    let both = api
+        .members(&admin(), None, None, None)
+        .expect("listed")
+        .members;
+    assert_eq!(ids(&both), std::slice::from_ref(&id));
+    assert_eq!(both[0].role, "member");
+    let at_its_coordinator = api
+        .members(&admin_toward(IDLE), None, None, None)
+        .expect("listed")
+        .members;
+    assert_eq!(ids(&at_its_coordinator), [id]);
+    assert_eq!(at_its_coordinator[0].role, "coordinator");
+}
+
 /// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two
 /// Data Planes each follow their own Control Plane: the Host's token is what a replace and a
 /// release ask, and a token for a space carries neither. A replace is told which space it is

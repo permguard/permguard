@@ -2209,7 +2209,7 @@
       "get": {
         "operationId": "listMembers",
         "summary": "The memberships",
-        "description": "Under `membership.read` (WP-4.1). Both roles: the ones this Host coordinates, each listed where the caller holds it on the membership's whole selector, a token toward the coordinating space (`--space`), and the ones it is a member of, listed where it is held on the Host, a token toward the Host (`--host`). On a Host that keeps the memberships of several spaces a call that names none of them is refused `invalid_argument` naming them. Paginated by membership id, as every management list (Management APIs): `page_size` 100 when absent or 0, at most 1 000, and `page_token`.",
+        "description": "Under `membership.read` (WP-4.1). Both roles: the ones this Host coordinates, each listed where the caller holds it on the membership's whole selector, a token toward the coordinating space (`--space`), and the ones it is a member of, listed where it is held on the Host, a token toward the Host (`--host`). On a Host that keeps the memberships of several spaces, a token toward the Host lists those each space is a member of, each naming its space, and none a space coordinates; without `membership.read` on the Host, a call that names no space is refused `invalid_argument` naming them. Paginated by membership id, as every management list (Management APIs): `page_size` 100 when absent or 0, at most 1 000, and `page_token`.",
         "parameters": [
           {
             "name": "status",
