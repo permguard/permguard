@@ -230,7 +230,7 @@ Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones 
 | `host audit`                           | Operations API | `--space` | audit trails, signed checkpoints and exports                       |
 | `host audit copy`                      | configuration  |           | the trails a stopped server keeps in PostgreSQL and S3, copied     |
 | `host streams`                         | Operations API | `--space` | the streams the Host produces and consumes                         |
-| `host imports`                         | Operations API | `--space` | the gaps of the history a Data Plane imports                       |
+| `host imports`                         | Operations API | either    | the gaps of the history a Data Plane imports                       |
 | `host plans`                           | Operations API | `--host`  | plan receipts and the countersignature dual control requires       |
 | `host backup`                          | Operations API | `--host`  | application-consistent backups                                     |
 | `host holds`                           | volume         |           | legal and incident holds that keep ledgers from garbage collection |
@@ -248,8 +248,9 @@ A call through the Operations API carries a token for what it is about, named by
 | Option                 | Names                                                                             | Taken by                                                                                                                      |
 | ---------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/platform/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential`, `members control` |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members` but `control`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                          |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members` but `control`, `streams` but `list`, `audit`, `keys` but `list`                                                     |
 | either                 | the space that coordinates a membership, or the Host of its member                | `members list`, `pending`, `get`, `sync`, `sessions`, `verify`, `revoke`                                                      |
+| either                 | the Data Plane that imports, or the Host that runs it                             | `imports`                                                                                                                     |
 
 The token is asked for that destination, and the operation is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
 A credential that obtains its tokens, an SVID or a JWT, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
@@ -655,9 +656,9 @@ A Host that holds the memberships of several spaces refuses `list`, `pending` an
 `grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence` are the coordinator's alone: they take `--space`, and refuse `--host`.
 Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
 `control release` ends the `control` memberships of every space of the Host.
-So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
 One it cannot end keeps no other in force: the release is then refused, naming each that is not known to have ended, with its status and why, and each that ended; asked again, it ends what is left.
-At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission ends the other side.
+So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
+At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission is accepted on the other side.
 `control replace` moves one space: on a Host where several follow a Control Plane, `--space` beside `--host` names it, refused `invalid_argument` with their identifiers without it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.
 
@@ -767,11 +768,12 @@ The partition's Audit Plane holds the same trails as shipped; [`audit`](#audit) 
 
 ## host streams
 
-The streams the Host produces and consumes, read through the Operations API, the token asked for the space `--space` names, under `streams.read`.
+The streams the Host produces and consumes, read through the Operations API, under `streams.read`.
+`list` names every stream of the Host, its token asked for the Host `--host` names; the others are about one stream, their token asked for the space `--space` names.
 `frontier` and `runs` are also read under `frontier.read`, which reads where each run stands and no record.
 
 ```sh
-permguard host --space <IDENTIFIER> streams list [OPTIONS]
+permguard host --host <IDENTIFIER> streams list [OPTIONS]
 permguard host --space <IDENTIFIER> streams frontier [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
 permguard host --space <IDENTIFIER> streams signers [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
 permguard host --space <IDENTIFIER> streams runs [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
@@ -830,7 +832,7 @@ Set it longer to keep it longer; `host.stream.run_unshipped` in the log and `deg
 The history a Host imports from its coordinator for `shared` consistency, and its gaps.
 
 ```sh
-permguard host --space <IDENTIFIER> imports gaps accept [OPTIONS] --resource <RESOURCE> --origin <ORIGIN> --run <RUN> --reason <REASON>
+permguard host (--space|--host) <IDENTIFIER> imports gaps accept [OPTIONS] --resource <RESOURCE> --origin <ORIGIN> --run <RUN> --reason <REASON>
 ```
 
 | Flag                    | Meaning                                                                                   |
@@ -840,7 +842,8 @@ permguard host --space <IDENTIFIER> imports gaps accept [OPTIONS] --resource <RE
 | `--run <RUN>`           | the origin's run, 32 hex digits                                                           |
 | `--reason <REASON>`     | why the missing history may be decided without, recorded in the audit trail               |
 
-`gaps accept` accepts the open gaps of one origin's run over one ledger, under `membership.admin`: `shared-bounded` then decides again without the missing history.
+`gaps accept` accepts the open gaps of one origin's run over one ledger, under `membership.admin`: on the ledger with the Data Plane's token, `--space`, or on the Host with its own, `--host`.
+`shared-bounded` then decides again without the missing history.
 The gaps stay on the record, marked when and by whom, the acceptance is audited `host.imports.gap_accepted`, and the run is still not imported past them.
 
 ```sh

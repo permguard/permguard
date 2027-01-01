@@ -222,6 +222,8 @@ is cut.
   They now take `--space` at the coordinator or `--host` on the member, as `host members revoke`.
   `grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence`, the coordinator's alone, still refuse `--host`, naming the command and `--space`.
   On a server of several spaces the API refuses a list under a token for the Host, naming the spaces: a membership is then read by its id.
+- **`host imports gaps accept` takes `--host` too.**
+  The Operations API accepts the gaps on the ledger, with a token for the Data Plane that imports it, or on the Host, with a token for the Host, and the command refused `--host`.
 
 ## [0.4.4] - 2026-12-30
 

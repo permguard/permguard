@@ -537,9 +537,9 @@ pub enum Command {
         /// The Host a call through the Operations API is about, by its identifier,
         /// `…/host/<host_id>`: its token's resource, for what is the Host's own (its identity,
         /// keys, configuration, status, plans, backups, credentials, its trust of the Authority
-        /// Plane, the coordinators it follows, `members control`, and the memberships it holds as
+        /// Plane, the coordinators it follows, `members control`, the memberships it holds as
         /// their member, `members list`, `pending`, `get`, `sync`, `sessions`, `verify` and
-        /// `revoke`).
+        /// `revoke`, and what it imports).
         #[arg(long, global = true, value_name = "IDENTIFIER")]
         host: Option<String>,
         /// The space a call through the Operations API is about, by its Plane's identifier: its

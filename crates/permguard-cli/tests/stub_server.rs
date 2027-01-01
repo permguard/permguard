@@ -2796,6 +2796,51 @@ fn host_members_take_the_host_where_its_member_side_answers() {
     }
 }
 
+/// `host imports gaps accept` takes a token for the Data Plane that imports, `--space`, or for its
+/// Host, `--host`, as the Operations API answers both; the two together reach nothing.
+#[test]
+fn host_imports_take_the_space_or_its_host() {
+    const SPACE: &str = "permguard://cluster.local/global/local-region/platform/data-plane/default";
+    let host =
+        format!("permguard://cluster.local/global/local-region/platform/host/{TRUST_HOST_ID}");
+    for (at, (named, sent)) in [
+        (&["--space", SPACE][..], true),
+        (&["--host", &host][..], true),
+        (&["--host", &host, "--space", SPACE][..], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let stub = serve_owned(HashMap::new());
+        let endpoint = format!("http://{}", stub.address);
+        let dir = scratch(&format!("imports-accept-{at}"));
+        let mut line = vec!["--host-endpoint", &endpoint, "host", "imports", "gaps"];
+        line.extend_from_slice(&[
+            "accept",
+            "--resource",
+            "plane/data/tenant/platform/profile/native/zone/01a0/ledger/01a1",
+            "--origin",
+            "0198f2aa-0000-7000-8000-000000000002",
+            "--run",
+            "fb70fb70fb70fb70fb70fb70fb70fb70",
+            "--reason",
+            "history before 2026-11 is not needed",
+        ]);
+        line.extend_from_slice(named);
+        let answered = run(&dir, &line);
+        let reached = stub
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.starts_with("POST /host/v1/imports/gaps/accept"));
+        assert_eq!(reached, sent, "{named:?}: {}", stderr(&answered));
+        if !sent {
+            assert_eq!(answered.status.code(), Some(64), "{}", stderr(&answered));
+        }
+    }
+}
+
 /// `host members revoke`: a membership ends at its coordinator, named by `--space`, or on its
 /// member, named by `--host`: either reaches the Operations API, and the two together do not.
 #[test]

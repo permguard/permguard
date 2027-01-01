@@ -48,7 +48,8 @@ pub(crate) fn volume_of(globals: &Globals) -> Result<std::path::PathBuf, Failure
 
 /// What a call through the Operations API is about (`req1-iam-community.md` APIs, CL CLI): the
 /// Host, `--host`, for what is the Host's own, or a space, `--space`, for its memberships, grants,
-/// streams, trails, imports and key sets; its token is asked for that destination.
+/// streams, trails, imports and key sets, some of which the Host answers for too; its token is
+/// asked for that destination.
 #[derive(Debug, Clone, Default)]
 pub struct About {
     pub host: Option<permguard_core::identifier::PermguardId>,
@@ -187,7 +188,7 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
         HostAction::Status => ("host status", Takes::Host),
         HostAction::Plans { .. } => ("host plans", Takes::Host),
         HostAction::Backup { .. } => ("host backup", Takes::Host),
-        HostAction::Imports { .. } => ("host imports", Takes::Space),
+        HostAction::Imports { .. } => ("host imports", Takes::Either),
         HostAction::Authority { .. } => ("host authority", Takes::Host),
         HostAction::Credential { .. } => ("host credential", Takes::Host),
         HostAction::Spaces { .. } => ("host spaces", Takes::Neither),
