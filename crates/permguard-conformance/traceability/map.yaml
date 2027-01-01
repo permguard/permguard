@@ -1480,6 +1480,10 @@ sections:
       - crates/permguard-postgres/tests/silence.rs::a_unit_rolled_back_on_a_silent_connection_gives_its_place_back
       - crates/permguard-postgres/tests/silence.rs::a_listener_on_a_silent_database_tells_it_and_stops
       - crates/permguard-postgres/tests/silence.rs::a_server_that_refuses_tls_is_never_spoken_to_in_the_clear
+      - crates/permguard-postgres/tests/lost.rs::a_connection_lost_at_a_caller_s_statement_keeps_nothing_and_leaves_the_pool
+      - crates/permguard-postgres/tests/lost.rs::a_connection_lost_at_the_commit_is_told_as_possibly_applied_and_never_run_again
+      - crates/permguard-postgres/tests/lost.rs::a_unit_tells_a_commit_with_no_answer_from_one_never_asked
+      - crates/permguard-postgres/tests/lost.rs::a_connection_the_server_ends_as_a_unit_begins_leaves_the_pool
       - crates/permguard-postgres/tests/attempts.rs::attempts_on_a_database_that_does_not_answer_leave_no_thread_and_no_socket
       - crates/permguard-all-in-one/tests/silent_database.rs::a_start_on_a_database_that_does_not_answer_ends_within_its_wait_and_says_so
       - crates/permguard-host-postgres/tests/mutations.rs::an_operation_is_kept_whole_and_a_retry_learns_its_answer

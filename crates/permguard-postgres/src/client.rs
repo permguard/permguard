@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::error::Severity;
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{AsyncMessage, Error, NoTls, Socket};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -93,6 +94,17 @@ impl Driven {
     }
 }
 
+/// Whether `error` is the server's word that it ends the connection, as it does when it is shut
+/// down: whatever it was asked, it answers nothing more on it.
+pub(crate) fn ends_the_connection(error: &Error) -> bool {
+    error.as_db_error().is_some_and(|said| {
+        matches!(
+            said.parsed_severity(),
+            Some(Severity::Fatal | Severity::Panic)
+        )
+    })
+}
+
 /// An open connection. It blocks the thread that calls it, which may not be one that drives
 /// asynchronous tasks; so does dropping it.
 pub(crate) struct Client {
@@ -103,8 +115,9 @@ pub(crate) struct Client {
     runtime: Option<Runtime>,
     /// How long an answer given at once is waited for.
     wait: Duration,
-    /// Whether an answer did not come within its bound: nothing else is asked on the connection.
-    silent: bool,
+    /// Whether an answer did not come within its bound, or was that the server ends the connection:
+    /// nothing else is asked on it.
+    over: bool,
 }
 
 impl Client {
@@ -123,7 +136,7 @@ impl Client {
                 },
                 runtime: Some(runtime),
                 wait: config.wait,
-                silent: false,
+                over: false,
             }),
             Err(error) => {
                 // Not waited for: the resolver may still be asking, and a runtime dropped waits
@@ -136,7 +149,7 @@ impl Client {
 
     /// Whether nothing more can be asked on the connection.
     pub(crate) fn is_closed(&self) -> bool {
-        self.silent
+        self.over
             || self
                 .asking
                 .as_ref()
@@ -149,16 +162,20 @@ impl Client {
         bound: Bound,
         work: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, Error>,
     ) -> Result<T, SqlError> {
-        let (false, Some(asking), Some(runtime)) = (self.silent, &self.asking, &self.runtime)
-        else {
+        let (false, Some(asking), Some(runtime)) = (self.over, &self.asking, &self.runtime) else {
             return Err(SqlError::Closed);
         };
         let driven = &mut self.driven;
         let answer = async {
             let mut work = pin!(work(asking));
             poll_fn(|context| {
-                driven.run(context)?;
-                work.as_mut().poll(context)
+                let moved = driven.run(context);
+                // The statement's answer comes before the connection's end, which may have arrived
+                // with it: a server that ends a connection says why, or that it did the work.
+                match (work.as_mut().poll(context), moved) {
+                    (Poll::Pending, Err(ended)) => Poll::Ready(Err(ended)),
+                    (answered, _) => answered,
+                }
             })
             .await
         };
@@ -169,12 +186,13 @@ impl Client {
                 match runtime.block_on(async { timeout(bound, answer).await }) {
                     Ok(answered) => answered,
                     Err(_) => {
-                        self.silent = true;
+                        self.over = true;
                         return Err(SqlError::Silent(bound));
                     }
                 }
             }
         };
+        self.over |= answered.as_ref().is_err_and(ends_the_connection);
         answered.map_err(SqlError::Db)
     }
 
@@ -201,12 +219,13 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         // With nobody left to ask, the connection says goodbye to the server and ends. One that
-        // stopped answering would say it after the answer it still waits for: it is closed as is.
+        // stopped answering would say it after the answer it still waits for, and one the server
+        // ends has nobody to say it to: each is closed as is.
         self.asking = None;
         let Some(runtime) = self.runtime.take() else {
             return;
         };
-        if !self.silent {
+        if !self.over {
             let driven = &mut self.driven;
             let goodbye = poll_fn(|context| match driven.run(context) {
                 Ok(false) => Poll::Pending,

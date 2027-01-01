@@ -194,6 +194,11 @@ is cut.
   The whole opening of a connection now ends within 10 seconds, over every address of the host together: the name, TLS and the sign-in included.
   The failure says `connecting: the database accepted the connection and did not answer in 10s`; with several addresses, what each one did.
   What Permguard asks the database of its own, outside a caller's statements, ends within the same time, and the connection is then closed.
+- **A change whose commit the database did not answer is told as possibly made.**
+  Before, on `postgresql-s3`, a connection that ended at the commit was told outside a mutation as `connection closed`, and a mutation that a database shut down meanwhile ended was told as not made; both may have been kept.
+  The failure now says `the database did not answer the commit, and may have kept what the unit of work did`, then what ended the connection, and the commit is never asked again.
+  What a server says as it ends a connection is told too, where it could be lost behind `connection closed`, and a connection ended so is given to nobody else.
+  For Rust callers, `permguard_postgres::SqlError` has the case `Unanswered`.
 - **A database that refuses TLS is never spoken to in the clear.**
   With `storage.postgresql.tls: verified`, the default, a server that answered the request for TLS with a refusal was spoken to in clear text all the same: the user's name was sent, and its password was proved, or sent when that server asked for it in clear.
   Anyone on the way could answer so, and releases up to 0.4.4 accept it.

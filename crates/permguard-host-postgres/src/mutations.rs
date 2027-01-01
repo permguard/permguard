@@ -468,15 +468,14 @@ impl PostgresMutations {
                 }
                 Ok(Ended::Applied)
             }
-            // The database answered the commit with an error of its own: it kept nothing.
-            Err(error) if error.code().is_some() => Err(error.into()),
             // No answer: the connection went before the database said what it did, and the
             // operation may be kept whole. The caller reads the state before it retries; a
             // retry of the same request learns the answer from the operation's row.
-            Err(error) => Err(Stopped::Unrecorded(format!(
-                "the database did not answer the commit of the mutation: {error}"
-            ))
-            .into()),
+            Err(error @ SqlError::Unanswered(_)) => {
+                Err(Stopped::Unrecorded(error.to_string()).into())
+            }
+            // The database answered with an error of its own, or was not asked: it kept nothing.
+            Err(error) => Err(error.into()),
         }
     }
 }

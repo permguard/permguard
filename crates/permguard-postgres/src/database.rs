@@ -41,6 +41,7 @@ use tokio_postgres::types::{FromSql, ToSql};
 
 use crate::client::{
     AT_ONCE, Bound, Client, KEEPALIVE_IDLE, KEEPALIVE_INTERVAL, KEEPALIVE_RETRIES,
+    ends_the_connection,
 };
 
 /// The units of work this process ended, by how: `committed`, `refused` by their own rule, or
@@ -196,6 +197,9 @@ pub enum SqlError {
     /// The database did not answer in the time this crate waits for a statement of its own; the
     /// connection is closed.
     Silent(Duration),
+    /// The database did not answer the commit of a unit of work: the connection was lost first, and
+    /// the unit may be kept whole. Who made it reads the state before making it again.
+    Unanswered(Box<SqlError>),
     /// A statement of the unit failed before, and the database keeps nothing of the unit: what
     /// that statement was answered.
     Failed {
@@ -219,6 +223,11 @@ impl std::fmt::Display for SqlError {
             Self::Silent(bound) => {
                 write!(formatter, "the database did not answer in {bound:?}")
             }
+            Self::Unanswered(lost) => write!(
+                formatter,
+                "the database did not answer the commit, and may have kept what the unit of work \
+                 did: {lost}"
+            ),
             Self::Failed { detail, .. } => {
                 write!(
                     formatter,
@@ -242,7 +251,7 @@ impl SqlError {
     pub fn code(&self) -> Option<&SqlState> {
         match self {
             Self::Db(error) => error.code(),
-            Self::Closed | Self::Silent(_) => None,
+            Self::Closed | Self::Silent(_) | Self::Unanswered(_) => None,
             Self::Failed { code, .. } => code.as_ref(),
         }
     }
@@ -784,11 +793,25 @@ impl Unit {
     ///
     /// A unit one of whose statements failed is not committed: the database would undo it and
     /// say nothing, so the unit answers what that statement was answered.
+    ///
+    /// A commit the connection was lost at is [`SqlError::Unanswered`]: the unit may be kept.
     pub fn commit(&self) -> Result<(), SqlError> {
         if let Some(failure) = self.failure() {
             return Err(failure);
         }
-        self.batch_execute("COMMIT")?;
+        self.batch_execute("COMMIT").map_err(|error| match error {
+            // Never asked: nothing of the unit is kept.
+            SqlError::Closed => error,
+            // The commit refused: the database kept nothing.
+            SqlError::Db(ref said)
+                if said.as_db_error().is_some() && !ends_the_connection(said) =>
+            {
+                error
+            }
+            // No answer, or the word of a server that ends the connection, which says nothing of
+            // the commit: one shut down while it waits for a replica has made it.
+            lost => SqlError::Unanswered(Box::new(lost)),
+        })?;
         self.ended.store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
