@@ -1685,7 +1685,8 @@ mod tests {
         let uri = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
         let (certificate, _) = ca.issue_serial(uri, &SERIAL[2..]);
         let crl = pem_crl(&ca.crl_pem(&[&certificate])).expect("a CRL");
-        verify_named(&[certificate.clone()], &[ca.der()], None, now()).expect("as it was issued");
+        verify_named(std::slice::from_ref(&certificate), &[ca.der()], None, now())
+            .expect("as it was issued");
         check_full_crl(&crl).expect("as it was issued");
         // 0080 is 128, its first octet the sign: the shortest form of it.
         let same = [0x02, 0x02, 0x00, 0x80];
