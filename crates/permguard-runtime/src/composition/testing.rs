@@ -211,22 +211,28 @@ impl TestHost {
         name: &str,
         settings: &[(&str, &str)],
     ) -> Config {
-        let (cert, key) = (
-            self.directory.join(format!("{name}.pem")),
-            self.directory.join(format!("{name}.key")),
-        );
-        permguard_host::credential::testing::write_credential(
-            &cert,
-            &key,
-            &format!("permguard://cluster.local/global/local-region/platform/data-plane/{name}"),
-        )
-        .expect("the Data Plane's credential");
-        let (cert, key) = (cert.display().to_string(), key.display().to_string());
+        let (cert, key) = self.credential(&format!("data-plane/{name}"));
         let named = [
             (DATA_CREDENTIAL.cert, cert.as_str()),
             (DATA_CREDENTIAL.key, key.as_str()),
         ];
         self.config(composition, &[&named[..], settings].concat())
+    }
+
+    /// Writes the credential of the Plane `named`, `<kind>/<name>`: its certificate and its key.
+    pub(super) fn credential(&self, named: &str) -> (String, String) {
+        let file = named.replace('/', "-");
+        let (cert, key) = (
+            self.directory.join(format!("{file}.pem")),
+            self.directory.join(format!("{file}.key")),
+        );
+        permguard_host::credential::testing::write_credential(
+            &cert,
+            &key,
+            &format!("permguard://cluster.local/global/local-region/platform/{named}"),
+        )
+        .expect("the Plane's credential");
+        (cert.display().to_string(), key.display().to_string())
     }
 
     /// This Host with a Data Plane and its own ring, as the phases before its capabilities leave it.

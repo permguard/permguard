@@ -144,8 +144,7 @@ fn local_mirror(
 ) -> Option<(Arc<Ring>, Arc<Deferred>)> {
     let (sides, rings) = (&capabilities.memberships.sides, &capabilities.rings);
     let both_planes_mirror = sides.coordinating().next().is_some()
-        && sides.following().next().is_some()
-        && identified.config.mirrors_enabled();
+        && sides.following().any(|side| keeps_copies(identified, side));
     let local_mirror = both_planes_mirror
         .then(|| rings.kept(POLICY_MIRROR.ring))
         .flatten();
@@ -163,6 +162,16 @@ fn local_mirror(
         .task_slots
         .of_the_only_space((POLICY_MIRROR.task_type, POLICY_MIRROR.version));
     local_mirror.zip(local_mirror_slot)
+}
+
+/// Whether the Plane of `side`'s space mirrors what its Control Plane publishes, as its own
+/// configuration says: one of a list is asked by its entry.
+fn keeps_copies(identified: &Identified, side: &Side) -> bool {
+    identified
+        .placed
+        .iter()
+        .filter(|placed| placed.space.plane_id() == side.space.plane_id())
+        .any(|placed| placed.served.config.mirrors_enabled())
 }
 
 /// What the Plane of `side`'s space is handed of its memberships.
@@ -212,7 +221,7 @@ fn members(
         });
     } else {
         let tasks = own.map(|own| own as Arc<dyn MirrorTasks>);
-        members.mirror_tasks = match local_mirror {
+        members.mirror_tasks = match local_mirror.filter(|_| keeps_copies(identified, side)) {
             Some((attest, slot)) => Some(Arc::new(
                 permguard_host::membership::local::LocalMirrors::new(
                     tasks,
@@ -226,4 +235,100 @@ fn members(
         members.import_receipts = capabilities.slots.import_receipts.get(&plane_id).cloned();
     }
     members
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::config::SETTING_MIRRORS_ENABLED;
+    use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
+    use permguard_host::composition::{CONTROL_ATTEST, Declaration, Registration, RingCustody};
+    use permguard_host::membership::local::LOCAL_TASK;
+    use permguard_host::membership::record::ContractRole;
+
+    use super::super::super::testing::TestHost;
+    use super::*;
+
+    fn control() -> Declaration {
+        Declaration::new("control")
+            .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
+            .receives_runs()
+            .fences_tenants()
+            .learns_revoked_hosts()
+            .coordinates_registrations()
+            .task(&POLICY_MIRROR, ContractRole::Provider)
+    }
+
+    fn data() -> Declaration {
+        Declaration::new("data").task(&POLICY_MIRROR, ContractRole::Consumer)
+    }
+
+    /// Each Data Plane of a list mirrors the Control Plane beside it when its own entry asks for
+    /// mirrors, whatever the configuration of the process, which holds no entry's settings.
+    #[tokio::test]
+    async fn each_data_plane_of_a_list_mirrors_the_control_plane_beside_it_by_its_entry() {
+        let host = TestHost::new("composed-mirrors");
+        host.administered();
+        host.signing();
+        let composition = host
+            .composition()
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
+            .with_declared_settings(CONTROL_CREDENTIAL.settings())
+            .with_declared_settings(DATA_CREDENTIAL.settings())
+            .with_declared_settings([SETTING_MIRRORS_ENABLED])
+            .with_plane_declaration(|_| Some(("control", true, control())))
+            .with_plane_declaration(|_| Some(("data", true, data())));
+        let (cert, key) = host.credential("control-plane/default");
+        let config = host
+            .config(
+                &composition,
+                &[
+                    (CONTROL_CREDENTIAL.cert, cert.as_str()),
+                    (CONTROL_CREDENTIAL.key, key.as_str()),
+                ],
+            )
+            .with_plane_instances(
+                "data",
+                [("mirroring", "true"), ("serving", "false")]
+                    .map(|(name, mirrors)| {
+                        host.data_plane(&composition, name, &[(SETTING_MIRRORS_ENABLED, mirrors)])
+                    })
+                    .to_vec(),
+            );
+        let (storage, identified) = host.identified_with(&composition, &config);
+        let declared = [control(), data()];
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+        let prepared = composition
+            .prepare(
+                &host.file(),
+                &declared,
+                &storage,
+                &identified,
+                &capabilities,
+            )
+            .await
+            .expect("the Host");
+
+        let registered = composition
+            .register_planes(&storage, &identified, &capabilities, prepared)
+            .await
+            .expect("the Planes");
+
+        let server = &registered.prepared.context.server;
+        let mirrors: Vec<bool> = server
+            .plane_instances("data")
+            .iter()
+            .map(|plane| {
+                let handles = server
+                    .plane_handles::<Registration>(plane.key)
+                    .expect("its handles");
+                let tasks = handles.mirror_tasks().expect("its tasks").mirror_tasks();
+                tasks.iter().any(|task| task.task_id == LOCAL_TASK)
+            })
+            .collect();
+        assert_eq!(mirrors, [true, false]);
+    }
 }

@@ -136,6 +136,8 @@ is cut.
 - **For Rust callers, a Host that ended or did not start releases its clock.**
   The clock kept whoever records its anomalies, and the trails it records to read the clock, so their files stayed open until the process ended.
   `permguard_host::time::TimeGuard::observe` takes an observer by reference and hears it only while its owner keeps it.
+- **A Data Plane of a `dataPlane` list mirrors the Control Plane of its own process when its entry turns mirrors on.**
+  Before, the process was asked, which holds the settings of no entry, so that Data Plane mirrored nothing of the Control Plane beside it.
 - **A start that fails before the server runs ends what it had started before it returns.**
   Before, its background tasks were asked to end and not waited for, and the work one had handed to a thread went on with the volume in its hands, so the next start in the same process could find it held.
   They now have one second together, and each one still running then is named in the `server.tasks_left` warning; the failure reported stays the same.
