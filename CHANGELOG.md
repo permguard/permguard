@@ -360,6 +360,9 @@ is cut.
   A token is issued wholly before a change or wholly after it, as before.
   A change, or a token, that waits longer than half of `limits.request_timeout` is refused, `503`, and nothing of it is done: ask again.
   In one database the Authority Planes of several spaces wait for each other.
+- **A list of Identity Sources is read over gRPC whatever their CRLs weigh.**
+  Before, the client read at most 4 MiB over gRPC, and one source with 16 full CRLs is larger: `permguard authority identity-sources list` failed on it, and over REST it did not.
+  A page now ends before its sources pass 32 MiB, so it may hold fewer than `page_size`: read on until `next_page_token` is empty, as the command does.
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.

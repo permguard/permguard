@@ -1902,6 +1902,77 @@ fn the_client_reads_the_revocations_and_revokes_a_host_over_both_transports() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// D-047: the client reads every source of a tenant over either transport, whatever their CRLs
+/// weigh: here more together than gRPC's own limit for one message, 4 MiB.
+#[test]
+fn the_client_reads_the_sources_whatever_their_crls_weigh_over_both_transports() {
+    use permguard_authority_contract::management::IdentitySource;
+
+    const SOURCES: usize = 8;
+    let dir = scratch("client-heavy-sources");
+    let (ca, certificate, key) = pki(&dir);
+    let served = serve(&dir, &certificate, &key, true);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let transports = ["https", "grpcs"].map(|scheme| managing(scheme, &served, &ca));
+    let mut written = 0;
+    for at in 0..SOURCES {
+        let name = format!("heavy-{at}");
+        let anchor = permguard_host_core::x509::testing::Ca::new(&name, None);
+        // Two CRLs of about 250 KB, what one request carries.
+        let crls: Vec<Value> = (0..2)
+            .map(|_| serde_json::json!({ "pem": anchor.crl_pem_listing(12_400) }))
+            .collect();
+        written += crls.iter().map(|crl| crl.to_string().len()).sum::<usize>();
+        let settings = serde_json::json!({ "anchor": { "pem": anchor.pem() }, "crl": crls });
+        transports[at % 2]
+            .create_identity_source(
+                &format!("create-{at}"),
+                "platform",
+                &IdentitySource {
+                    name,
+                    kind: "x509".to_owned(),
+                    r#type: Some("administration".to_owned()),
+                    state: None,
+                    settings: serde_json::from_value(settings).expect("settings"),
+                },
+                &permguard_client::authority::SourceTerms::default(),
+            )
+            .unwrap_or_else(|failure| panic!("heavy-{at}: {}", failure.detail));
+    }
+    assert!(written > 4 * 1024 * 1024, "{written}");
+    for client in &transports {
+        let (mut read, mut page) = (Vec::new(), None);
+        loop {
+            let listed = client
+                .identity_sources("platform", None, page.as_deref())
+                .unwrap_or_else(|failure| panic!("the page: {}", failure.detail));
+            read.extend(listed.identity_sources.into_iter().map(|of| {
+                let crls = of.identity_source.settings.get("crl").cloned();
+                (
+                    of.identity_source.name,
+                    crls.map(|crls| crls.to_string().len()),
+                )
+            }));
+            if listed.next_page_token.is_empty() {
+                break;
+            }
+            page = Some(listed.next_page_token);
+        }
+        let heavy: Vec<_> = read
+            .iter()
+            .filter(|(name, _)| name.starts_with("heavy-"))
+            .collect();
+        assert_eq!(heavy.len(), SOURCES, "every source, each once");
+        assert!(
+            heavy
+                .iter()
+                .all(|(_, crls)| crls.is_some_and(|bytes| bytes > 600 * 1024)),
+            "each with its CRLs: {heavy:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An `x509` Identity Source file, as `identity-sources create --file` reads it: its name and its
 /// anchor `anchor`, a file the CLI reads.
 fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {

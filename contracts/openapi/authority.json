@@ -1124,7 +1124,7 @@
               "type": "integer",
               "minimum": 1
             },
-            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "description": "At most this many, 1 to 1000; 100 when absent. A page also ends before its sources pass 32 MiB, whatever their CRLs weigh, so it may hold fewer: read on until `next_page_token` is empty.",
             "x-grpc-field": "page_size"
           },
           {

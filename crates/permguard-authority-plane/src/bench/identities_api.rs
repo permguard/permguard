@@ -17,7 +17,9 @@ use crate::authority::{
     UpdateIdentity,
 };
 use crate::bootstrap::Bundle;
-use permguard_authority_contract::management::{DestinationDocument, IdentitySourceOverlap};
+use permguard_authority_contract::management::{
+    DestinationDocument, IdentitySourceOverlap, MAX_PAGE_BYTES,
+};
 
 /// The code of a refusal, whichever its kind.
 fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
@@ -701,6 +703,54 @@ fn a_tenant_s_intermediate_of_administration_s_root_neither_registers_nor_refuse
         token["permguard_identity_source"]["name"], "corp-pki",
         "{token}"
     );
+}
+
+/// D-047: a page of Identity Sources ends before what a client reads, whatever their CRLs weigh:
+/// each page holds at most [`MAX_PAGE_BYTES`] of them, one source at least, and the
+/// pages together hold every source once.
+#[test]
+fn a_page_of_sources_ends_before_what_a_client_reads() {
+    use crate::identity_sources::settings::{MAX_CRL_BYTES, MAX_CRLS};
+
+    const SOURCES: usize = 8;
+    let bench = bench("heavy-pages");
+    // A source as heavy as one may be: every CRL it may hold, each near its bound.
+    let crl = bench.ca.crl_pem_listing(12_400);
+    assert!(crl.len() > MAX_CRL_BYTES, "its PEM is longer than its DER");
+    let crls: Vec<_> = vec![serde_json::json!({ "pem": crl }); MAX_CRLS];
+    for at in 0..SOURCES {
+        let mut source = x509_source(Tenant::Platform, &format!("heavy-{at}"), &bench.ca);
+        source
+            .settings
+            .insert("crl".to_owned(), crls.clone().into());
+        bench.trust(&source);
+    }
+    let (mut read, mut pages, mut after) = (Vec::new(), 0, String::new());
+    loop {
+        let page = bench
+            .authority
+            .list_identity_sources(&operator(), Some("platform"), None, None, Some(&after))
+            .expect("listed");
+        let bytes = serde_json::to_vec(&page.identity_sources)
+            .expect("JSON")
+            .len();
+        assert!(!page.identity_sources.is_empty(), "no page is empty");
+        assert!(bytes as u64 <= MAX_PAGE_BYTES, "{bytes}");
+        read.extend(
+            page.identity_sources
+                .into_iter()
+                .map(|listed| listed.identity_source.name)
+                .filter(|name| name.starts_with("heavy-")),
+        );
+        pages += 1;
+        after = page.next_page_token;
+        if after.is_empty() {
+            break;
+        }
+    }
+    let every: Vec<_> = (0..SOURCES).map(|at| format!("heavy-{at}")).collect();
+    assert_eq!(read, every, "every source, once, in order");
+    assert_eq!(pages, 2, "no more pages than it takes");
 }
 
 /// WP-20 final verification N3, `req1-iam-community.md` One CA, one source: two sources a release

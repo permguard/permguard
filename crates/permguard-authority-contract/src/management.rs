@@ -35,6 +35,12 @@ use serde::{Deserialize, Serialize};
 /// The tenant a list names to list every tenant the caller manages: never a tenant's name.
 pub const EVERY_TENANT: &str = "-";
 
+/// The most bytes the items of one page of a list take, as JSON writes them. A page ends before the
+/// item that would pass it and never holds none, so it may hold fewer than asked: the next one goes
+/// on from there. A client reads an answer of this and of what surrounds the items, over either
+/// transport.
+pub const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// What every change of a management API answers (Management APIs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagementAnswer {

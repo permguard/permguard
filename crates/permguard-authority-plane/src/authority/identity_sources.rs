@@ -32,8 +32,8 @@ use std::collections::BTreeMap;
 
 use permguard_authority_contract::management::{
     self, FetchFailed, IdentitySourceAnswer, IdentitySourceChange, IdentitySourceDeleted,
-    IdentitySourceGot, IdentitySourceList, IdentitySourcesApplied, Jwks, JwksKey, RefusedMaterial,
-    TenantIdentitySource,
+    IdentitySourceGot, IdentitySourceList, IdentitySourcesApplied, Jwks, JwksKey, MAX_PAGE_BYTES,
+    RefusedMaterial, TenantIdentitySource,
 };
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
@@ -472,26 +472,35 @@ impl Authority {
         } else {
             Vec::new()
         };
-        let (listed, next_page_token) = page(
+        let (listed, mut next_page_token) = page(
             listed,
             |source| source.reference().key(),
             page_size,
             page_token,
         )?;
         let admissions = self.admissions()?;
+        let mut identity_sources: Vec<TenantIdentitySource> = Vec::new();
+        let mut bytes = 0;
+        for (at, source) in listed.iter().enumerate() {
+            let view = TenantIdentitySource {
+                tenant: source.tenant.to_string(),
+                identities: admissions
+                    .get(&source.reference())
+                    .copied()
+                    .unwrap_or_default(),
+                identity_source: source_view(source),
+            };
+            bytes += serde_json::to_vec(&view).map_err(unavailable)?.len() as u64;
+            // A source weighs what its CRLs do, so the page also ends before what a client reads.
+            if bytes > MAX_PAGE_BYTES && at > 0 {
+                next_page_token = listed[at - 1].reference().key();
+                break;
+            }
+            identity_sources.push(view);
+        }
         Ok(IdentitySourceList {
             overlaps,
-            identity_sources: listed
-                .iter()
-                .map(|source| TenantIdentitySource {
-                    tenant: source.tenant.to_string(),
-                    identities: admissions
-                        .get(&source.reference())
-                        .copied()
-                        .unwrap_or_default(),
-                    identity_source: source_view(source),
-                })
-                .collect(),
+            identity_sources,
             revision,
             next_page_token,
         })

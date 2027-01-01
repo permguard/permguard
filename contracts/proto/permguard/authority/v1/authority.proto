@@ -492,7 +492,8 @@ message TenantIdentitySource {
 message ListIdentitySourcesRequest {
   // A tenant, `platform` or an Account ID: its sources; `-`, every tenant's the caller manages.
   string tenant = 1;
-  // 100 when 0, at most 1 000.
+  // 100 when 0, at most 1 000. A page also ends before its sources pass 32 MiB, whatever their
+  // CRLs weigh, so it may hold fewer: read on until `next_page_token` is empty.
   uint32 page_size = 2;
   string page_token = 3;
   // `administration` or `application`: the sources of `platform` of that type alone; empty, of

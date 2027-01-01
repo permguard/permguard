@@ -1218,6 +1218,15 @@ fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
     })
 }
 
+/// A client reads, over REST and over gRPC, an answer of [`permguard_peer_client::MAX_RESPONSE_BYTES`]:
+/// the largest page the Authority Plane sends, and as much again for what gRPC and the members
+/// around the items add to it.
+#[cfg(feature = "grpc")]
+const _: () = assert!(
+    permguard_authority_contract::management::MAX_PAGE_BYTES * 2
+        <= permguard_peer_client::MAX_RESPONSE_BYTES
+);
+
 #[cfg(feature = "grpc")]
 impl GrpcManagement {
     fn tokens_client(
@@ -1225,6 +1234,7 @@ impl GrpcManagement {
     ) -> proto::token_service_client::TokenServiceClient<permguard_peer_client::grpc::AuthChannel>
     {
         proto::token_service_client::TokenServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn sources_client(
@@ -1233,6 +1243,7 @@ impl GrpcManagement {
         permguard_peer_client::grpc::AuthChannel,
     > {
         proto::identity_source_service_client::IdentitySourceServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn identities_client(
@@ -1241,6 +1252,7 @@ impl GrpcManagement {
         permguard_peer_client::grpc::AuthChannel,
     > {
         proto::identity_service_client::IdentityServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn permissions_client(
@@ -1249,6 +1261,7 @@ impl GrpcManagement {
         permguard_peer_client::grpc::AuthChannel,
     > {
         proto::permission_service_client::PermissionServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn revocations_client(
@@ -1257,6 +1270,7 @@ impl GrpcManagement {
         permguard_peer_client::grpc::AuthChannel,
     > {
         proto::revocation_service_client::RevocationServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     fn plans_client(
@@ -1264,6 +1278,7 @@ impl GrpcManagement {
     ) -> proto::plan_service_client::PlanServiceClient<permguard_peer_client::grpc::AuthChannel>
     {
         proto::plan_service_client::PlanServiceClient::new(self.0.channel())
+            .max_decoding_message_size(permguard_peer_client::MAX_RESPONSE_BYTES as usize)
     }
 
     /// One call, its answer or the failure its status says.
