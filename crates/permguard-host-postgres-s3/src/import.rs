@@ -160,7 +160,7 @@ fn left(volume: &Volume, planes: &[Owner], imported: &mut Imported) -> Result<()
         let becomes = match owner {
             Some((_, plane)) if plane.import.is_some() => continue,
             Some(_) => "it starts empty on the backend",
-            None => "the backend keeps nothing of its Plane",
+            None => "this command line carries nothing of its Plane",
         };
         imported.leaves(
             Some(space.plane_id()),
@@ -806,7 +806,10 @@ mod tests {
         assert_eq!(said.len(), 2, "{said:?}");
         for (plane, becomes) in [
             ("audit-plane/default", "it starts empty on the backend"),
-            ("data-plane/edge", "the backend keeps nothing of its Plane"),
+            (
+                "data-plane/edge",
+                "this command line carries nothing of its Plane",
+            ),
         ] {
             assert!(
                 said.iter()
