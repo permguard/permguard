@@ -327,6 +327,8 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+# A name of Rust code here: on a disk that tells no case, the rule above ignores it too.
+!crates/*/src/manifest/
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
