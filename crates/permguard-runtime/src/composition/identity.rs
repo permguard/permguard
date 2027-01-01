@@ -33,7 +33,7 @@ mod mapped;
 mod spaces;
 mod trail;
 
-pub(super) use spaces::{Placed, ServedSpace, by_key};
+pub(super) use spaces::{Placed, ServedSpace, by_key, instances_of};
 
 /// Who the Host is, and where what it does is recorded. Its fields go in the reverse of the order
 /// they were acquired in.

@@ -1,0 +1,83 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The backups of a Host, held to what its Planes declare of their spaces.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use permguard_host::composition::Backend;
+use permguard_host::operations::backup::BackupStore;
+use permguard_host::spaces::rules::PlaneRules;
+
+use super::super::identity::{Identified, Placed};
+use super::super::storage::OpenedStorage;
+
+/// The Host's backups (WP-7.8). On a volume a prepare a restart cut short is aborted, and
+/// recorded: recovery first, so an ending a crash left open is judged on its own write,
+/// then what is still prepared is cut. On `postgresql-s3` the barrier is the Host's, kept
+/// in its database for every instance until its backup ends or it expires: a start
+/// records aborted what expired while no instance ran.
+pub(super) fn open_backups(
+    storage: &OpenedStorage,
+    identified: &Identified,
+) -> Result<Option<Arc<dyn BackupStore>>> {
+    let (backend, time) = (storage.backend.open(), &storage.time);
+    match (backend, &identified.file_mutations) {
+        (Backend::Volume(volume), Some(engine)) => {
+            let backups = permguard_host::operations::backup::Backups::open(
+                volume,
+                plane_rules(&identified.placed),
+            )
+            .with_context(|| {
+                format!("opening the backups on {}", volume.host().path().display())
+            })?;
+            engine
+                .recover(&backups)
+                .context("recovering the backup mutations a crash left open")?;
+            let cut = backups
+                .cut(time.now_secs())
+                .context("aborting the backups a restart cut short")?;
+            if !cut.is_empty() {
+                let recorded = backups.record_cut(engine, &cut, time.now_secs());
+                tracing::warn!(
+                    event.name = "host.backup_cut",
+                    component = "server",
+                    backups = cut.len(),
+                    recorded,
+                    "a restart cut a prepared backup short: it is aborted"
+                );
+            }
+            Ok(Some(Arc::new(
+                permguard_host::operations::backup::OnVolume::new(
+                    Arc::new(backups),
+                    Arc::clone(engine),
+                ),
+            )))
+        }
+        (Backend::Shared(shared), None) => {
+            let backups = (shared.backups)(Arc::clone(&identified.mutations));
+            if let Some(ended) = backups.expire(time.now_secs()) {
+                tracing::warn!(
+                    event.name = "host.backup_cut",
+                    component = "server",
+                    backup = %ended.backup,
+                    "a prepared backup's barrier expired with no instance to end it: it is \
+                     aborted"
+                );
+            }
+            Ok(Some(backups))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// What the Planes of this Host declare of their spaces for a backup, by the kind of each.
+fn plane_rules(placed: &[Placed]) -> PlaneRules {
+    placed
+        .iter()
+        .filter_map(|placed| Some((placed.space.kind(), placed.declaration.storage_rules()?)))
+        .fold(PlaneRules::default(), |held, (kind, rules)| {
+            held.with(kind, rules)
+        })
+}

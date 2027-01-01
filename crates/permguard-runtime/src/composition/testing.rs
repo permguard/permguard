@@ -16,9 +16,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
+use permguard_core::planes::settings::DATA_CREDENTIAL;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, Layers, ProductIdentity, ServerContext, ServerHost,
 };
+use permguard_host::composition::Declaration;
 use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
@@ -164,6 +166,44 @@ impl TestHost {
                 std::future::pending::<()>().await;
             })
         })
+    }
+
+    /// What starts this Host with a Data Plane that declares what `declares` adds.
+    pub(super) fn with_data_plane(
+        &self,
+        declares: impl Fn(Declaration) -> Declaration + Send + Sync + 'static,
+    ) -> Composition {
+        self.composition()
+            .with_declared_settings(DATA_CREDENTIAL.settings())
+            .with_plane_declaration(move |_| {
+                Some(("data", true, declares(Declaration::new("data"))))
+            })
+    }
+
+    /// The configuration `composition` reads for this Host's Data Plane `name`, whose credential it
+    /// writes, with `settings` over the file's.
+    pub(super) fn data_plane(
+        &self,
+        composition: &Composition,
+        name: &str,
+        settings: &[(&str, &str)],
+    ) -> Config {
+        let (cert, key) = (
+            self.directory.join(format!("{name}.pem")),
+            self.directory.join(format!("{name}.key")),
+        );
+        permguard_host::credential::testing::write_credential(
+            &cert,
+            &key,
+            &format!("permguard://cluster.local/global/local-region/platform/data-plane/{name}"),
+        )
+        .expect("the Data Plane's credential");
+        let (cert, key) = (cert.display().to_string(), key.display().to_string());
+        let named = [
+            (DATA_CREDENTIAL.cert, cert.as_str()),
+            (DATA_CREDENTIAL.key, key.as_str()),
+        ];
+        self.config(composition, &[&named[..], settings].concat())
     }
 
     /// The configuration `composition` reads for this Host, with `settings` over the file's.

@@ -1120,12 +1120,19 @@
       "names": {
         "control attest": 1,
         "control plane": 1,
-        "control planes": 4,
+        "control planes": 3,
         "data plane": 1,
         "mirror": 12,
         "mirrors": 3,
         "policy mirror": 1,
         "zone secrets": 1
+      }
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition/memberships.rs",
+      "until": "WP-05",
+      "names": {
+        "control planes": 1
       }
     },
     {

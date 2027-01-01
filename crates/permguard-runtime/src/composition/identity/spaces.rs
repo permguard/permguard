@@ -36,6 +36,39 @@ pub(in crate::composition) struct Placed {
     pub(in crate::composition) declaration: Declaration,
 }
 
+/// One Plane of a kind this Host runs: what it opens for, and what it registers as.
+pub(in crate::composition) struct Instance<'a> {
+    pub(in crate::composition) key: &'static str,
+    pub(in crate::composition) config: Arc<Config>,
+    pub(in crate::composition) space: Option<&'a permguard_host::spaces::Space>,
+}
+
+/// The Planes of the kind `plane` this Host runs: one for each space it was given, or, for a Plane
+/// this release gives no space, an extension's, one, as the process.
+pub(in crate::composition) fn instances_of<'a>(
+    plane: &'static str,
+    placed: &'a [Placed],
+    config: &Config,
+) -> Vec<Instance<'a>> {
+    let instances: Vec<Instance<'a>> = placed
+        .iter()
+        .filter(|placed| placed.served.plane == plane)
+        .map(|placed| Instance {
+            key: placed.key,
+            config: Arc::clone(&placed.served.config),
+            space: Some(&placed.space),
+        })
+        .collect();
+    if instances.is_empty() {
+        return vec![Instance {
+            key: plane,
+            config: Arc::new(config.clone()),
+            space: None,
+        }];
+    }
+    instances
+}
+
 impl Composition {
     /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
     /// one URI SAN of its credential, with the configuration it is read from; in development,
