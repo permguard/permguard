@@ -35,9 +35,13 @@ use std::time::{Duration, Instant};
 
 use permguard_core::Metrics;
 use permguard_core::metrics::{Metric, labels};
-use postgres::error::SqlState;
-use postgres::types::ToSql;
-use postgres::{Client, Row};
+use tokio_postgres::Row;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::{FromSql, ToSql};
+
+use crate::client::{
+    AT_ONCE, Bound, Client, KEEPALIVE_IDLE, KEEPALIVE_INTERVAL, KEEPALIVE_RETRIES,
+};
 
 /// The units of work this process ended, by how: `committed`, `refused` by their own rule, or
 /// `failed` when the database did.
@@ -186,9 +190,12 @@ impl std::error::Error for DbError {}
 #[derive(Debug)]
 pub enum SqlError {
     /// The database refused it or could not be reached.
-    Db(postgres::Error),
+    Db(tokio_postgres::Error),
     /// The unit's connection was given up: the unit was abandoned.
     Closed,
+    /// The database did not answer in the time this crate waits for a statement of its own; the
+    /// connection is closed.
+    Silent(Duration),
     /// A statement of the unit failed before, and the database keeps nothing of the unit: what
     /// that statement was answered.
     Failed {
@@ -209,6 +216,9 @@ impl std::fmt::Display for SqlError {
                 None => write!(formatter, "{error}"),
             },
             Self::Closed => formatter.write_str("the unit of work was abandoned"),
+            Self::Silent(bound) => {
+                write!(formatter, "the database did not answer in {bound:?}")
+            }
             Self::Failed { detail, .. } => {
                 write!(
                     formatter,
@@ -221,8 +231,8 @@ impl std::fmt::Display for SqlError {
 
 impl std::error::Error for SqlError {}
 
-impl From<postgres::Error> for SqlError {
-    fn from(error: postgres::Error) -> Self {
+impl From<tokio_postgres::Error> for SqlError {
+    fn from(error: tokio_postgres::Error) -> Self {
         Self::Db(error)
     }
 }
@@ -232,7 +242,7 @@ impl SqlError {
     pub fn code(&self) -> Option<&SqlState> {
         match self {
             Self::Db(error) => error.code(),
-            Self::Closed => None,
+            Self::Closed | Self::Silent(_) => None,
             Self::Failed { code, .. } => code.as_ref(),
         }
     }
@@ -250,8 +260,8 @@ impl From<SqlError> for DbError {
     }
 }
 
-impl From<postgres::Error> for DbError {
-    fn from(error: postgres::Error) -> Self {
+impl From<tokio_postgres::Error> for DbError {
+    fn from(error: tokio_postgres::Error) -> Self {
         SqlError::Db(error).into()
     }
 }
@@ -271,8 +281,8 @@ impl<E> From<SqlError> for Failure<E> {
     }
 }
 
-impl<E> From<postgres::Error> for Failure<E> {
-    fn from(error: postgres::Error) -> Self {
+impl<E> From<tokio_postgres::Error> for Failure<E> {
+    fn from(error: tokio_postgres::Error) -> Self {
         Self::Db(error.into())
     }
 }
@@ -297,7 +307,7 @@ pub fn cancelled(error: &SqlError) -> bool {
 /// ([`permguard_core::statement_bound`]): for the rest of the unit, never past it.
 fn bound_statements(unit: &Unit) -> Result<(), SqlError> {
     match permguard_core::statement_bound::current() {
-        Some(bound) => unit.batch_execute(&format!(
+        Some(bound) => unit.set(&format!(
             "SET LOCAL statement_timeout = {}",
             bound.as_millis().max(1)
         )),
@@ -350,16 +360,8 @@ fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     })
 }
 
-/// How long a connection is silent before its first keepalive (WP-29.1).
-const KEEPALIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
-/// Between two unanswered keepalives.
-const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
-/// Unanswered keepalives after which the connection is closed.
-const KEEPALIVE_RETRIES: u32 = 3;
-/// How long what was sent may stay unacknowledged before the connection is closed.
-const TCP_USER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How often a statement waiting on the server checks its client is still connected.
-const CONNECTION_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+const CONNECTION_CHECK: Duration = Duration::from_secs(5);
 /// The first server version, as `server_version_num`, that checks it: PostgreSQL 14.
 const CONNECTION_CHECK_SINCE: i32 = 140_000;
 
@@ -561,6 +563,20 @@ struct Held {
     client: Option<Client>,
 }
 
+impl Held {
+    /// Runs `ask` on the connection, its answer waited for within `bound`.
+    fn ask<T: Send>(
+        &mut self,
+        bound: Bound,
+        ask: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, tokio_postgres::Error> + Send,
+    ) -> Result<T, SqlError> {
+        match self.client.as_mut() {
+            Some(client) => apart(|| client.ask(bound, ask)).ok_or(SqlError::Closed)?,
+            None => Err(SqlError::Closed),
+        }
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         if let Some(client) = self.client.take() {
@@ -625,10 +641,9 @@ impl Unit {
             Isolation::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
             Isolation::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
         };
-        match held.client.as_mut() {
-            Some(client) => apart(|| client.batch_execute(statement)).ok_or(SqlError::Closed)??,
-            None => return Err(SqlError::Closed),
-        }
+        held.ask(AT_ONCE, async |client| {
+            client.batch_execute(statement).await
+        })?;
         Ok(Self {
             held: Mutex::new(held),
             ended: std::sync::atomic::AtomicBool::new(false),
@@ -648,21 +663,20 @@ impl Unit {
         again(&error).then_some(error)
     }
 
-    /// Runs `ask` on the unit's connection.
+    /// Runs `ask` on the unit's connection, its answer waited for within `bound`.
     fn with<T>(
         &self,
-        ask: impl FnOnce(&mut Client) -> Result<T, postgres::Error> + Send,
+        bound: Bound,
+        ask: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, tokio_postgres::Error> + Send,
     ) -> Result<T, SqlError>
     where
         T: Send,
     {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let answered = match held.client.as_mut() {
-            Some(client) => apart(|| ask(client))
-                .ok_or(SqlError::Closed)
-                .and_then(|answered| answered.map_err(SqlError::Db)),
-            None => Err(SqlError::Closed),
-        };
+        let answered = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ask(bound, ask);
         if let Err(error) = &answered {
             let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
             if failed.is_none() {
@@ -678,7 +692,9 @@ impl Unit {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, SqlError> {
-        self.with(|client| client.execute(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.execute(statement, parameters).await
+        })
     }
 
     /// Runs a query and answers its rows.
@@ -687,7 +703,9 @@ impl Unit {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, SqlError> {
-        self.with(|client| client.query(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.query(statement, parameters).await
+        })
     }
 
     /// Runs a query that answers one row or none.
@@ -696,7 +714,9 @@ impl Unit {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, SqlError> {
-        self.with(|client| client.query_opt(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.query_opt(statement, parameters).await
+        })
     }
 
     /// Runs a query that answers exactly one row.
@@ -705,12 +725,23 @@ impl Unit {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, SqlError> {
-        self.with(|client| client.query_one(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.query_one(statement, parameters).await
+        })
     }
 
     /// Runs statements that take no parameter, one after another.
     pub fn batch_execute(&self, statements: &str) -> Result<(), SqlError> {
-        self.with(|client| client.batch_execute(statements))
+        self.with(Bound::Server, async |client| {
+            client.batch_execute(statements).await
+        })
+    }
+
+    /// Runs a statement the server answers at once.
+    fn set(&self, statement: &str) -> Result<(), SqlError> {
+        self.with(AT_ONCE, async |client| {
+            client.batch_execute(statement).await
+        })
     }
 
     /// Marks a point the unit can go back to with [`Unit::back_to`], keeping what came before.
@@ -771,9 +802,11 @@ impl Drop for Unit {
         // Not committed: nothing is kept. A connection that cannot be rolled back is closed,
         // never given back inside a transaction.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let rolled = held.client.as_mut().is_some_and(|client| {
-            apart(|| client.batch_execute("ROLLBACK").is_ok()).unwrap_or(false)
-        });
+        let rolled = held
+            .ask(AT_ONCE, async |client| {
+                client.batch_execute("ROLLBACK").await
+            })
+            .is_ok();
         if !rolled && let Some(client) = held.client.take() {
             // Closed apart, and its place in the pool given back.
             held.pool.forget(client);
@@ -805,15 +838,20 @@ impl std::fmt::Debug for Hold {
 impl Hold {
     fn with<T: Send>(
         &self,
-        ask: impl FnOnce(&mut Client) -> Result<T, postgres::Error> + Send,
+        bound: Bound,
+        ask: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, tokio_postgres::Error> + Send,
     ) -> Result<T, SqlError> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        match held.client.as_mut() {
-            Some(client) => apart(|| ask(client))
-                .ok_or(SqlError::Closed)
-                .and_then(|answered| answered.map_err(SqlError::Db)),
-            None => Err(SqlError::Closed),
-        }
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ask(bound, ask)
+    }
+
+    /// Runs a statement the server answers at once.
+    fn set(&self, statement: &str) -> Result<(), SqlError> {
+        self.with(AT_ONCE, async |client| {
+            client.batch_execute(statement).await
+        })
     }
 
     /// Runs a statement and answers how many rows it changed.
@@ -822,7 +860,9 @@ impl Hold {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, SqlError> {
-        self.with(|client| client.execute(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.execute(statement, parameters).await
+        })
     }
 
     /// Runs a query and answers its rows.
@@ -831,7 +871,9 @@ impl Hold {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, SqlError> {
-        self.with(|client| client.query(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.query(statement, parameters).await
+        })
     }
 
     /// Runs a query that answers one row or none.
@@ -840,17 +882,21 @@ impl Hold {
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, SqlError> {
-        self.with(|client| client.query_opt(statement, parameters))
+        self.with(Bound::Server, async |client| {
+            client.query_opt(statement, parameters).await
+        })
     }
 
-    fn query_one_value<T: for<'a> postgres::types::FromSql<'a> + Send>(
+    /// The one value of the one row `statement` answers at once.
+    fn query_one_value<T: for<'a> FromSql<'a> + Send>(
         &self,
         statement: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<T, SqlError> {
-        self.with(|client| {
+        self.with(AT_ONCE, async |client| {
             client
                 .query_one(statement, parameters)
+                .await
                 .map(|row| row.get(0))
         })
     }
@@ -871,37 +917,34 @@ impl Hold {
     /// keepalive, two hours on Linux (iteration 03, X171; iteration 05, C12). From PostgreSQL
     /// 14, a statement waiting on the server also checks that its client is still there.
     fn keep_alive(&self) -> Result<(), SqlError> {
-        self.with(|client| {
-            client.batch_execute(&format!(
-                "SET tcp_keepalives_idle = {}; SET tcp_keepalives_interval = {}; \
-                 SET tcp_keepalives_count = {KEEPALIVE_RETRIES}",
-                KEEPALIVE_IDLE.as_secs(),
-                KEEPALIVE_INTERVAL.as_secs(),
+        self.set(&format!(
+            "SET tcp_keepalives_idle = {}; SET tcp_keepalives_interval = {}; \
+             SET tcp_keepalives_count = {KEEPALIVE_RETRIES}",
+            KEEPALIVE_IDLE.as_secs(),
+            KEEPALIVE_INTERVAL.as_secs(),
+        ))?;
+        let version: i32 =
+            self.query_one_value("SELECT current_setting('server_version_num')::int", &[])?;
+        if version >= CONNECTION_CHECK_SINCE {
+            self.set(&format!(
+                "SET client_connection_check_interval = {}",
+                CONNECTION_CHECK.as_millis()
             ))?;
-            let version: i32 = client
-                .query_one("SELECT current_setting('server_version_num')::int", &[])?
-                .get(0);
-            if version >= CONNECTION_CHECK_SINCE {
-                client.batch_execute(&format!(
-                    "SET client_connection_check_interval = {}",
-                    CONNECTION_CHECK.as_millis()
-                ))?;
-            }
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     /// Who holds the advisory lock `key` names, as the server says it: its process, its
     /// application, its address and since when; or that the server does not say.
     fn holder_of(&self, key: &str) -> String {
-        let holder = self.query_opt(
-            "SELECT a.pid, a.application_name, host(a.client_addr), a.backend_start::text
+        let asked = "SELECT a.pid, a.application_name, host(a.client_addr), a.backend_start::text
              FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
              WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
                AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended($1, 0)
-             LIMIT 1",
-            &[&key],
-        );
+             LIMIT 1";
+        let holder = self.with(AT_ONCE, async |client| {
+            client.query_opt(asked, &[&key]).await
+        });
         match holder {
             Ok(Some(row)) => {
                 let pid: i32 = row.get(0);
@@ -929,14 +972,13 @@ impl Drop for Hold {
         // The scope is let go. A connection that cannot say it let it go is closed, which lets
         // it go, and is never given back holding it.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let released = held.client.as_mut().is_some_and(|client| {
-            apart(|| {
+        let released = held
+            .ask(AT_ONCE, async |client| {
                 client
                     .batch_execute("SELECT pg_advisory_unlock_all()")
-                    .is_ok()
+                    .await
             })
-            .unwrap_or(false)
-        });
+            .is_ok();
         if !released && let Some(client) = held.client.take() {
             held.pool.forget(client);
         }
@@ -1008,67 +1050,11 @@ impl Database {
         self.metrics().count(&RETRIES, &[]);
     }
 
-    /// Opens one connection.
+    /// Opens one connection, within the configuration's wait.
     fn open(&self) -> Result<Client, DbError> {
-        let config = &self.pool.config;
-        let mut settings = postgres::Config::new();
-        // A `localhost` name the system's resolver has no address for is dialled on the loopback
-        // (`permguard_core::resolve`), each address under the name TLS checks the server by; any
-        // other host the driver resolves through the system.
-        match permguard_core::resolve::loopback(&config.host, config.port) {
-            Some(loopback) => {
-                for address in loopback {
-                    settings.host(&config.host).hostaddr(address);
-                }
-            }
-            None => {
-                settings.host(&config.host);
-            }
-        }
-        settings
-            .port(config.port)
-            .dbname(&config.database)
-            .user(&config.user)
-            .application_name("permguard")
-            .connect_timeout(config.wait)
-            // A database the network no longer reaches is told within a bound, not by the
-            // system's own TCP timeouts, minutes later: what was sent and not acknowledged in
-            // TCP_USER_TIMEOUT, or a connection silent and unanswering to its keepalives, is
-            // closed, and the unit of work on it fails (iteration 03, WP-29.1).
-            .keepalives(true)
-            .keepalives_idle(KEEPALIVE_IDLE)
-            .keepalives_interval(KEEPALIVE_INTERVAL)
-            .keepalives_retries(KEEPALIVE_RETRIES)
-            .tcp_user_timeout(TCP_USER_TIMEOUT);
-        if let Some(password) = &config.password {
-            settings.password(password);
-        }
-        if let Some(schema) = &config.schema {
-            settings.options(&format!("-c search_path={schema}"));
-        }
-        let tls = match &config.tls {
-            Tls::Disabled => None,
-            Tls::Verified(roots) => {
-                // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
-                #[allow(deprecated)]
-                let provider = Arc::new(rustls::crypto::ring::default_provider());
-                let tls = rustls::ClientConfig::builder_with_provider(provider)
-                    .with_safe_default_protocol_versions()
-                    .map_err(|error| DbError::Unavailable(format!("the TLS versions: {error}")))?
-                    .with_root_certificates(Arc::clone(roots))
-                    .with_no_client_auth();
-                Some(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
-            }
-        };
-        let client = apart(|| match tls {
-            None => settings.connect(postgres::NoTls),
-            Some(tls) => settings.connect(tls),
-        })
-        .ok_or_else(no_thread)?;
-        client.map_err(|error| DbError::Unavailable(format!("connecting: {error}")))
+        apart(|| Client::open(&self.pool.config)).ok_or_else(no_thread)?
     }
 
-    /// A connection: a free one, a new one while the pool has room, or the next given back.
     /// Listens on `channel` on a connection of its own, and hands `heard` each payload the
     /// database notifies on it, until the answer is dropped (iteration 03, WP-28.4). A lost
     /// connection is told to `lost` and opened again after a pause: what was notified meanwhile
@@ -1097,30 +1083,20 @@ impl Database {
                 let stopped = || stopping.load(std::sync::atomic::Ordering::SeqCst);
                 while !stopped() {
                     let listened = database.open().and_then(|mut client| {
-                        client
-                            .batch_execute(&format!("LISTEN {channel}"))
-                            .map_err(|error| DbError::Unavailable(error.to_string()))?;
+                        let listen = format!("LISTEN {channel}");
+                        client.ask(AT_ONCE, async |client| client.batch_execute(&listen).await)?;
+                        // Asked between two notifications too: some that never pause for the wait
+                        // would keep a stopping process listening (BUG-0432).
                         while !stopped() {
-                            let mut notifications = client.notifications();
-                            let mut waiting =
-                                notifications.timeout_iter(std::time::Duration::from_millis(500));
-                            while let Some(notification) =
-                                postgres::fallible_iterator::FallibleIterator::next(&mut waiting)
-                                    .map_err(|error| DbError::Unavailable(error.to_string()))?
-                            {
-                                heard(notification.payload());
-                                // Asked after each one too: notifications that never pause for
-                                // the wait would keep a stopping process listening (BUG-0432).
-                                if stopped() {
-                                    return Ok(());
-                                }
+                            if let Some(payload) = client.notified(Duration::from_millis(500))? {
+                                heard(&payload);
                             }
                         }
                         Ok(())
                     });
                     if let Err(error) = listened {
                         lost(&error);
-                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        std::thread::sleep(Duration::from_secs(1));
                     }
                 }
             })
@@ -1209,11 +1185,13 @@ impl Database {
             *health = Some(self.open()?);
         }
         let answered = match health.as_mut() {
-            Some(client) => apart(|| client.simple_query("SELECT 1").map(|_| ()))
-                .ok_or_else(no_thread)
-                .and_then(|answered| {
-                    answered.map_err(|error| DbError::Unavailable(error.to_string()))
-                }),
+            Some(client) => apart(|| {
+                client.ask(AT_ONCE, async |client| {
+                    client.simple_query("SELECT 1").await.map(|_| ())
+                })
+            })
+            .ok_or_else(no_thread)
+            .and_then(|answered| answered.map_err(DbError::from)),
             None => Err(DbError::Unavailable("no connection".to_owned())),
         };
         if answered.is_err()
@@ -1339,11 +1317,13 @@ impl Database {
         let key = self.scope_key(scope);
         // The bound is the wait's alone: what the holder then does on the connection waits as
         // any statement does.
-        hold.with(|client| {
-            client.batch_execute(&format!("SET lock_timeout = {}", wait.as_millis().max(1)))
-        })?;
-        let taken = hold.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", &[&key]);
-        hold.with(|client| client.batch_execute("RESET lock_timeout"))?;
+        hold.set(&format!("SET lock_timeout = {}", wait.as_millis().max(1)))?;
+        let taken = hold.with(Bound::Beyond(wait), async |client| {
+            client
+                .execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", &[&key])
+                .await
+        });
+        hold.set("RESET lock_timeout")?;
         match taken {
             Ok(_) => Ok(hold),
             Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
@@ -1530,23 +1510,27 @@ impl Database {
                     if let Some(scope) = scope {
                         // Waited for within the bound, which then lets the work's own
                         // statements wait as any statement does.
-                        unit.batch_execute(&format!(
+                        let (key, wait) = (self.scope_key(scope), self.pool.config.scope_wait);
+                        unit.set(&format!(
                             "SET LOCAL lock_timeout = {}",
-                            self.pool.config.scope_wait.as_millis().max(1)
+                            wait.as_millis().max(1)
                         ))?;
-                        match unit.execute(
-                            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                            &[&self.scope_key(scope)],
-                        ) {
+                        match unit.with(Bound::Beyond(wait), async |client| {
+                            client
+                                .execute(
+                                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                                    &[&key],
+                                )
+                                .await
+                        }) {
                             Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
                                 return Err(Failure::Refused(Err(DbError::Unavailable(format!(
-                                    "the scope `{scope}` stayed held for {:?}",
-                                    self.pool.config.scope_wait
+                                    "the scope `{scope}` stayed held for {wait:?}"
                                 )))));
                             }
                             taken => taken?,
                         };
-                        unit.batch_execute("SET LOCAL lock_timeout = 0")?;
+                        unit.set("SET LOCAL lock_timeout = 0")?;
                     }
                     // A request's bound from here, once the scope is held: it never shortens
                     // the scope's wait, nor changes how a scope held too long is refused.

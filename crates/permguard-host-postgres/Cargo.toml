@@ -41,6 +41,5 @@ permguard-core = { workspace = true, features = ["test-support"] }
 # A platform record as the Platform Plane publishes it, from its YAML section.
 serde_norway.workspace = true
 # The foundations' tests: a unit of work run from inside a runtime, and a verified connection.
-postgres = { workspace = true }
 rustls = { workspace = true }
 tokio = { workspace = true }

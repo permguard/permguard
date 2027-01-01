@@ -1,0 +1,388 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! One connection to PostgreSQL, driven by the thread that asks something of it.
+//!
+//! The store contracts are synchronous, so each connection has a runtime of its own on the asking
+//! thread, which drives `tokio-postgres` until what was asked is answered. The `postgres` crate
+//! does the same and is not used: it builds its runtime inside its `connect` and blocks there, and
+//! the limit it offers, `connect_timeout`, is the TCP connection's alone. A database that accepts
+//! and then does not answer held the caller without end, its keepalives answered by the other
+//! side's kernel, or by a proxy. Here the whole opening is one future, dropped with its socket
+//! when its time is over.
+//!
+//! | What                                                    | Its bound                                         |
+//! | ------------------------------------------------------- | ------------------------------------------------- |
+//! | the opening: the name, every address, TLS, the startup  | the connection's wait, for all of it together     |
+//! | a statement of this crate's own ([`Bound::Beyond`])     | the connection's wait, past what it may wait for  |
+//! | a caller's statement ([`Bound::Server`])                | the server's: `statement_timeout`, when one is set |
+//! | the goodbye of a connection closed                      | the connection's wait                             |
+//!
+//! A connection that ran past a bound is closed: what it was asked is still unanswered on it.
+//! Nothing outlives an opening given up but the system's resolver, which cannot be interrupted:
+//! its thread ends when the resolver does, within the resolver's own timeouts.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::{Builder, Runtime};
+use tokio::time::timeout;
+use tokio_postgres::tls::MakeTlsConnect;
+use tokio_postgres::{AsyncMessage, Error, NoTls, Socket};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+use crate::database::{Config, DbError, SqlError, Tls};
+
+/// How long a connection is silent before its first keepalive (WP-29.1).
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
+/// Between two unanswered keepalives.
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+/// Unanswered keepalives after which the connection is closed.
+pub(crate) const KEEPALIVE_RETRIES: u32 = 3;
+/// How long what was sent may stay unacknowledged before the connection is closed.
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long an answer is waited for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Bound {
+    /// As long as the server takes: the statement is a caller's, and its `statement_timeout`, when
+    /// a request set one, is the server's to keep.
+    Server,
+    /// The connection's wait, past what the statement may itself wait for, a lock say.
+    Beyond(Duration),
+}
+
+/// The bound of a statement the server answers at once.
+pub(crate) const AT_ONCE: Bound = Bound::Beyond(Duration::ZERO);
+
+/// The connection's own side, asked for the next message that answers no statement.
+type Wire = Box<dyn FnMut(&mut Context<'_>) -> Poll<Option<Result<AsyncMessage, Error>>> + Send>;
+
+/// The wire of a connection, and what came on it unasked.
+struct Driven {
+    wire: Wire,
+    /// What was notified and not heard yet.
+    notified: VecDeque<String>,
+}
+
+impl Driven {
+    /// Moves what is to be sent and what arrived, until neither moves; whether the connection
+    /// ended.
+    fn run(&mut self, context: &mut Context<'_>) -> Result<bool, Error> {
+        loop {
+            match (self.wire)(context) {
+                Poll::Ready(Some(Ok(AsyncMessage::Notification(notification)))) => {
+                    self.notified.push_back(notification.payload().to_owned());
+                }
+                Poll::Ready(Some(Ok(AsyncMessage::Notice(notice)))) => {
+                    tracing::info!("{}: {}", notice.severity(), notice.message());
+                }
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Err(error))) => return Err(error),
+                Poll::Ready(None) => return Ok(true),
+                Poll::Pending => return Ok(false),
+            }
+        }
+    }
+}
+
+/// An open connection. It blocks the thread that calls it, which may not be one that drives
+/// asynchronous tasks; so does dropping it.
+pub(crate) struct Client {
+    /// `None` only while the connection closes.
+    asking: Option<tokio_postgres::Client>,
+    driven: Driven,
+    /// `None` only while the connection closes.
+    runtime: Option<Runtime>,
+    /// How long an answer given at once is waited for.
+    wait: Duration,
+    /// Whether an answer did not come within its bound: nothing else is asked on the connection.
+    silent: bool,
+}
+
+impl Client {
+    /// Opens a connection to the database `config` names, within its wait.
+    pub(crate) fn open(config: &Config) -> Result<Self, DbError> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| DbError::Unavailable(format!("a connection's runtime: {error}")))?;
+        match runtime.block_on(opened(config)) {
+            Ok((asking, wire)) => Ok(Self {
+                asking: Some(asking),
+                driven: Driven {
+                    wire,
+                    notified: VecDeque::new(),
+                },
+                runtime: Some(runtime),
+                wait: config.wait,
+                silent: false,
+            }),
+            Err(error) => {
+                // Not waited for: the resolver may still be asking, and a runtime dropped waits
+                // for it.
+                runtime.shutdown_background();
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether nothing more can be asked on the connection.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.silent
+            || self
+                .asking
+                .as_ref()
+                .is_none_or(tokio_postgres::Client::is_closed)
+    }
+
+    /// What `work` asks, answered within `bound`.
+    pub(crate) fn ask<T>(
+        &mut self,
+        bound: Bound,
+        work: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, Error>,
+    ) -> Result<T, SqlError> {
+        let (false, Some(asking), Some(runtime)) = (self.silent, &self.asking, &self.runtime)
+        else {
+            return Err(SqlError::Closed);
+        };
+        let driven = &mut self.driven;
+        let answer = async {
+            let mut work = pin!(work(asking));
+            poll_fn(|context| {
+                driven.run(context)?;
+                work.as_mut().poll(context)
+            })
+            .await
+        };
+        let answered = match bound {
+            Bound::Server => runtime.block_on(answer),
+            Bound::Beyond(own) => {
+                let bound = own.saturating_add(self.wait);
+                match runtime.block_on(async { timeout(bound, answer).await }) {
+                    Ok(answered) => answered,
+                    Err(_) => {
+                        self.silent = true;
+                        return Err(SqlError::Silent(bound));
+                    }
+                }
+            }
+        };
+        answered.map_err(SqlError::Db)
+    }
+
+    /// The payload of the next notification, or `None` when none came within `wait`.
+    pub(crate) fn notified(&mut self, wait: Duration) -> Result<Option<String>, SqlError> {
+        let Some(runtime) = &self.runtime else {
+            return Err(SqlError::Closed);
+        };
+        let driven = &mut self.driven;
+        let next = poll_fn(|context| {
+            let ended = driven.run(context).map_err(SqlError::Db)?;
+            match driven.notified.pop_front() {
+                Some(payload) => Poll::Ready(Ok(Some(payload))),
+                None if ended => Poll::Ready(Err(SqlError::Closed)),
+                None => Poll::Pending,
+            }
+        });
+        runtime
+            .block_on(async { timeout(wait, next).await })
+            .unwrap_or(Ok(None))
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // With nobody left to ask, the connection says goodbye to the server and ends. One that
+        // stopped answering would say it after the answer it still waits for: it is closed as is.
+        self.asking = None;
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        if !self.silent {
+            let driven = &mut self.driven;
+            let goodbye = poll_fn(|context| match driven.run(context) {
+                Ok(false) => Poll::Pending,
+                Ok(true) | Err(_) => Poll::Ready(()),
+            });
+            let _ = runtime.block_on(async { timeout(self.wait, goodbye).await });
+        }
+        runtime.shutdown_background();
+    }
+}
+
+/// The connection `config` names, opened within its wait: the name resolved, then each of its
+/// addresses tried in turn, each given an equal share of the time left, so one that does not
+/// answer leaves the next its own.
+async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Wire), DbError> {
+    let refused = |why: String| DbError::Unavailable(format!("connecting: {why}"));
+    let (wait, until) = (config.wait, Instant::now() + config.wait);
+    let addresses = match timeout(wait, addresses(config)).await {
+        Ok(addresses) => addresses.map_err(refused)?,
+        Err(_) => {
+            return Err(refused(format!(
+                "the name `{}` was not resolved in {wait:?}",
+                config.host
+            )));
+        }
+    };
+    let settings = settings(config);
+    let tls = match &config.tls {
+        Tls::Disabled => None,
+        Tls::Verified(roots) => Some(verified(roots)?),
+    };
+    let mut tried = Vec::with_capacity(addresses.len());
+    for (at, address) in addresses.iter().enumerate() {
+        let others = u32::try_from(addresses.len() - at).unwrap_or(u32::MAX);
+        let share = until.saturating_duration_since(Instant::now()) / others;
+        let mut settings = settings.clone();
+        // The name too, which TLS checks the server by.
+        settings
+            .host(&config.host)
+            .hostaddr(address.ip())
+            .port(address.port());
+        let attempted = match &tls {
+            None => attempt(&settings, NoTls, share).await,
+            Some(tls) => attempt(&settings, tls.clone(), share).await,
+        };
+        match attempted {
+            Ok(opened) => return Ok(opened),
+            Err(why) => tried.push((address, why)),
+        }
+    }
+    Err(refused(match tried.as_slice() {
+        [] => format!("the name `{}` has no address", config.host),
+        [(_, Unopened::Refused(why))] => why.clone(),
+        [(_, why)] => format!("the database {why} in {wait:?}"),
+        several => {
+            let several: Vec<String> = several
+                .iter()
+                .map(|(address, why)| format!("{address} {why}"))
+                .collect();
+            format!(
+                "no address of `{}` gave a session within {wait:?}: {}",
+                config.host,
+                several.join("; ")
+            )
+        }
+    }))
+}
+
+/// The addresses of the host, asked of the system on a thread the opening does not wait for past
+/// its bound.
+async fn addresses(config: &Config) -> Result<Vec<SocketAddr>, String> {
+    let (host, port) = (config.host.clone(), config.port);
+    tokio::task::spawn_blocking(move || permguard_core::resolve::addresses(&host, port))
+        .await
+        .map_err(|error| format!("resolving the host: {error}"))?
+        .map_err(|error| format!("resolving the host: {error}"))
+}
+
+/// What a connection states, whatever address it is made to.
+fn settings(config: &Config) -> tokio_postgres::Config {
+    let mut settings = tokio_postgres::Config::new();
+    settings
+        .dbname(&config.database)
+        .user(&config.user)
+        .application_name("permguard")
+        // A database the network no longer reaches is told within a bound, not by the system's
+        // own TCP timeouts, minutes later: what was sent and not acknowledged in
+        // TCP_USER_TIMEOUT, or a connection silent and unanswering to its keepalives, is closed,
+        // and the unit of work on it fails (iteration 03, WP-29.1).
+        .keepalives(true)
+        .keepalives_idle(KEEPALIVE_IDLE)
+        .keepalives_interval(KEEPALIVE_INTERVAL)
+        .keepalives_retries(KEEPALIVE_RETRIES)
+        .tcp_user_timeout(TCP_USER_TIMEOUT);
+    if let Some(password) = &config.password {
+        settings.password(password);
+    }
+    if let Some(schema) = &config.schema {
+        settings.options(format!("-c search_path={schema}"));
+    }
+    settings
+}
+
+/// TLS that takes a server whose certificate `roots` vouch for, and no other.
+fn verified(roots: &Arc<rustls::RootCertStore>) -> Result<MakeRustlsConnect, DbError> {
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(MakeRustlsConnect::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| DbError::Unavailable(format!("the TLS versions: {error}")))?
+            .with_root_certificates(Arc::clone(roots))
+            .with_no_client_auth(),
+    ))
+}
+
+/// Why an address gave no session.
+enum Unopened {
+    /// It did not take the connection in its time.
+    Unreached,
+    /// It took the connection and did not answer in its time.
+    Silent,
+    /// It said why, or the connection to it failed.
+    Refused(String),
+}
+
+impl std::fmt::Display for Unopened {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreached => formatter.write_str("did not accept the connection"),
+            Self::Silent => formatter.write_str("accepted the connection and did not answer"),
+            Self::Refused(why) => write!(formatter, "refused it: {why}"),
+        }
+    }
+}
+
+/// One address tried, `settings` naming it, within `share`.
+async fn attempt<T>(
+    settings: &tokio_postgres::Config,
+    tls: T,
+    share: Duration,
+) -> Result<(tokio_postgres::Client, Wire), Unopened>
+where
+    T: MakeTlsConnect<Socket>,
+    T::Stream: Send + 'static,
+{
+    let accepted = Cell::new(false);
+    let tls = Accepted {
+        tls,
+        accepted: &accepted,
+    };
+    match timeout(share, settings.connect(tls)).await {
+        Ok(Ok((asking, mut connection))) => Ok((
+            asking,
+            Box::new(move |context| connection.poll_message(context)),
+        )),
+        Ok(Err(error)) => Err(Unopened::Refused(SqlError::Db(error).to_string())),
+        Err(_) if accepted.get() => Err(Unopened::Silent),
+        Err(_) => Err(Unopened::Unreached),
+    }
+}
+
+/// `tls`, telling when it is asked for: the driver asks once the address took the connection and
+/// before anything is said on it, with TLS or without.
+struct Accepted<'a, T> {
+    tls: T,
+    accepted: &'a Cell<bool>,
+}
+
+impl<T: MakeTlsConnect<Socket>> MakeTlsConnect<Socket> for Accepted<'_, T> {
+    type Stream = T::Stream;
+    type TlsConnect = T::TlsConnect;
+    type Error = T::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        self.accepted.set(true);
+        self.tls.make_tls_connect(domain)
+    }
+}

@@ -6,6 +6,7 @@
 //!
 //! | Module       | What it is                                                                       |
 //! | ------------ | -------------------------------------------------------------------------------- |
+//! | `client`     | one connection, its opening and its own statements each within a bound            |
 //! | [`database`] | the connections, their TLS, and the unit of work: one `SERIALIZABLE` transaction |
 //! | [`lease`]    | a lease with a generation, checked inside the transaction that writes under it   |
 //!
@@ -15,9 +16,9 @@
 //! `permguard_leases`, is the Host's.
 //!
 //! The store contracts are synchronous, as the file backend's calls are, and are called from
-//! threads that drive asynchronous tasks. So this crate uses the synchronous client, and a call
-//! to it made from such a thread is run on a thread of its own: the client blocks on a runtime
-//! it owns, which a thread already inside a runtime may not do.
+//! threads that drive asynchronous tasks. So a connection here blocks the thread that asks, on a
+//! runtime it owns, which a thread already inside a runtime may not do: a call made from such a
+//! thread is run on a thread of its own.
 //!
 //! A thread is inside one unit of work at a time. While the mutation engine applies an operation,
 //! everything a store does on that thread, a read or a change, it does inside the operation's
@@ -26,6 +27,7 @@
 //!
 //! No state is kept in memory: every decision reads inside its transaction.
 
+mod client;
 pub mod database;
 pub mod lease;
 #[cfg(feature = "test-support")]
@@ -34,6 +36,6 @@ pub mod testing;
 pub use database::{Config, Database, DbError, Failure, Hold, SqlError, Tls, Unit};
 /// What a statement's parameter is: named here so a store kept on this backend in another
 /// crate links the client through this one alone.
-pub use postgres::Row;
-pub use postgres::error::SqlState;
-pub use postgres::types::ToSql;
+pub use tokio_postgres::Row;
+pub use tokio_postgres::error::SqlState;
+pub use tokio_postgres::types::ToSql;

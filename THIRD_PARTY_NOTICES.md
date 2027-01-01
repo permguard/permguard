@@ -19,7 +19,7 @@ says so and its repository is the authority.
 
 ## Packages
 
-490 packages.
+489 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
@@ -284,7 +284,6 @@ says so and its repository is the authority.
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | `postcard` | 1.1.3 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard |
-| `postgres` | 0.19.15 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `postgres-protocol` | 0.6.13 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `postgres-types` | 0.2.15 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `potential_utf` | 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |

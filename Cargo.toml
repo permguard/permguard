@@ -185,10 +185,6 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-proto = { version = "0.33", default-features = false }
 opentelemetry_sdk = "0.33"
 prost = "0.14"
-# The PostgreSQL client of the second storage backend (iteration 03, WP-27.1). The synchronous
-# client, because the store contracts are synchronous as the file backend's calls are; it drives
-# `tokio-postgres` on a runtime of its own. No default features: no extra type support is linked.
-postgres = { version = "0.19", default-features = false }
 prost-types = "0.14"
 proptest = "1"
 rcgen = "0.14"
@@ -202,6 +198,11 @@ serde_json = "1"
 serde_norway = "0.9"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+# The PostgreSQL driver of the second storage backend (iteration 03, WP-27.1). The store contracts
+# are synchronous, as the file backend's calls are; `permguard-postgres` runs it on the thread that
+# asks, rather than the `postgres` crate, whose `connect` cannot be given a bound. No type support
+# beyond the driver's own is linked.
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 # TLS to PostgreSQL through the rustls and the `ring` provider the rest of the product uses: no
 # OpenSSL and no second provider enter the tree.
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }

@@ -41,7 +41,7 @@ pub fn skipped(test: &str, why: &str) {
 
 /// Where the test server is.
 #[derive(Debug, Clone)]
-pub struct Server(postgres::Config);
+pub struct Server(tokio_postgres::Config);
 
 /// Where the test server is, or `None` with a line saying the test was skipped.
 pub fn server(test: &str) -> Option<Server> {
@@ -75,9 +75,9 @@ impl Drop for Scratch {
 pub fn config(server: &Server, schema: Option<String>, pool: usize) -> Config {
     let server = &server.0;
     let host = match server.get_hosts().first().expect("a host") {
-        postgres::config::Host::Tcp(host) => host.clone(),
+        tokio_postgres::config::Host::Tcp(host) => host.clone(),
         #[cfg(unix)]
-        postgres::config::Host::Unix(_) => panic!("{VARIABLE} names a TCP host"),
+        tokio_postgres::config::Host::Unix(_) => panic!("{VARIABLE} names a TCP host"),
     };
     Config {
         host,

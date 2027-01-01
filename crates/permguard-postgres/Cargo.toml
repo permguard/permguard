@@ -22,10 +22,17 @@ test-support = []
 
 [dependencies]
 permguard-core.workspace = true
-# The synchronous client: the store contracts are synchronous, as the file backend's calls are.
-postgres = { workspace = true }
+# The driver, which this crate runs on the thread that asks: the store contracts are synchronous,
+# as the file backend's calls are.
+tokio-postgres = { workspace = true }
 tokio-postgres-rustls = { workspace = true }
-# To ask whether the calling thread drives asynchronous tasks, and to move a runtime off a
-# worker while it waits on the database (BUG-0382).
-tokio = { workspace = true }
+# The runtime of each connection and the bounds of what it asks; to ask whether the calling thread
+# drives asynchronous tasks, and to move a runtime off a worker while it waits on the database
+# (BUG-0382).
+tokio = { workspace = true, features = ["rt", "time"] }
 rustls = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# `resolve::testing`, a name that stands for the addresses a test gives it.
+permguard-core = { workspace = true, features = ["test-support"] }

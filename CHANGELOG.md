@@ -185,6 +185,12 @@ is cut.
   A credential key of an entry held by a PKCS#11 token or a KMS is found too, by these commands and by the start of a server, when nothing else in the configuration names that custody.
 - **The credential key of any Plane may be held by a PKCS#11 token or a KMS that nothing else names.**
   Before, the token or the KMS was opened for the key of the Host and of an Authority, a Control or a Data Plane: a `platformPlane`, an `auditPlane`, an `inventoryPlane` or a Plane of another product whose `credential.key` names one was refused, unless a ring used that custody too.
+- **A database that accepts the connection and does not answer no longer holds a server or a command.**
+  On `postgresql-s3`, a start, a request, the readiness check or an offline command that met one waited without end: only the TCP connection had a limit, and a proxy that is up before its database takes it at once.
+  Once the readiness check waited so, the server stayed unready after the database was back.
+  The whole opening of a connection now ends within 10 seconds, over every address of the host together: the name, TLS and the sign-in included.
+  The failure says `connecting: the database accepted the connection and did not answer in 10s`; with several addresses, what each one did.
+  What Permguard asks the database of its own, outside a caller's statements, ends within the same time, and the connection is then closed.
 - **An embedded Data Plane reports no address of its own.**
   Before, an address its file named, over TLS, was reported to the Inventory Plane as where the Plane is reached, though an embedded Host binds no listener.
 - **The objectives of a Data Plane given in a list are judged by its own entry.**

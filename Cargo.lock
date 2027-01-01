@@ -3192,7 +3192,6 @@ dependencies = [
  "permguard-host-postgres",
  "permguard-objects",
  "permguard-postgres",
- "postgres",
  "rustls",
  "serde_json",
  "serde_norway",
@@ -3541,10 +3540,11 @@ name = "permguard-postgres"
 version = "0.1.0"
 dependencies = [
  "permguard-core",
- "postgres",
  "rustls",
  "tokio",
+ "tokio-postgres",
  "tokio-postgres-rustls",
+ "tracing",
 ]
 
 [[package]]
@@ -3933,20 +3933,6 @@ dependencies = [
  "embedded-io 0.4.0",
  "embedded-io 0.6.1",
  "serde",
-]
-
-[[package]]
-name = "postgres"
-version = "0.19.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1a55372887678206509240ec3c7dccea84d15752ed5a08a5c39ab7c73726def"
-dependencies = [
- "bytes",
- "fallible-iterator",
- "futures-util",
- "log",
- "tokio",
- "tokio-postgres",
 ]
 
 [[package]]
