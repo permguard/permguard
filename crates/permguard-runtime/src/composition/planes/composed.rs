@@ -1,0 +1,229 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Host as its Planes see it: what it hands each of them, and the space each acts in.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use permguard_core::KeyManager;
+use permguard_host::composition::{Backend, Host, MirrorTasks, SpaceMembers, SpaceSide};
+use permguard_host::keys::ring::Ring;
+use permguard_host::membership::Side;
+use permguard_host::membership::contracts::POLICY_MIRROR;
+use permguard_host::membership::task::Deferred;
+
+use super::super::capabilities::Capabilities;
+use super::super::context::Prepared;
+use super::super::identity::{Identified, by_key};
+use super::super::memberships::Served;
+use super::super::storage::OpenedStorage;
+
+/// The Host `prepared` makes ready, before any Plane registers with it.
+pub(super) fn composed(
+    storage: &OpenedStorage,
+    identified: &Identified,
+    capabilities: &Capabilities,
+    prepared: &Prepared<'_>,
+) -> Result<Host> {
+    let mut host = Host::builder()
+        .audit(prepared.context.recorder.clone())
+        .authorization(Arc::clone(&prepared.context.authority.authorization))
+        .time(Arc::clone(&storage.time))
+        .host_id(identified.identity.host_id())
+        // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
+        // Plane's ref updates (WP-7.12).
+        .mutations(Arc::clone(&identified.mutations))
+        // What the Control Plane's garbage collection keeps (WP-7.3c), read against the
+        // security trail that recorded each hold (BUG-0365).
+        .holds(Arc::new(permguard_host::holds::trail::TrailChecked::new(
+            match storage.backend.open() {
+                Backend::Volume(volume) => Arc::new(
+                    permguard_host::holds::files::FileHolds::open(volume)
+                        .context("opening the holds")?,
+                ),
+                Backend::Shared(shared) => Arc::clone(&shared.holds),
+            },
+            Arc::clone(&identified.trails) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
+        )))
+        .watch_hub(Arc::clone(&prepared.memberships.hub));
+    // Each stream lives in the space of the Plane that opened it (Host Space Capabilities,
+    // Streams), and only the Plane of that space reaches it.
+    for (space, served) in capabilities.planes.streams.by_space() {
+        host = host.space_streams(
+            space,
+            Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
+        );
+    }
+    // A Plane that runs in no space reaches those it opened itself.
+    for (plane, served) in capabilities.planes.streams.of_no_space() {
+        host = host.plane_streams(
+            plane,
+            Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
+        );
+    }
+    // The zone keys each side received as a member as its receipts stand now, and those the
+    // Control Plane's space of this Host derives for every purpose none delivered: a Data
+    // Plane keys with its coordinator's keys, so its records compare with that coordinator's
+    // (BUG-0344, DEC-0035). The zone pass reloads them at every change (iteration 05,
+    // decision C11), so a key received later serves at once.
+    crate::zone::reload(
+        &capabilities.memberships.sides,
+        &prepared.zone_keys.received,
+        &prepared.zone_keys.keyrings,
+        prepared.zone_keys.own.as_ref(),
+    )
+    .context("reading the delivered zone keys")?;
+    host = host.zone_keyring(Arc::clone(&prepared.zone_keys.keyrings.host));
+    // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
+    // export manifest (WP-7.10): the composition refuses any other.
+    if let Some(ring) = &capabilities.rings.operations {
+        let keys = Arc::clone(ring) as Arc<dyn KeyManager>;
+        host = host.ring(permguard_host::composition::HOST_OPERATIONS, keys);
+    }
+    let local_mirror = local_mirror(identified, capabilities, &prepared.memberships);
+    host = host.authority_trust(Arc::clone(&prepared.context.authority.trust));
+    if let Backend::Volume(volume) = storage.backend.open() {
+        host = host.volume(volume);
+    }
+    // Each Plane's space, from the Host's registry: every handle a Plane is given acts in it.
+    for placed in by_key(&identified.placed) {
+        host = host.space(placed.key, placed.space.clone());
+    }
+    // Each space's key sets sign for the Plane of that space alone.
+    for (plane_id, ring, keys) in &capabilities.rings.of_spaces {
+        host = host.space_ring(*plane_id, *ring, Arc::clone(keys) as Arc<dyn KeyManager>);
+    }
+    // A Plane in no space signs under the Host's ring of its own name.
+    for (ring, keys) in &capabilities.rings.of_no_space {
+        host = host.ring(*ring, Arc::clone(keys) as Arc<dyn KeyManager>);
+    }
+    // Each space its own side of the memberships (Host Space Capabilities, Membership sides):
+    // a Control Plane's space serves its members through its own slots, its own receipts and
+    // the members it coordinates; a Data Plane's space mirrors through the tasks of its own
+    // memberships, and the local task's beside them when the Host runs one Control Plane
+    // (WP-7.2a, WP-7.7), and keys with what its side received.
+    for side in capabilities.memberships.sides.iter() {
+        let members = members(
+            side,
+            storage,
+            identified,
+            capabilities,
+            prepared,
+            local_mirror.as_ref(),
+        );
+        host = host.space_members(side.space.plane_id(), members);
+    }
+    if let Some(api) = &prepared.memberships.api {
+        host = host
+            // The garbage-collection jobs the Planes provide to the Operations API (WP-7.11b).
+            .gc_jobs(api.gc_jobs())
+            // The presentation and ring statements a pinning caller reads (iteration 06, D9).
+            .presenter(Arc::clone(api) as Arc<dyn permguard_host::composition::Presenter>);
+    } else {
+        // No Operations API listener: the Host is still presented, from the identity and the
+        // rings the key registry holds, or no workspace pinning it could pull from this Server.
+        host = host.presenter(Arc::clone(&capabilities.rings.registry)
+            as Arc<dyn permguard_host::composition::Presenter>);
+    }
+    // A Plane in no space fills its tasks' slots, which every coordinating space routes to.
+    for ((task, version), slot) in prepared.memberships.task_slots.of_the_spaceless() {
+        host = host.task_slot(*task, *version, Arc::clone(slot));
+    }
+    Ok(host.build())
+}
+
+/// A Host running both Planes mirrors its own Control Plane through a local task beside
+/// its memberships' (WP-7.7): no configured URL, its own `control.attest` the pinned set.
+///
+/// Answered with the ring it verifies under, and the slot that serves its task.
+fn local_mirror(
+    identified: &Identified,
+    capabilities: &Capabilities,
+    memberships: &Served,
+) -> Option<(Arc<Ring>, Arc<Deferred>)> {
+    let (sides, rings) = (&capabilities.memberships.sides, &capabilities.rings);
+    let both_planes_mirror = sides.coordinating().next().is_some()
+        && sides.following().next().is_some()
+        && identified.config.mirrors_enabled();
+    let local_mirror = both_planes_mirror
+        .then(|| rings.kept(POLICY_MIRROR.ring))
+        .flatten();
+    if both_planes_mirror && local_mirror.is_none() {
+        tracing::warn!(
+            event.name = "sync.local_unavailable",
+            component = "server",
+            "this process hosts both Planes and mirrors, but its Control Plane signs under no \
+             `control.attest` ring: its own ledgers cannot be verified, so it does not mirror them"
+        );
+    }
+    // The slot of the one Control Plane of a Host serves the local task of a Host running
+    // both Planes (WP-7.7).
+    let local_mirror_slot = memberships
+        .task_slots
+        .of_the_only_space((POLICY_MIRROR.task_type, POLICY_MIRROR.version));
+    local_mirror.zip(local_mirror_slot)
+}
+
+/// What the Plane of `side`'s space is handed of its memberships.
+fn members(
+    side: &Side,
+    storage: &OpenedStorage,
+    identified: &Identified,
+    capabilities: &Capabilities,
+    prepared: &Prepared<'_>,
+    local_mirror: Option<&(Arc<Ring>, Arc<Deferred>)>,
+) -> SpaceMembers {
+    let plane_id = side.space.plane_id();
+    let own = prepared.memberships.api.as_ref().map(|api| {
+        Arc::new(SpaceSide {
+            api: Arc::clone(api),
+            space: plane_id,
+        })
+    });
+    let mut members = SpaceMembers {
+        zone_keys: prepared
+            .zone_keys
+            .keyrings
+            .spaces
+            .iter()
+            .find(|(space, _)| *space == plane_id)
+            .map(|(_, keyring)| Arc::clone(keyring)),
+        // On the shared backend a tenant's secrets are rows the space's deletion removes;
+        // on a volume its directory goes whole.
+        secrets: storage
+            .backend
+            .shared()
+            .and_then(|_| capabilities.memberships.secrets.get(&plane_id).cloned()),
+        ..SpaceMembers::default()
+    };
+    if side.coordinates() {
+        members.task_slots = prepared.memberships.task_slots.of(&plane_id);
+        members.serving =
+            own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
+        members.run_receipts = capabilities.slots.run_receipts.get(&plane_id).cloned();
+        members.tenant_fences = capabilities.slots.fences.get(&plane_id).cloned();
+        members.revoked_hosts = capabilities.slots.revocations.get(&plane_id).cloned();
+        members.registrations = capabilities.slots.registrations.get(&plane_id).cloned();
+        // Its open task sessions, what its registrar tells a clone by (SEC-007).
+        members.sessions = prepared.memberships.live.get(&plane_id).map(|live| {
+            Arc::clone(live)
+                as Arc<dyn permguard_host::membership::registration::registrar::Sessions>
+        });
+    } else {
+        let tasks = own.map(|own| own as Arc<dyn MirrorTasks>);
+        members.mirror_tasks = match local_mirror {
+            Some((attest, slot)) => Some(Arc::new(
+                permguard_host::membership::local::LocalMirrors::new(
+                    tasks,
+                    identified.identity.host_id(),
+                    Arc::clone(slot) as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                    Arc::clone(attest),
+                ),
+            ) as Arc<dyn MirrorTasks>),
+            None => tasks,
+        };
+        members.import_receipts = capabilities.slots.import_receipts.get(&plane_id).cloned();
+    }
+    members
+}

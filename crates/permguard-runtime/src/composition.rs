@@ -33,6 +33,7 @@
 //! | `identity`     | opens who the Host and its Planes are, and the trail of what they do         |
 //! | `capabilities` | opens the rings, what each Plane keeps, the memberships and the backups      |
 //! | `context`      | makes what the Planes read, serves the memberships, runs the Host's watches  |
+//! | `planes`       | registers each Plane with the Host, which hands it its handles in its space  |
 
 use std::env;
 use std::io::Write;
@@ -47,17 +48,17 @@ use permguard_core::{
     ServerHost, Service, Storage, Value,
 };
 
-use permguard_host::composition::{Backend, Declaration};
+use permguard_host::composition::Declaration;
 use permguard_offline::keys::resolve_root;
 
-use context::{HostContext, Prepared};
-use identity::{ServedSpace, by_key, instances_of};
+use identity::ServedSpace;
 
 mod admission;
 mod capabilities;
 mod context;
 mod identity;
 mod memberships;
+mod planes;
 mod storage;
 #[cfg(test)]
 mod testing;
@@ -1238,302 +1239,13 @@ impl Composition {
         let storage = self.open_storage(config, config_file)?;
         let identified = self.open_identity(&storage, out)?;
         let capabilities = self.open_capabilities(&declared, &storage, &identified)?;
-        let Prepared {
-            mut tasks,
-            registering,
-            zone_keys,
-            memberships,
-            context:
-                HostContext {
-                    server: mut context,
-                    recovery: bootstrap_principal,
-                    restored,
-                    authority,
-                    recorder,
-                    ..
-                },
-            ..
-        } = self
+        let prepared = self
             .prepare(config_file, &declared, &storage, &identified, &capabilities)
             .await?;
-        let (config, placed) = (&identified.config, &identified.placed);
-        let (rings, slots) = (&capabilities.rings, &capabilities.slots);
-        let (sides, host_streams) = (
-            &capabilities.memberships.sides,
-            &capabilities.planes.streams,
-        );
-        let served_locally = &permguard_host::membership::contracts::POLICY_MIRROR;
-        let mut host = permguard_host::composition::Host::builder()
-            .audit(recorder)
-            .authorization(Arc::clone(&authority.authorization))
-            .time(Arc::clone(&storage.time))
-            .host_id(identified.identity.host_id())
-            // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
-            // Plane's ref updates (WP-7.12).
-            .mutations(Arc::clone(&identified.mutations))
-            // What the Control Plane's garbage collection keeps (WP-7.3c), read against the
-            // security trail that recorded each hold (BUG-0365).
-            .holds(Arc::new(permguard_host::holds::trail::TrailChecked::new(
-                match storage.backend.open() {
-                    Backend::Volume(volume) => Arc::new(
-                        permguard_host::holds::files::FileHolds::open(volume)
-                            .context("opening the holds")?,
-                    ),
-                    Backend::Shared(shared) => Arc::clone(&shared.holds),
-                },
-                Arc::clone(&identified.trails)
-                    as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
-            )))
-            .watch_hub(Arc::clone(&memberships.hub));
-        // Each stream lives in the space of the Plane that opened it (Host Space Capabilities,
-        // Streams), and only the Plane of that space reaches it.
-        for (space, served) in host_streams.by_space() {
-            host = host.space_streams(
-                space,
-                Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
-            );
-        }
-        // A Plane that runs in no space reaches those it opened itself.
-        for (plane, served) in host_streams.of_no_space() {
-            host = host.plane_streams(
-                plane,
-                Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
-            );
-        }
-        // The zone keys each side received as a member as its receipts stand now, and those the
-        // Control Plane's space of this Host derives for every purpose none delivered: a Data
-        // Plane keys with its coordinator's keys, so its records compare with that coordinator's
-        // (BUG-0344, DEC-0035). The zone pass reloads them at every change (iteration 05,
-        // decision C11), so a key received later serves at once.
-        crate::zone::reload(
-            sides,
-            &zone_keys.received,
-            &zone_keys.keyrings,
-            zone_keys.own.as_ref(),
-        )
-        .context("reading the delivered zone keys")?;
-        host = host.zone_keyring(Arc::clone(&zone_keys.keyrings.host));
-        // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
-        // export manifest (WP-7.10): the composition refuses any other.
-        if let Some(ring) = &rings.operations {
-            let keys = Arc::clone(ring) as Arc<dyn KeyManager>;
-            host = host.ring(permguard_host::composition::HOST_OPERATIONS, keys);
-        }
-        // A Host running both Planes mirrors its own Control Plane through a local task beside
-        // its memberships' (WP-7.7): no configured URL, its own `control.attest` the pinned set.
-        let both_planes_mirror = sides.coordinating().next().is_some()
-            && sides.following().next().is_some()
-            && config.mirrors_enabled();
-        let local_mirror = both_planes_mirror
-            .then(|| rings.kept(served_locally.ring))
-            .flatten();
-        // The slot of the one Control Plane of a Host serves the local task of a Host running
-        // both Planes (WP-7.7).
-        let local_mirror_slot = memberships
-            .task_slots
-            .of_the_only_space((served_locally.task_type, served_locally.version));
-        if both_planes_mirror && local_mirror.is_none() {
-            tracing::warn!(
-                event.name = "sync.local_unavailable",
-                component = "server",
-                "this process hosts both Planes and mirrors, but its Control Plane signs under no \
-                 `control.attest` ring: its own ledgers cannot be verified, so it does not mirror them"
-            );
-        }
-        host = host.authority_trust(Arc::clone(&authority.trust));
-        if let Backend::Volume(volume) = storage.backend.open() {
-            host = host.volume(volume);
-        }
-        // Each Plane's space, from the Host's registry: every handle a Plane is given acts in it.
-        for placed in by_key(placed) {
-            host = host.space(placed.key, placed.space.clone());
-        }
-        // Each space's key sets rotate with the Host's other rings, and sign for the Plane of that
-        // space alone.
-        for (plane_id, ring, keys) in &rings.of_spaces {
-            let (plane_id, ring) = (*plane_id, *ring);
-            let keys: Arc<dyn KeyManager> = Arc::clone(keys) as _;
-            context = context.with_maintained_ring(
-                permguard_host_core::rings::in_space(plane_id, ring.as_str()),
-                Arc::clone(&keys),
-            );
-            host = host.space_ring(plane_id, ring, keys);
-        }
-        // A Plane in no space signs under the Host's ring of its own name, which rotates with
-        // the others.
-        for (ring, keys) in &rings.of_no_space {
-            let keys: Arc<dyn KeyManager> = Arc::clone(keys) as _;
-            context = context.with_maintained_ring(ring.as_str(), Arc::clone(&keys));
-            host = host.ring(*ring, keys);
-        }
-        // Each space its own side of the memberships (Host Space Capabilities, Membership sides):
-        // a Control Plane's space serves its members through its own slots, its own receipts and
-        // the members it coordinates; a Data Plane's space mirrors through the tasks of its own
-        // memberships, and the local task's beside them when the Host runs one Control Plane
-        // (WP-7.2a, WP-7.7), and keys with what its side received.
-        for side in sides.iter() {
-            let plane_id = side.space.plane_id();
-            let own = memberships.api.as_ref().map(|api| {
-                Arc::new(permguard_host::composition::SpaceSide {
-                    api: Arc::clone(api),
-                    space: plane_id,
-                })
-            });
-            let mut members = permguard_host::composition::SpaceMembers {
-                zone_keys: zone_keys
-                    .keyrings
-                    .spaces
-                    .iter()
-                    .find(|(space, _)| *space == plane_id)
-                    .map(|(_, keyring)| Arc::clone(keyring)),
-                // On the shared backend a tenant's secrets are rows the space's deletion removes;
-                // on a volume its directory goes whole.
-                secrets: storage
-                    .backend
-                    .shared()
-                    .and_then(|_| capabilities.memberships.secrets.get(&plane_id).cloned()),
-                ..permguard_host::composition::SpaceMembers::default()
-            };
-            if side.coordinates() {
-                members.task_slots = memberships.task_slots.of(&plane_id);
-                members.serving =
-                    own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
-                members.run_receipts = slots.run_receipts.get(&plane_id).cloned();
-                members.tenant_fences = slots.fences.get(&plane_id).cloned();
-                members.revoked_hosts = slots.revocations.get(&plane_id).cloned();
-                members.registrations = slots.registrations.get(&plane_id).cloned();
-                // Its open task sessions, what its registrar tells a clone by (SEC-007).
-                members.sessions = memberships.live.get(&plane_id).map(|live| {
-                    Arc::clone(live)
-                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>
-                });
-            } else {
-                let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
-                members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {
-                    (Some(attest), Some(slot)) => Some(Arc::new(
-                        permguard_host::membership::local::LocalMirrors::new(
-                            tasks,
-                            identified.identity.host_id(),
-                            Arc::clone(slot)
-                                as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                            Arc::clone(attest),
-                        ),
-                    )
-                        as Arc<dyn permguard_host::composition::MirrorTasks>),
-                    _ => tasks,
-                };
-                members.import_receipts = slots.import_receipts.get(&plane_id).cloned();
-            }
-            host = host.space_members(plane_id, members);
-        }
-        if let Some(api) = memberships.api {
-            host = host
-                // The garbage-collection jobs the Planes provide to the Operations API (WP-7.11b).
-                .gc_jobs(api.gc_jobs())
-                // The presentation and ring statements a pinning caller reads (iteration 06, D9).
-                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>);
-        } else {
-            // No Operations API listener: the Host is still presented, from the identity and the
-            // rings the key registry holds, or no workspace pinning it could pull from this Server.
-            host = host.presenter(
-                Arc::clone(&rings.registry) as Arc<dyn permguard_host::composition::Presenter>
-            );
-        }
-        // A Plane in no space fills its tasks' slots, which every coordinating space routes to.
-        for ((task, version), slot) in memberships.task_slots.of_the_spaceless() {
-            host = host.task_slot(*task, *version, Arc::clone(slot));
-        }
-        let host = host.build();
-        // On a member, a Host that follows a coordinator and is none itself, its bootstrap principal
-        // is watched, whatever surface it reaches: every use once joined is audited and reported,
-        // and the report cleared on a tick (WP-12.4).
-        let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
-            Arc::new(sides.clone());
-        let is_member = sides.following().next().is_some() && sides.coordinating().next().is_none();
-        if is_member {
-            match (context.authenticator(), bootstrap_principal) {
-                (Some(inner), Some(principal)) => {
-                    let watch = Arc::new(permguard_host::authz::bootstrap::BootstrapWatch::new(
-                        inner,
-                        principal,
-                        Arc::clone(&members_joined),
-                        Some(Arc::clone(&identified.trails)),
-                        context.health().clone(),
-                        Arc::clone(&storage.time),
-                    ));
-                    context = context.with_authenticator(
-                        Arc::clone(&watch) as Arc<dyn permguard_core::authz::Authenticator>
-                    );
-                    tasks.spawn("the recovery principal's watch", async move {
-                        let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
-                        loop {
-                            every.tick().await;
-                            watch.expire();
-                        }
-                    });
-                }
-                (_, None) if members_joined.memberships() == 0 => tracing::warn!(
-                    event.name = "host.bootstrap_missing",
-                    component = "server",
-                    "this member has no bootstrap principal and no membership: nobody administers \
-                     it; commit one offline (`permguard host grants bootstrap`)"
-                ),
-                _ => {}
-            }
-        }
-        // Every selected Plane registers before any service starts, so its state opens with its
-        // handles in place, and two Planes claiming one thing stop the start. A kind whose
-        // section is a list registers once per entry, each Plane under its key and in its space.
-        for declare in &self.plane_declarations {
-            let Some((plane, _, _)) = declare(config) else {
-                continue;
-            };
-            for instance in instances_of(plane, placed, config) {
-                let Some((_, required, declaration)) = declare(&instance.config) else {
-                    continue;
-                };
-                let key = instance.key;
-                // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
-                // reports, whatever it binds later.
-                context.health().lifecycle().enter(
-                    key,
-                    permguard_core::lifecycle::Kind::Plane,
-                    required,
-                    permguard_core::lifecycle::Phase::Bootstrap,
-                );
-                // A Plane whose space a `dr` restore left awaiting `restore reconcile` stays in
-                // Load, its domain routes answering `restore_not_reconciled`, until reconcile has
-                // run.
-                if let (Some(restored), Some(space)) = (&restored, instance.space)
-                    && restored.awaits(space.plane_id())
-                {
-                    context.health().lifecycle().wait(
-                        key,
-                        permguard_host::restore::RESTORE_NOT_RECONCILED,
-                        format!(
-                            "restored from a snapshot ({}): the space {} serves only once \
-                             `restore reconcile` has run",
-                            restored.mode.as_str(),
-                            space.plane_id()
-                        ),
-                        std::time::SystemTime::now(),
-                    );
-                }
-                let registration = host
-                    .register_in(key, declaration)
-                    .with_context(|| format!("registering the {key} plane with the Host"))?;
-                context = context
-                    .with_plane_handles(key, Arc::new(registration))
-                    .with_plane_instance(
-                        plane,
-                        permguard_core::PlaneInstance {
-                            key,
-                            config: instance.config,
-                            state: capabilities.planes.states.get(key).cloned().flatten(),
-                        },
-                    );
-            }
-        }
+        let mut registered =
+            self.register_planes(&storage, &identified, &capabilities, prepared)?;
+        let prepared = &mut registered.prepared;
+        let config = &identified.config;
 
         // A graceful stop ships what its Audit Plane has not acknowledged and ends this boot's
         // `audit.ship` sessions first, while the Planes still serve, an Audit Plane of this process
@@ -1541,7 +1253,7 @@ impl Composition {
         // says nothing and keeps the clone window (D-941).
         // A Host stops, too, when the first document it reads names no source of a credential it
         // holds (SEC-054): it refuses to start, saying why.
-        let mut infrastructure_refused = authority.refused;
+        let mut infrastructure_refused = prepared.context.authority.refused.clone();
         let asked = std::sync::OnceLock::new();
         // The stop signal alone: the host marks itself not ready the moment it resolves, before
         // the close below waits on any other process, and bounds that close (req5 P2).
@@ -1562,20 +1274,27 @@ impl Composition {
             }
             let _ = asked.set(tokio::time::Instant::now());
         }) as permguard_core::BoxFuture<'_, ()>;
+        let registering = prepared.registering.take();
         let closing = Box::pin(async move {
             if let Some(registering) = registering {
                 registering.close(config.shutdown_closing_timeout()).await;
             }
         }) as permguard_core::BoxFuture<'_, ()>;
-        let outcome = self.server.run_closing(&context, shutdown, closing).await;
+        let outcome = self
+            .server
+            .run_closing(&prepared.context.server, shutdown, closing)
+            .await;
         // A stop asked has one budget for all of it. A start that failed has used its own to
         // release what it started: what is left of it here is the least a release is given.
         let deadline = match asked.get() {
             Some(asked) => *asked + config.shutdown_timeout(),
             None => tokio::time::Instant::now() + permguard_core::config::MIN_SHUTDOWN_RELEASE,
         };
-        let outcome = ended(outcome, tasks.finish(deadline).await);
-        if let Some(reason) = authority
+        let outcome = ended(outcome, registered.prepared.tasks.finish(deadline).await);
+        if let Some(reason) = registered
+            .prepared
+            .context
+            .authority
             .platform
             .as_ref()
             .and_then(|platform| platform.stop_reason())

@@ -29,7 +29,7 @@ use super::memberships::{self, Memberships};
 use super::storage::OpenedStorage;
 use backups::open_backups;
 use planes::Opened;
-use rings::Rings;
+pub(super) use rings::Rings;
 
 mod backups;
 mod planes;
