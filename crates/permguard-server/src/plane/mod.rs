@@ -265,11 +265,11 @@ pub trait PlaneModule: Send + Sync + 'static {
         None
     }
 
-    /// What this plane brings to the Host beside its own state: the parts that answer the
-    /// operations the Host alone does not, and run their work over it. A part several planes bring
-    /// is the same instance of each, and the Host runs it once: two different ones of a name refuse
-    /// the start. Every Plane says its own, [`memberships_and_streams`] those every server of
-    /// Permguard has.
+    /// What this plane brings to the Host beside its own state, when the configuration runs it: the
+    /// parts that answer the operations the Host alone does not, and run their work over it. A part
+    /// several planes bring is the same instance of each, and the Host runs it once: two different
+    /// ones of a name refuse the start. Every Plane says its own, [`memberships_and_streams`] those
+    /// every server of Permguard has.
     ///
     /// A part is trusted as the Host is ([`HostPart`]): whoever composes the binary chooses it with
     /// the Plane, which reaches what the part it brings is handed.
@@ -1037,7 +1037,7 @@ impl PlaneServer {
         // Each selected plane declares itself to the Host before any service starts.
         for plane in &self.planes {
             for part in plane.module.host_parts() {
-                app = app.with_host_part(part);
+                app = app.with_plane_part(plane.module.id(), part);
             }
             let module = plane.module();
             app = app.with_plane_declaration(move |config| {

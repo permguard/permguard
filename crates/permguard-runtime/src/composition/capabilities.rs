@@ -74,7 +74,10 @@ impl Composition {
         let contracts = Arc::new(
             declared
                 .iter()
-                .try_fold(self.part_contracts()?, Contracts::with_declared)
+                .try_fold(
+                    self.part_contracts(&identified.config)?,
+                    Contracts::with_declared,
+                )
                 .context("reading the task contracts of the Planes")?,
         );
         let parts = self.open_parts(&host_state(

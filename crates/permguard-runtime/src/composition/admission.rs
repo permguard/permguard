@@ -27,7 +27,7 @@ impl Composition {
         // What the selected Planes declare, read once.
         let declared = self.declarations(config);
         self.backend_served(config, &declared)?;
-        self.refuse_parts_of_one_name()?;
+        self.refuse_parts_of_one_name(config)?;
 
         // First, before anything that takes time. Preparing a volume generates keys and writes them
         // down, and a stop signal that arrives while that is happening is a stop signal the process

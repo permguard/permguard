@@ -333,12 +333,23 @@ impl App {
         self
     }
 
-    /// Gives the Host `part`, once however many times it is given: what the Planes of this server
-    /// bring to the Host beside their own state
-    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)). A different one of the same
-    /// name refuses the start.
+    /// Gives the Host `part`, whatever Planes it runs, and once however many times it is given. A
+    /// different one of the same name refuses the start.
     pub fn with_host_part(mut self, part: Arc<dyn permguard_host::composition::HostPart>) -> Self {
         self.composition = self.composition.with_host_part(part);
+
+        self
+    }
+
+    /// Gives the Host `part` when the configuration runs the Plane `plane`: what that Plane brings
+    /// to the Host beside its own state
+    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)).
+    pub fn with_plane_part(
+        mut self,
+        plane: &'static str,
+        part: Arc<dyn permguard_host::composition::HostPart>,
+    ) -> Self {
+        self.composition = self.composition.with_plane_part(plane, part);
 
         self
     }

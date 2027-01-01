@@ -126,6 +126,7 @@ is cut.
   `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_runtime::MembershipsPart::reaching`, and of `Embedded::with_membership_reaching` for a Host inside an application.
   A Host runs one part of each name: one brought by two Planes is the same `Arc` of each, and two different ones refuse the start.
   A `PlaneModule` names the parts its Plane brings in `host_parts`, which has no default: `permguard_server::plane::memberships_and_streams()` gives the memberships and the reads of the streams, as every server had them, and an empty list brings none.
+  They are there when the configuration runs that Plane, and only then, as `App::with_plane_part` and `Composition::with_plane_part` have it: a server with several Planes linked answers for those it runs.
   A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
   A Host without the memberships serves its own API on both listeners: their routes and services are not there, nor is the PeerChannel on the Peer API.
   `host_api::routes`, `peer_routes` and `grpc_routes` take the memberships as an `Option` for that.

@@ -95,7 +95,7 @@ impl Composition {
 
     /// This composition without the part named `name` that [`TestHost`] gives.
     pub(super) fn without_its_part(mut self, name: &str) -> Self {
-        self.parts.retain(|held| held.name() != name);
+        self.parts.retain(|held| held.part.name() != name);
 
         self
     }

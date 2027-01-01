@@ -273,8 +273,8 @@ pub struct Composition {
     /// The process's own stop signals, when whoever owns the process listens for them.
     process_shutdown: Option<ShutdownFactory>,
     hangup_listener: Option<HangupListener>,
-    /// The capabilities of the whole Host this build selects, in the order it does.
-    parts: Vec<Arc<dyn permguard_host::composition::HostPart>>,
+    /// The capabilities of the whole Host this build carries, in the order they are given.
+    parts: Vec<parts::Brought>,
     shared_peers: Option<SharedPeersFactory>,
     authority_refresh: Option<AuthorityRefresh>,
     svid_client: Option<Arc<dyn SvidClient>>,

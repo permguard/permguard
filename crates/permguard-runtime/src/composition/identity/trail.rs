@@ -56,7 +56,7 @@ impl Composition {
             let pseudonyms =
                 pseudonym_root.map(permguard_host::audit::pseudonym::ResourcePseudonyms::new);
             let registry = permguard_host::audit::registry_with(
-                self.part_actions().chain(self.plane_actions(config)),
+                self.part_actions(config).chain(self.plane_actions(config)),
             );
             Arc::new(
                 match backend {
