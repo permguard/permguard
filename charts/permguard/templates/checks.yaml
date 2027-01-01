@@ -187,53 +187,7 @@ data plane, which stays on its volume, and stays at one.
 {{- $plane := get $.Values $label }}
 {{- include "permguard.checkWriters" (dict "root" $ "label" $label "plane" $plane) }}
 {{- end }}
-{{- /*
-Two Hosts never share a store: each keeps its identity, its keys and its Plane's state in a schema
-and under a prefix of its own. On one schema the second finds the first's identity and takes it for
-its own; under one prefix, or under a prefix inside another's, each finds objects that are not its
-own. Compared as the server resolves them: the environment over the configuration, `extraConfig`
-over the values, no schema for the one the role's search path gives, `public` unless it says
-otherwise, and no prefix for the bucket's root. What a variable takes from a Secret
-(`valueFrom`) is left to the server.
-*/ -}}
-{{- $stores := list }}
-{{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
-{{- if eq $unit.backend "postgresql-s3" }}
-{{- $storage := dig "storage" dict (mergeOverwrite (include "permguard.storageConfig" (get $.Values $unit.label).storage | fromYaml) (deepCopy $unit.extraConfig)) }}
-{{- $env := dict }}
-{{- range $e := $unit.extraEnv }}
-{{- $_ := set $env (toString $e.name) (ternary "valueFrom" (trim (toString ($e.value | default ""))) (hasKey $e "valueFrom")) }}
-{{- end }}
-{{- $at := dict }}
-{{- range $setting := list "postgresql.host" "postgresql.port" "postgresql.database" "postgresql.schema" "s3.endpoint" "s3.bucket" "s3.prefix" }}
-{{- $keys := splitList "." $setting }}
-{{- $stated := trim (toString (dig (index $keys 0) (index $keys 1) "" $storage)) }}
-{{- $_ := set $at $setting (get $env (printf "PERMGUARD_STORAGE_%s" (upper $setting | replace "." "_")) | default $stated) }}
-{{- end }}
-{{- $endpoint := lower (get $at "s3.endpoint") | trimSuffix "/" }}
-{{- if not (regexMatch ":[0-9]+$" $endpoint) }}{{ $endpoint = printf "%s:%s" $endpoint (ternary "80" "443" (hasPrefix "http://" $endpoint)) }}{{ end }}
-{{- $stores = append $stores (dict
-      "label" $unit.label
-      "unread" (has "valueFrom" (values $at))
-      "schema" (get $at "postgresql.schema" | default "public")
-      "database" (printf "%s:%s/%s" (lower (get $at "postgresql.host")) (get $at "postgresql.port" | default "5432") (get $at "postgresql.database"))
-      "bucket" (printf "%s/%s" $endpoint (get $at "s3.bucket"))
-      "prefix" (get $at "s3.prefix" | trimSuffix "/")) }}
-{{- end }}
-{{- end }}
-{{- range $at, $one := $stores }}
-{{- range $other := slice $stores (add1 $at) }}
-{{- if not (or $one.unread $other.unread) }}
-{{- if and (eq $one.database $other.database) (eq $one.schema $other.schema) }}
-{{- fail (printf "%s.storage.postgresql and %s.storage.postgresql name one schema, %s of %s: each Host keeps its identity and its state in a schema of its own. State another %s.storage.postgresql.schema, or another database." $one.label $other.label $one.schema $one.database $other.label) }}
-{{- end }}
-{{- $inside := or (not $one.prefix) (not $other.prefix) (hasPrefix (printf "%s/" $one.prefix) (printf "%s/" $other.prefix)) (hasPrefix (printf "%s/" $other.prefix) (printf "%s/" $one.prefix)) }}
-{{- if and (eq $one.bucket $other.bucket) $inside }}
-{{- fail (printf "%s.storage.s3.prefix is %q and %s.storage.s3.prefix is %q, in one bucket, %s: each Host keeps its objects under a prefix of its own, neither the other's nor inside it, and an empty one is the whole bucket. State two apart, as `control/` and `authority/`, or another bucket." $one.label $one.prefix $other.label $other.prefix $one.bucket) }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
+{{- include "permguard.checkStores" . }}
 {{- /*
 What every Host declares alike says nothing of where one Host keeps its state: a backend, or a
 database or a bucket, stated for all would put every Host of the release on one.
