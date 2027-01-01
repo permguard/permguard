@@ -62,6 +62,13 @@ pub trait HostPart: Send + Sync {
         Contracts::default()
     }
 
+    /// Whether it reads the side each space keeps of what its Host shares with others. A Host none of
+    /// whose parts does refuses to start over a side that still stands ([`crate::standing`]), so that
+    /// nothing another Host waits for is forgotten.
+    fn reads_sides(&self) -> bool {
+        false
+    }
+
     /// Opens what it keeps over `host`, recovered from what a crash left open.
     fn open(&self, host: &HostState<'_>) -> anyhow::Result<Box<dyn OpenedPart>>;
 }

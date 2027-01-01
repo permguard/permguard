@@ -138,6 +138,12 @@ is cut.
   A Control Plane finds where it hands its registrations with `Registration::registration_slot`.
   `EvidenceDrain` and `print_receipt` are in `permguard_runtime::drain`.
   A Host that writes streams and runs no part that reads them signs no drain receipt: it could not say what its volume still holds.
+- **For Rust callers, a Host that would forget a membership with another Host does not start.**
+  A Host no part of which reads its memberships looks at what each of its spaces keeps of them, on a volume or on `postgresql-s3`, and refuses the start over one that has not ended, or over an entry it cannot read.
+  The refusal names the space, the first membership and both ways out: start it again with what reads them, or end them first, with a build that does, by `permguard host members revoke`.
+  A membership that ended, and one of a Host with itself, refuse nothing.
+  A part says that it reads them with `HostPart::reads_sides`; on a backend of your own, `permguard_host::standing::SharedEntries` among `backend::Shared::host_handles` hands over what its spaces keep.
+  Every server of this release reads them, so nothing changes for it.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

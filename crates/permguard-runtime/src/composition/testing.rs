@@ -89,9 +89,15 @@ pub(super) struct TestHost {
 
 impl Composition {
     /// This composition with `part` in the place of the one of its name that [`TestHost`] gives.
-    pub(super) fn with_its_part_replaced(mut self, part: Arc<dyn HostPart>) -> Self {
-        self.parts.retain(|held| held.name() != part.name());
-        self.with_host_part(part)
+    pub(super) fn with_its_part_replaced(self, part: Arc<dyn HostPart>) -> Self {
+        self.without_its_part(part.name()).with_host_part(part)
+    }
+
+    /// This composition without the part named `name` that [`TestHost`] gives.
+    pub(super) fn without_its_part(mut self, name: &str) -> Self {
+        self.parts.retain(|held| held.name() != name);
+
+        self
     }
 }
 
@@ -175,10 +181,15 @@ impl TestHost {
     /// own ring.
     pub(super) fn on_a_shared_backend(&self, composition: Composition) -> Composition {
         self.stating(shared::SECTIONS);
-        let root = self.directory.join("backend");
+        let root = self.backend();
         composition
             .with_secrets(Box::new(shared::OneKey))
             .with_shared_backend(move |_, _| Ok(shared::backend(&root)))
+    }
+
+    /// Where [`TestHost::on_a_shared_backend`] keeps that state.
+    pub(super) fn backend(&self) -> PathBuf {
+        self.directory.join("backend")
     }
 
     pub(super) fn file(&self) -> PathBuf {

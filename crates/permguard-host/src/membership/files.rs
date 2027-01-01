@@ -26,6 +26,7 @@
 //!
 //! Every document is a view of the storage library, replaced whole.
 
+use crate::standing::files::MAX_ENTRY_BYTES;
 use crate::tasks::contracts::Contracts;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,7 +35,7 @@ use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::store::{Change, Doc, Listed, Listing, MemberStore};
-use super::{MembershipError, Sides, Store, record};
+use super::{MembershipError, Sides, Store};
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::dir::TEMP_PREFIX;
 use permguard_host_core::storage::volume::Volume;
@@ -43,8 +44,7 @@ use permguard_host_core::storage::{Dir, StorageError, crash, format, sequence, t
 
 /// The directory of a space's membership side, below `spaces/<plane_id>/`.
 pub const DIRECTORY: &str = crate::registration::store::MEMBERS;
-pub const FORMAT: &str = "FORMAT";
-pub const JOURNAL: &str = "journal.cborseq";
+pub use crate::standing::files::{FORMAT, JOURNAL, LAYOUT_VERSION};
 pub const SNAPSHOT: &str = "snapshot.cbor";
 pub const MANIFESTS: &str = "manifests";
 pub const CURRENT: &str = "current.cose";
@@ -55,8 +55,6 @@ pub const LEASES: &str = "leases";
 pub const VERIFICATIONS: &str = "verifications";
 /// Immutable verification results by operation id, separate from consumable pending markers.
 pub const VERIFICATION_RESULTS: &str = "results";
-/// The layout version `FORMAT` holds.
-pub const LAYOUT_VERSION: u64 = 1;
 /// The directory of what a coordinator observed of its members' tasks.
 pub const PROGRESS: &str = "progress";
 /// The directory of the replay windows.
@@ -178,7 +176,7 @@ impl FileMembers {
             }
         }
         dir.subdir(MANIFESTS, true)?;
-        let held = sequence::recover(&dir, JOURNAL, record::MAX_RECORD_BYTES * 2)?
+        let held = sequence::recover(&dir, JOURNAL, MAX_ENTRY_BYTES)?
             .items
             .len() as u64;
         Ok(Self {
@@ -270,7 +268,7 @@ impl FileMembers {
         };
         let mut carried = 0;
 
-        let entries = sequence::read(&self.dir, JOURNAL, record::MAX_RECORD_BYTES * 2)?.items;
+        let entries = sequence::read(&self.dir, JOURNAL, MAX_ENTRY_BYTES)?.items;
         for (seq, entry) in (1_u64..).zip(&entries) {
             let bytes = permguard_objects::cbor::encode(entry).map_err(|error| {
                 MembershipError::Storage(format!("an entry does not encode: {error:?}"))
@@ -445,7 +443,7 @@ impl MemberStore for FileMembers {
     fn entries(&self) -> Result<Vec<Value>, MembershipError> {
         // Counted under the same hold as an entry is added.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let items = sequence::read(&self.dir, JOURNAL, record::MAX_RECORD_BYTES * 2)?.items;
+        let items = sequence::read(&self.dir, JOURNAL, MAX_ENTRY_BYTES)?.items;
         *held = items.len() as u64;
         Ok(items)
     }

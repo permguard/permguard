@@ -40,6 +40,7 @@ pub mod rules;
 pub mod secrets;
 pub mod session;
 pub mod spaces;
+pub mod standing;
 pub mod streams;
 pub mod tasks;
 pub mod time;

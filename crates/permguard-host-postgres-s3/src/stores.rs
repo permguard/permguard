@@ -204,6 +204,16 @@ fn host_handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
                 })
             },
         }),
+        // The same entries, for a Host that composes nothing that reads its memberships.
+        Arc::new(permguard_host::standing::SharedEntries({
+            use permguard_host::membership::store::MemberStore as _;
+            let database = database.clone();
+            Box::new(move |plane_id| {
+                permguard_host_postgres::members::PostgresMembers::new(database.clone(), plane_id)
+                    .entries()
+                    .map_err(|error| error.to_string())
+            })
+        })),
         // The task sessions every instance holds, for the clone alarm (WP-28.4).
         Arc::new(permguard_host::membership::task::SharedSessions(Arc::new(
             {

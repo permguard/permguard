@@ -2887,6 +2887,72 @@ pub(crate) mod protocol {
             Status::Rejected
         );
     }
+
+    /// What the Host reads of a side with none of what runs the memberships is what their store
+    /// says has not ended, at each step of a membership and on both sides of it.
+    #[tokio::test]
+    async fn what_the_host_reads_as_standing_is_what_the_store_holds_unended() {
+        let reads_the_same = |step: &str, side: &Side, expected: &[Status]| {
+            let store = &side.host.store;
+            let unended: Vec<([u8; 16], Status)> = store
+                .memberships()
+                .into_iter()
+                .filter(|(_, held)| !held.status.is_terminal())
+                .map(|(id, held)| (id, held.status))
+                .collect();
+            let standing = crate::standing::of_space(
+                crate::composition::Backend::Volume(side.host.volume()),
+                crate::membership::sides::testing::SPACE,
+            )
+            .expect("the side reads");
+            let read: Vec<([u8; 16], Status)> = standing
+                .iter()
+                .map(|held| (held.membership_id, held.status))
+                .collect();
+            assert_eq!(read, unended, "{step}");
+            let statuses: Vec<Status> = read.into_iter().map(|(_, status)| status).collect();
+            assert_eq!(statuses, expected, "{step}");
+        };
+        let (c, m) = (Side::new("stands-c", true), Side::new("stands-m", false));
+        reads_the_same("nothing yet", &c, &[]);
+        let grant = grant_of(&c.host);
+        reads_the_same("a grant alone", &c, &[]);
+
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let member = member(&m, &loopback);
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
+        let id = joined_under(
+            &member.join(who(), target_of(&c)).await.expect("joined"),
+            &grant,
+        );
+        reads_the_same("enrolled", &c, &[Status::Pending]);
+        reads_the_same("joined", &m, &[Status::Pending]);
+        member.revoke(who(), &id).await.expect("a receipt");
+        reads_the_same("rejected", &c, &[]);
+        reads_the_same("rejected", &m, &[]);
+
+        let id = active(&c, &m, None).await;
+        reads_the_same("approved", &c, &[Status::Active]);
+        reads_the_same("approved", &m, &[Status::Active]);
+        move_to(&c, &id, Status::Suspended, 51);
+        reads_the_same("suspended", &c, &[Status::Suspended]);
+        reads_the_same("not synced yet", &m, &[Status::Active]);
+        move_to(&c, &id, Status::Revoked, 52);
+        reads_the_same("revoked", &c, &[]);
+        m.host
+            .store
+            .orphan(
+                &Applying::for_tests(53),
+                &id,
+                permguard_core::time::unix_now(),
+            )
+            .expect("orphaned");
+        reads_the_same("orphaned", &m, &[]);
+    }
 }
 
 #[test]

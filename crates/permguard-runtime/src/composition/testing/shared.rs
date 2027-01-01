@@ -25,7 +25,7 @@ use permguard_host::jobs::Jobs;
 use permguard_host::keys::home::VolumeHome;
 use permguard_host::keys::slots::files::FileSlots;
 use permguard_host::membership::files::FileMembers;
-use permguard_host::membership::store::SharedMembers;
+use permguard_host::membership::store::{MemberStore as _, SharedMembers};
 use permguard_host::membership::task::{Live, SessionStore, SharedSessions, Unopened};
 use permguard_host::operations::backup::{Backups, OnVolume};
 use permguard_host::operations::mutation::Mutations;
@@ -37,6 +37,7 @@ use permguard_host::restore::VolumeRestore;
 use permguard_host::secrets::files::{FileSpaceSecrets, FileWitnesses};
 use permguard_host::spaces::VolumeSpaces;
 use permguard_host::spaces::rules::PlaneRules;
+use permguard_host::standing::SharedEntries;
 use permguard_host::tasks::watch::{Hub, Relay, Relayed, WatchHint};
 use permguard_host::time::TimeGuard;
 use permguard_host::time::files::FileClockMark;
@@ -172,6 +173,11 @@ pub(super) fn backend(root: &Path) -> Shared {
                     Arc::new(FileMembers::open(volume, space).expect("the memberships"))
                 }),
             }),
+            Arc::new(SharedEntries(Box::new(move |space| {
+                FileMembers::open(volume, space)
+                    .and_then(|side| side.entries())
+                    .map_err(|error| error.to_string())
+            }))),
             Arc::new(SharedSessions(Arc::new(|_| Arc::new(Alone) as _))),
             Arc::new(ShippedState(Arc::new(VolumeShipped::new(volume.root())))),
             Arc::new(Relayed(Arc::new(Alone))),

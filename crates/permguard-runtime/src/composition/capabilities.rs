@@ -63,6 +63,7 @@ impl Composition {
         storage: &OpenedStorage,
         identified: &Identified,
     ) -> Result<Capabilities> {
+        self.refuse_unread_memberships(storage, identified)?;
         let rings = self.open_rings(declared, storage, identified)?;
         // What a stream's retention asks the parts of the Host, bound once they are open below.
         let kept = Arc::new(OnceLock::new());

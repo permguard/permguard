@@ -110,6 +110,10 @@
       "reason": "the volume's implementations of `registration::registrar::RegistrationStore`, a coordinating space's `members/registrations`, and of `registration::host::RegisteredStore`, the Host's `host/registered`"
     },
     {
+      "path": "crates/permguard-host/src/standing/files.rs",
+      "reason": "what a space of the volume keeps of its memberships, read by `standing` when no part of the Host does; the writer of its tests is behind `test-support`"
+    },
+    {
       "path": "crates/permguard-host/src/registration/testing.rs",
       "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and credentials, registering with a coordinator on either backend"
     },

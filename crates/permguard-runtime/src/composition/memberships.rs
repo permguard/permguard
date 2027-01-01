@@ -82,6 +82,10 @@ impl HostPart for MembershipsPart {
         permguard_host::membership::contracts::contracts()
     }
 
+    fn reads_sides(&self) -> bool {
+        true
+    }
+
     fn open(&self, host: &HostState<'_>) -> Result<Box<dyn OpenedPart>> {
         Ok(Box::new(Opened {
             memberships: Arc::new(open(host)?),
