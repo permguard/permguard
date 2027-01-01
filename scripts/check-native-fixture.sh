@@ -45,11 +45,15 @@ brings() {
         (cedar) printf 'permguard_language_cedar cedar_policy\n' ;;
         (rego) printf 'permguard_language_rego regorus\n' ;;
         (sync) printf 'permguard_sync\n' ;;
+        (decision-evidence) printf 'permguard_decisions permguard_stream\n' ;;
+        (event-evidence) printf 'permguard_events permguard_stream\n' ;;
     esac
 }
 
-# Everything a selection can bring: what a profile that did not select it may not link.
-SELECTABLE="permguard_language_cedar permguard_language_rego cedar_policy regorus permguard_sync"
+# Everything a selection can bring: what a profile that did not select it may not link. The engines
+# of evidence are the three no application links unless it keeps that evidence itself.
+SELECTABLE="permguard_language_cedar permguard_language_rego cedar_policy regorus permguard_sync
+permguard_decisions permguard_events permguard_stream"
 
 # What every profile links: the composition the application asked for, and what its Host reads the
 # Platform Plane with and reaches the shared Planes with, over TLS.
@@ -60,7 +64,7 @@ rustls"
 budget_of() {
     case "$1" in
         ("") printf '%s\n' "${BUDGET_NONE}" ;;
-        (cedar) printf '%s\n' "${BUDGET_CEDAR}" ;;
+        (cedar | cedar,decision-evidence | cedar,event-evidence) printf '%s\n' "${BUDGET_CEDAR}" ;;
         (cedar,sync,decision-evidence,event-evidence) printf '%s\n' "${BUDGET_FULL}" ;;
     esac
 }
@@ -69,7 +73,8 @@ budget_of() {
 # 139, 206 and 207 (136, 203 and 204 resolved for Linux). IAM Community grew each profile by the
 # X.509 parser every Host reads its credentials with, `x509-parser` and its ASN.1 and time crates,
 # and by the Platform Plane's client every Host needs, over hyper and rustls; on
-# 2026-11-17 they were 83, 156 and 157.
+# 2026-11-17 they were 83, 156 and 157. One evidence alone is within the budget of a language:
+# on 2027-01-01 either is 210, with 141, 208 and 212 for the three others.
 BUDGET_NONE=146
 BUDGET_CEDAR=216
 BUDGET_FULL=217
@@ -144,7 +149,8 @@ check() {
     fi
 }
 
-for selection in "" cedar "cedar,sync,decision-evidence,event-evidence"; do
+for selection in "" cedar "cedar,decision-evidence" "cedar,event-evidence" \
+    "cedar,sync,decision-evidence,event-evidence"; do
     check "${selection}"
 done
 

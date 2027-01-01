@@ -1003,11 +1003,21 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
     );
 }
 
+/// What only a Plane that keeps evidence links (ISO-003, iteration 6 WP-04): the engine of its
+/// streams and their records. The server kit asks a Plane's module how one of its streams is
+/// checked; an embedded Host links what it keeps of them.
+const EVIDENCE: &[&str] = &[
+    "permguard-stream",
+    "permguard-decisions",
+    "permguard-events",
+];
+
 /// The Data Plane embedded over a Host composed for it (`permguard-embedded`) links the headless
 /// runtime and no server: built by itself, no listener, no transport, no telemetry exporter, no
 /// network client, no generated contract, no TLS stack and no argument parser. What dials out arrives
 /// only with the adapter an application selects, the Authority refresh, and never a server's; a
-/// shared Plane only with the feature that composes it, its domain and never its server.
+/// shared Plane only with the feature that composes it, its domain and never its server; an engine of
+/// evidence only with the feature of that evidence.
 #[test]
 fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     let alone = carried_with("permguard-embedded", "");
@@ -1052,6 +1062,28 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
         ] {
             if linked.contains(name) {
                 problems.push(format!("with `{feature}`, it links {name}"));
+            }
+        }
+    }
+    for (feature, kept) in [
+        ("", &[][..]),
+        (
+            "decision-evidence",
+            &["permguard-stream", "permguard-decisions"][..],
+        ),
+        (
+            "event-evidence",
+            &["permguard-stream", "permguard-events"][..],
+        ),
+    ] {
+        let linked = carried_with("permguard-embedded", feature);
+        for name in EVIDENCE {
+            match (linked.contains(*name), kept.contains(name)) {
+                (true, false) => problems.push(format!("with `{feature}`, it links {name}")),
+                (false, true) => {
+                    problems.push(format!("with `{feature}`, it does not link {name}"))
+                }
+                _ => {}
             }
         }
     }
@@ -1173,13 +1205,6 @@ fn the_server_kit_links_nothing_a_program_owns_until_it_is_selected() {
         "opentelemetry-otlp",
         "opentelemetry-sdk",
         "tracing-opentelemetry",
-    ];
-    // What only a Plane that keeps evidence links (ISO-003, iteration 6 WP-04): the engine of its
-    // streams and their records. The kit asks a Plane's module how one of its streams is checked.
-    const EVIDENCE: &[&str] = &[
-        "permguard-stream",
-        "permguard-decisions",
-        "permguard-events",
     ];
     let mut problems = Vec::new();
     for (package, features, carried, absent) in [
