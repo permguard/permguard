@@ -77,6 +77,50 @@ fn every_shipped_configuration_parses() {
     }
 }
 
+/// A file of a binary that carries more than one Plane names those it serves, each with its
+/// section: an offline command, which carries every Plane, reads the tables of a shared backend
+/// from that list. The Data Plane's binary carries one Plane, and keeps nothing on a shared
+/// backend.
+#[test]
+fn every_shipped_configuration_names_the_planes_it_serves() {
+    use permguard_server::plane::SETTING_RUNTIME_PLANES;
+    use permguard_server::plane::settings::runtime_settings;
+
+    for path in shipped() {
+        let name = path.to_string_lossy().into_owned();
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let planes = file.section("runtime").and_then(|section| {
+            runtime_settings(section)
+                .expect("the runtime section parses")
+                .into_iter()
+                .find_map(|(key, value)| (key == SETTING_RUNTIME_PLANES).then_some(value))
+        });
+        let Some(planes) = planes else {
+            assert!(
+                name.contains("permguard-data-plane"),
+                "{name} does not name its Planes in `{SETTING_RUNTIME_PLANES}`"
+            );
+            continue;
+        };
+        let named: Vec<&str> = planes.split(',').map(str::trim).collect();
+        assert!(!named.is_empty(), "{name} names no Plane");
+        for (kind, section) in [
+            ("platform", "platformPlane"),
+            ("authority", "authorityPlane"),
+            ("audit", "auditPlane"),
+            ("inventory", "inventoryPlane"),
+            ("control", "controlPlane"),
+            ("data", "dataPlane"),
+        ] {
+            assert_eq!(
+                named.contains(&kind),
+                file.section(section).is_some(),
+                "{name}: `{SETTING_RUNTIME_PLANES}` is {planes} and `{section}` says otherwise"
+            );
+        }
+    }
+}
+
 /// The Host port of each Plane's own local files, `config.local*.yml`, which run side by side on
 /// one machine: the Server Host's, 5443, moved by ten for each row of the README's ports table. An
 /// Operations or Peer API such a Host binds takes the next two.
