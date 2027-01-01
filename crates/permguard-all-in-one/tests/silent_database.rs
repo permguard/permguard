@@ -59,7 +59,7 @@ fn a_start_on_a_database_that_does_not_answer_ends_within_its_wait_and_says_so()
             region: "us-east-1".to_owned(),
             bucket: "permguard".to_owned(),
             prefix: String::new(),
-            access_key: "permguard".to_owned(),
+            access_key: "s3-access".to_owned(),
             secret: "a-secret".to_owned().into(),
             session_token: None,
             encryption: None,
