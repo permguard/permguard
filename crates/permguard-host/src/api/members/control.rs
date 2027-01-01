@@ -543,7 +543,9 @@ impl HostApi {
                     },
                 })
             },
-            |operation_id, revision, _| self.reconciled(id, operation_id, revision, REVOKE_RUN),
+            |operation_id, revision, _| {
+                Self::reconciled(memberships, id, operation_id, revision, REVOKE_RUN)
+            },
         )?;
         Ok(ControlEnded {
             membership_id: text,

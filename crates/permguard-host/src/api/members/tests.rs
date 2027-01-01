@@ -3577,6 +3577,112 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
     drop(volume);
 }
 
+/// On a Host that keeps the memberships of several spaces, its own Data Plane's beside its Control
+/// Plane's, every change a coordinator makes to one with a token for its space is made and
+/// answered: none is applied and then refused.
+#[tokio::test]
+async fn a_coordinators_changes_are_answered_on_a_host_of_several_spaces() {
+    use crate::api::testing::{DATA_PLANE, admin_toward};
+    const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
+
+    let root = scratch("members-changes-several");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let coordinating = Arc::clone(&api.memberships[0]);
+    let members: Vec<Host> = (0..2)
+        .map(|at| Host::new(&format!("api-changes-several-{at}")))
+        .collect();
+    let (id, _) = enrolled(&api, &members[0], "several-1").await;
+    let (declined, _) = enrolled(&api, &members[1], "several-2").await;
+    let other = crate::spaces::Space::new(
+        permguard_host_core::ids::PlaneId::from_bytes([0x25; 16]),
+        permguard_core::identifier::PermguardId::parse(SHOP).expect("an identifier"),
+    )
+    .expect("a space");
+    api.memberships.insert(
+        0,
+        Arc::new(MembershipService {
+            store: crate::membership::Store::open(&volume, other.plane_id(), Arc::default())
+                .expect("the other side opens"),
+            space: other,
+            contracts: Arc::clone(&coordinating.contracts),
+            connector: None,
+            control: None,
+            appraisal: crate::membership::appraisal::tests::appraisal(),
+            live: Arc::default(),
+            shipping: None,
+            importing: None,
+        }),
+    );
+    let operator = admin_toward(DATA_PLANE);
+    let revision = |id: &str| api.member(&operator, id).expect("read").revision;
+
+    let approved = api
+        .approve_member(
+            &operator,
+            &id,
+            ApproveMember {
+                idempotency: permguard_core::idempotency::Idempotency::default(),
+                expected_revision: revision(&id),
+                narrow: None,
+                lease_policy: None,
+                assurance: None,
+                groups: None,
+                name: None,
+            },
+        )
+        .await
+        .expect("approved");
+    assert_eq!(approved.status, "active");
+    assert_eq!(approved.answer.revision, revision(&id));
+    let suspended = api
+        .suspend_member(&operator, &id, change("several-3", revision(&id)))
+        .await
+        .expect("suspended");
+    assert_eq!(suspended.status, "suspended");
+    let resumed = api
+        .resume_member(&operator, &id, change("several-4", revision(&id)))
+        .await
+        .expect("resumed");
+    assert_eq!(resumed.status, "active");
+    api.fence_member(&operator, &id, change("several-5", revision(&id)))
+        .await
+        .expect("fenced");
+    let rejected = api
+        .reject_member(
+            &operator,
+            &declined,
+            change("several-6", revision(&declined)),
+        )
+        .await
+        .expect("rejected");
+    assert_eq!(rejected.status, "rejected");
+    let planned = api
+        .plan_member_revoke(
+            &operator,
+            &id,
+            PlanMemberRevoke {
+                idempotency: permguard_core::idempotency::Idempotency::default(),
+                reason: "retired".to_owned(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .expect("planned");
+    let revoked = api
+        .run_member_revoke(
+            &operator,
+            &id,
+            RunMemberRevoke {
+                idempotency: permguard_core::idempotency::Idempotency::default(),
+                receipt: planned.receipt,
+            },
+        )
+        .await
+        .expect("revoked");
+    assert_eq!(revoked.status, "revoked");
+    assert_eq!(revoked.answer.revision, revision(&id));
+}
+
 /// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two
 /// Data Planes each follow their own Control Plane: the Host's token is what a replace and a
 /// release ask, and a token for a space carries neither. A replace is told which space it is

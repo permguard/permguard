@@ -2081,24 +2081,23 @@ impl HostApi {
                     .store
                     .approve(applying, &coordinator, &manifest, now)
                     .map_err(failure)?;
-                self.changed(applying, &membership_id, &manifest, &envelope)
+                Self::changed(memberships, applying, &membership_id, &manifest, &envelope)
             },
             |operation_id, revision, _| {
-                self.reconciled(&membership_id, operation_id, revision, APPROVE)
+                Self::reconciled(memberships, &membership_id, operation_id, revision, APPROVE)
             },
         )
     }
 
+    /// What a change of the membership `id` answers, as the side it was made on holds it now.
     fn changed(
-        &self,
+        memberships: &MembershipService,
         applying: &crate::operations::mutation::Applying<'_>,
         id: &[u8; 16],
         manifest: &Manifest,
         envelope: &[u8],
     ) -> Result<Applied<MemberChanged>, Failure<Refusal>> {
-        let revision = self
-            .memberships()
-            .map_err(Failure::Refused)?
+        let revision = memberships
             .store
             .membership(id)
             .map_or(0, |held| held.revision);
@@ -2115,19 +2114,19 @@ impl HostApi {
     }
 
     /// The answer of an operation recovery committed: the manifest of the revision it produced,
-    /// not whatever the membership holds now.
+    /// not whatever the side it was made on holds now.
     fn reconciled(
-        &self,
+        memberships: &MembershipService,
         id: &[u8; 16],
         operation_id: permguard_host_core::ids::OperationId,
         revision: u64,
         operation: &str,
     ) -> Result<MemberChanged, Refusal> {
         let unreachable = || super::unreachable_reconciliation(operation);
-        let store = &self.holding(id).ok_or_else(unreachable)?.store;
         // The enrollment is a membership's revision 1, each manifest one more: the manifest of
         // revision `r` is the one of epoch `r - 1`.
-        let envelope = store
+        let envelope = memberships
+            .store
             .history(id)
             .into_iter()
             .nth(usize::try_from(revision.saturating_sub(2)).unwrap_or(usize::MAX))
@@ -2216,10 +2215,16 @@ impl HostApi {
                         .transition(applying, &coordinator, &manifest, now)
                 }
                 .map_err(failure)?;
-                self.changed(applying, &membership_id, &manifest, &envelope)
+                Self::changed(memberships, applying, &membership_id, &manifest, &envelope)
             },
             |operation_id, revision, _| {
-                self.reconciled(&membership_id, operation_id, revision, operation)
+                Self::reconciled(
+                    memberships,
+                    &membership_id,
+                    operation_id,
+                    revision,
+                    operation,
+                )
             },
         )
     }
@@ -2286,8 +2291,13 @@ impl HostApi {
                 let mut answer = None;
                 for (manifest, (envelope, _)) in successors.iter().zip(&issued) {
                     if manifest.membership_id == membership_id {
-                        answer =
-                            Some(self.changed(applying, &membership_id, manifest, envelope)?);
+                        answer = Some(Self::changed(
+                            memberships,
+                            applying,
+                            &membership_id,
+                            manifest,
+                            envelope,
+                        )?);
                     }
                 }
                 // The membership named may already carry the record, a change interrupted half-way
@@ -2302,12 +2312,18 @@ impl HostApi {
                             .ok_or_else(|| {
                                 failure(MembershipError::Unknown(format!("no membership `{id}`")))
                             })?;
-                        self.changed(applying, &membership_id, &manifest, &envelope)
+                        Self::changed(memberships, applying, &membership_id, &manifest, &envelope)
                     }
                 }
             },
             |operation_id, revision, _| {
-                self.reconciled(&membership_id, operation_id, revision, MEMBER_RECORD)
+                Self::reconciled(
+                    memberships,
+                    &membership_id,
+                    operation_id,
+                    revision,
+                    MEMBER_RECORD,
+                )
             },
         )
     }
@@ -2460,10 +2476,16 @@ impl HostApi {
                     .store
                     .transition(applying, &coordinator, &manifest, now)
                     .map_err(failure)?;
-                self.changed(applying, &membership_id, &manifest, &envelope)
+                Self::changed(memberships, applying, &membership_id, &manifest, &envelope)
             },
             |operation_id, revision, _| {
-                self.reconciled(&membership_id, operation_id, revision, APPRAISE)
+                Self::reconciled(
+                    memberships,
+                    &membership_id,
+                    operation_id,
+                    revision,
+                    APPRAISE,
+                )
             },
         )
     }
@@ -2727,7 +2749,13 @@ impl HostApi {
                     })
                 },
                 |operation_id, revision, _| {
-                    self.reconciled(&membership_id, operation_id, revision, REVOKE_RUN)
+                    Self::reconciled(
+                        memberships,
+                        &membership_id,
+                        operation_id,
+                        revision,
+                        REVOKE_RUN,
+                    )
                 },
             );
         }
@@ -2771,10 +2799,16 @@ impl HostApi {
                         "a run plan could not be marked consumed; the membership is revoked"
                     );
                 }
-                self.changed(applying, &membership_id, &manifest, &envelope)
+                Self::changed(memberships, applying, &membership_id, &manifest, &envelope)
             },
             |operation_id, revision, _| {
-                self.reconciled(&membership_id, operation_id, revision, REVOKE_RUN)
+                Self::reconciled(
+                    memberships,
+                    &membership_id,
+                    operation_id,
+                    revision,
+                    REVOKE_RUN,
+                )
             },
         )
     }

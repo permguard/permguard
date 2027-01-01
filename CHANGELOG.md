@@ -189,6 +189,9 @@ is cut.
   A run its Control Plane acknowledged whole is no longer named at WARN, or under `degraded`, as one that ships nothing.
   A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.
   A membership revoked under an earlier version has left the acknowledgements of its earlier runs behind, so the one run it had marked is carried, as before.
+- **On a Host of several spaces, a change to a membership is answered as done once it is.**
+  Where one server runs a Control Plane and a Data Plane, or several of either, `host members approve`, `reject`, `record`, `suspend`, `resume`, `fence` and `revoke run` changed the membership and then answered `invalid_argument`, asking for the space that `--space` had named.
+  They now answer the membership's new state and revision.
 
 ## [0.4.4] - 2026-12-30
 
