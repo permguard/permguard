@@ -1334,6 +1334,24 @@ mod registered_planes_tests {
         assert!(names.contains(&"edge-grpc"), "{names:?}");
     }
 
+    /// An embedded process binds no listener, whatever address its file names: nothing of it is
+    /// published or reported as reached there.
+    #[test]
+    fn an_embedded_process_publishes_no_plane() {
+        let config = document_tests::config_with(&[(SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443")])
+            .with_planes([edge(), data()])
+            .embedded();
+
+        assert_eq!(discovered_planes(&config), Vec::new());
+        assert_eq!(grpc_planes(&config), Vec::new());
+        for plane in config.planes() {
+            assert_eq!(
+                permguard_core::planes::discovery::advertised(&config, plane),
+                None
+            );
+        }
+    }
+
     #[test]
     fn a_disabled_outside_plane_is_not_published() {
         let config = document_tests::config_with(&[(SETTING_RUNTIME_PLANES, "data")])

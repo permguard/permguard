@@ -1909,13 +1909,12 @@
         "authority plane": 1,
         "authority tokens": 5,
         "authority trust": 4,
-        "authority_…": 2,
         "control attest": 4,
         "control plane": 1,
-        "control_…": 3,
+        "control_…": 1,
         "data attest": 4,
         "data plane": 1,
-        "data_…": 3
+        "data_…": 1
       }
     },
     {

@@ -644,7 +644,7 @@ impl Composition {
     }
 
     /// The planes the server registered: what discovery publishes and what a plane id is looked up
-    /// in. Without them a configuration holds the three first-party planes.
+    /// in. Without them a configuration holds the Authority, the Control and the Data Plane.
     pub fn with_planes(
         mut self,
         planes: impl IntoIterator<Item = permguard_core::planes::discovery::PlaneDescriptor>,

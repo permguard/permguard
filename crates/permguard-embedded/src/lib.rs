@@ -53,6 +53,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
+use permguard_core::planes::discovery::{PlaneDescriptor, PlaneName};
 use permguard_core::planes::settings::{
     PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
     check_plane_settings, plane_settings, runtime_settings,
@@ -194,7 +195,10 @@ impl Builder {
         Ok((
             Embedded {
                 composition,
-                planes: vec![PLANE],
+                planes: vec![PlaneDescriptor::of_section(
+                    PlaneName::DATA,
+                    PlaneSettingKeys::DATA,
+                )],
                 memberships: MembershipsPart::default(),
             },
             started,
@@ -271,8 +275,9 @@ fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
 /// A Host composed for the application, with the Data Plane and the shared Planes it composes.
 pub struct Embedded {
     composition: Composition,
-    /// The Planes `runtime.planes` selects: the Data Plane, and each shared Plane composed.
-    planes: Vec<&'static str>,
+    /// The Planes the Host runs, which its configuration holds and `runtime.planes` selects: the
+    /// Data Plane, and each shared Plane composed.
+    planes: Vec<PlaneDescriptor>,
     /// The memberships of the Host, which reach no coordinator until `with_membership` says how.
     memberships: MembershipsPart,
 }
@@ -307,6 +312,7 @@ impl Embedded {
         );
         let embedded = self.with_shared(
             AUDIT_SECTION,
+            PlaneName::AUDIT,
             shared,
             permguard_audit_plane::plane::declaration,
         );
@@ -327,23 +333,25 @@ impl Embedded {
         );
         let embedded = self.with_shared(
             INVENTORY_SECTION,
+            PlaneName::INVENTORY,
             shared,
             permguard_inventory_plane::plane::declaration,
         );
         (embedded, composed)
     }
 
-    /// Composes `shared`, read from the section `section`: its settings as a server reads them,
+    /// Composes `shared`, the Plane `plane`, read from the section `section`: its settings as a server reads them,
     /// declared to the Host, so given its space, only when the section names its credential.
     #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
     fn with_shared<T: Send + Sync + 'static>(
         mut self,
         section: &'static str,
+        plane: PlaneName,
         shared: Shared<T>,
         declaration: fn(&Config) -> permguard_host::composition::Declaration,
     ) -> Self {
         let keys = shared.keys;
-        self.planes.push(keys.id());
+        self.planes.push(PlaneDescriptor::of_section(plane, keys));
         self.compose(|composition| {
             composition
                 .with_declared_settings(keys.settings())
@@ -441,11 +449,17 @@ impl Embedded {
     /// The effective configuration of `config_file`, read as a server reads it: the file, the
     /// environment, and `runtime.planes` set to the Data Plane and the shared Planes composed.
     pub fn config(&self, config_file: &Path) -> Result<Config> {
+        let selected: Vec<&str> = self
+            .planes
+            .iter()
+            .map(|plane| plane.id().as_str())
+            .collect();
         self.composition
             .config_from(
                 Some(config_file),
-                [(SETTING_RUNTIME_PLANES.to_owned(), self.planes.join(","))],
+                [(SETTING_RUNTIME_PLANES.to_owned(), selected.join(","))],
             )
+            .map(|config| config.with_planes(self.planes.iter().copied()))
             // Reached by its application: no listener is bound, whatever address the file names.
             .map(Config::embedded)
             .with_context(|| {

@@ -398,12 +398,17 @@ impl PlaneService {
     }
 
     /// What the Host knows of this plane before it serves it: its id, the name its documents and
-    /// logs use, and where its listeners read their addresses from.
+    /// logs use, where its listeners read their addresses from, and the settings its section
+    /// states its credential under.
     pub fn descriptor(&self) -> PlaneDescriptor {
-        PlaneDescriptor::new(
+        let descriptor = PlaneDescriptor::new(
             PlaneName::new(self.module.id(), self.module.component()),
             self.addresses,
-        )
+        );
+        match self.module.section() {
+            Some(section) => descriptor.with_credential(section.keys.credential()),
+            None => descriptor,
+        }
     }
 }
 
@@ -1476,6 +1481,93 @@ mod tests {
             borrowed_plane_id("missioncontrol", "mission-control-plane"),
             None
         );
+    }
+
+    /// A Plane of another product, its listeners and its credential in a section of its own.
+    struct Edge;
+
+    const EDGE: PlaneSettingKeys =
+        permguard_core::plane_setting_keys!("edge", "PERMGUARD_TEST_EDGE");
+
+    impl PlaneModule for Edge {
+        fn id(&self) -> &'static str {
+            "edge"
+        }
+
+        fn component(&self) -> &'static str {
+            "edge-plane"
+        }
+
+        fn description(&self) -> &'static str {
+            "edge plane"
+        }
+
+        fn section(&self) -> Option<PlaneSection> {
+            Some(PlaneSection {
+                name: "edgePlane",
+                keys: EDGE,
+            })
+        }
+
+        fn http_routes(&self, _: &PlaneContext<'_>) -> Routes {
+            Routes::new()
+        }
+
+        fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes {
+            Routes::new()
+        }
+
+        fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+            Vec::new()
+        }
+    }
+
+    /// The credential key of a Plane the workspace does not know is found as the others' are: the
+    /// custody that holds it is asked for, here a KMS the configuration gives no address of.
+    #[test]
+    fn a_held_credential_key_of_a_plane_of_another_product_asks_for_its_custody() {
+        let root = std::env::temp_dir().join(format!("pg-server-edge-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let volume = permguard_host_core::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("a volume");
+        let witnesses = permguard_host::secrets::Witnesses::open(&volume).expect("the witnesses");
+        let edge = PlaneService::new(Box::new(Edge), EDGE.addresses()).descriptor();
+        assert_eq!(edge.credential(), Some(EDGE.credential()));
+
+        for (key, asked) in [("edge.key", false), ("kms:pg-credential-edge", true)] {
+            let config = permguard_core::Config::from_layers(
+                permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
+                EDGE.settings(),
+                permguard_core::config::Layers::new().with_file(
+                    [
+                        (
+                            permguard_core::config::SETTING_ASSURANCE_PROFILE,
+                            "development",
+                        ),
+                        (EDGE.credential().cert, "edge.pem"),
+                        (EDGE.credential().key, key),
+                    ]
+                    .map(|(setting, value)| (setting.to_owned(), value.to_owned())),
+                ),
+            )
+            .expect("the configuration")
+            .with_planes([edge]);
+            let refused = permguard_offline::keys::custodian_for(&config, None, &witnesses)
+                .err()
+                .map(|error| format!("{error:#}"));
+            assert_eq!(
+                refused
+                    .as_deref()
+                    .is_some_and(|error| error.contains("`kms` custody")),
+                asked,
+                "{key}: {refused:?}"
+            );
+        }
+        drop((witnesses, volume));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn plane_in(phase: Phase) -> Lifecycle {

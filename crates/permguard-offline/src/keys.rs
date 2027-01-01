@@ -287,31 +287,26 @@ pub fn custodian_for(
 
 /// The custodies the credential keys of the Host and of its spaces are held by
 /// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each credential whose
-/// `key` names one, each Plane of a kind given as a list with the credential of its entry. A
+/// `key` names one, the Host's and that of every Plane registered with `config`, each Plane of a
+/// kind given as a list with the credential of its entry. A
 /// credential that does not read is the start's to refuse, by its setting.
 fn held_credential_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
     use permguard_core::config::KeyCustody;
     use permguard_core::credential::{Credential, CredentialKey, KeyCustodian};
-    use permguard_core::planes::discovery::PlaneName;
-    use permguard_core::planes::settings::{
-        AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL,
-    };
 
-    let planes = [
-        (PlaneName::AUTHORITY, AUTHORITY_CREDENTIAL),
-        (PlaneName::CONTROL, CONTROL_CREDENTIAL),
-        (PlaneName::DATA, DATA_CREDENTIAL),
-    ]
-    .into_iter()
-    .flat_map(|(plane, keys)| {
-        std::iter::once(config)
-            .chain(config.plane_instances(plane.as_str()))
-            .filter_map(move |one| {
-                Credential::stated(keys, |key| one.setting(key))
-                    .ok()
-                    .flatten()
-            })
-    });
+    let planes = config
+        .planes()
+        .iter()
+        .filter_map(|plane| plane.credential().map(|keys| (plane.id(), keys)))
+        .flat_map(|(plane, keys)| {
+            std::iter::once(config)
+                .chain(config.plane_instances(plane.as_str()))
+                .filter_map(move |one| {
+                    Credential::stated(keys, |key| one.setting(key))
+                        .ok()
+                        .flatten()
+                })
+        });
     config
         .credential()
         .cloned()
@@ -512,6 +507,49 @@ mod credentials {
             let config = crate::volume::config("test", Some(&file)).expect("the configuration");
             std::fs::remove_file(&file).ok();
             assert_eq!(super::held_credential_keys(&config), held, "{case}");
+        }
+    }
+
+    /// The credential key of every Plane is found, whichever the Plane is.
+    #[test]
+    fn a_held_credential_key_is_found_in_the_section_of_any_plane() {
+        // What the Platform Plane's section states beside its credential.
+        let platform = "infrastructure: { sources: [{ name: acme-ca, kind: x509 }] }, \
+             authority: { identifier: \"permguard://acme.com/global/eu/platform/authority-plane\", \
+             url: \"https://ap.acme.com:8443\" }, \
+             audit: { identifier: \"permguard://acme.com/global/eu/platform/audit-plane/default\", \
+             peer: \"https://a.acme.com:5445\", url: \"https://a.acme.com:9443\" }, \
+             inventory: { identifier: \"permguard://acme.com/global/eu/platform/inventory-plane/default\", \
+             peer: \"https://i.acme.com:5445\", url: \"https://i.acme.com:10443\" }";
+        for (section, beside) in [
+            ("platformPlane", platform),
+            ("authorityPlane", ""),
+            ("controlPlane", ""),
+            ("dataPlane", ""),
+            ("auditPlane", ""),
+            ("inventoryPlane", ""),
+        ] {
+            for (key, held) in [
+                ("kms:pg-credential", KeyCustody::Kms),
+                ("pkcs11:credential", KeyCustody::Pkcs11),
+            ] {
+                let text = format!(
+                    "{section}: {{ credential: {{ cert: a.pem, key: \"{key}\" }}, {beside} }}\n"
+                );
+                let file = std::env::temp_dir().join(format!(
+                    "pg-offline-held-{section}-{held:?}-{}.yml",
+                    std::process::id()
+                ));
+                std::fs::write(&file, text).expect("the file");
+                let config = crate::volume::config("test", Some(&file));
+                std::fs::remove_file(&file).ok();
+                let config = config.unwrap_or_else(|error| panic!("{section}: {error:#}"));
+                assert_eq!(
+                    super::held_credential_keys(&config),
+                    vec![held],
+                    "{section}: {key}"
+                );
+            }
         }
     }
 }

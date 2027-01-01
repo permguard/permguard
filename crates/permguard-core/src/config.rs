@@ -3859,8 +3859,8 @@ impl Config {
     /// Replaces the planes this process serves with the ones a server registered.
     ///
     /// Kept sorted by id, so every document that lists them lists them in one order, whatever
-    /// order the program registered them in. A configuration nobody gave planes holds the three
-    /// first-party ones.
+    /// order the program registered them in. A configuration nobody gave planes holds
+    /// the Authority, the Control and the Data Plane.
     pub fn with_planes(
         mut self,
         planes: impl IntoIterator<Item = crate::planes::discovery::PlaneDescriptor>,

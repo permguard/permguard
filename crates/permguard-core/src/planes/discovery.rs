@@ -12,6 +12,7 @@
 use super::addresses::PlaneAddresses;
 use super::settings::{PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES};
 use crate::Config;
+use crate::credential::CredentialKeys;
 
 /// One plane's entry in the server-configuration document.
 ///
@@ -72,17 +73,35 @@ impl PlaneName {
     }
 }
 
-/// A plane this process registered: who it is, and where its listeners read their addresses from.
+/// A plane this process registered: who it is, where its listeners read their addresses from, and
+/// the settings its credential is stated under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneDescriptor {
     id: PlaneName,
     addresses: PlaneAddresses,
+    credential: Option<CredentialKeys>,
 }
 
 impl PlaneDescriptor {
-    /// The plane `id`, listening where `addresses` say.
+    /// The plane `id`, listening where `addresses` say, with no credential of its own.
     pub const fn new(id: PlaneName, addresses: PlaneAddresses) -> Self {
-        Self { id, addresses }
+        Self {
+            id,
+            addresses,
+            credential: None,
+        }
+    }
+
+    /// The plane `id`, its listeners and its credential stated under `keys`, in a section of its
+    /// own.
+    pub const fn of_section(id: PlaneName, keys: PlaneSettingKeys) -> Self {
+        Self::new(id, keys.addresses()).with_credential(keys.credential())
+    }
+
+    /// Names the settings the plane's own credential is stated under.
+    pub const fn with_credential(mut self, credential: CredentialKeys) -> Self {
+        self.credential = Some(credential);
+        self
     }
 
     /// Which plane.
@@ -95,16 +114,20 @@ impl PlaneDescriptor {
         self.addresses
     }
 
-    /// The three first-party planes, as a process that registered every one of them holds them:
-    /// what a [`Config`] built outside a server answers about.
+    /// The settings its own credential is stated under; `None` for a plane that reads no section
+    /// of its own.
+    pub const fn credential(&self) -> Option<CredentialKeys> {
+        self.credential
+    }
+
+    /// The Authority, the Control and the Data Plane: what a [`Config`] whose program registered
+    /// no plane answers about. A program that composes planes registers its own instead, the
+    /// others included.
     pub fn first_party() -> Vec<Self> {
         vec![
-            Self::new(
-                PlaneName::AUTHORITY,
-                PlaneSettingKeys::AUTHORITY.addresses(),
-            ),
-            Self::new(PlaneName::CONTROL, PlaneSettingKeys::CONTROL.addresses()),
-            Self::new(PlaneName::DATA, PlaneSettingKeys::DATA.addresses()),
+            Self::of_section(PlaneName::AUTHORITY, PlaneSettingKeys::AUTHORITY),
+            Self::of_section(PlaneName::CONTROL, PlaneSettingKeys::CONTROL),
+            Self::of_section(PlaneName::DATA, PlaneSettingKeys::DATA),
         ]
     }
 }
@@ -140,8 +163,12 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
 }
 
 /// Where the HTTP listener of `plane`, configured by `config`, is reached: what it was told to
-/// advertise, else its scheme and the address it binds; `None` without an HTTP listener.
+/// advertise, else its scheme and the address it binds; `None` without an HTTP listener, which an
+/// embedded process has none of, whatever address its file names.
 pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+    if config.is_embedded() {
+        return None;
+    }
     let addresses = plane.addresses();
     let Ok(Some(addr)) = addresses.http().resolve(config) else {
         return None;
@@ -157,9 +184,13 @@ pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
 /// address (owner decision of 2026-11-15: a client that speaks gRPC alone finds every plane here,
 /// as a client that speaks HTTP alone finds every plane's document).
 ///
-/// The endpoint's scheme follows its own TLS settings, like every published address here.
+/// The endpoint's scheme follows its own TLS settings, like every published address here. An
+/// embedded process binds no listener, so it has none.
 pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     let mut planes = Vec::new();
+    if config.is_embedded() {
+        return planes;
+    }
     for (plane, config) in served(config) {
         let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.grpc().resolve(config) else {

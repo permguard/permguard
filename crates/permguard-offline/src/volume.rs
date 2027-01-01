@@ -63,7 +63,7 @@ fn layered(version: &'static str, settings: Vec<(String, String)>) -> Result<Con
     .with_planes(
         PLANES
             .into_iter()
-            .map(|(_, plane, keys, _)| PlaneDescriptor::new(plane, keys.addresses())),
+            .map(|(_, plane, keys, _)| PlaneDescriptor::of_section(plane, keys)),
     ))
 }
 

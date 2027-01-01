@@ -196,6 +196,49 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
     assert_ne!(audit.plane_id(), inventory.plane_id());
 }
 
+/// The configuration an embedding reads holds the Planes it composes, each with the settings its
+/// credential is stated under, so a key a token or a KMS holds is found whichever Plane it is of;
+/// and it publishes none of them, whatever address a section names: no listener is bound.
+#[test]
+fn test_an_embedded_configuration_holds_the_planes_composed_and_publishes_none() {
+    use permguard_core::planes::discovery::{discovered_planes, grpc_planes};
+    use permguard_core::planes::settings::PlaneSettingKeys;
+
+    let (file, _volume) = fixture("registered");
+    let text = std::fs::read_to_string(&file).expect("the configuration");
+    let listening = text.replace(
+        "auditPlane:\n",
+        "auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:1\n    grpc:\n      addr: 127.0.0.1:1\n",
+    );
+    assert_ne!(listening, text, "the section names an address");
+    std::fs::write(&file, listening).expect("the configuration rewritten");
+    let (embedded, _started) = Embedded::builder(
+        ProductIdentity::new("an-application", "An Application", "", "", ""),
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+    )
+    .build()
+    .expect("the build's languages are registered once");
+    let (embedded, _audit) = embedded.with_audit_plane();
+    let (embedded, _inventory) = embedded.with_inventory_plane();
+    let config = embedded.config(&file).expect("the server's configuration");
+
+    let planes: Vec<_> = config
+        .planes()
+        .iter()
+        .map(|plane| (plane.id().as_str(), plane.credential()))
+        .collect();
+    assert_eq!(
+        planes,
+        [
+            ("audit", Some(PlaneSettingKeys::AUDIT.credential())),
+            ("data", Some(PlaneSettingKeys::DATA.credential())),
+            ("inventory", Some(PlaneSettingKeys::INVENTORY.credential())),
+        ]
+    );
+    assert!(discovered_planes(&config).is_empty());
+    assert!(grpc_planes(&config).is_empty());
+}
+
 /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host whose platform
 /// record names an Audit and an Inventory Plane this process does not run reaches them on their
 /// Peer API, as a server Host does, with `shared-planes`; built without it, the start is refused,

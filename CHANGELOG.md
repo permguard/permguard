@@ -183,6 +183,10 @@ is cut.
   Before, every `permguard` command that takes `--server-config` refused such a configuration, with status `64` and ``reading the `controlPlane` section``, though its server starts with it.
   Now each entry is read as the server reads it, and an empty list, or a list of a Plane a Host runs one of, is still refused.
   A credential key of an entry held by a PKCS#11 token or a KMS is found too, by these commands and by the start of a server, when nothing else in the configuration names that custody.
+- **The credential key of any Plane may be held by a PKCS#11 token or a KMS that nothing else names.**
+  Before, the token or the KMS was opened for the key of the Host and of an Authority, a Control or a Data Plane: a `platformPlane`, an `auditPlane`, an `inventoryPlane` or a Plane of another product whose `credential.key` names one was refused, unless a ring used that custody too.
+- **An embedded Data Plane reports no address of its own.**
+  Before, an address its file named, over TLS, was reported to the Inventory Plane as where the Plane is reached, though an embedded Host binds no listener.
 - **The objectives of a Data Plane given in a list are judged by its own entry.**
   Before, `objectives.mirror_staleness`, `evidence_shipping_lag` and `spool_headroom` were judged against `dataPlane.mirrors.stale_after` and `dataPlane.decisions.log.spool` of the Host's own configuration, which holds none of an entry's.
   Now the start judges them against the entry that alarms last, so `operations.objectives.validation` in discovery can change, and from `production` a start whose entries do not fit their objectives is refused `objectives_inconsistent`.
