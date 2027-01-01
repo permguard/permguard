@@ -44,6 +44,7 @@ is cut.
   A contract names no key set any more: what serves the task says it beside the contract, with `Contract::signed_under`.
   A descriptor whose ring is not the one its task is signed under is refused as before.
   A Plane that provides a task declares it with `Declaration::provides_task`, which states both: a Data Plane beside a Control Plane that declares `policy.mirror` with `Declaration::task` alone finds no ring to verify its copies under, and does not mirror it.
+  The start is refused when that ring is not the one of the stream the task ships.
   No signed record changes: those in force read, sign and verify as before.
 - **For Rust callers, an audit engine is opened with the actions it records.**
   `audit::Engine::open`, `Mutations::open_offline` and what a shared backend opens offline take the registry.

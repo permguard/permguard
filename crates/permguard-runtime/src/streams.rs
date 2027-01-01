@@ -72,8 +72,9 @@ impl HostStreams {
                 && ring.as_str() != stream.ring()
             {
                 bail!(
-                    "the {plane} plane declares that it signs the task `{task}` under `{}`, \
+                    "the {plane} plane declares that it signs the task `{}` under `{}`, \
                      and the stream `{name}` the task ships is signed under `{}`",
+                    task.as_str(),
                     ring.as_str(),
                     stream.ring()
                 );
