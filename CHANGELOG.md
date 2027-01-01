@@ -191,6 +191,11 @@ is cut.
   The whole opening of a connection now ends within 10 seconds, over every address of the host together: the name, TLS and the sign-in included.
   The failure says `connecting: the database accepted the connection and did not answer in 10s`; with several addresses, what each one did.
   What Permguard asks the database of its own, outside a caller's statements, ends within the same time, and the connection is then closed.
+- **A database that refuses TLS is never spoken to in the clear.**
+  With `storage.postgresql.tls: verified`, the default, a server that answered the request for TLS with a refusal was spoken to in clear text all the same: the user's name was sent, and its password was proved, or sent when that server asked for it in clear.
+  Anyone on the way could answer so, and releases up to 0.4.4 accept it.
+  The connection is now refused, as one whose certificate does not verify is.
+  A deployment whose database serves no TLS ran in the clear under that setting, and no longer starts until the database serves it.
 - **An embedded Data Plane reports no address of its own.**
   Before, an address its file named, over TLS, was reported to the Inventory Plane as where the Plane is reached, though an embedded Host binds no listener.
 - **The objectives of a Data Plane given in a list are judged by its own entry.**

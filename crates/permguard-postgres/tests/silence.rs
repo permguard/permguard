@@ -186,3 +186,15 @@ fn a_listener_on_a_silent_database_tells_it_and_stops() {
         assert_eq!(server.left_open(), 0);
     }
 }
+
+/// Under verified TLS a server that answers it speaks none gets no session in the clear: whoever
+/// answers could be anyone, and the startup that follows names the user and proves the password.
+#[test]
+fn a_server_that_refuses_tls_is_never_spoken_to_in_the_clear() {
+    let server = Server::new(&[Answers::TlsRefused]);
+    let config = server.config(verified(), WAIT);
+    let (refused, _) = within(LATE, move || Database::connect(config));
+    said(refused);
+    assert_eq!(server.left_open(), 0);
+    assert_eq!(server.startups(), 0, "a startup was sent in the clear");
+}

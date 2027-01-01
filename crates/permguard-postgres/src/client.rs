@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
+use tokio_postgres::config::SslMode;
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{AsyncMessage, Error, NoTls, Socket};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -291,6 +292,13 @@ fn settings(config: &Config) -> tokio_postgres::Config {
         .dbname(&config.database)
         .user(&config.user)
         .application_name("permguard")
+        // Never the driver's default, which goes on in the clear when the server answers that it
+        // speaks no TLS: whoever answers could be anyone on the way, and the startup that follows
+        // names the user and proves the password.
+        .ssl_mode(match config.tls {
+            Tls::Disabled => SslMode::Disable,
+            Tls::Verified(_) => SslMode::Require,
+        })
         // A database the network no longer reaches is told within a bound, not by the system's
         // own TCP timeouts, minutes later: what was sent and not acknowledged in
         // TCP_USER_TIMEOUT, or a connection silent and unanswering to its keepalives, is closed,
