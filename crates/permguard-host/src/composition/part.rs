@@ -24,11 +24,11 @@ use crate::api::peer_planes::PeerServedPlanes;
 use crate::api::{Answers, PartApi};
 use crate::audit::ActionSchema;
 use crate::authz::AuthorityTrust;
-use crate::authz::bootstrap::Joined;
+use crate::authz::bootstrap::Coordinators;
 use crate::credential::SpaceCredential;
 use crate::first_contact::SvidKeysOf;
 use crate::identity::Identity;
-use crate::inventory::SpaceMemberships;
+use crate::inventory::Followed;
 use crate::jobs::Jobs;
 use crate::keys::custody::Custodian;
 use crate::keys::registry::Registry;
@@ -67,14 +67,15 @@ pub trait OpenedPart: Send + Sync {
         None
     }
 
-    /// The memberships the Inventory Plane is told of; `None` when it keeps none.
-    fn memberships(&self) -> Option<SpaceMemberships> {
+    /// Whom each space of the Host follows, as the Inventory Plane is told; `None` when it does not
+    /// know.
+    fn followed(&self) -> Option<Followed> {
         None
     }
 
-    /// On a Host that follows a coordinator and is none itself, whether it joined one: its recovery
-    /// principal is watched from then on.
-    fn joined(&self) -> Option<Arc<dyn Joined>> {
+    /// On a Host that follows a coordinator and is none itself, how many take it: its recovery
+    /// principal is watched once one does.
+    fn coordinators(&self) -> Option<Arc<dyn Coordinators>> {
         None
     }
 
@@ -204,4 +205,25 @@ pub struct PartDriving<'a> {
     pub evidence_freshness: Option<Duration>,
     /// Runs a pass beside the server, by its name, until the Host stops.
     pub run: &'a mut (dyn FnMut(&'static str, BoxFuture<'static, ()>) + Send),
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    /// What every part is asked names no part: the memberships are one of them, and their words
+    /// stay theirs.
+    #[test]
+    fn the_contract_of_a_part_names_none() {
+        let source = include_str!("part.rs");
+        let (contract, _) = source.split_once("#[cfg(test)]").expect("its tests");
+
+        for word in ["membership", "joined"] {
+            let named: Vec<_> = contract
+                .lines()
+                .filter(|line| line.to_lowercase().contains(word))
+                .collect();
+            assert!(named.is_empty(), "`{word}`: {named:#?}");
+        }
+    }
 }

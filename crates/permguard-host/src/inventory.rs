@@ -174,9 +174,9 @@ pub struct Membership {
     pub state: String,
 }
 
-/// The memberships each space of this Host holds as a member, by its plane id, each with the
-/// selector it reaches.
-pub type SpaceMemberships = std::sync::Arc<
+/// Whom each space of this Host follows, by its plane id: the memberships it holds as a member, each
+/// with the selector it reaches.
+pub type Followed = std::sync::Arc<
     dyn Fn(permguard_host_core::ids::PlaneId) -> Vec<(Membership, permguard_core::authz::Selector)>
         + Send
         + Sync,

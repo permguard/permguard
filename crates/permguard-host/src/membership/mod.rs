@@ -650,8 +650,8 @@ pub fn joins(role: Role, status: Status) -> bool {
     role == Role::Member && matches!(status, Status::Active | Status::Suspended)
 }
 
-impl crate::authz::bootstrap::Joined for Store {
-    fn memberships(&self) -> usize {
+impl crate::authz::bootstrap::Coordinators for Store {
+    fn followed(&self) -> usize {
         Store::memberships(self)
             .into_iter()
             .filter(|(_, held)| joins(held.role, held.status))

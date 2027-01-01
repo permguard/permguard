@@ -18,10 +18,11 @@ pub const CAPABILITY: &str = "bootstrap";
 /// How long after its last use the bootstrap principal is reported.
 pub const DEGRADED_FOR: Duration = Duration::from_secs(15 * 60);
 
-/// Whether a Host has joined: the memberships it holds as a member, active or suspended. A
-/// suspended one counts: a coordinator lost is exactly when a member is reached by its bootstrap.
-pub trait Joined: Send + Sync {
-    fn memberships(&self) -> usize;
+/// The coordinators a Host follows, which has joined once it follows one.
+pub trait Coordinators: Send + Sync {
+    /// How many took it, active or suspended. A suspended one counts: a coordinator lost is exactly
+    /// when a member is reached by its bootstrap.
+    fn followed(&self) -> usize;
 }
 
 /// The Host's authenticator, watching its bootstrap principal. A use is recorded before the
@@ -31,7 +32,7 @@ pub struct BootstrapWatch {
     pub inner: Arc<dyn Authenticator>,
     /// `cert:sha256:<hex>`, as the commitment names it.
     pub principal: Principal,
-    pub members: Arc<dyn Joined>,
+    pub coordinators: Arc<dyn Coordinators>,
     pub audit: Option<Arc<crate::audit::Engine>>,
     pub health: permguard_core::server::Health,
     time: Arc<crate::time::TimeGuard>,
@@ -44,7 +45,7 @@ impl BootstrapWatch {
     pub fn new(
         inner: Arc<dyn Authenticator>,
         principal: Principal,
-        members: Arc<dyn Joined>,
+        coordinators: Arc<dyn Coordinators>,
         audit: Option<Arc<crate::audit::Engine>>,
         health: permguard_core::server::Health,
         time: Arc<crate::time::TimeGuard>,
@@ -52,7 +53,7 @@ impl BootstrapWatch {
         Self {
             inner,
             principal,
-            members,
+            coordinators,
             audit,
             health,
             time,
@@ -139,7 +140,7 @@ impl Authenticator for BootstrapWatch {
         if let Actor::Authenticated(context) = &actor
             && *context.authorization_principal() == self.principal
         {
-            let memberships = self.members.memberships();
+            let memberships = self.coordinators.followed();
             if memberships > 0 {
                 self.used(memberships);
             }
@@ -162,8 +163,8 @@ mod tests {
 
     struct Count(AtomicUsize);
 
-    impl Joined for Count {
-        fn memberships(&self) -> usize {
+    impl Coordinators for Count {
+        fn followed(&self) -> usize {
             self.0.load(Ordering::SeqCst)
         }
     }
@@ -216,7 +217,7 @@ mod tests {
         let mut watch = BootstrapWatch::new(
             Arc::new(Names),
             Principal::bootstrap(&"a".repeat(64)).expect("a principal"),
-            Arc::clone(&joined) as Arc<dyn Joined>,
+            Arc::clone(&joined) as Arc<dyn Coordinators>,
             None,
             health.clone(),
             Arc::new(crate::time::TimeGuard::system(Duration::from_secs(30))),

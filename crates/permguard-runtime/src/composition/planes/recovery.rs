@@ -19,7 +19,7 @@ pub(super) fn watched<'a>(
     capabilities: &Capabilities,
     mut prepared: Prepared<'a>,
 ) -> Prepared<'a> {
-    if let Some(joined) = capabilities.parts.joined() {
+    if let Some(coordinators) = capabilities.parts.coordinators() {
         match (
             prepared.context.server.authenticator(),
             prepared.context.recovery.clone(),
@@ -28,7 +28,7 @@ pub(super) fn watched<'a>(
                 let watch = Arc::new(permguard_host::authz::bootstrap::BootstrapWatch::new(
                     inner,
                     principal,
-                    Arc::clone(&joined),
+                    Arc::clone(&coordinators),
                     Some(Arc::clone(&identified.trails)),
                     prepared.context.server.health().clone(),
                     Arc::clone(&storage.time),
@@ -47,7 +47,7 @@ pub(super) fn watched<'a>(
                         }
                     });
             }
-            (_, None) if joined.memberships() == 0 => tracing::warn!(
+            (_, None) if coordinators.followed() == 0 => tracing::warn!(
                 event.name = "host.bootstrap_missing",
                 component = "server",
                 "this member has no bootstrap principal and no membership: nobody administers \

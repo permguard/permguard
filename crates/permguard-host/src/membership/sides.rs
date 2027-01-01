@@ -130,11 +130,11 @@ impl Sides {
 }
 
 /// The memberships a Host holds as a member, on every side.
-impl crate::authz::bootstrap::Joined for Sides {
-    fn memberships(&self) -> usize {
+impl crate::authz::bootstrap::Coordinators for Sides {
+    fn followed(&self) -> usize {
         self.0
             .iter()
-            .map(|side| crate::authz::bootstrap::Joined::memberships(side.store.as_ref()))
+            .map(|side| crate::authz::bootstrap::Coordinators::followed(side.store.as_ref()))
             .sum()
     }
 }

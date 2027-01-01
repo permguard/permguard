@@ -34,8 +34,8 @@ use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
 use permguard_host::composition::TenantsHeld;
 use permguard_host::inventory::{
-    Counted, Destination, Generation, Heartbeat, InventoryPlane, Membership, PlatformStanding,
-    Report, SpaceHoldings, SpaceMemberships, SpaceReport, TenantServed, Usage,
+    Counted, Destination, Followed, Generation, Heartbeat, InventoryPlane, Membership,
+    PlatformStanding, Report, SpaceHoldings, SpaceReport, TenantServed, Usage,
 };
 use permguard_host::platform::HeldPlatform;
 use permguard_host_core::ids::PlaneId;
@@ -70,8 +70,8 @@ pub struct Reporting {
     /// The Host's Peer API `public_url`; `None` without one.
     pub peer: Option<String>,
     pub spaces: Vec<Space>,
-    /// The memberships each space holds as a member.
-    pub memberships: SpaceMemberships,
+    /// Whom each space follows: the memberships it holds as a member.
+    pub memberships: Followed,
     pub counted: Arc<Counted>,
     pub health: Lifecycle,
     /// What each space holds, by tenant, as its Plane measures it.
@@ -97,7 +97,7 @@ impl Reporting {
         boot_id: [u8; 16],
         peer: Option<String>,
         spaces: Vec<Space>,
-        memberships: SpaceMemberships,
+        memberships: Followed,
         counted: Arc<Counted>,
         health: Lifecycle,
         holdings: Arc<SpaceHoldings>,

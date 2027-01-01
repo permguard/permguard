@@ -10,10 +10,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use permguard_host::api::Answers;
 use permguard_host::audit::ActionSchema;
+use permguard_host::authz::bootstrap::Coordinators;
 use permguard_host::composition::{
     Declaration, HostPart, HostState, OpenedPart, PartServing, PlacedPlane, ServedPart,
 };
-use permguard_host::inventory::SpaceMemberships;
+use permguard_host::inventory::Followed;
 use permguard_host::streams::Retention;
 use permguard_host::tasks::contracts::Contracts;
 use permguard_host_core::ids::PlaneId;
@@ -89,19 +90,19 @@ impl OpenedParts {
             .collect()
     }
 
-    /// The memberships of each space, as the Inventory Plane is told of them.
-    pub(super) fn memberships(&self) -> SpaceMemberships {
+    /// Whom each space follows, as the Inventory Plane is told.
+    pub(super) fn followed(&self) -> Followed {
         let kept: Vec<_> = self
             .0
             .iter()
-            .filter_map(|(_, part)| part.memberships())
+            .filter_map(|(_, part)| part.followed())
             .collect();
         Arc::new(move |space| kept.iter().flat_map(|of| of(space)).collect())
     }
 
-    /// Whether this Host joined a coordinator, when it follows one and is none itself.
-    pub(super) fn joined(&self) -> Option<Arc<dyn permguard_host::authz::bootstrap::Joined>> {
-        self.0.iter().find_map(|(_, part)| part.joined())
+    /// How many coordinators took this Host, when it follows one and is none itself.
+    pub(super) fn coordinators(&self) -> Option<Arc<dyn Coordinators>> {
+        self.0.iter().find_map(|(_, part)| part.coordinators())
     }
 
     /// Whether one of them opens connections of its own on a Host that listens to nobody.

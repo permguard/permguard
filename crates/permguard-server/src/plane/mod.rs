@@ -268,7 +268,7 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// What this plane brings to the Host beside its own state: the parts that answer the
     /// operations the Host alone does not, and run their work over it. A part several planes bring
     /// is the same instance of each, and the Host runs it once: two different ones of a name refuse
-    /// the start. Every Plane says its own, [`memberships`] those every server of Permguard has.
+    /// the start. Every Plane says its own, [`memberships_and_streams`] those every server of Permguard has.
     fn host_parts(&self) -> Vec<Arc<dyn HostPart>>;
 
     /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
@@ -1107,7 +1107,7 @@ impl PlaneServer {
 /// reaches the Control Planes its spaces follow, each session with the token of the space it acts
 /// for, the server proved by its credential as the identifier the space's configuration names. The
 /// same two at every call, so the Planes of a Host that bring them bring one of each.
-pub fn memberships() -> Vec<Arc<dyn HostPart>> {
+pub fn memberships_and_streams() -> Vec<Arc<dyn HostPart>> {
     static PARTS: LazyLock<[Arc<dyn HostPart>; 2]> = LazyLock::new(|| {
         [
             Arc::new(StreamReadsPart),
@@ -1439,8 +1439,8 @@ mod tests {
 
     /// Two Planes of one Host bring one part of each name, which a Host refuses two of.
     #[test]
-    fn the_memberships_every_plane_brings_are_the_same_ones() {
-        let (one, other) = (memberships(), memberships());
+    fn the_parts_every_plane_brings_are_the_same_ones() {
+        let (one, other) = (memberships_and_streams(), memberships_and_streams());
 
         assert_eq!(one.len(), 2);
         for (one, other) in one.iter().zip(&other) {

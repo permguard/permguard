@@ -18,8 +18,8 @@ use crate::tasks::Tasks;
 
 impl Composition {
     /// Starts it, when this Host has any, and answers how many of its spaces are registered at the
-    /// Control Plane each follows. `calls_out` says whether an embedded Host opens the sessions of its
-    /// memberships.
+    /// Control Plane each follows. `calls_out` says whether a part of an embedded Host opens
+    /// connections of its own.
     pub(super) fn registering(
         &self,
         context: &HostContext<'_>,
@@ -202,7 +202,7 @@ impl Composition {
                                         tenants: placed.declaration.tenants_held(),
                                     })
                                     .collect(),
-                                capabilities.parts.memberships(),
+                                capabilities.parts.followed(),
                                 Arc::clone(&exchange.counted),
                                 context.server.health().lifecycle().clone(),
                                 Arc::clone(&exchange.holdings),

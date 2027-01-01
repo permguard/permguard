@@ -87,7 +87,7 @@ impl PlaneModule for FixturePlane {
 
     /// The memberships its own task is granted in, and the reads of its stream.
     fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
-        permguard_server::plane::memberships()
+        permguard_server::plane::memberships_and_streams()
     }
 
     /// The section its listeners are read from, `fixturePlane:` in the file.

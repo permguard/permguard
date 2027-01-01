@@ -18,11 +18,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_core::{Config, ServerContext};
 use permguard_host::audit::ActionSchema;
-use permguard_host::authz::bootstrap::Joined;
+use permguard_host::authz::bootstrap::Coordinators;
 use permguard_host::composition::{
     Backend, HostPart, HostState, OpenedPart, PartServing, ServedPart,
 };
-use permguard_host::inventory::{Membership, SpaceMemberships};
+use permguard_host::inventory::{Followed, Membership};
 use permguard_host::membership::Sides;
 use permguard_host::membership::member::Connector;
 use permguard_host::secrets::{Coordinator, SpaceSecrets};
@@ -116,16 +116,16 @@ impl OpenedPart for Opened {
         )))
     }
 
-    fn memberships(&self) -> Option<SpaceMemberships> {
+    fn followed(&self) -> Option<Followed> {
         let sides = self.memberships.sides.clone();
         Some(Arc::new(move |space| held_as_member(&sides, space)))
     }
 
-    fn joined(&self) -> Option<Arc<dyn Joined>> {
+    fn coordinators(&self) -> Option<Arc<dyn Coordinators>> {
         let sides = &self.memberships.sides;
         let follows = sides.following().next().is_some();
         (follows && sides.coordinating().next().is_none())
-            .then(|| Arc::new(sides.clone()) as Arc<dyn Joined>)
+            .then(|| Arc::new(sides.clone()) as Arc<dyn Coordinators>)
     }
 
     fn calls_out(&self, host: &HostState<'_>) -> Result<bool> {
