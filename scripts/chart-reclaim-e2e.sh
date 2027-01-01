@@ -274,7 +274,8 @@ done
 reported="$(log_of "${pass}" | grep "\"claim\":\"${claim}\"" || true)"
 [ -n "${reported}" ] || fail "the controller reported nothing for ${claim}"
 echo "${reported}"
-grep "\"outcome\":\"kept\"" <<<"${reported}" | grep -q "holds no membership" ||
+kept="$(grep "\"outcome\":\"kept\"" <<<"${reported}" || true)"
+grep -q "holds no membership" <<<"${kept}" ||
     fail "the controller did not keep ${claim} for the missing membership"
 k get pvc "${claim}" >/dev/null || fail "${claim} was deleted"
 echo "${claim} kept"
