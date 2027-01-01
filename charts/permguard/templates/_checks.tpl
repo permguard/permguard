@@ -175,8 +175,9 @@ and under a prefix of its own. On one schema the second finds the first's identi
 its own; under one prefix, or under a prefix inside another's, each finds objects that are not its
 own. Compared as the server resolves them: the environment over the configuration, `extraConfig`
 over the values, no schema for the one the role's search path gives, `public` unless it says
-otherwise, and no prefix for the bucket's root. What a variable takes from a Secret
-(`valueFrom`) is left to the server.
+otherwise, and no prefix for the bucket's root. What a variable takes from a Secret (`valueFrom`) is
+not in the values, so what it is part of, the schema of a database or the prefix of a bucket, is left
+to the server; the other is judged all the same.
 */}}
 {{- define "permguard.checkStores" -}}
 {{- $stores := list }}
@@ -188,16 +189,18 @@ otherwise, and no prefix for the bucket's root. What a variable takes from a Sec
 {{- $_ := set $env (toString $e.name) (ternary "valueFrom" (trim (toString ($e.value | default ""))) (hasKey $e "valueFrom")) }}
 {{- end }}
 {{- $at := dict }}
+{{- $unread := list }}
 {{- range $setting := list "postgresql.host" "postgresql.port" "postgresql.database" "postgresql.schema" "s3.endpoint" "s3.bucket" "s3.prefix" }}
 {{- $keys := splitList "." $setting }}
 {{- $stated := trim (toString (dig (index $keys 0) (index $keys 1) "" $storage)) }}
 {{- $_ := set $at $setting (get $env (printf "PERMGUARD_STORAGE_%s" (upper $setting | replace "." "_")) | default $stated) }}
+{{- if eq (get $at $setting) "valueFrom" }}{{ $unread = append $unread (index $keys 0) }}{{ end }}
 {{- end }}
 {{- $endpoint := lower (get $at "s3.endpoint") | trimSuffix "/" }}
 {{- if not (regexMatch ":[0-9]+$" $endpoint) }}{{ $endpoint = printf "%s:%s" $endpoint (ternary "80" "443" (hasPrefix "http://" $endpoint)) }}{{ end }}
 {{- $stores = append $stores (dict
       "label" $unit.label
-      "unread" (has "valueFrom" (values $at))
+      "unread" $unread
       "schema" (get $at "postgresql.schema" | default "public")
       "database" (printf "%s:%s/%s" (lower (get $at "postgresql.host")) (get $at "postgresql.port" | default "5432") (get $at "postgresql.database"))
       "bucket" (printf "%s/%s" $endpoint (get $at "s3.bucket"))
@@ -206,14 +209,13 @@ otherwise, and no prefix for the bucket's root. What a variable takes from a Sec
 {{- end }}
 {{- range $at, $one := $stores }}
 {{- range $other := slice $stores (add1 $at) }}
-{{- if not (or $one.unread $other.unread) }}
-{{- if and (eq $one.database $other.database) (eq $one.schema $other.schema) }}
+{{- $unread := concat $one.unread $other.unread | default list }}
+{{- if and (not (has "postgresql" $unread)) (eq $one.database $other.database) (eq $one.schema $other.schema) }}
 {{- fail (printf "%s.storage.postgresql and %s.storage.postgresql name one schema, %s of %s: each Host keeps its identity and its state in a schema of its own. State another %s.storage.postgresql.schema, or another database." $one.label $other.label $one.schema $one.database $other.label) }}
 {{- end }}
 {{- $inside := or (not $one.prefix) (not $other.prefix) (hasPrefix (printf "%s/" $one.prefix) (printf "%s/" $other.prefix)) (hasPrefix (printf "%s/" $other.prefix) (printf "%s/" $one.prefix)) }}
-{{- if and (eq $one.bucket $other.bucket) $inside }}
+{{- if and (not (has "s3" $unread)) (eq $one.bucket $other.bucket) $inside }}
 {{- fail (printf "%s.storage.s3.prefix is %q and %s.storage.s3.prefix is %q, in one bucket, %s: each Host keeps its objects under a prefix of its own, neither the other's nor inside it, and an empty one is the whole bucket. State two apart, as `control/` and `authority/`, or another bucket." $one.label $one.prefix $other.label $other.prefix $one.bucket) }}
-{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

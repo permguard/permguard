@@ -5622,10 +5622,48 @@ fn two_hosts_on_one_schema_or_one_prefix_are_refused() {
         "{}  extraEnv: [{{ name: PERMGUARD_STORAGE_POSTGRESQL_SCHEMA, value: control }}]\n",
         pair("schema: authority,", "prefix: control/,")
     ));
-    // What a variable takes from a Secret is not in the values: the server judges it.
-    render(&format!(
-        "{}  extraEnv: [{{ name: PERMGUARD_STORAGE_POSTGRESQL_SCHEMA, valueFrom: {{ secretKeyRef: {{ name: s, key: k }} }} }}]\n",
-        pair("schema: authority,", "prefix: authority/,")
+    // What a variable takes from a Secret is not in the values: the server judges it, and the chart
+    // still judges the store it says nothing of.
+    let from_a_secret = |values: String, settings: &[&str]| {
+        let variables: Vec<String> = settings
+            .iter()
+            .map(|setting| {
+                format!("{{ name: PERMGUARD_STORAGE_{setting}, valueFrom: {{ secretKeyRef: {{ name: s, key: k }} }} }}")
+            })
+            .collect();
+        format!("{values}  extraEnv: [{}]\n", variables.join(", "))
+    };
+    for setting in ["HOST", "PORT", "DATABASE", "SCHEMA"] {
+        let setting = format!("POSTGRESQL_{setting}");
+        render(&from_a_secret(
+            pair("schema: authority,", "prefix: control/,"),
+            &[&setting],
+        ));
+        refused(
+            &from_a_secret(
+                pair("schema: authority,", "prefix: authority/,"),
+                &[&setting],
+            ),
+            "authorityPlane.storage.s3.prefix is \"authority\" and controlPlane.storage.s3.prefix is \"authority\", in one bucket",
+        );
+    }
+    for setting in ["ENDPOINT", "BUCKET", "PREFIX"] {
+        let setting = format!("S3_{setting}");
+        render(&from_a_secret(
+            pair("schema: control,", "prefix: authority/,"),
+            &[&setting],
+        ));
+        refused(
+            &from_a_secret(
+                pair("schema: authority,", "prefix: authority/,"),
+                &[&setting],
+            ),
+            schemas,
+        );
+    }
+    render(&from_a_secret(
+        pair("schema: authority,", "prefix: authority/,"),
+        &["POSTGRESQL_SCHEMA", "S3_PREFIX"],
     ));
 }
 
