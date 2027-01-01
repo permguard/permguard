@@ -101,6 +101,8 @@ check() {
         esac
     done
 
+    # Read from a string and never from a pipe: `grep -q` stops at the match, and under `pipefail`
+    # the writer it stops would make a library that is there read as absent.
     local failed=0
     for package in ${forbidden}; do
         if grep -qx "${package}" <<<"${linked}"; then
