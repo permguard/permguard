@@ -218,3 +218,29 @@ otherwise, and no prefix for the bucket's root. What a variable takes from a Sec
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+The Planes the all-in-one names: each one of Permguard's, and its Authority Plane as
+`authorityPlane.enabled` says, which the identities, the published addresses and the notes of this
+release go by too.
+*/}}
+{{- define "permguard.checkAllInOnePlanes" -}}
+{{- $named := include "permguard.allInOnePlanes" . | fromJson }}
+{{- range $e := (.Values.allInOne.extraEnv | default list) }}
+{{- if and (eq (toString $e.name) "PERMGUARD_RUNTIME_PLANES") (hasKey $e "valueFrom") }}
+{{- fail "allInOne.extraEnv takes PERMGUARD_RUNTIME_PLANES from elsewhere (valueFrom): the chart gives the all-in-one the credentials, the ports and the Services of the Planes it runs, so it reads them. State its value." }}
+{{- end }}
+{{- end }}
+{{- $known := list "platform" "authority" "audit" "control" "data" "inventory" }}
+{{- range $plane := $named.planes }}
+{{- if not (has $plane $known) }}
+{{- fail (printf "%s names `%s`, which is no Plane: %s." $named.where $plane (join ", " $known)) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.authorityPlane.enabled (not (has "authority" $named.planes)) }}
+{{- fail (printf "%s names no `authority`, and authorityPlane.enabled says this release runs the partition's Authority Plane: name it there, or, where another release or product runs it, set authorityPlane.enabled=false and platformPlane.authority.url." $named.where) }}
+{{- end }}
+{{- if and (not .Values.authorityPlane.enabled) (has "authority" $named.planes) }}
+{{- fail (printf "%s names `authority`, and authorityPlane.enabled=false says another release or product runs the partition's Authority Plane: remove it there, or set authorityPlane.enabled=true." $named.where) }}
+{{- end }}
+{{- end -}}

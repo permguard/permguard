@@ -311,10 +311,7 @@ JSON.
 {{- define "permguard.spaces" -}}
 {{- $planes := list (trimSuffix "Plane" .label) -}}
 {{- if eq .label "allInOne" -}}
-{{- $planes = list "platform" "audit" "inventory" "control" "data" -}}
-{{- if .root.Values.authorityPlane.enabled -}}
-{{- $planes = list "platform" "authority" "audit" "inventory" "control" "data" -}}
-{{- end -}}
+{{- $planes = (include "permguard.allInOnePlanes" .root | fromJson).planes -}}
 {{- end -}}
 {{- dict "spaces" (prepend $planes "host") | toJson -}}
 {{- end -}}
@@ -737,15 +734,15 @@ the Platform Plane's and the Authority Plane's.
 {{- end -}}
 
 {{/*
-An all-in-one under `autogenerate` with no anchor stated: every Plane in one process, each proved by
-the development credential its Host writes, signed by the volume's local authority and naming
-`localhost`, `audit-plane.localhost` and `inventory-plane.localhost` for the two Planes its Peer API
-tells apart by name. It names its Planes there, as the shipped development configurations do, and
-proves them under that authority, `tls/ca.pem` on its volume: reached from outside by a
-port-forward, never by another Host.
+An all-in-one that runs the Platform Plane, under `autogenerate` with no anchor stated: every Plane
+in one process, each proved by the development credential its Host writes, signed by the volume's
+local authority and naming `localhost`, `audit-plane.localhost` and `inventory-plane.localhost` for
+the two Planes its Peer API tells apart by name. It names its Planes there, as the shipped
+development configurations do, and proves them under that authority, `tls/ca.pem` on its volume:
+reached from outside by a port-forward, never by another Host.
 */}}
 {{- define "permguard.developmentLocal" -}}
-{{- if and .Values.allInOne.enabled .Values.autogenerate (not .Values.platform.anchor.secretName) }}true{{ end -}}
+{{- if and .Values.allInOne.enabled .Values.autogenerate (not .Values.platform.anchor.secretName) (include "permguard.runsPlatform" .) }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -758,7 +755,7 @@ fresh install publishes, mirrors and records decisions, each as the Docker all-i
 | `controlPlane`   | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
 | `authorityPlane` | the ring its tokens are signed under, `operations.keys`                                  |
 | `dataPlane`      | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
-| `allInOne`       | the ring, the in-process mirror of its own Control Plane, the decision log on its volume |
+| `allInOne`       | of the Planes it runs: the ring, the in-process mirror, the decision log on its volume   |
 
 Without the ring an Authority Plane signs no token and a Control Plane serves no git-like store, so no workspace adds it as a remote or
 publishes to it; without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
@@ -798,12 +795,22 @@ development. A unit's `extraConfig` is merged over it.
 {{- $_ := set $config "operations" $pseudonyms -}}
 {{- end -}}
 {{- else if eq .kind "allInOne" -}}
-{{- $config = dict "operations" (dict "keys" $ring) "dataPlane" (dict "mirrors" $mirrors) -}}
-{{- if .persists -}}
-{{- $_ := set $config "operations" (merge (dict "keys" $ring) $pseudonyms) -}}
+{{- $planes := (include "permguard.allInOnePlanes" .root | fromJson).planes -}}
+{{- $operations := dict -}}
+{{- if or (has "authority" $planes) (has "control" $planes) -}}
+{{- $_ := set $operations "keys" $ring -}}
+{{- end -}}
+{{- if and .persists (has "control" $planes) -}}
 {{- $_ := set $config "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- end -}}
+{{- if has "data" $planes -}}
+{{- $_ := set $config "dataPlane" (dict "mirrors" $mirrors) -}}
+{{- if .persists -}}
+{{- $operations = merge $operations $pseudonyms -}}
 {{- $_ := set $config.dataPlane "decisions" (dict "log" $log) -}}
 {{- end -}}
+{{- end -}}
+{{- with $operations }}{{ $_ := set $config "operations" . }}{{ end -}}
 {{- end -}}
 {{- toYaml $config -}}
 {{- end -}}
@@ -812,8 +819,10 @@ development. A unit's `extraConfig` is merged over it.
 {{/*
 The Planes the all-in-one runs, `runtime.planes`, as its server reads them: its `extraEnv`'s
 `PERMGUARD_RUNTIME_PLANES` over `extraConfig.runtime.planes`, over every Plane, Permguard's
-Authority Plane among them unless the partition's is elsewhere. Its ConfigMap and its environment
-both name these. Answers `{"planes": […]}` as JSON.
+Authority Plane among them unless the partition's is elsewhere. The one list of them: its
+configuration, its environment, its credentials, its ports, its Services and what this release
+publishes are all rendered from it. Answers `{"planes": […], "where": …}` as JSON, `where` the
+value that states them, empty when none does.
 */}}
 {{- define "permguard.allInOnePlanes" -}}
 {{- $planes := list "platform" "audit" "control" "data" "inventory" -}}
@@ -821,8 +830,12 @@ both name these. Answers `{"planes": […]}` as JSON.
 {{- $planes = list "platform" "authority" "audit" "control" "data" "inventory" -}}
 {{- end -}}
 {{- $stated := dig "runtime" "planes" "" (.Values.allInOne.extraConfig | default dict) -}}
+{{- $where := ternary "allInOne.extraConfig.runtime.planes" "" (not (empty $stated)) -}}
 {{- range $e := (.Values.allInOne.extraEnv | default list) -}}
-{{- if and (eq (toString $e.name) "PERMGUARD_RUNTIME_PLANES") $e.value }}{{ $stated = $e.value }}{{ end -}}
+{{- if and (eq (toString $e.name) "PERMGUARD_RUNTIME_PLANES") $e.value -}}
+{{- $stated = $e.value -}}
+{{- $where = "allInOne.extraEnv PERMGUARD_RUNTIME_PLANES" -}}
+{{- end -}}
 {{- end -}}
 {{- if $stated -}}
 {{- $planes = list -}}
@@ -830,14 +843,43 @@ both name these. Answers `{"planes": […]}` as JSON.
 {{- with trim $name }}{{ $planes = append $planes . }}{{ end -}}
 {{- end -}}
 {{- end -}}
-{{- dict "planes" $planes | toJson -}}
+{{- dict "planes" ($planes | uniq) "where" $where | toJson -}}
+{{- end -}}
+
+{{/*
+The listeners of the Planes the all-in-one runs, one each: `{"ports": [{"plane", "name", "port"}]}`
+as JSON, `name` the port's in its Pod and its Services.
+*/}}
+{{- define "permguard.allInOnePorts" -}}
+{{- $ports := .Values.allInOne.ports -}}
+{{- $listeners := dict
+      "platform" (dict "name" "platform" "port" $ports.platform)
+      "authority" (dict "name" "authority" "port" $ports.authority)
+      "audit" (dict "name" "audit" "port" $ports.audit)
+      "inventory" (dict "name" "inventory" "port" $ports.inventory)
+      "control" (dict "name" "control-http" "port" $ports.controlHttp)
+      "data" (dict "name" "data-http" "port" $ports.dataHttp) -}}
+{{- $out := list -}}
+{{- range $plane := (include "permguard.allInOnePlanes" . | fromJson).planes -}}
+{{- with get $listeners $plane }}{{ $out = append $out (merge (dict "plane" $plane) .) }}{{ end -}}
+{{- end -}}
+{{- dict "ports" $out | toJson -}}
+{{- end -}}
+
+{{/*
+Whether the all-in-one's Host serves a Peer API: where the Hosts of the partition join a Control
+Plane, ship to an Audit Plane and report to an Inventory Plane. Nobody dials the others there.
+*/}}
+{{- define "permguard.allInOnePeer" -}}
+{{- $planes := (include "permguard.allInOnePlanes" . | fromJson).planes -}}
+{{- if or (has "control" $planes) (has "audit" $planes) (has "inventory" $planes) }}true{{ end -}}
 {{- end -}}
 
 {{/*
 Whether this release runs the partition's Platform Plane: its own workload, or the all-in-one's.
 */}}
 {{- define "permguard.runsPlatform" -}}
-{{- if or .Values.allInOne.enabled .Values.platformPlane.enabled }}true{{ end -}}
+{{- if ternary (has "platform" (include "permguard.allInOnePlanes" . | fromJson).planes) .Values.platformPlane.enabled .Values.allInOne.enabled }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -896,9 +938,10 @@ The Platform Plane every Host reads: `platform.url`, or this release's own at it
 {{- define "permguard.platformUrl" -}}
 {{- if .Values.platform.url -}}
 {{ .Values.platform.url }}
+{{- else if not (include "permguard.runsPlatform" .) -}}
 {{- else if .Values.allInOne.enabled -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "platform-plane" "port" .Values.allInOne.ports.platform) }}
-{{- else if .Values.platformPlane.enabled -}}
+{{- else -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "platform-plane" "port" .Values.platformPlane.ports.http) }}
 {{- end -}}
 {{- end -}}
@@ -913,7 +956,7 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- define "permguard.platformNames" -}}
 {{- $base := include "permguard.partitionBase" . -}}
 {{- $pp := .Values.platformPlane -}}
-{{- $aio := .Values.allInOne.enabled -}}
+{{- $inProcess := ternary (include "permguard.allInOnePlanes" . | fromJson).planes list .Values.allInOne.enabled -}}
 {{- $authorityUrl := "" -}}
 {{- if include "permguard.runsAuthority" . -}}
 {{- $authorityUrl = include "permguard.authorityUrl" . -}}
@@ -926,7 +969,7 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $named := get $pp $kind -}}
 {{- $url := "" -}}
 {{- $peer := "" -}}
-{{- if $aio -}}
+{{- if has $kind $inProcess -}}
 {{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $.Values.allInOne.tls "kind" (printf "%s-plane" $kind)) | fromYaml -}}
 {{- $url = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" (get $.Values.allInOne.ports $kind) "tls" $tls) -}}
 {{- $peer = include "permguard.serviceUrl" (dict "root" $ "name" (printf "%s-plane" $kind) "port" $.Values.allInOne.ports.peer) -}}

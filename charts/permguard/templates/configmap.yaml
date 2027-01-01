@@ -108,9 +108,11 @@ metadata:
 data:
   config.yml: |
     {{- /*
-    Every Plane in one process, each in its own space: the Platform Plane first, which names the
-    Authority, Audit and Inventory Plane this process runs, at this release's Services.
+    Every Plane in one process, each in its own space: the Platform Plane, which names the
+    Authority, Audit and Inventory Plane this process runs, at this release's Services. Each section
+    is rendered where `runtime.planes` names its Plane.
     */ -}}
+    {{- $planes := (include "permguard.allInOnePlanes" . | fromJson).planes }}
     {{- $config := dict
           "development_mode" .Values.developmentMode
           "autogenerate" .Values.autogenerate
@@ -118,9 +120,9 @@ data:
           "log" (dict "level" .Values.logging.level "format" .Values.logging.format)
           "host" (dict "addr" (printf "0.0.0.0:%d" (int $aio.ports.telemetry)))
     }}
-    {{- /* Permguard's Authority Plane among them, unless the partition's is elsewhere. */ -}}
-    {{- $_ := set $config "runtime" (dict "planes" (include "permguard.allInOnePlanes" . | fromJson).planes) }}
+    {{- $_ := set $config "runtime" (dict "planes" $planes) }}
     {{- range $section, $port := dict "controlPlane" $aio.ports.controlHttp "dataPlane" $aio.ports.dataHttp "auditPlane" $aio.ports.audit "inventoryPlane" $aio.ports.inventory }}
+    {{- if has (trimSuffix "Plane" $section) $planes }}
     {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
     {{- $tls := include "permguard.listenerTls" (dict "root" $ "tls" $aio.tls "kind" (printf "%s-plane" (trimSuffix "Plane" $section))) | fromYaml }}
@@ -148,9 +150,11 @@ data:
     {{- $_ := set (get $config $section) "name" (get (merge (dict "dataPlane" "default") (dict "controlPlane" (get $planeNames "control-plane") "auditPlane" (get $planeNames "audit-plane") "inventoryPlane" (get $planeNames "inventory-plane"))) $section) }}
     {{- end }}
     {{- end }}
+    {{- end }}
     {{- with $aio.tls.trustedProxies }}
     {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
     {{- end }}
+    {{- if has "platform" $planes }}
     {{- $names := include "permguard.platformNames" . | fromJson }}
     {{- $_ := set $config "platformPlane" (dict
           "public" (dict "http" (dict "addr" (printf "0.0.0.0:%d" (int $aio.ports.platform)) "public_url" (include "permguard.serviceUrl" (dict "root" . "name" "platform-plane" "port" $aio.ports.platform))))
@@ -158,11 +162,14 @@ data:
           "authority" $names.authority
           "audit" $names.audit
           "inventory" $names.inventory) }}
-    {{- if .Values.authorityPlane.enabled }}
+    {{- end }}
+    {{- if has "authority" $planes }}
     {{- $authority := include "permguard.authorityListener" (dict "port" $aio.ports.authority "tls" (include "permguard.listenerTls" (dict "root" . "tls" $aio.tls "kind" "authority-plane" "credential" $aio.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml }}
     {{- $_ := set $config "authorityPlane" (mergeOverwrite $authority (include "permguard.authorityEgress" . | fromYaml)) }}
     {{- end }}
+    {{- if include "permguard.allInOnePeer" . }}
     {{- $config = mergeOverwrite $config (include "permguard.peerConfig" (dict "root" . "name" "all-in-one" "port" $aio.ports.peer) | fromYaml) }}
+    {{- end }}
     {{- $config = mergeOverwrite $config (include "permguard.platformConfig" . | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $aio.credentials "spaces" (include "permguard.spaces" (dict "root" . "label" "allInOne") | fromJson).spaces) | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.developmentConfig" (dict "root" . "kind" "allInOne" "persists" (include "permguard.persists" (dict "root" . "plane" $aio))) | fromYaml) }}

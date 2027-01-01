@@ -353,24 +353,16 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
-            - name: control-http
-              containerPort: {{ .Values.allInOne.ports.controlHttp }}
-            - name: data-http
-              containerPort: {{ .Values.allInOne.ports.dataHttp }}
+            {{- range (include "permguard.allInOnePorts" . | fromJson).ports }}
+            - name: {{ .name }}
+              containerPort: {{ .port }}
+            {{- end }}
             - name: telemetry
               containerPort: {{ .Values.allInOne.ports.telemetry }}
-            {{- if .Values.authorityPlane.enabled }}
-            - name: authority
-              containerPort: {{ .Values.allInOne.ports.authority }}
-            {{- end }}
-            - name: platform
-              containerPort: {{ .Values.allInOne.ports.platform }}
-            - name: audit
-              containerPort: {{ .Values.allInOne.ports.audit }}
-            - name: inventory
-              containerPort: {{ .Values.allInOne.ports.inventory }}
+            {{- if include "permguard.allInOnePeer" . }}
             - name: peer
               containerPort: {{ .Values.allInOne.ports.peer }}
+            {{- end }}
             {{- if .Values.allInOne.hostListener.enabled }}
             - name: host
               containerPort: {{ .Values.allInOne.hostListener.port }}

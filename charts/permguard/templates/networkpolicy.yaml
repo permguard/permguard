@@ -30,13 +30,10 @@ break those or grow into an allow-everything.
 {{- $_ := set $listeners $component $plane.hostListener }}
 {{- end }}
 {{- if .Values.allInOne.enabled }}
-{{- $aio := .Values.allInOne.ports }}
-{{- $public := list $aio.controlHttp $aio.dataHttp }}
-{{- if .Values.authorityPlane.enabled }}
-{{- $public = append $public $aio.authority }}
-{{- end }}
-{{- $_ := set $components "all-in-one" (concat $public (list $aio.platform $aio.audit $aio.inventory $aio.telemetry)) }}
-{{- $_ := set $peers "all-in-one" $aio.peer }}
+{{- $public := list }}
+{{- range (include "permguard.allInOnePorts" . | fromJson).ports }}{{ $public = append $public .port }}{{ end }}
+{{- $_ := set $components "all-in-one" (append $public .Values.allInOne.ports.telemetry) }}
+{{- $_ := set $peers "all-in-one" (ternary .Values.allInOne.ports.peer nil (eq (include "permguard.allInOnePeer" .) "true")) }}
 {{- $_ := set $listeners "all-in-one" .Values.allInOne.hostListener }}
 {{- end }}
 {{- range $component, $ports := $components }}

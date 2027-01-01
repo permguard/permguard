@@ -219,9 +219,13 @@ who set it was asking for.
 {{- /*
 Each workload runs its own Plane alone, but the all-in-one: another Plane named in its
 `runtime.planes` is one its server does not hold, or one that would share its Host. And each takes
-its own Plane's settings alone: a section of another Plane is one its server refuses. The sections
-of each are the chart's own list, held to the shipped configurations by `chart.rs`.
+its own Plane's settings alone: a section of another Plane is one its server refuses, or one no
+Plane of the all-in-one reads. The sections of each are the chart's own list, held to the shipped
+configurations by `chart.rs`.
 */ -}}
+{{- if .Values.allInOne.enabled }}
+{{- include "permguard.checkAllInOnePlanes" . }}
+{{- end }}
 {{- $sections := dict
       "authorityPlane" (list "authorityPlane")
       "controlPlane" (list "controlPlane" "experimental" "membership" "notp" "tenants")
@@ -254,6 +258,15 @@ of each are the chart's own list, held to the shipped configurations by `chart.r
 {{- range $section, $labels := $readers }}
 {{- if and (hasKey $unit.extraConfig $section) (not (has (toString $unit.kind) $labels)) }}
 {{- fail (printf "%s.extraConfig states `%s`, which its server does not take: it belongs in the extraConfig of %s. Remove it here." $unit.label $section (join ", " $labels)) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- $planes := (include "permguard.allInOnePlanes" $ | fromJson).planes }}
+{{- range $section, $labels := $readers }}
+{{- $read := false }}
+{{- range $labels }}{{ if has (trimSuffix "Plane" .) $planes }}{{ $read = true }}{{ end }}{{ end }}
+{{- if and (hasKey $unit.extraConfig $section) (not $read) }}
+{{- fail (printf "allInOne.extraConfig states `%s`, and no Plane the all-in-one runs (%s) reads it. Remove it, or name its Plane in allInOne.extraConfig.runtime.planes." $section (join ", " $planes)) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -673,7 +686,7 @@ above). Dual control is in force by the `regulated` profile itself and has no va
       "host.operations" (get $env "PERMGUARD_KEYS_OPERATIONS_CUSTODY" | default (toString (dig "rings" "host.operations" "custody" "" $keys)) | default $host)
 }}
 {{- /* The access tokens' ring is opened only where the Authority Plane runs: its own workload, or the all-in-one that runs it. */ -}}
-{{- $authorityHost := or (eq (toString $unit.kind) "authorityPlane") (and (eq (toString $unit.kind) "allInOne") $.Values.authorityPlane.enabled) }}
+{{- $authorityHost := or (eq (toString $unit.kind) "authorityPlane") (and (eq (toString $unit.kind) "allInOne") (eq (include "permguard.runsAuthority" $) "true")) }}
 {{- if $authorityHost }}
 {{- $_ := set $rings "authority.tokens" (get $env "PERMGUARD_KEYS_TOKENS_CUSTODY" | default (toString (dig "rings" "authority.tokens" "custody" "" $keys)) | default $host) }}
 {{- end }}

@@ -6114,58 +6114,269 @@ fn the_operations_api_names_its_secret_in_every_workload() {
     ));
 }
 
-/// D-010: the all-in-one's environment names the Planes its configuration names, and its Pod mounts
-/// the credentials of those alone: `authorityPlane.enabled: false` runs no Authority Plane, and
-/// `extraConfig.runtime.planes` is what the server reads.
+/// D-010: the all-in-one runs the Planes its configuration names, and everything it is given is
+/// theirs: its environment, the sections of its configuration, its credentials, the ports of its
+/// Pod, its Services and its policy, and what its Platform Plane publishes.
+/// `authorityPlane.enabled: false` runs no Authority Plane, and `extraConfig.runtime.planes`, or
+/// `PERMGUARD_RUNTIME_PLANES` over it, is what the server reads.
 #[test]
 fn the_all_in_one_runs_the_planes_its_configuration_names() {
     let all_in_one = ALL_IN_ONE
         .replace("PERSISTS", "true")
         .replace("PROFILE", "production");
     let external = "authorityPlane: { enabled: false }\nplatformPlane: { authority: { url: \"https://ap.other.example:8443\" } }\n";
-    let stated = all_in_one.replace(
-        "allInOne: { enabled: true,",
-        "allInOne: { extraConfig: { runtime: { planes: [platform, authority, control, data] } }, enabled: true,",
+    let elsewhere = "authorityPlane: { enabled: false }\n";
+    let platform = "platform: { url: \"https://platform.example:11443\" }\n";
+    let stated = |planes: &str| {
+        all_in_one.replace("platform: { url: \"\" }\n", "").replace(
+            "allInOne: { enabled: true,",
+            &format!(
+                "allInOne: {{ extraConfig: {{ runtime: {{ planes: [{planes}] }} }}, enabled: true,"
+            ),
+        )
+    };
+    let in_environment = stated("audit").replace(
+        "enabled: true,",
+        "extraEnv: [{ name: PERMGUARD_RUNTIME_PLANES, value: \"data, control\" }], enabled: true,",
     );
-    for (values, planes, authority) in [
+    // What a Platform Plane names of the partition is stated where this release does not run it.
+    let shared_elsewhere = "platform: { url: \"\" }\nplatformPlane:\n  audit: { peer: \"https://audit.example:5445\", url: \"https://audit.example:9443\" }\n  inventory: { peer: \"https://inventory.example:5445\", url: \"https://inventory.example:10443\" }\n";
+    for (values, planes) in [
         (
             all_in_one.clone(),
             "platform,authority,audit,control,data,inventory",
-            true,
         ),
         (
             format!("{all_in_one}{external}"),
             "platform,audit,control,data,inventory",
-            false,
         ),
-        (stated, "platform,authority,control,data", true),
+        (
+            format!(
+                "{}{shared_elsewhere}",
+                stated("platform, authority, control, data")
+            ),
+            "platform,authority,control,data",
+        ),
+        (
+            format!("{}{platform}{elsewhere}", stated("control, data")),
+            "control,data",
+        ),
+        (
+            format!("{}{platform}{elsewhere}", stated("control, data, data")),
+            "control,data",
+        ),
+        (
+            format!("{in_environment}{platform}{elsewhere}"),
+            "data,control",
+        ),
+        (
+            format!("{}{platform}{elsewhere}", stated("audit, inventory")),
+            "audit,inventory",
+        ),
+        (format!("{}{platform}", stated("authority")), "authority"),
     ] {
         let rendered = render(&values);
-        let named: Vec<String> = planes.split(',').map(str::to_owned).collect();
-        assert_eq!(
-            rendered.config("permguard-all-in-one")["runtime"]["planes"],
-            json!(named)
-        );
+        let named: BTreeSet<&str> = planes.split(',').collect();
+        let config = rendered.config("permguard-all-in-one");
+        // The file says what it was given; the environment over it is what the server reads.
+        if planes != "data,control" {
+            let mut in_file: Vec<&str> = config["runtime"]["planes"]
+                .as_array()
+                .expect("the Planes in the file")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            in_file.dedup();
+            assert_eq!(in_file, planes.split(',').collect::<Vec<_>>());
+        }
         let spec = &rendered.get("Deployment", "permguard-all-in-one")["spec"]["template"]["spec"];
-        let environment = spec["containers"][0]["env"]
+        let container = &spec["containers"][0];
+        // A variable stated twice is the last one's, as the kubelet reads it.
+        let environment = container["env"]
             .as_array()
             .expect("the environment")
             .iter()
-            .find(|variable| variable["name"] == "PERMGUARD_RUNTIME_PLANES")
+            .rfind(|variable| variable["name"] == "PERMGUARD_RUNTIME_PLANES")
             .expect("the Planes in the environment");
-        assert_eq!(environment["value"], planes);
-        let mounted = |list: &Value| {
+        assert_eq!(
+            environment["value"]
+                .as_str()
+                .expect("a value")
+                .replace(' ', ""),
+            planes
+        );
+
+        // The sections of its configuration, and a credential in each.
+        for plane in [
+            "platform",
+            "authority",
+            "audit",
+            "control",
+            "data",
+            "inventory",
+        ] {
+            let credential = &config[format!("{plane}Plane")]["credential"]["cert"];
+            assert_eq!(
+                credential.is_string(),
+                named.contains(plane),
+                "{planes}: {plane}"
+            );
+            assert_eq!(
+                config.get(format!("{plane}Plane")).is_some(),
+                named.contains(plane),
+                "{planes}: {plane}"
+            );
+        }
+        // The credentials of its Host and of those Planes, and no other.
+        let mut credentials: BTreeSet<String> = named
+            .iter()
+            .map(|plane| format!("credential-{plane}"))
+            .collect();
+        credentials.insert("credential-host".to_owned());
+        let mounted = |list: &Value| -> BTreeSet<String> {
             list.as_array()
                 .expect("a list")
                 .iter()
-                .any(|item| item["name"] == "credential-authority")
+                .filter_map(|item| item["name"].as_str())
+                .filter(|name| name.starts_with("credential-"))
+                .map(str::to_owned)
+                .collect()
         };
-        assert_eq!(mounted(&spec["volumes"]), authority, "{planes}");
+        assert_eq!(mounted(&spec["volumes"]), credentials, "{planes}");
+        assert_eq!(mounted(&container["volumeMounts"]), credentials, "{planes}");
+        let identity = spec["initContainers"]
+            .as_array()
+            .expect("init containers")
+            .iter()
+            .find(|container| container["name"] == "identity")
+            .expect("the identity is made offline");
+        assert_eq!(mounted(&identity["volumeMounts"]), credentials, "{planes}");
+
+        // Its ports: one of each Plane, the Host's own, and the Peer API of those that serve one.
+        let port = |plane: &str| match plane {
+            "platform" => 11443,
+            "authority" => 8443,
+            "audit" => 9443,
+            "inventory" => 10443,
+            "control" => 6443,
+            "data" => 7443,
+            _ => unreachable!("{plane}"),
+        };
+        let mut open: BTreeSet<i64> = named.iter().map(|plane| port(plane)).collect();
+        open.insert(5443);
+        let peers = ["audit", "control", "inventory"]
+            .iter()
+            .any(|plane| named.contains(plane));
+        if peers {
+            open.insert(5445);
+        }
+        assert_eq!(config.get("peer").is_some(), peers, "{planes}");
+        let ports: BTreeSet<i64> = container["ports"]
+            .as_array()
+            .expect("the ports")
+            .iter()
+            .map(|port| port["containerPort"].as_i64().expect("a port"))
+            .collect();
+        assert_eq!(ports, open, "{planes}: the Pod's");
+        let admitted: BTreeSet<i64> = rendered.get("NetworkPolicy", "permguard-all-in-one")["spec"]
+            ["ingress"]
+            .as_array()
+            .expect("the rules")
+            .iter()
+            .flat_map(|rule| rule["ports"].as_array().expect("ports"))
+            .map(|port| port["port"].as_i64().expect("a port"))
+            .collect();
+        assert_eq!(admitted, open, "{planes}: the policy's");
+        let reached: BTreeSet<i64> = rendered
+            .all("Service")
+            .iter()
+            .flat_map(|service| service["spec"]["ports"].as_array().expect("ports"))
+            .map(|port| port["port"].as_i64().expect("a port"))
+            .collect();
+        assert_eq!(reached, open, "{planes}: the Services'");
+        for plane in ["platform", "audit", "inventory"] {
+            assert_eq!(
+                rendered.has("Service", &format!("permguard-{plane}-plane")),
+                named.contains(plane),
+                "{planes}: {plane}"
+            );
+        }
+        // Who its Hosts read the partition from, and what it publishes.
         assert_eq!(
-            mounted(&spec["containers"][0]["volumeMounts"]),
-            authority,
+            config["platform"]["url"],
+            if named.contains("platform") {
+                "https://permguard-platform-plane:11443"
+            } else {
+                "https://platform.example:11443"
+            },
             "{planes}"
         );
+        if named.contains("platform") {
+            assert_eq!(
+                config["platformPlane"]["authority"]["url"],
+                if named.contains("authority") {
+                    "https://permguard-all-in-one:8443"
+                } else {
+                    "https://ap.other.example:8443"
+                }
+            );
+            assert_eq!(
+                config["platformPlane"]["audit"]["url"],
+                if named.contains("audit") {
+                    "https://permguard-audit-plane:9443"
+                } else {
+                    "https://audit.example:9443"
+                }
+            );
+        }
+    }
+
+    // A list that says another thing than the rest of the values, or nothing the chart can read.
+    for (values, why) in [
+        (
+            format!("{}{platform}", stated("control, data")),
+            "allInOne.extraConfig.runtime.planes names no `authority`, and authorityPlane.enabled says this release runs the partition's Authority Plane",
+        ),
+        (
+            format!("{in_environment}{platform}"),
+            "allInOne.extraEnv PERMGUARD_RUNTIME_PLANES names no `authority`",
+        ),
+        (
+            format!(
+                "{}{platform}{elsewhere}",
+                stated("authority, control, data")
+            ),
+            "allInOne.extraConfig.runtime.planes names `authority`, and authorityPlane.enabled=false says another release or product runs",
+        ),
+        (
+            format!("{}{platform}{elsewhere}", stated("contrl, data")),
+            "allInOne.extraConfig.runtime.planes names `contrl`, which is no Plane: platform, authority, audit, control, data, inventory.",
+        ),
+        (
+            in_environment.replace(
+                "value: \"data, control\"",
+                "valueFrom: { secretKeyRef: { name: s, key: k } }",
+            ),
+            "allInOne.extraEnv takes PERMGUARD_RUNTIME_PLANES from elsewhere (valueFrom)",
+        ),
+        // No Platform Plane here, and none named.
+        (
+            format!("{}{elsewhere}", stated("control, data")) + "platform: { url: \"\" }\n",
+            "platform names no Platform Plane",
+        ),
+        // A Platform Plane that would name an Audit Plane nobody runs.
+        (
+            stated("platform, authority, control, data") + "platform: { url: \"\" }\n",
+            "platformPlane.audit.peer is \"\": this release runs no audit Plane to name",
+        ),
+        // The settings of a Plane it does not run.
+        (
+            format!("{}{platform}{elsewhere}", stated("control, data"))
+                .replace("extraConfig: {", "extraConfig: { auditPlane: {},"),
+            "allInOne.extraConfig states `auditPlane`, and no Plane the all-in-one runs (control, data) reads it.",
+        ),
+    ] {
+        refused(&values, why);
     }
 }
 

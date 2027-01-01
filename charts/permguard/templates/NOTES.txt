@@ -7,9 +7,8 @@ Permguard {{ .Chart.AppVersion }} is installed as {{ .Release.Name }}.
 {{ if .Values.allInOne.enabled -}}
 The all-in-one runtime:
 
-  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "permguard.fullname" . }}-all-in-one{{ range $port := list .Values.allInOne.ports.controlHttp .Values.allInOne.ports.dataHttp .Values.allInOne.ports.authority }} {{ $port }}:{{ $port }}{{ end }}
-{{- range $space := list "platform" "audit" "inventory" }}
-  kubectl --namespace {{ $.Release.Namespace }} port-forward svc/{{ include "permguard.fullname" $ }}-{{ $space }}-plane {{ get $.Values.allInOne.ports $space }}:{{ get $.Values.allInOne.ports $space }}
+{{- range (include "permguard.allInOnePorts" . | fromJson).ports }}
+  kubectl --namespace {{ $.Release.Namespace }} port-forward svc/{{ include "permguard.fullname" $ }}-{{ ternary (printf "%s-plane" .plane) "all-in-one" (has .plane (list "platform" "audit" "inventory")) }} {{ .port }}:{{ .port }}
 {{- end }}
   permguard inspect
 
@@ -106,7 +105,7 @@ platform's anchor ({{ if include "permguard.developmentLocal" . }}the volume's l
 {{- else }}
 
 This release runs no Authority Plane: the partition's is {{ (include "permguard.platformNames" . | fromJson).authority.identifier }},
-at {{ (include "permguard.platformNames" . | fromJson).authority.url }}, where every Host takes its tokens. The identities this release's
+{{ with (include "permguard.platformNames" . | fromJson).authority.url }}at {{ . }}, {{ end }}where every Host takes its tokens. The identities this release's
 Hosts and Planes need are the bootstrap bundle of the ConfigMap `{{ include "permguard.fullname" . }}-bootstrap`, in the
 format `identity-sources apply` and `identities apply` read: that Authority Plane imports it, its own
 way, with each source it names.
