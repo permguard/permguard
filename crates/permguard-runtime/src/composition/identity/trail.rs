@@ -122,18 +122,22 @@ impl Composition {
     }
 }
 
-/// What every security mutation is made through, each recorded by `projection`, and the same on
-/// files, whose barrier a backup holds; what a crash left open of the identity's and of a
-/// restore's is resolved.
-#[allow(clippy::type_complexity)]
+/// What every security mutation of this Host is made through.
+pub(super) struct Journal {
+    pub(super) mutations: Arc<dyn mutation::Engine>,
+    /// The same engine where files keep it, whose barrier a backup holds (WP-7.8).
+    pub(super) file_mutations: Option<Arc<Mutations>>,
+}
+
+/// Opens it, each mutation recorded by `projection`; what a crash left open of the identity's and
+/// of a restore's is resolved.
 pub(super) fn opened_journal(
     backend: Backend<'_>,
     time: &Arc<TimeGuard>,
     host_identity: &Arc<Identity>,
     projection: Arc<dyn mutation::Projection>,
-) -> Result<(Arc<dyn mutation::Engine>, Option<Arc<Mutations>>)> {
-    // On files the engine is also what a backup's barrier holds (WP-7.8).
-    let (mutations, file_mutations): (Arc<dyn mutation::Engine>, _) = match backend {
+) -> Result<Journal> {
+    let journal = match backend {
         Backend::Volume(volume) => {
             let engine = Arc::new(
                 Mutations::open(volume, projection, Arc::clone(time)).with_context(|| {
@@ -143,26 +147,34 @@ pub(super) fn opened_journal(
                     )
                 })?,
             );
-            (Arc::clone(&engine) as _, Some(engine))
+            Journal {
+                mutations: Arc::clone(&engine) as Arc<dyn mutation::Engine>,
+                file_mutations: Some(engine),
+            }
         }
-        Backend::Shared(shared) => ((shared.mutations)(projection), None),
+        Backend::Shared(shared) => Journal {
+            mutations: (shared.mutations)(projection),
+            file_mutations: None,
+        },
     };
     // A rotation of the identity a crash left open is resolved now; the grants are below.
-    mutations
+    journal
+        .mutations
         .recover(&permguard_host::identity::Identities(host_identity))
         .map_err(anyhow::Error::msg)
         .context("recovering the identity mutations a crash left open")?;
     // So is a settlement of `restore reconcile` a crash stopped once its marker was written: a
     // space takes no number while it stands open.
     if let Backend::Volume(volume) = backend {
-        mutations
+        journal
+            .mutations
             .recover(&permguard_host::restore::Restores(
                 &permguard_host::restore::VolumeRestore(volume),
             ))
             .map_err(anyhow::Error::msg)
             .context("recovering the restore a crash left open")?;
     }
-    Ok((mutations, file_mutations))
+    Ok(journal)
 }
 
 /// Records in the trail that this identity was provisioned, when no record says so yet.

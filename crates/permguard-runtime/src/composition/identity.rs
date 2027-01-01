@@ -26,7 +26,7 @@ use crate::banner::Banner;
 use host::{HostIdentity, checked_witnesses, opened_identity};
 use mapped::{MappedIdentifiers, PUBLISHED_WAIT};
 use spaces::{opened_spaces, placed, space_credentials};
-use trail::{custody_recorded, opened_journal, provisioning_recorded};
+use trail::{Journal, custody_recorded, opened_journal, provisioning_recorded};
 
 mod host;
 mod mapped;
@@ -187,8 +187,10 @@ impl Composition {
                 pseudonymizer.clone(),
                 also.clone(),
             ));
-        let (mutations, file_mutations) =
-            opened_journal(backend, time, &host_identity, projection)?;
+        let Journal {
+            mutations,
+            file_mutations,
+        } = opened_journal(backend, time, &host_identity, projection)?;
         provisioning_recorded(&audit_engine, &host_identity, provisioned)?;
         custody_recorded(&audit_engine, &host_identity, &identity_custody, time);
         let audit: Arc<dyn AuditSink> = Arc::new(permguard_host::audit::HostAuditSink::new(

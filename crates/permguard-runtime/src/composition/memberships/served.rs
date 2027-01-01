@@ -59,10 +59,22 @@ struct Heard {
 /// The Control Planes' spaces, as they coordinate their members.
 #[derive(Default)]
 struct Coordinated {
-    /// Each as the Peer API routes a session to it.
-    spaces: Vec<CoordinatingSpace>,
     sides: Vec<Arc<Coordinating>>,
     live: BTreeMap<PlaneId, Arc<LiveSessions>>,
+}
+
+/// Where what reaches a coordinating space goes: each task to its slot, each watch to the hub.
+#[derive(Clone, Copy)]
+struct TaskRoutes<'a> {
+    task_slots: &'a TaskSlots,
+    hub: &'a Arc<Hub>,
+}
+
+/// What an enrollment is approved by: the tasks this Host can take a part in, and the policy the
+/// member's assurance is appraised under.
+struct Approving {
+    contracts: Arc<Contracts>,
+    appraisal: Appraisal,
 }
 
 /// Serves the memberships `capabilities` opened, to who `context` authorizes.
@@ -124,7 +136,10 @@ pub(in crate::composition) fn serve(
                 storage,
                 identified,
                 capabilities,
-                (&task_slots, &hub),
+                TaskRoutes {
+                    task_slots: &task_slots,
+                    hub: &hub,
+                },
             )?;
             (Some(Arc::new(api)), coordinated)
         } else {
@@ -185,14 +200,14 @@ fn heard(storage: &OpenedStorage, capabilities: &Capabilities, hub: &Arc<Hub>) -
 /// built once and served by both transports. Without `admin.addr` nothing is opened: a volume
 /// without a listener keeps no replay window.
 ///
-/// Answered with the spaces it coordinates, each task routed to its slot and each watch to the hub.
+/// Answered with the spaces it coordinates, whose tasks and watches `routes` names.
 fn operations_api(
     composition: &Composition,
     context: &HostContext<'_>,
     storage: &OpenedStorage,
     identified: &Identified,
     capabilities: &Capabilities,
-    routes: (&TaskSlots, &Arc<Hub>),
+    routes: TaskRoutes<'_>,
 ) -> Result<(HostApi, Coordinated)> {
     let (time, config) = (&storage.time, &identified.config);
     let memberships = &capabilities.memberships;
@@ -216,16 +231,16 @@ fn operations_api(
         ),
         permguard_host::membership::appraisal::Verifiers::default(),
     );
-    let Coordinated {
-        spaces,
-        sides,
-        live,
-    } = coordinated(
+    let approving = Approving {
+        contracts,
+        appraisal,
+    };
+    let (spaces, coordinated) = coordinated(
         context,
         storage,
         identified,
         capabilities,
-        (&contracts, &appraisal),
+        &approving,
         routes,
     )?;
     let session_context = permguard_host::session::Context {
@@ -301,10 +316,10 @@ fn operations_api(
                     // The Control Plane a Data Plane's side follows and joins.
                     control: followed_of(identified, &side.space)?,
                     store: Arc::clone(&side.store),
-                    contracts: Arc::clone(&contracts),
+                    contracts: Arc::clone(&approving.contracts),
                     connector: connector.clone(),
-                    appraisal: appraisal.clone(),
-                    live: live.get(&plane_id).cloned().unwrap_or_default(),
+                    appraisal: approving.appraisal.clone(),
+                    live: coordinated.live.get(&plane_id).cloned().unwrap_or_default(),
                     // The batches its ship tasks deliver (WP-5.4).
                     shipping: served.map(|engine| Arc::clone(engine) as Arc<dyn StreamShipping>),
                     // The origins' history its `events.import` tasks deliver, into this
@@ -376,19 +391,11 @@ fn operations_api(
         ),
         None => api,
     };
-    let api = match local_shipping(identified, capabilities, &contracts) {
+    let api = match local_shipping(identified, capabilities, &approving.contracts) {
         Some(local) => api.with_local_shipping(local),
         None => api,
     };
-    Ok((
-        api,
-        Coordinated {
-            // The Peer API holds them from here on.
-            spaces: Vec::new(),
-            sides,
-            live,
-        },
-    ))
+    Ok((api, coordinated))
 }
 
 /// The replay journal, its plans recovered.
@@ -431,16 +438,19 @@ fn opened_replay(storage: &OpenedStorage, identified: &Identified) -> Result<Rep
 /// (WP-4.4, owner decision). Each Control Plane's space its own: its handlers, its
 /// slots and its sessions, over its own side of the memberships (Host Space
 /// Capabilities, Membership sides).
+///
+/// Answered with each space as the Peer API, which holds it from then on, routes a session to it.
 fn coordinated(
     context: &HostContext<'_>,
     storage: &OpenedStorage,
     identified: &Identified,
     capabilities: &Capabilities,
-    (contracts, appraisal): (&Arc<Contracts>, &Appraisal),
-    (task_slots, hub): (&TaskSlots, &Arc<Hub>),
-) -> Result<Coordinated> {
+    approving: &Approving,
+    routes: TaskRoutes<'_>,
+) -> Result<(Vec<CoordinatingSpace>, Coordinated)> {
     let time = &storage.time;
     let slots = &capabilities.slots;
+    let mut spaces = Vec::new();
     let mut coordinated = Coordinated::default();
     for side in capabilities.memberships.sides.coordinating() {
         let plane_id = side.space.plane_id();
@@ -497,7 +507,7 @@ fn coordinated(
             }
         }
         // What is left of the tasks its Plane answers is the Plane's own.
-        let handlers = task_slots.served_by(&plane_id, handlers)?;
+        let handlers = routes.task_slots.served_by(&plane_id, handlers)?;
         // On a backend other instances share, the open sessions are every instance's: the
         // clone alarm meets an incarnation another instance holds (WP-28.4).
         let live = storage
@@ -509,9 +519,9 @@ fn coordinated(
             });
         let tasks = Arc::new(Tasks {
             live,
-            appraisal: Arc::new(appraisal.clone()),
+            appraisal: Arc::new(approving.appraisal.clone()),
             handlers,
-            hub: Arc::clone(hub),
+            hub: Arc::clone(routes.hub),
             // A member restarted while a cut path kept its old sessions open is refused
             // until the Operations API drops them, not taken for a clone (BUG-0411).
             clone_grace: identified.config.limits().dead_peer_noticed_within(),
@@ -526,7 +536,7 @@ fn coordinated(
             mutations: Arc::clone(&identified.mutations),
             identity: Arc::clone(&identified.identity),
             keys: Arc::clone(&capabilities.rings.registry),
-            contracts: Arc::clone(contracts),
+            contracts: Arc::clone(&approving.contracts),
             time: Arc::clone(time),
             tasks,
         });
@@ -556,7 +566,7 @@ fn coordinated(
                     side.space.identifier()
                 )
             })?;
-        coordinated.spaces.push(CoordinatingSpace {
+        spaces.push(CoordinatingSpace {
             identifier: side.space.identifier().clone(),
             plane_id,
             registrations,
@@ -565,7 +575,7 @@ fn coordinated(
         });
         coordinated.sides.push(coordinating);
     }
-    Ok(coordinated)
+    Ok((spaces, coordinated))
 }
 
 /// A Host running one coordinating space and one that follows ships the streams of the
