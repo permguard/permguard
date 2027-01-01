@@ -304,7 +304,7 @@ fn database_on(
     use crate::args::DatabaseAction;
     use permguard_database::schema;
 
-    let owners = permguard_host_postgres_s3::owners(PLANES);
+    let owners = permguard_host_postgres_s3::schemas(PLANES);
     let mode = permguard_host_postgres_s3::mode(config)
         .map_err(|error| Failure::usage(format!("{error:#}")))?;
     let backup = match &action {

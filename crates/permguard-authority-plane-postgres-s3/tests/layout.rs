@@ -23,7 +23,7 @@ use permguard_database::schema::{self, Mode};
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::layout::{LayoutManifest, MAX_RECORD_BYTES};
 use permguard_host_postgres::testing::{Cases, server};
-use permguard_host_postgres_s3::{Connected, owners, shared};
+use permguard_host_postgres_s3::{Connected, schemas, shared};
 
 const NOW: u64 = 1_800_000_000;
 /// The Authority Plane's space.
@@ -107,7 +107,7 @@ fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
             .map(|_| ())
         })
         .expect("recorded");
-    let refused = schema::check_all(&connected.database, &owners(&[PLANE]), Mode::Auto)
+    let refused = schema::check_all(&connected.database, &schemas(&[PLANE]), Mode::Auto)
         .expect_err("refused at start");
     assert!(
         matches!(

@@ -118,7 +118,7 @@ is cut.
   A Plane that has no space and declares what the Host holds in one is refused when it registers.
   `backup::Backups::open`, `backup::inventory`, `backup::verify` and `restore::awaiting` take the rules of the Planes the process knows; a space of any other is read strictly.
 - **For Rust callers, a Plane that runs in no space may keep tables on `postgresql-s3`.**
-  `permguard_host_postgres_s3::Plane::kind` is an `Option`: `None` for such a Plane, `Some` of the kind it was before.
+  `permguard_host_postgres_s3::Plane` is `Owner`, what keeps tables there beside the Host, and `owners` is `schemas`; its `of` is `OwnerOf::Plane`, whose `kind` is `None` for such a Plane and `Some` of the kind it was before.
   An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
 - **A database another release set up is told as one.**
   Its first migration is compared before any other, so it is no longer refused as one a newer release migrated, and the refusal says what to do: `the database was set up by Permguard 0.4.4 or earlier, and this release does not read it`.

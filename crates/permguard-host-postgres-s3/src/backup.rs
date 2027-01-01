@@ -51,7 +51,7 @@ use permguard_postgres as pg;
 
 use permguard_host_postgres::backups::DATABASE;
 
-use crate::{Connected, Plane, Unpaused};
+use crate::{Connected, Owner, Unpaused};
 
 /// The root of the objects an inventory binds.
 pub const BUCKET: &str = "bucket";
@@ -61,8 +61,8 @@ pub const ROOTS: [&str; 2] = [BUCKET, DATABASE];
 /// The crash points between the durable steps of a backup, in the order a backup reaches them.
 pub const CRASH_POINTS: [&str; 3] = ["backup.barrier_raised", "backup.prepared", "backup.ended"];
 
-/// The Host's tables the barrier does not pause, beside those each Plane names of its own
-/// ([`Plane::unpaused`]).
+/// The Host's tables the barrier does not pause, beside those each owner names of its own
+/// ([`Owner::unpaused`]).
 ///
 /// Started: the mutation engine's own log, the prepare's and a cut-off's operations among them; the
 /// audit trails; the stream consumers' runs. Refreshed: the clock's high-water mark, an audit
@@ -615,12 +615,12 @@ pub fn snapshot_manifest(connected: &Connected) -> Result<Option<SnapshotManifes
 /// A bundle, a signature, a deployment or an inventory that does not verify is refused, never
 /// labelled; a row or an object that differs labels the snapshot crash-consistent.
 ///
-/// Every row of the schema is compared, whoever owns its table; `planes` say which of their tables
-/// a writer writes past the barrier, so a row of a Plane left out is a difference, never passed
+/// Every row of the schema is compared, whoever owns its table; `owners` say which of their tables
+/// a writer writes past the barrier, so a row of an owner left out is a difference, never passed
 /// over.
 pub fn verify(
     connected: &Connected,
-    planes: &[Plane],
+    owners: &[Owner],
     envelope: &[u8],
     bundle_manifest: &[u8],
     bundle_items: &[Vec<u8>],
@@ -646,7 +646,7 @@ pub fn verify(
         .collect();
     let bound: std::collections::BTreeSet<&str> =
         entries.iter().map(|entry| entry.path.as_str()).collect();
-    let unpaused = || std::iter::once(&UNPAUSED).chain(planes.iter().map(|plane| &plane.unpaused));
+    let unpaused = || std::iter::once(&UNPAUSED).chain(owners.iter().map(|owner| &owner.unpaused));
     let may_start = |path: &str| {
         table_of(path).is_some_and(|table| unpaused().any(|held| held.started.contains(&table)))
     };

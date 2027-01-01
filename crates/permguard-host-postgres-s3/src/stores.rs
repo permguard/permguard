@@ -15,13 +15,13 @@ use crate::arrivals::PostgresArrivals;
 use crate::days::SettledDays;
 use crate::hints::PostgresRelay;
 use crate::streams::PostgresRuns;
-use crate::{Connected, Handle, Plane, claim_home, drawn};
+use crate::{Connected, Handle, Owner, claim_home, drawn};
 
 /// The scope the Host's clock mark is kept under.
 pub(crate) const CLOCK_MARK: &str = "host";
 
-/// Every store of the Host over `connected`, and those each of `planes` adds.
-pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
+/// Every store of the Host over `connected`, and those each of `owners` adds.
+pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
     let database = connected.database.clone();
     let home = claim_home(&database, &connected.bucket)?;
     let secrets = database.clone();
@@ -31,8 +31,8 @@ pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
     // This instance, as the Host's lease names it while it writes the Host's shared state.
     let instance = drawn()?;
     let mut handles = handles(connected, &instance)?;
-    for plane in planes {
-        handles.extend((plane.stores)(connected, &outage));
+    for owner in owners {
+        handles.extend((owner.stores)(connected, &outage));
     }
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),

@@ -17,7 +17,7 @@ use permguard_postgres::Database;
 use permguard_s3::{Bucket, Encryption, Put};
 
 use crate::prefix::PROBES;
-use crate::{Plane, drawn, owners};
+use crate::{Owner, drawn, schemas};
 
 /// Who brings the tables to this build's versions under `config`: the one it names at
 /// `storage.postgresql.migrations`, or the assurance profile's, `auto` in development alone.
@@ -133,21 +133,21 @@ pub fn database(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Da
 }
 
 /// Opens the database and the bucket `config` names, the tables of the Host and of each of
-/// `planes` checked against this build's ([`mode`]) and the bucket proven to refuse a replacement.
+/// `owners` checked against this build's ([`mode`]) and the bucket proven to refuse a replacement.
 /// Refused, before anything is written, when either is unreachable, misconfigured, or a store that
 /// would overwrite in silence.
 ///
-/// The tables of a Plane not among `planes` are not read here, so they are not checked: no store
+/// The tables of an owner not among `owners` are not read here, so they are not checked: no store
 /// of this process reads one.
 pub fn connect(
     config: &Config,
     secrets: Option<&dyn SecretStore>,
-    planes: &[Plane],
+    owners: &[Owner],
 ) -> Result<Connected> {
     let connection = config.storage_connection();
     let database = database(config, secrets)?;
     let mode = mode(config)?;
-    let applied = permguard_host_postgres::database::check_all(&database, &owners(planes), mode)
+    let applied = permguard_host_postgres::database::check_all(&database, &schemas(owners), mode)
         .context("checking the database's tables against this build's")?;
     for (scope, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
         tracing::info!(

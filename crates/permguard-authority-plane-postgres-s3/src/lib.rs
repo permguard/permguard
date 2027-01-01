@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use permguard_core::identifier::Kind;
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
+use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
 use permguard_s3::Put;
 
 /// The Authority Plane, as the backend of a Host composes it.
@@ -20,8 +20,10 @@ use permguard_s3::Put;
 /// Its tables a backup's barrier does not pause: the tokens it issues and the JWTs' `jti`s they
 /// spend are added past the prepare, and the status lists and their signing marks are replaced with
 /// a later value (BUG-0206).
-pub const PLANE: Plane = Plane {
-    kind: Some(Kind::AuthorityPlane),
+pub const PLANE: Owner = Owner {
+    of: OwnerOf::Plane {
+        kind: Some(Kind::AuthorityPlane),
+    },
     schema: permguard_authority_plane::database::SCHEMA,
     stores,
     import: Some(import::stores),

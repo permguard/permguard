@@ -7,17 +7,17 @@
 //!
 //! The runtime links neither: a build hands it what opens the backend, as it hands it the KMS
 //! custody, and the runtime composes the Host from the [`Shared`] it answers. This package names no
-//! Plane: a Plane's own adapter package says what the Plane adds, a [`Plane`], and a binary links
+//! Plane: a Plane's own adapter package says what the Plane adds, an [`Owner`], and a binary links
 //! the adapters of the Planes it serves and no other.
 //!
 //! | A process                             | Registers                                      |
 //! | ------------------------------------- | ---------------------------------------------- |
 //! | a Host whose Planes keep nothing here | [`open`]: the Host's own stores and tables     |
-//! | a Host serving Planes kept here       | [`open_with`], with the [`Plane`] of each      |
+//! | a Host serving Planes kept here       | [`open_with`], with the [`Owner`] of each      |
 //!
 //! | Step     | What it does                                                                         |
 //! | -------- | ------------------------------------------------------------------------------------ |
-//! | database | TLS verified against the CA named, or the system's roots; the tables of the Host and of each Plane composed checked ([`owners`]) |
+//! | database | TLS verified against the CA named, or the system's roots; the tables of the Host and of each Plane composed checked ([`schemas`]) |
 //! | bucket   | TLS likewise; the store must refuse a replacement before it is used (decision X112)  |
 //! | secrets  | the database's password and the bucket's keys resolved from the secret store, by reference |
 //!
@@ -49,7 +49,7 @@ use permguard_host::backend::Shared;
 pub use connection::{Connected, connect, database, mode};
 /// The checks of the tables' versions, which refuse a database an earlier release set up.
 pub use permguard_host_postgres::database as tables;
-pub use plane::{Handle, Plane, Unpaused, owners};
+pub use plane::{Handle, Owner, OwnerOf, Unpaused, schemas};
 pub use prefix::{DEPLOYMENT_MARKER, claim_home, claim_prefix};
 pub use stores::{audit, shared, trails};
 
@@ -59,12 +59,12 @@ pub fn open(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Shared
     open_with(&[])(config, secrets)
 }
 
-/// What a binary serving `planes` registers as its shared backend: the backend `config` names,
-/// opened, with every store of the Host over it and those each of `planes` adds.
+/// What a binary linking `owners` registers as its shared backend: the backend `config` names,
+/// opened, with every store of the Host over it and those each of `owners` adds.
 pub fn open_with(
-    planes: &'static [Plane],
+    owners: &'static [Owner],
 ) -> impl Fn(&Config, Option<&dyn SecretStore>) -> Result<Shared> + Send + Sync + 'static {
-    move |config, secrets| shared(&connect(config, secrets, planes)?, planes)
+    move |config, secrets| shared(&connect(config, secrets, owners)?, owners)
 }
 
 /// 16 bytes of the system's random source, as text: a name no other process draws.

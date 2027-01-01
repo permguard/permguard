@@ -9,7 +9,7 @@
 //! | ----------- | ------------------------------------------------------------------------------------ |
 //! | at rest     | no mutation left open, no trail its index names lost: a start on files settles them  |
 //! | into nothing | the deployment written as importing, the volume's id, refused over one already kept |
-//! | stores      | each store read without writing and written in a transaction of its own: the Host's, then each Plane's by its own adapter ([`Plane::import`]) |
+//! | stores      | each store read without writing and written in a transaction of its own: the Host's, then each Plane's by its own adapter ([`Owner::import`]) |
 //! | completed   | the deployment cleared last: a start refuses a database an import did not complete   |
 //!
 //! What is not carried is what the backend's own rules leave behind (decision X117): what a deleted
@@ -29,7 +29,7 @@ use permguard_postgres as pg;
 
 use crate::stores::{CLOCK_MARK, trails as kept_trails};
 use crate::streams::PostgresRuns;
-use crate::{Connected, Plane, claim_prefix};
+use crate::{Connected, Owner, OwnerOf, claim_prefix};
 
 /// What one import carried: each store's name and how many records of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub struct Import<'a> {
 
 /// Carries what `import` names, every store of the Host and those each of `planes` carries, as the
 /// volume kept it.
-pub fn volume(import: &Import<'_>, planes: &[Plane]) -> Result<Imported> {
+pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
     let Import {
         volume,
         connected,
@@ -115,10 +115,10 @@ pub fn volume(import: &Import<'_>, planes: &[Plane]) -> Result<Imported> {
 
 /// The spaces of `volume` that hold state of `plane`: those of its kind, or the Host's for a Plane
 /// that runs in none and keeps something there.
-fn left(volume: &Volume, plane: &Plane) -> Result<Vec<PlaneId>> {
+fn left(volume: &Volume, plane: &Owner) -> Result<Vec<PlaneId>> {
     use permguard_host::spaces::SpaceStore as _;
 
-    let Some(kind) = plane.kind else {
+    let OwnerOf::Plane { kind: Some(kind) } = plane.of else {
         let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
         return Ok(kept.exists().then_some(PlaneId::HOST).into_iter().collect());
     };
@@ -136,7 +136,7 @@ fn left(volume: &Volume, plane: &Plane) -> Result<Vec<PlaneId>> {
 }
 
 /// Says the state of `plane` that stays on `volume`, for each space that holds some.
-fn say_left(volume: &Volume, plane: &Plane) -> Result<()> {
+fn say_left(volume: &Volume, plane: &Owner) -> Result<()> {
     for space in left(volume, plane)? {
         tracing::warn!(
             event.name = "storage.import_left",
@@ -684,8 +684,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("permguard-left-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let plane = |scope| Plane {
-            kind: None,
+        let plane = |scope| Owner {
+            of: OwnerOf::Plane { kind: None },
             schema: permguard_database::Schema {
                 scope,
                 name: "",

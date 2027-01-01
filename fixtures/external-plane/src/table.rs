@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use permguard_database::{Migration, Schema};
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
+use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
 use permguard_postgres::Database;
 
 /// The Plane's tables. A step is never edited once released: a change is a new one.
@@ -30,8 +30,8 @@ pub const SCHEMA: Schema = Schema {
 /// The Plane, as the backend of a Host composes it. It runs in no space, so it names no kind of
 /// one. A receipt is counted outside the Host's operations, which a backup's barrier holds: a row
 /// a backup finds later than its manifest is a later count, not a difference.
-pub const BACKEND: Plane = Plane {
-    kind: None,
+pub const BACKEND: Owner = Owner {
+    of: OwnerOf::Plane { kind: None },
     schema: SCHEMA,
     stores,
     import: None,

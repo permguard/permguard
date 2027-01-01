@@ -9,15 +9,17 @@ use std::sync::Arc;
 
 use permguard_core::identifier::Kind;
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Plane, Unpaused};
+use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
 use permguard_inventory_plane::hosts::HostStore;
 use permguard_inventory_plane::hosts::postgres::PostgresHosts;
 use permguard_inventory_plane::plane::InventoryStores;
 
 /// The Inventory Plane, as the backend of a Host composes it. An import carries nothing of it: the
 /// Hosts report themselves again.
-pub const PLANE: Plane = Plane {
-    kind: Some(Kind::InventoryPlane),
+pub const PLANE: Owner = Owner {
+    of: OwnerOf::Plane {
+        kind: Some(Kind::InventoryPlane),
+    },
     schema: permguard_inventory_plane::database::SCHEMA,
     stores,
     import: None,
