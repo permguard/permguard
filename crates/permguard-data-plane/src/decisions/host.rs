@@ -850,6 +850,14 @@ mod carry_tests {
             carried["stream"]["carried_from"],
             serde_json::json!({ "instance": hex(&[3; 16]), "seq": 9 })
         );
+        // What a carry that goes on knows its last copy by.
+        let place = |seq| permguard_host::composition::CarriedFrom {
+            run_id: [3; 16],
+            seq,
+        };
+        assert!(codec.is_carried_from(&carried, place(9)));
+        assert!(!codec.is_carried_from(&carried, place(8)));
+        assert!(!codec.is_carried_from(&original, place(9)));
         assert_eq!(carried["seq"], 4);
         assert_eq!(carried["prev"], format!("sha256:{}", hex(&[2; 32])));
         for member in ["kind", "pdp", "sampling", "commitments", "at"] {

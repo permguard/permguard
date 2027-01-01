@@ -38,6 +38,20 @@ impl RecordCodec for Text {
     fn decode(&self, bytes: &[u8]) -> Result<String, String> {
         String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())
     }
+
+    fn is_carried_from(
+        &self,
+        record: &String,
+        from: permguard_host::composition::CarriedFrom,
+    ) -> bool {
+        record.ends_with(&origin(from))
+    }
+}
+
+/// What a test's Plane writes after the text of a record it carries: the place it was carried
+/// from.
+fn origin(from: permguard_host::composition::CarriedFrom) -> String {
+    format!(" <- {}:{}", hex(&from.run_id), from.seq)
 }
 
 static SCRATCH: AtomicU64 = AtomicU64::new(0);
@@ -11993,6 +12007,76 @@ fn a_stream_that_cannot_be_left_keeps_no_other() {
                 .is_none(),
             "{stream}"
         );
+    }
+}
+
+/// A carry that stopped once a record was appended and before its place was kept goes on after that
+/// copy, whatever was appended since: the record it names as its origin is there once. Where the
+/// records name no origin it is there twice, and nothing is lost.
+#[test]
+fn a_carry_goes_on_after_the_copy_it_had_appended() {
+    use permguard_host::composition::{CarriedFrom, StreamAppender as _};
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for names in [true, false] {
+        let host = Host::new(&format!("carry-copied-{names}"));
+        let kept = host.producer_dir(&ledger(1)).join("CARRY");
+        let rebased = move |bytes: &[u8], from: CarriedFrom| -> Vec<u8> {
+            let suffix = if names { origin(from) } else { String::new() };
+            [bytes, suffix.as_bytes()].concat()
+        };
+        let stuck = {
+            let producer = host.sealer();
+            let place = (kept.clone(), kept.with_extension("before"));
+            producer.carry_with(Arc::new(move |bytes: &[u8], _, from| {
+                match from.seq {
+                    // Where the carry stands when `b` is appended.
+                    2 => std::fs::copy(&place.0, &place.1)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())?,
+                    3 => return Err("stopped".to_owned()),
+                    _ => {}
+                }
+                Ok(rebased(bytes, from))
+            }));
+            producer
+                .due(&subscribed_by(ENDED, &covering, 1))
+                .expect("due");
+            let stuck = ["a", "b", "c"].map(|text| {
+                producer
+                    .append(&ledger(1), &text.to_owned())
+                    .expect("appended")
+                    .run_id
+            })[0];
+            producer.retain(&ENDED, &[]).expect("revoked");
+            let next = subscribed_by(MEMBERSHIP, &covering, 1);
+            producer.due(&next).expect("due");
+            assert_eq!(producer.unread(&next).len(), 1, "stopped at the third");
+            stuck
+        };
+        // The process died there, and decided again before its first pass.
+        std::fs::rename(kept.with_extension("before"), &kept).expect("as it was");
+        let producer = host.sealer();
+        producer
+            .append(&ledger(1), &"d".to_owned())
+            .expect("appended");
+        producer.carry_with(Arc::new(move |bytes: &[u8], _, from| {
+            Ok(rebased(bytes, from))
+        }));
+        producer
+            .due(&subscribed_by(MEMBERSHIP, &covering, 1))
+            .expect("due");
+        let named = |text: &str, seq: u64| {
+            let from = CarriedFrom { run_id: stuck, seq };
+            String::from_utf8(rebased(text.as_bytes(), from)).expect("text")
+        };
+        let mut expected = vec![named("a", 1), named("b", 2), "d".to_owned(), named("c", 3)];
+        if !names {
+            expected.insert(3, named("b", 2));
+        }
+        assert_eq!(texts_past(&producer, &[stuck]), expected, "names {names}");
+        assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
     }
 }
 

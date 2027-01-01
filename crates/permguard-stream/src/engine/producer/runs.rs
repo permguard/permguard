@@ -136,7 +136,7 @@ impl<C: RecordCodec> Producer<C> {
     }
 
     /// [`Self::produced_records`] of `physical`.
-    fn run_page(
+    pub(super) fn run_page(
         physical: &Physical,
         run: &[u8; 16],
         from_seq: u64,

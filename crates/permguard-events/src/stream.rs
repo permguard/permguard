@@ -8,7 +8,9 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use permguard_core::domains::{digest, protected};
+use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
+use permguard_host::composition::CarriedFrom;
 use permguard_host::membership::contracts;
 use permguard_host::membership::record::TaskType;
 use permguard_host::streams;
@@ -58,6 +60,11 @@ impl RecordCodec for Codec {
         let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         crate::record::validate(&value).map_err(|error| format!("not an event record: {error}"))?;
         Ok(value)
+    }
+
+    fn is_carried_from(&self, record: &Value, from: CarriedFrom) -> bool {
+        let named = serde_json::json!({ "instance": hex(&from.run_id), "seq": from.seq });
+        record.pointer("/stream/producer/carried_from") == Some(&named)
     }
 }
 

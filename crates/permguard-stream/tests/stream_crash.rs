@@ -270,12 +270,22 @@ fn shipping<'a>(
     }
 }
 
-/// A producer whose Plane carries a record as it is.
+/// A producer whose Plane names in a record it carries where it was carried from, and changes
+/// nothing else of it.
 fn carrying(host: &Host) -> Producer<support::Text> {
     use permguard_host::composition::StreamAppender as _;
     let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer.carry_with(Arc::new(|bytes: &[u8], _, from| {
+        Ok([bytes, support::origin(from).as_bytes()].concat())
+    }));
     producer
+}
+
+/// The text of a record [`carrying`] carried, as it was first written.
+fn as_written(bytes: &[u8]) -> String {
+    let text = String::from_utf8(bytes.to_vec()).expect("text");
+    let end = text.find(" <- ").expect("its origin");
+    text[..end].to_owned()
 }
 
 /// The membership of two stuck runs ended, and the next one takes the stream: what the child does,
@@ -290,14 +300,13 @@ fn take_over(producer: &Producer<support::Text>) {
 }
 
 /// Two runs stuck under one membership, one for each of its epochs, then carried into the next
-/// one's: wherever the process dies, the restart carries every record of both, in order. The record
-/// being carried when it died may be there twice, its place in the first run named by both.
+/// one's: wherever the process dies, the restart carries every record of both, once and in order.
 #[test]
 fn a_carry_of_two_stuck_runs_goes_on_wherever_it_stopped() {
     use permguard_host::composition::StreamShipping as _;
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let clock = i64::try_from(permguard_core::time::unix_now()).expect("in range");
-    let expected: Vec<&[u8]> = vec![b"one-1", b"one-2", b"two-1", b"two-2"];
+    let expected = ["one-1", "one-2", "two-1", "two-2"];
     let mut stopped = 0;
     for point in CARRY_POINTS {
         for hit in 1.. {
@@ -332,7 +341,7 @@ fn a_carry_of_two_stuck_runs_goes_on_wherever_it_stopped() {
             let (host, ..) = open(&root, clock);
             let producer = carrying(&host);
             take_over(&producer);
-            let mut carried: Vec<Vec<u8>> = producer
+            let carried: Vec<String> = producer
                 .produced_runs(&ledger(1))
                 .expect("read")
                 .into_iter()
@@ -343,15 +352,9 @@ fn a_carry_of_two_stuck_runs_goes_on_wherever_it_stopped() {
                         .expect("read")
                         .records
                 })
-                .map(|(_, bytes)| bytes)
+                .map(|(_, bytes)| as_written(&bytes))
                 .collect();
-            let taken = carried.len();
-            carried.dedup();
             assert_eq!(carried, expected, "{point} {hit}");
-            assert!(
-                taken - carried.len() <= usize::from(died),
-                "{point} {hit}: {taken} records"
-            );
             assert!(producer.refused().expect("read").is_empty());
             let _ = std::fs::remove_dir_all(&root);
             if !died {
@@ -471,7 +474,7 @@ const LATE: [&str; 2] = ["late-1", "late-2"];
 
 /// The open run of a membership that ended with nothing its coordinator lacks, acknowledged whole
 /// or still empty, then appended to, or not, before the next membership fences a run: wherever the
-/// process dies, what was appended is carried, in order, nothing acknowledged before is, and
+/// process dies, what was appended is carried, once and in order, nothing acknowledged before is, and
 /// nothing is left waiting. A run nothing was appended to is never named carried.
 #[test]
 fn a_run_with_nothing_to_carry_when_its_membership_ended_is_judged_when_it_is_carried() {
@@ -547,18 +550,13 @@ fn a_run_with_nothing_to_carry_when_its_membership_ended_is_judged_when_it_is_ca
                     appended.len()
                 );
                 assert!(died || appended.len() == if late { LATE.len() } else { 0 });
-                let mut carried: Vec<Vec<u8>> = runs
+                let carried: Vec<Vec<u8>> = runs
                     .iter()
                     .filter(|run| run.run != held && run.last_seq > 0)
                     .flat_map(|run| records(&run.run))
+                    .map(|bytes| as_written(&bytes).into_bytes())
                     .collect();
-                let taken = carried.len();
-                carried.dedup();
                 assert_eq!(carried, appended, "{what}");
-                assert!(
-                    taken - carried.len() <= usize::from(died),
-                    "{what}: {taken} records"
-                );
                 assert!(producer.refused().expect("read").is_empty(), "{what}");
                 let _ = std::fs::remove_dir_all(&root);
                 if !died {

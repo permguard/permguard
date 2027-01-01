@@ -199,6 +199,7 @@ is cut.
   A manifest that drops the ship task leaves its runs as the end of the membership does, each marked with what its Control Plane had: before, only the open one was, and the others were named as never shipped once the membership ended.
   Where the manifest gives that task another id, the new one ships those runs from there, each record once: before, it asked for their first batch again, and the stream shipped nothing more once a collection had deleted it.
   A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.
+  The record being carried when the process stopped is there once: a copy names where it was carried from, and the carry goes on after the one it finds among the last 4096 records of the stream; before, it was carried again.
   A membership revoked under an earlier version has left the acknowledgements of its earlier runs behind, so the one run it had marked is carried, as before.
 - **What waits for a carry is never deleted, on a server that runs a Control Plane beside the Data Plane either.**
   There each record is offered to the Control Plane of the same server too, and once the membership had ended that one alone decided what a collection deletes, every hour and at each start: records the Control Plane the space follows had never had were deleted, and their run was named carried.

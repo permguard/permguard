@@ -475,6 +475,18 @@ pub trait RecordCodec: Send + Sync + 'static {
     fn encode(&self, record: &Self::Record) -> Result<Vec<u8>, String>;
     /// The record `bytes` hold, refusing what is not one.
     fn decode(&self, bytes: &[u8]) -> Result<Self::Record, String>;
+    /// Whether `record` names `from` as the place it was carried from, as the Plane's
+    /// [`permguard_host::composition::Rebase`] writes it (BUG-0398): how a carry that stopped
+    /// between its append and its marker knows its last copy, and goes on after it. `false` for a
+    /// stream whose records name no such place: there that stop leaves one record twice.
+    fn is_carried_from(
+        &self,
+        record: &Self::Record,
+        from: permguard_host::composition::CarriedFrom,
+    ) -> bool {
+        let _ = (record, from);
+        false
+    }
 }
 
 /// Where the streams of a Plane live.

@@ -44,6 +44,20 @@ impl RecordCodec for Text {
     fn decode(&self, bytes: &[u8]) -> Result<String, String> {
         String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())
     }
+
+    fn is_carried_from(
+        &self,
+        record: &String,
+        from: permguard_host::composition::CarriedFrom,
+    ) -> bool {
+        record.ends_with(&origin(from))
+    }
+}
+
+/// What a test's Plane writes after the text of a record it carries: the place it was carried
+/// from.
+pub fn origin(from: permguard_host::composition::CarriedFrom) -> String {
+    format!(" <- {}:{}", hex(&from.run_id), from.seq)
 }
 
 pub fn descriptor() -> Descriptor {

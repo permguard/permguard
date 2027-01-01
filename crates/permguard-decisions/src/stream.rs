@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use permguard_core::decisions::IncludeSection;
 use permguard_core::domains::{digest, protected};
+use permguard_core::encoding::hex;
+use permguard_host::composition::CarriedFrom;
 use permguard_host::membership::contracts;
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
@@ -56,6 +58,11 @@ impl RecordCodec for Codec {
         serde_json::from_value::<crate::record::Record>(value.clone())
             .map_err(|error| format!("not a decision record: {error}"))?;
         Ok(value)
+    }
+
+    fn is_carried_from(&self, record: &Value, from: CarriedFrom) -> bool {
+        let named = serde_json::json!({ "instance": hex(&from.run_id), "seq": from.seq });
+        record.pointer("/stream/carried_from") == Some(&named)
     }
 }
 

@@ -541,6 +541,9 @@ const STARTED: &str = "STARTED";
 const RESTORE_ENDED: &str = "RESTORE_ENDED";
 /// How many records a carry reads at a time.
 const CARRY_PAGE: usize = 256;
+/// How many of a stream's last records a carry that goes on looks through for its last copy: those
+/// appended between a restart and the first pass stand after it.
+const CARRY_LOOK_BACK: usize = 4096;
 
 /// A run whose records a live membership's run takes: those past `done`, up to the last the run
 /// holds once it ended, `through` or a later one. An open run is marked with nothing to take too,
@@ -1492,6 +1495,9 @@ impl<C: RecordCodec> Producer<C> {
             )
             .map_err(StreamError::from)
         };
+        // Only a carry that had begun can have stopped between an append and its marker, and only
+        // for the record it goes on with.
+        let mut resumed = named;
         let mut records = 0u64;
         while done < through {
             let page = self.produced_records(&resource, &run, done + 1, CARRY_PAGE)?;
@@ -1517,18 +1523,22 @@ impl<C: RecordCodec> Producer<C> {
                     replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
                     named = true;
                 }
-                self.append_with(&resource, |position| {
-                    Ok(vec![rebase(
-                        &bytes,
-                        composition::StreamPosition {
-                            run_id: position.run_id,
-                            seq: position.seq,
-                            prev: position.prev,
-                        },
-                        composition::CarriedFrom { run_id: run, seq },
-                    )?])
-                })?;
-                records += 1;
+                let from = composition::CarriedFrom { run_id: run, seq };
+                let copied = std::mem::take(&mut resumed) && self.copied(physical, from)?;
+                if !copied {
+                    self.append_with(&resource, |position| {
+                        Ok(vec![rebase(
+                            &bytes,
+                            composition::StreamPosition {
+                                run_id: position.run_id,
+                                seq: position.seq,
+                                prev: position.prev,
+                            },
+                            from,
+                        )?])
+                    })?;
+                    records += 1;
+                }
                 done = seq;
                 keep(done)?;
             }
@@ -1546,6 +1556,35 @@ impl<C: RecordCodec> Producer<C> {
             );
         }
         Ok(())
+    }
+
+    /// Whether the copy of the record at `from` is among the last records of `physical` already:
+    /// what a stop between its append and the marker leaves. The records appended since, before
+    /// the carry went on, stand after it, so the last [`CARRY_LOOK_BACK`] are read.
+    fn copied(
+        &self,
+        physical: &Physical,
+        from: composition::CarriedFrom,
+    ) -> Result<bool, StreamError> {
+        let mut left = CARRY_LOOK_BACK;
+        for (run, _, last, ..) in Self::journal_runs(physical)?.into_iter().rev() {
+            if run == from.run_id || last == 0 {
+                continue;
+            }
+            let first = last.saturating_sub(left as u64 - 1).max(1);
+            let page = Self::run_page(physical, &run, first, left)?;
+            for (_, bytes) in page.records.iter().rev() {
+                let record = self.codec.decode(bytes).map_err(StreamError::Invalid)?;
+                if self.codec.is_carried_from(&record, from) {
+                    return Ok(true);
+                }
+            }
+            left = left.saturating_sub(page.records.len());
+            if left == 0 {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// Whether any subscription of `membership_id` is live on `physical`: kept in its directory,
