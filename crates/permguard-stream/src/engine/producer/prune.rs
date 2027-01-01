@@ -9,7 +9,7 @@
 //! per run   bound = truncate_safe, min the `history` floor; through = the last whole batch below
 //!           ANCHOR (cumulative, from sequence 1) ─▶ the audit record ─▶ PRUNED {1 through}
 //!           and, under an acknowledged retention (WP-7.9b), min what every required subscription
-//!           had acknowledged the retention ago
+//!           had acknowledged the retention ago, and never past what a pending carry has done
 //! journal   the first frame still kept: the first RECORDS frame past its run's `through`
 //!           base = what the frames before that frame's segment gave the open ─▶ STATE 11
 //!           ─▶ Journal::drop_prefix: BASE, then the segments below it
@@ -32,11 +32,14 @@ use super::super::run::RunStatement;
 use super::super::state::Base;
 use super::super::{RecordCodec, Retention, StreamError, record_digest};
 use super::seal::{PRUNED, batches_of, below_mark, pruned_of, spans_of};
-use super::ship::{acknowledged_by, keep_subscription, subscriptions_of, truncate_safe_of};
+use super::ship::{
+    acknowledged_by, awaited, keep_subscription, subscriptions_of, truncate_safe_of,
+};
 use super::{
     Physical, Producer, RECORDS, RESERVE_BYTES, RESERVE_FILE, RUN_OPEN, TERMINAL, Writer,
     decode_group,
 };
+use permguard_host::membership::local::LOCAL_MEMBERSHIP;
 use permguard_host::streams::{PassAudit, Passed};
 
 const BATCHES: &str = "batches";
@@ -75,7 +78,11 @@ impl<C: RecordCodec> Producer<C> {
             return Ok(vec![nothing]);
         };
         let runs = physical.runs(signer, &self.descriptor)?;
+        let left = self.left_to_carry(physical)?;
         let mut writer = physical.writer();
+        // Read with the subscriptions, as one leaves under this lock with its carry marked.
+        let mut owed = awaited(&writer.dir)?;
+        owed.carries.extend(left);
         let mut subscriptions = subscriptions_of(&writer.dir)?;
         let now = self.context.time.now_secs();
         let retention = self.acknowledged_retention_secs();
@@ -117,6 +124,19 @@ impl<C: RecordCodec> Producer<C> {
                 continue;
             };
             let mut bound = safe.min(*last_seq);
+            // Never past what a membership's carry has done: once the subscription of one that
+            // ended is gone, only the local task's acknowledgement bounds its run, and this
+            // Host's own Control Plane is not the coordinator the rest waits for. Nor past what
+            // that one refused of the run the local task opened since: nobody has it.
+            let own = fence.is_none_or(|fence| fence == LOCAL_MEMBERSHIP);
+            let waits = owed
+                .carries
+                .iter()
+                .find(|(held, _)| held == run)
+                .or(owed.refused.iter().find(|(held, _)| own && held == run));
+            if let Some((_, done)) = waits {
+                bound = bound.min(*done);
+            }
             // Kept the retention after every required subscription acknowledged it (WP-7.9b).
             if let Some(retention) = retention {
                 bound = bound.min(

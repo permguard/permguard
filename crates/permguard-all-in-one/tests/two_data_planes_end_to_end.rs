@@ -21,6 +21,9 @@
 //! Last, the membership one of them ships under is revoked at its Control Plane: the space joins
 //! again by itself, and what it had recorded and not shipped reaches the Control Plane. The new one
 //! is then ended on the member, with a token for its Host.
+//!
+//! And a Host of its own Control Plane and a Data Plane that follows another: what an ended
+//! membership left outlives a collection, and reaches the Control Plane the Data Plane follows.
 
 #![allow(clippy::expect_used)]
 
@@ -206,6 +209,156 @@ fn keeping_decisions(stem: &str, port: u16) -> String {
     )
 }
 
+/// A zone `main` and a ledger `policies` of the Control Plane `control` at `port`, on `volume`, the
+/// example's policies pushed into it through a workspace remote named by the Control Plane's
+/// identifier and proved at first contact: their ids.
+fn with_policies(
+    cli: &Cli,
+    scratch: &Scratch,
+    logs: &[&Path],
+    control: &str,
+    port: u16,
+    volume: &Path,
+) -> (String, String) {
+    let id = |created: &hosts::Answered, kind: &str| {
+        assert_eq!(created.status, 0, "{}", created.said);
+        created.report[kind]["id"]
+            .as_str()
+            .or_else(|| created.report["id"].as_str())
+            .expect("its id")
+            .to_owned()
+    };
+    let mut created = cli.toward(control, port, &["zones", "create", "main"]);
+    hosts::wait_until(logs, "the zone created", || {
+        if created.status == 0 || !created.said.contains("503") {
+            return true;
+        }
+        created = cli.toward(control, port, &["zones", "create", "main"]);
+        false
+    });
+    let zone = id(&created, "zone");
+    let created = cli.toward(
+        control,
+        port,
+        &["ledgers", "create", "policies", "--zone", "main"],
+    );
+    let ledger = id(&created, "ledger");
+    let workspace = scratch.0.join(format!("workspace-{port}"));
+    std::fs::create_dir_all(&workspace).expect("the workspace");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basics");
+    for file in files(&example) {
+        let to = workspace.join(&file);
+        std::fs::create_dir_all(to.parent().expect("a parent")).expect("created");
+        std::fs::copy(example.join(&file), to).expect("copied");
+    }
+    let at = workspace.display().to_string();
+    let url = format!("https://localhost:{port}");
+    let identity = hosts::identity_of(volume);
+    cli.ok(&["-w", &at, "init"]);
+    cli.ok(&[
+        "-w",
+        &at,
+        "remote",
+        "add",
+        "origin",
+        control,
+        "--url",
+        &url,
+        "--identity",
+        &identity,
+    ]);
+    cli.ok(&[
+        "-w",
+        &at,
+        "checkout",
+        "origin/tenants/platform/profile/native/zones/main/ledgers/policies",
+    ]);
+    cli.ok(&["-w", &at, "apply", "-m", "the example's policies"]);
+    (zone, ledger)
+}
+
+/// The grants of `control` that admit `data_plane`, which mirrors the zone over the control tree,
+/// and gets the zone's keys and ships its decisions over the data tree, as the specification's two
+/// memberships do: their ids.
+fn granted(
+    cli: &Cli,
+    scratch: &Scratch,
+    operations: u16,
+    control: &str,
+    data_plane: &str,
+    zone: &str,
+    ledger: &str,
+) -> Vec<String> {
+    let mirrored = format!("plane/control/tenant/platform/profile/native/zone/{zone}/*");
+    let keys = format!("plane/data/tenant/platform/profile/native/zone/{zone}");
+    let (below, ledger) = (format!("{keys}/*"), format!("{keys}/ledger/{ledger}"));
+    [
+        (
+            "control",
+            vec![(
+                "policy-mirror",
+                "policy.mirror",
+                mirrored.as_str(),
+                "policy",
+            )],
+        ),
+        (
+            "data",
+            vec![
+                (
+                    "zone-pseudonyms",
+                    "zone.secrets",
+                    below.as_str(),
+                    permguard_core::domains::kdf::AUDIT_PSEUDONYM,
+                ),
+                (
+                    "ledger-tags",
+                    "zone.secrets",
+                    ledger.as_str(),
+                    permguard_core::domains::kdf::DECISION_COMMITMENT,
+                ),
+                ("decisions", "decisions.ship", below.as_str(), "decision"),
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(tree, tasks)| {
+        let file = scratch.0.join(format!("{operations}-{tree}.json"));
+        hosts::tasks(&file, &tasks);
+        let selector = format!("plane/{tree}/tenant/platform/profile/native/*");
+        let granted = cli.host(
+            operations,
+            &[
+                "host",
+                "members",
+                "grants",
+                "--space",
+                control,
+                "create",
+                "--prefix",
+                data_plane,
+                "--selector",
+                &selector,
+                "--tasks",
+                file.to_str().expect("UTF-8"),
+                "--approval",
+                "automatic",
+                "--auto-approve-limit",
+                "2",
+                "--expires",
+                "2099-01-01T00:00:00Z",
+            ],
+        );
+        assert_eq!(granted.status, 0, "{tree}: {}", granted.said);
+        granted.report["grant"]["grant_id"]
+            .as_str()
+            .or_else(|| granted.report["grant_id"].as_str())
+            .unwrap_or_else(|| panic!("the grant's id: {}", granted.report))
+            .to_owned()
+    })
+    .collect()
+}
+
 #[cfg(unix)]
 #[test]
 fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end() {
@@ -379,133 +532,23 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             cluster.data_plane,
             &["streams.read@plane/data/tenant/platform/*"],
         );
-        // A zone and a ledger, the example's policies pushed into it through a workspace remote
-        // named by the Control Plane's identifier and proved at first contact.
-        let mut created = cli.toward(cluster.control, cluster.port, &["zones", "create", "main"]);
-        hosts::wait_until(&logs, "the zone created", || {
-            if created.status == 0 || !created.said.contains("503") {
-                return true;
-            }
-            created = cli.toward(cluster.control, cluster.port, &["zones", "create", "main"]);
-            false
-        });
-        assert_eq!(created.status, 0, "{}", created.said);
-        cluster.zone = created.report["zone"]["id"]
-            .as_str()
-            .or_else(|| created.report["id"].as_str())
-            .expect("the zone's id")
-            .to_owned();
-        let created = cli.toward(
+        (cluster.zone, cluster.ledger) = with_policies(
+            &cli,
+            &scratch,
+            &logs,
             cluster.control,
             cluster.port,
-            &["ledgers", "create", "policies", "--zone", "main"],
+            &cluster.volume,
         );
-        assert_eq!(created.status, 0, "{}", created.said);
-        cluster.ledger = created.report["ledger"]["id"]
-            .as_str()
-            .or_else(|| created.report["id"].as_str())
-            .expect("the ledger's id")
-            .to_owned();
-        let workspace = scratch.0.join(format!("workspace-{}", cluster.port));
-        std::fs::create_dir_all(&workspace).expect("the workspace");
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basics");
-        for file in files(&example) {
-            let to = workspace.join(&file);
-            std::fs::create_dir_all(to.parent().expect("a parent")).expect("created");
-            std::fs::copy(example.join(&file), to).expect("copied");
-        }
-        let at = workspace.display().to_string();
-        let url = format!("https://localhost:{}", cluster.port);
-        let identity = hosts::identity_of(&cluster.volume);
-        cli.ok(&["-w", &at, "init"]);
-        cli.ok(&[
-            "-w",
-            &at,
-            "remote",
-            "add",
-            "origin",
+        granted(
+            &cli,
+            &scratch,
+            cluster.operations,
             cluster.control,
-            "--url",
-            &url,
-            "--identity",
-            &identity,
-        ]);
-        cli.ok(&[
-            "-w",
-            &at,
-            "checkout",
-            "origin/tenants/platform/profile/native/zones/main/ledgers/policies",
-        ]);
-        cli.ok(&["-w", &at, "apply", "-m", "the example's policies"]);
-
-        // Its Data Plane mirrors the zone over the control tree, and gets the zone's keys over
-        // the data tree, as the specification's two memberships do.
-        let zone = format!(
-            "plane/control/tenant/platform/profile/native/zone/{}/*",
-            cluster.zone
+            cluster.data_plane,
+            &cluster.zone,
+            &cluster.ledger,
         );
-        let keys = format!(
-            "plane/data/tenant/platform/profile/native/zone/{}",
-            cluster.zone
-        );
-        let ledger = format!("{keys}/ledger/{}", cluster.ledger);
-        for (tree, tasks) in [
-            (
-                "control",
-                vec![("policy-mirror", "policy.mirror", zone.as_str(), "policy")],
-            ),
-            (
-                "data",
-                vec![
-                    (
-                        "zone-pseudonyms",
-                        "zone.secrets",
-                        &*format!("{keys}/*"),
-                        permguard_core::domains::kdf::AUDIT_PSEUDONYM,
-                    ),
-                    (
-                        "ledger-tags",
-                        "zone.secrets",
-                        ledger.as_str(),
-                        permguard_core::domains::kdf::DECISION_COMMITMENT,
-                    ),
-                    (
-                        "decisions",
-                        "decisions.ship",
-                        &*format!("{keys}/*"),
-                        "decision",
-                    ),
-                ],
-            ),
-        ] {
-            let file = scratch.0.join(format!("{}-{tree}.json", cluster.port));
-            hosts::tasks(&file, &tasks);
-            let selector = format!("plane/{tree}/tenant/platform/profile/native/*");
-            let granted = cli.host(
-                cluster.operations,
-                &[
-                    "host",
-                    "members",
-                    "grants",
-                    "--space",
-                    cluster.control,
-                    "create",
-                    "--prefix",
-                    cluster.data_plane,
-                    "--selector",
-                    &selector,
-                    "--tasks",
-                    file.to_str().expect("UTF-8"),
-                    "--approval",
-                    "automatic",
-                    "--auto-approve-limit",
-                    "2",
-                    "--expires",
-                    "2099-01-01T00:00:00Z",
-                ],
-            );
-            assert_eq!(granted.status, 0, "{tree}: {}", granted.said);
-        }
     }
 
     // The Data Planes' Host, under the same authority: each space follows its own Control Plane.
@@ -896,4 +939,246 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             cluster.data_plane
         );
     }
+}
+
+/// A Host running a Control Plane of its own and a Data Plane that follows another: every record
+/// is offered to both, and the one on the same Host, which holds no such ledger, is done with it
+/// first. The membership it ships under is revoked with decisions its Control Plane never had, and
+/// none can take its place yet. The Host restarts, and its collection deletes none of them, nor
+/// those recorded since: once a membership is given again, each reaches the Control Plane the
+/// space follows.
+#[cfg(unix)]
+#[test]
+fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
+    let scratch = Scratch::new("both-planes-carry");
+    let (first, both) = (scratch.volume("billing"), scratch.volume("both"));
+    let [platform, authority, billing, peer] = [(); 4].map(|()| hosts::free_port());
+    let (operations, both_operations) = (hosts::free_port(), hosts::free_port());
+    let data_port = hosts::free_port();
+    let authority_url = format!("https://localhost:{authority}");
+    let config = |control: bool| {
+        format!(
+            "{}authorityPlane:\n  public:\n    {}\n{}",
+            hosts::host_config(
+                operations,
+                control.then_some(peer),
+                if control {
+                    "[platform, authority, control]"
+                } else {
+                    "[platform, authority]"
+                },
+                &support::platform(platform, &authority_url, &support::SHARED)
+            ),
+            hosts::public(authority, "authority-plane", "none", "    "),
+            if control {
+                format!("controlPlane:\n{}", keeping_decisions("billing", billing))
+            } else {
+                String::new()
+            },
+        )
+    };
+    std::fs::write(first.join("config.yml"), config(false)).expect("written");
+    hosts::start(&first).stop();
+    hosts::issue_credential(&first, &first, "billing", BILLING);
+    std::fs::write(first.join("config.yml"), config(true)).expect("written");
+    let _billing = hosts::start(&first);
+    let cli = Cli {
+        first: first.clone(),
+        platform,
+    };
+    let logs = [first.as_path(), both.as_path()];
+
+    cli.attach(
+        &format!("{PREFIX}/host/"),
+        BILLING,
+        &["hosts.enroll@plane/control/*"],
+    );
+    cli.attach(
+        BILLING_DP,
+        BILLING,
+        &[
+            "data-plane-member@plane/control/tenant/platform/profile/native/*",
+            "data-plane-member@plane/data/tenant/platform/profile/native/*",
+        ],
+    );
+    cli.attach(
+        ADMINISTRATOR,
+        BILLING,
+        &[
+            "zone-manager@plane/control/*",
+            "ledger-manager@plane/control/tenant/platform/profile/native/*",
+            "ledger-pusher@plane/control/tenant/platform/profile/native/*",
+            "membership-manager@plane/control/tenant/platform/*",
+            "membership.read@plane/control/tenant/platform/*",
+            "membership-manager@plane/data/tenant/platform/*",
+            "membership.read@plane/data/tenant/platform/*",
+            "evidence-reader@plane/control/tenant/platform/profile/native/*",
+        ],
+    );
+    cli.attach(
+        ADMINISTRATOR,
+        BILLING_DP,
+        &["streams.read@plane/data/tenant/platform/*"],
+    );
+    let (zone, ledger) = with_policies(&cli, &scratch, &logs, BILLING, billing, &first);
+    let grants = granted(
+        &cli, &scratch, operations, BILLING, BILLING_DP, &zone, &ledger,
+    );
+
+    hosts::share_authority(&first, &both);
+    hosts::issue_credential(&first, &both, "payments", PAYMENTS);
+    hosts::issue_credential(&first, &both, "billing-dp-01", BILLING_DP);
+    std::fs::write(
+        both.join("config.yml"),
+        format!(
+            "{}controlPlane:\n{}dataPlane:\n{}",
+            hosts::host_config(
+                both_operations,
+                None,
+                "[control, data]",
+                &hosts::platform_reader(platform)
+            ),
+            keeping_decisions("payments", hosts::free_port()),
+            hosts::data_plane("billing-dp-01", data_port, peer, BILLING),
+        ),
+    )
+    .expect("written");
+    let running = hosts::start(&both);
+
+    let token = developer_toward(&first, authority, BILLING_DP);
+    let decide = || {
+        decided(&first, data_port, &token, &zone, &ledger)
+            .map(|answer| answer["context"]["id"].as_str().expect("its id").to_owned())
+    };
+    let arrived = |id: &str| {
+        let line = [
+            "decisions",
+            "get",
+            id,
+            "--zone",
+            "main",
+            "--ledger",
+            "policies",
+        ];
+        cli.toward(BILLING, billing, &line).status == 0
+    };
+    // What each membership of the stream has of every run: the local task's is the nil UUID.
+    const LOCAL: &str = "00000000-0000-0000-0000-000000000000";
+    let resource = format!("plane/data/tenant/platform/profile/native/zone/{zone}/ledger/{ledger}");
+    let acknowledged = || -> Vec<(String, u64)> {
+        let answered = cli.host(
+            both_operations,
+            &[
+                "host",
+                "--space",
+                BILLING_DP,
+                "streams",
+                "subscriptions",
+                "data",
+                "decisions",
+                "--resource",
+                &resource,
+            ],
+        );
+        assert_eq!(answered.status, 0, "{}", answered.said);
+        let listed = answered.report["subscriptions"].as_array().cloned();
+        listed
+            .into_iter()
+            .flatten()
+            .map(|held| {
+                let acked = held["acked"].as_array().into_iter().flatten();
+                (
+                    held["membership"].as_str().unwrap_or(LOCAL).to_owned(),
+                    acked.filter_map(|run| run["acked"].as_u64()).sum(),
+                )
+            })
+            .collect()
+    };
+    let mut shipped = None;
+    hosts::wait_until(&logs, "a decision of the space", || {
+        shipped = decide().ok();
+        shipped.is_some()
+    });
+    let shipped = shipped.expect("decided");
+    hosts::wait_until(&logs, "the decision at both Control Planes", || {
+        arrived(&shipped)
+            && acknowledged()
+                .iter()
+                .filter(|(_, acked)| *acked > 0)
+                .count()
+                == 2
+    });
+    let left = acknowledged()
+        .into_iter()
+        .map(|(membership, _)| membership)
+        .find(|membership| membership != LOCAL)
+        .expect("the membership it ships under");
+
+    // No other membership until the grants are given back, then the revocation, deciding all along.
+    let members = |args: &[&str]| {
+        let mut line = vec!["host", "members", "--space", BILLING];
+        line.extend_from_slice(args);
+        let answered = cli.host(operations, &line);
+        assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+        answered.report
+    };
+    let turn = |step: &str| {
+        for grant in &grants {
+            let view = members(&["grants", "get", grant]);
+            let revision = view["grant"]["revision"]
+                .as_u64()
+                .or_else(|| view["revision"].as_u64())
+                .expect("its revision")
+                .to_string();
+            members(&["grants", step, grant, "--expected-revision", &revision]);
+        }
+    };
+    turn("suspend");
+    let plan = scratch.0.join("revoke.json");
+    let plan = plan.to_str().expect("UTF-8");
+    members(&["revoke", "plan", &left, "--reason", "ended", "--out", plan]);
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let answered = std::thread::scope(|scope| {
+        let deciding = scope.spawn(|| {
+            let mut answered = Vec::new();
+            while !ended.load(std::sync::atomic::Ordering::SeqCst) {
+                answered.extend(decide().ok());
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            answered
+        });
+        members(&["revoke", "run", &left, "--confirm-file", plan]);
+        hosts::wait_until(&logs, "the end of the membership on the member", || {
+            acknowledged()
+                .iter()
+                .all(|(membership, _)| membership == LOCAL)
+        });
+        ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        deciding.join().expect("decided")
+    });
+    let last = answered.last().expect("decided before the revocation");
+    assert!(!arrived(last), "recorded, and never shipped");
+    let recorded = 1 + answered.len() as u64;
+    hosts::wait_until(&logs, "the local task done with every one", || {
+        acknowledged().iter().map(|(_, acked)| acked).sum::<u64>() >= recorded
+    });
+
+    // A start collects at once: what both had goes, what one alone never had stays.
+    running.stop();
+    let _running = hosts::start(&both);
+    hosts::wait_until(&logs, "a collection", || {
+        hosts::logged(&both).contains("host.stream.pruned")
+    });
+    turn("resume");
+    for id in answered.iter().rev() {
+        hosts::wait_until(
+            &logs,
+            "each decision at the Control Plane it follows",
+            || arrived(id),
+        );
+    }
+    assert!(
+        !hosts::logged(&both).contains("host.stream.run_unshipped"),
+        "nothing was lost"
+    );
 }

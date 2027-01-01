@@ -484,42 +484,39 @@ impl<C: RecordCodec> Producer<C> {
                 let state = read_view(&dir, STATE_FILE, format::VIEW)?
                     .map(|bytes| State::decode(&bytes))
                     .transpose()?;
-                // The newest run and its last sequence, from the segments, the authority: STATE
-                // is written at a run's open and end, not at every flush.
-                let mut opening = state
-                    .as_ref()
-                    .and_then(|state| state.base.as_ref().map(|base| base.statement.clone()));
-                let mut last = 0;
+                // Every run and its last sequence, from the segments, the authority: STATE is
+                // written at a run's open and end, not at every flush.
+                let mut opened: Vec<(Vec<u8>, u64)> = state
+                    .iter()
+                    .filter_map(|state| state.base.as_ref())
+                    .map(|base| (base.statement.clone(), 0))
+                    .collect();
                 for frame in permguard_host_core::storage::journal::read_frames(
                     &dir.subdir(RECORDS_DIR, false)?,
                 )? {
                     match frame.kind {
-                        RUN_OPEN => {
-                            opening = Some(frame.payload);
-                            last = 0;
-                        }
+                        RUN_OPEN => opened.push((frame.payload, 0)),
                         RECORDS => {
                             let (first, records) = decode_group(&frame.payload)?;
-                            last = first + records.len() as u64 - u64::from(!records.is_empty());
+                            if let Some((_, last)) = opened.last_mut() {
+                                *last =
+                                    first + records.len() as u64 - u64::from(!records.is_empty());
+                            }
                         }
                         _ => {}
                     }
                 }
-                let Some(statement) = opening
-                    .and_then(|envelope| permguard_objects::cose::Sign1::decode(&envelope).ok())
-                    .and_then(|sign1| RunStatement::decode(sign1.payload_unverified()).ok())
-                else {
+                let runs: Vec<(RunStatement, u64)> = opened
+                    .into_iter()
+                    .filter_map(|(envelope, last)| {
+                        let sign1 = permguard_objects::cose::Sign1::decode(&envelope).ok()?;
+                        Some((RunStatement::decode(sign1.payload_unverified()).ok()?, last))
+                    })
+                    .collect();
+                let records = ship::unacknowledged_of(&dir, state.as_ref(), &runs)?;
+                let Some((statement, _)) = runs.into_iter().next_back() else {
                     continue;
                 };
-                // Acknowledged: the most any subscription of the run took, or what STATE says.
-                let run = statement.run_id;
-                let acknowledged = ship::subscriptions_held(&dir)?
-                    .iter()
-                    .map(|subscription| subscription.acked(&run))
-                    .chain(state.iter().map(|state| state.acknowledged_seq))
-                    .max()
-                    .unwrap_or(0);
-                let records = last.saturating_sub(acknowledged);
                 if records == 0 {
                     continue;
                 }

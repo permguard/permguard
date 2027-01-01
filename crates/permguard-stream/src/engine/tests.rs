@@ -11094,6 +11094,589 @@ fn a_run_of_an_ended_membership_without_its_subscription_is_carried() {
     }
 }
 
+/// The local task of a Host running both Planes, covering `selector`.
+fn local_subscribed(selector: &permguard_core::authz::Selector) -> Subscribed<'_> {
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
+
+    Subscribed {
+        task_id: LOCAL_TASK,
+        ..subscribed_by(LOCAL_MEMBERSHIP, selector, 1)
+    }
+}
+
+/// One garbage collection pass over `producer`: how many batches it deleted.
+fn collected(producer: &Producer<Text>) -> u64 {
+    permguard_host::streams::Pass::run(producer, 0, &|_| Ok(()))
+        .expect("a pass")
+        .expect("no other pass")
+        .iter()
+        .map(|passed| passed.batches)
+        .sum()
+}
+
+/// What health says `producer` never ships to a membership's coordinator.
+fn lost_on_health(producer: &Producer<Text>) -> Vec<String> {
+    producer
+        .refused()
+        .expect("read")
+        .into_iter()
+        .map(|refusal| refusal.state)
+        .filter(|state| state.contains("are not shipped to this membership's coordinator"))
+        .collect()
+}
+
+/// The records of every run of `producer` but those of `not`, in order.
+fn texts_past(producer: &Producer<Text>, not: &[[u8; 16]]) -> Vec<String> {
+    producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .into_iter()
+        .filter(|run| !not.contains(&run.run))
+        .flat_map(|run| records_of(producer, &run.run))
+        .map(|bytes| String::from_utf8(bytes).expect("text"))
+        .collect()
+}
+
+/// A Host running both Planes whose membership ended with records its coordinator never had: its
+/// own Control Plane has them all, which bounds no deletion of what waits for a carry. Whatever
+/// runs between the revoke and the next membership, a round of the local task, a collection, a
+/// restart, the next coordinator receives every record, and only then they are deleted.
+#[test]
+fn a_collection_never_deletes_what_waits_for_a_carry() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for local_round in [false, true] {
+        // An earlier build left the open run without a mark when nothing of it waited then.
+        for marked in [true, false] {
+            let tag = format!("carry-gc-{local_round}-{marked}");
+            let host = Host::new(&tag);
+            let here = Host::new(&format!("{tag}-h"));
+            let coordinator = Host::new(&format!("{tag}-c"));
+            let (own, consumer) = (consumer_on(&here), consumer_on(&coordinator));
+            let open = || {
+                let producer = host.sealer();
+                producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+                producer
+            };
+            let mut producer = open();
+            let old = subscribed_by(ENDED, &covering, 1);
+            let new = subscribed_by(MEMBERSHIP, &covering, 1);
+            let local = local_subscribed(&covering);
+            producer
+                .open_run(
+                    &ledger(1),
+                    Some(Fence {
+                        membership_id: ENDED,
+                        task_id: "decisions".to_owned(),
+                        epoch: 1,
+                    }),
+                )
+                .expect("opened");
+            producer.due(&old).expect("due");
+            producer.due(&local).expect("due");
+            let texts: Vec<String> = (0..7).map(|at| format!("r{at}")).collect();
+            let append = |producer: &Producer<Text>| {
+                let mut run = [0; 16];
+                for text in &texts {
+                    run = producer.append(&ledger(1), text).expect("appended").run_id;
+                }
+                run
+            };
+            let held = if marked {
+                let held = append(&producer);
+                producer.retain(&ENDED, &[]).expect("dropped");
+                held
+            } else {
+                producer.retain(&ENDED, &[]).expect("dropped");
+                std::fs::remove_file(host.producer_dir(&ledger(1)).join("CARRY"))
+                    .expect("the mark");
+                append(&producer)
+            };
+            if local_round {
+                assert!(
+                    pump_as(&producer, &own, &host, &local)
+                        .iter()
+                        .all(|outcome| *outcome == Outcome::Ok)
+                );
+            }
+            assert_eq!(collected(&producer), 0, "{tag}: it waits for a carry");
+            drop(producer);
+            producer = open();
+            pump_as(&producer, &own, &host, &local);
+            assert_eq!(
+                own.acked(&ledger(1), host.identity.host_id(), held)
+                    .expect("read"),
+                7,
+                "{tag}: this Host's own Control Plane holds it"
+            );
+            assert_eq!(collected(&producer), 0, "{tag}: still");
+            if marked {
+                assert_eq!(
+                    waiting_for_a_membership(&producer).len(),
+                    1,
+                    "{tag}: the local task took no carry"
+                );
+            }
+
+            let before: Vec<[u8; 16]> = producer
+                .produced_runs(&ledger(1))
+                .expect("read")
+                .iter()
+                .map(|run| run.run)
+                .collect();
+            pump_as(&producer, &consumer, &host, &new);
+            assert_eq!(texts_past(&producer, &before), texts, "{tag}");
+            let successor = producer
+                .produced_runs(&ledger(1))
+                .expect("read")
+                .last()
+                .expect("a run")
+                .run;
+            assert_eq!(
+                consumer
+                    .acked(&ledger(1), host.identity.host_id(), successor)
+                    .expect("read"),
+                7,
+                "{tag}: the next coordinator holds every record"
+            );
+            assert_eq!(lost_on_health(&producer), Vec::<String>::new(), "{tag}");
+            assert!(collected(&producer) > 0, "{tag}: carried, it goes");
+        }
+    }
+}
+
+/// Records an earlier build deleted before they were carried are never counted as carried: the run
+/// whose every record is gone is not named carried, nor acknowledged, and the log and health say
+/// how many no coordinator gets, after a restart too. The runs after it are carried.
+#[test]
+fn a_record_gone_before_its_carry_is_stated_and_never_named_carried() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let host = Host::new("carry-gone");
+    let here = Host::new("carry-gone-h");
+    let own = consumer_on(&here);
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let local = local_subscribed(&covering);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let open = || {
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        producer
+    };
+    let producer = open();
+    let mut runs = Vec::new();
+    producer
+        .open_run(&ledger(1), None)
+        .expect("opened by nobody");
+    for epoch in [1, 2] {
+        producer
+            .due(&subscribed_by(ENDED, &covering, epoch))
+            .expect("due");
+        for at in 0..3 {
+            runs.push(
+                producer
+                    .append(&ledger(1), &format!("e{epoch}-{at}"))
+                    .expect("appended")
+                    .run_id,
+            );
+        }
+    }
+    runs.dedup();
+    assert_eq!(runs.len(), 2);
+    pump_as(&producer, &own, &host, &local);
+    producer.retain(&ENDED, &[]).expect("dropped");
+    // What an earlier build did: a collection that knew of no carry.
+    let dir = host.producer_dir(&ledger(1));
+    let marks: Vec<_> = ["CARRY", "CARRY_NEXT"]
+        .into_iter()
+        .map(|name| {
+            (
+                dir.join(name),
+                std::fs::read(dir.join(name)).expect("marked"),
+            )
+        })
+        .collect();
+    for (path, _) in &marks {
+        std::fs::remove_file(path).expect("removed");
+    }
+    assert!(collected(&producer) > 0);
+    for (path, bytes) in &marks {
+        std::fs::write(path, bytes).expect("written");
+    }
+    drop(producer);
+
+    for restarted in [false, true] {
+        let producer = open();
+        producer.due(&new).expect("due");
+        let lost = lost_on_health(&producer);
+        assert_eq!(lost.len(), 1, "{restarted}: {lost:?}");
+        assert!(
+            lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&runs[0])))
+                && lost[0].ends_with("deleted before they were carried"),
+            "{lost:?}"
+        );
+        assert_eq!(
+            texts_past(&producer, &runs),
+            ["e2-0", "e2-1", "e2-2"],
+            "what is left is carried"
+        );
+        let names = |view: &str| {
+            std::fs::read(dir.join(view))
+                .map(|bytes| bytes.windows(16).any(|run| run == runs[0]))
+                .unwrap_or(false)
+        };
+        assert!(!names("CARRIED") && !names("ACKNOWLEDGED"));
+    }
+}
+
+/// What a Host running both Planes records while no membership exists follows
+/// `acknowledged_retention`: its own Control Plane holds it. What of it is still there when a
+/// membership comes is carried, and what is not is said, never counted as carried.
+#[test]
+fn what_the_local_task_had_deleted_before_a_membership_is_said() {
+    use permguard_host::composition::StreamAppender as _;
+
+    let host = Host::new("carry-own");
+    let here = Host::new("carry-own-h");
+    let coordinator = Host::new("carry-own-c");
+    let (own, consumer) = (consumer_on(&here), consumer_on(&coordinator));
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let local = local_subscribed(&covering);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer
+        .open_run(&ledger(1), None)
+        .expect("opened by nobody");
+    producer.due(&local).expect("due");
+    let mut run = [0; 16];
+    for at in 0..3 {
+        run = producer
+            .append(&ledger(1), &format!("held-{at}"))
+            .expect("appended")
+            .run_id;
+    }
+    pump_as(&producer, &own, &host, &local);
+    assert!(collected(&producer) > 0, "no membership waits for it");
+    producer
+        .append(&ledger(1), &"kept".to_owned())
+        .expect("appended");
+    let before: Vec<[u8; 16]> = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .iter()
+        .map(|run| run.run)
+        .collect();
+    pump_as(&producer, &consumer, &host, &new);
+    assert_eq!(texts_past(&producer, &before), ["kept"]);
+    let lost = lost_on_health(&producer);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(
+        lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
+            && lost[0].contains("acknowledged_retention")
+            && lost[0].ends_with("once this Host's own Control Plane was done with them"),
+        "{lost:?}"
+    );
+}
+
+/// A stream an identity reset retired counts what its membership's coordinator never had, in every
+/// run of it: the local task's acknowledgement of a Host running both Planes says nothing of it.
+#[test]
+fn a_retired_stream_counts_what_waited_for_a_carry() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for dropped in [false, true] {
+        let host = Host::new(&format!("retired-carry-{dropped}"));
+        let here = Host::new(&format!("retired-carry-{dropped}-h"));
+        let own = consumer_on(&here);
+        {
+            let producer = host.sealer();
+            producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+            for epoch in [1, 2] {
+                producer
+                    .due(&subscribed_by(ENDED, &covering, epoch))
+                    .expect("due");
+                for at in 0..3 {
+                    producer
+                        .append(&ledger(1), &format!("e{epoch}-{at}"))
+                        .expect("appended");
+                }
+            }
+            pump_as(&producer, &own, &host, &local_subscribed(&covering));
+            if dropped {
+                producer.retain(&ENDED, &[]).expect("dropped");
+            }
+        }
+        let dir = host.producer_dir(&ledger(1));
+        std::fs::rename(&dir, dir.with_file_name(hex(&[0x7a; 16]))).expect("moved");
+        let producer = host.sealer();
+        let retired = producer.retired_streams().expect("read");
+        let retired = retired.whole().expect("each named by its producer");
+        assert_eq!(retired.len(), 1, "{dropped}: {retired:?}");
+        assert_eq!(retired[0].records, 6, "{dropped}");
+    }
+}
+
+/// The open run of an ended membership no mark names, sealed before the next one fences a run, by
+/// a clean stop or by the local task: a sealed record is not an acknowledged one. What its
+/// coordinator never had is carried, and no run with such a record is named acknowledged. What it
+/// had is not carried again, but on a Host whose local task reads the stream, which cannot tell.
+#[test]
+fn a_record_sealed_is_not_one_acknowledged() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let local = local_subscribed(&covering);
+    for case in ["earlier", "restored", "unsubscribed"] {
+        for both_planes in [false, true] {
+            let tag = format!("sealed-tail-{case}-{both_planes}");
+            let host = Host::new(&tag);
+            let here = Host::new(&format!("{tag}-h"));
+            let coordinator = Host::new(&format!("{tag}-c"));
+            let (own, consumer) = (consumer_on(&here), consumer_on(&coordinator));
+            let open = || {
+                let producer = host.sealer();
+                producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+                producer
+            };
+            let producer = open();
+            producer
+                .open_run(
+                    &ledger(1),
+                    Some(Fence {
+                        membership_id: ENDED,
+                        task_id: "decisions".to_owned(),
+                        epoch: 1,
+                    }),
+                )
+                .expect("opened");
+            if case != "unsubscribed" {
+                producer.due(&old).expect("due");
+                if both_planes {
+                    producer.due(&local).expect("due");
+                }
+                producer
+                    .append(&ledger(1), &"shipped".to_owned())
+                    .expect("appended");
+                pump_as(&producer, &consumer, &host, &old);
+                producer.retain(&ENDED, &[]).expect("dropped");
+            }
+            if case == "earlier" {
+                std::fs::remove_file(host.producer_dir(&ledger(1)).join("CARRY"))
+                    .expect("the mark");
+            }
+            if case == "restored" {
+                producer.succeed_restored().expect("restored");
+            }
+            for text in ["late-1", "late-2"] {
+                producer
+                    .append(&ledger(1), &text.to_owned())
+                    .expect("appended");
+            }
+            if both_planes {
+                pump_as(&producer, &own, &host, &local);
+            }
+            producer.close().expect("sealed by a clean stop");
+            drop(producer);
+
+            let producer = open();
+            producer.retain(&ENDED, &[]).expect("dropped");
+            assert_eq!(waiting_for_a_membership(&producer).len(), 1, "{tag}");
+            let before: Vec<[u8; 16]> = producer
+                .produced_runs(&ledger(1))
+                .expect("read")
+                .iter()
+                .map(|run| run.run)
+                .collect();
+            pump_as(&producer, &consumer, &host, &new);
+            let expected: &[&str] = if case == "earlier" && both_planes {
+                &["shipped", "late-1", "late-2"]
+            } else {
+                &["late-1", "late-2"]
+            };
+            assert_eq!(texts_past(&producer, &before), expected, "{tag}");
+            let open = before.last().expect("the open run");
+            let acknowledged = std::fs::read(host.producer_dir(&ledger(1)).join("ACKNOWLEDGED"))
+                .unwrap_or_default();
+            assert!(
+                !acknowledged.windows(16).any(|run| run == open),
+                "{tag}: its coordinator never had it whole"
+            );
+            assert_eq!(lost_on_health(&producer), Vec::<String>::new(), "{tag}");
+        }
+    }
+}
+
+/// The local task's answer that lands once the membership's subscription is gone moves STATE's
+/// acknowledgement alone: it is not taken for that of the coordinator of an unmarked open run.
+#[test]
+fn the_local_tasks_acknowledgement_is_not_the_ended_memberships() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let local = local_subscribed(&covering);
+    let host = Host::new("local-answer");
+    let here = Host::new("local-answer-h");
+    let own = consumer_on(&here);
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    let resource = ledger(1).to_string();
+    let fence = Fence {
+        membership_id: ENDED,
+        task_id: "decisions".to_owned(),
+        epoch: 1,
+    };
+    let held = producer
+        .open_run(&ledger(1), Some(fence))
+        .expect("opened")
+        .run_id;
+    producer.due(&old).expect("due");
+    for text in ["r0", "r1"] {
+        producer
+            .append(&ledger(1), &text.to_owned())
+            .expect("appended");
+    }
+    assert!(producer.due(&local).expect("due").contains(&resource));
+    let shipment = producer
+        .next(&local, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("a batch");
+    producer.retain(&ENDED, &[]).expect("dropped");
+    std::fs::remove_file(host.producer_dir(&ledger(1)).join("CARRY")).expect("the mark");
+    let (answer, _) = own
+        .ingest(
+            &Shipping {
+                membership_id: local.membership_id,
+                epoch: local.epoch,
+                member: host.identity.host_id(),
+                resource: &resource,
+                registered: &|_| true,
+            },
+            &shipment.body,
+        )
+        .expect("ingested");
+    producer
+        .answered(
+            &local,
+            &resource,
+            &shipment,
+            &answer.encode().expect("encodes"),
+        )
+        .expect("answered");
+    let state = producer.state(&ledger(1)).expect("read").expect("a run");
+    assert_eq!((state.run_id, state.acknowledged_seq), (held, 2));
+
+    producer.due(&new).expect("due");
+    assert_eq!(texts_past(&producer, &[held]), ["r0", "r1"]);
+}
+
+/// Sends what `producer` owes `local`, each batch refused as of a ledger this Host's own Control
+/// Plane does not hold.
+fn refused_here(producer: &Producer<Text>, local: &Subscribed<'_>) {
+    let resource = ledger(1).to_string();
+    producer.due(local).expect("due");
+    while let Some(shipment) = producer
+        .next(local, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+    {
+        producer
+            .dropped(local, &resource, &shipment)
+            .expect("dropped");
+    }
+}
+
+/// A Host whose Data Plane follows another Control Plane than the one beside it: that one holds no
+/// such ledger and refuses every record, so nobody has what is recorded between the end of a
+/// membership and the next. It waits with the rest and is carried after it. Once no membership is
+/// awaited, what is refused goes as before.
+#[test]
+fn what_its_own_control_plane_refused_waits_for_the_next_membership() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let local = local_subscribed(&covering);
+    let host = Host::new("refused-here");
+    let coordinator = Host::new("refused-here-c");
+    let consumer = consumer_on(&coordinator);
+    let open = || {
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        producer
+    };
+    let mut producer = open();
+    let append = |producer: &Producer<Text>, text: &str| {
+        producer
+            .append(&ledger(1), &text.to_owned())
+            .expect("appended")
+            .run_id
+    };
+    producer
+        .open_run(&ledger(1), None)
+        .expect("opened by nobody");
+    producer.due(&old).expect("due");
+    for text in ["r0", "r1"] {
+        append(&producer, text);
+    }
+    producer.retain(&ENDED, &[]).expect("dropped");
+    refused_here(&producer, &local);
+    for text in ["late-0", "late-1", "late-2"] {
+        append(&producer, text);
+        refused_here(&producer, &local);
+    }
+    assert_eq!(collected(&producer), 0, "nobody has any of it");
+    drop(producer);
+    producer = open();
+    refused_here(&producer, &local);
+    assert_eq!(collected(&producer), 0, "after a restart too");
+    let waiting = waiting_for_a_membership(&producer);
+    assert!(
+        waiting.len() == 2
+            && waiting[0].starts_with("2 record(s)")
+            && waiting[1].starts_with("3 record(s)"),
+        "{waiting:?}"
+    );
+
+    let before: Vec<[u8; 16]> = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .iter()
+        .map(|run| run.run)
+        .collect();
+    pump_as(&producer, &consumer, &host, &new);
+    assert_eq!(
+        texts_past(&producer, &before),
+        ["r0", "r1", "late-0", "late-1", "late-2"]
+    );
+    assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+    assert_eq!(lost_on_health(&producer), Vec::<String>::new());
+    refused_here(&producer, &local);
+    assert!(collected(&producer) > 0, "no membership is awaited");
+
+    let alone = Host::new("refused-here-alone");
+    let producer = alone.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer
+        .open_run(&ledger(1), None)
+        .expect("opened by nobody");
+    append(&producer, "of a ledger deleted here");
+    refused_here(&producer, &local);
+    assert!(collected(&producer) > 0, "no membership ever held it");
+}
+
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with
 /// its runs opened for each hold, the path the consumer takes on a backend any instance may
 /// write: what it keeps between holds is never what decides.

@@ -818,7 +818,11 @@ Every task of the membership stops until then, not its shipping alone:
 - The new membership has none of what an operator gave the ended one: its name, its groups and its narrowing are given again.
 
 Decisions then go on by themselves, and what was recorded and never acknowledged, decisions answered up to the first refusal included, is sealed again under the Data Plane's own keys and reaches the Control Plane.
-The batches as they were sealed first stay on the Host.
+The batches as they were sealed first stay on the Host until it has reached it: no collection deletes what waits.
+
+On a server that runs a Control Plane beside the Data Plane, what is recorded while no membership exists at all is held by that Control Plane alone.
+A collection, hourly and at each start, deletes it from the Data Plane once `operations.streams.acknowledged_retention` has passed, `0s` by default, and a membership joined later is sent what is left.
+Set it longer to keep it longer; `host.stream.run_unshipped` in the log and `degraded: evidence_shipping` say how many records the new membership is not sent.
 
 ## host imports
 

@@ -189,6 +189,14 @@ is cut.
   A run its Control Plane acknowledged whole is no longer named at WARN, or under `degraded`, as one that ships nothing.
   A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.
   A membership revoked under an earlier version has left the acknowledgements of its earlier runs behind, so the one run it had marked is carried, as before.
+- **What waits for a carry is never deleted, on a server that runs a Control Plane beside the Data Plane either.**
+  There each record is offered to the Control Plane of the same server too, and once the membership had ended that one alone decided what a collection deletes, every hour and at each start: records the Control Plane the space follows had never had were deleted, and their run was named carried.
+  Now a collection stops at what a carry has done, and the server's own Control Plane takes no part in a carry.
+  Where that one refuses the records, as it does not hold their ledger, those recorded until the space joins again wait with the others, and are carried after them.
+  A record an earlier version deleted before it was carried is never counted as carried: `host.stream.run_unshipped` at WARN, and `degraded: evidence_shipping`, name its run and how many are gone.
+  What such a server records while no membership exists at all follows `operations.streams.acknowledged_retention`, `0s` by default: once its own Control Plane is done with it a collection may delete it, and the first membership is sent what is left, the log and the health saying what is not.
+  Set it longer to keep it longer.
+  A stream an identity reset left behind counts what waited for a carry in each of its runs, in `host.stream.retired_unshipped` and as `retired` in `host streams list`: before, its newest run alone, and nothing of it once the server's own Control Plane had it.
 - **On a Host of several spaces, a change to a membership is answered as done once it is.**
   Where one server runs a Control Plane and a Data Plane, or several of either, `host members approve`, `reject`, `record`, `suspend`, `resume`, `fence` and `revoke run` changed the membership and then answered `invalid_argument`, asking for the space that `--space` had named.
   They now answer the membership's new state and revision.
