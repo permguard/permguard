@@ -11377,7 +11377,7 @@ fn what_the_local_task_had_deleted_before_a_membership_is_said() {
     assert!(
         lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
             && lost[0].contains("acknowledged_retention")
-            && lost[0].ends_with("once this Host's own Control Plane was done with them"),
+            && lost[0].ends_with("once the local task was done with them"),
         "{lost:?}"
     );
 }

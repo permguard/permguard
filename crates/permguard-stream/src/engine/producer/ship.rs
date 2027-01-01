@@ -1520,7 +1520,7 @@ impl<C: RecordCodec> Producer<C> {
                 &run,
                 missing,
                 "deleted under `acknowledged_retention` before a membership covered the stream, \
-                 once this Host's own Control Plane was done with them",
+                 once the local task was done with them",
             );
         }
         if records > 0 {
