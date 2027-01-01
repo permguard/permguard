@@ -16,7 +16,8 @@
 //! A hundred rounds by default; `PERMGUARD_CRASH_ROUNDS` changes it. Built with the
 //! `crash-points` feature only.
 //!
-//! Beside it, a carry of several runs is stopped at each of its writes, one after the other.
+//! Beside it, a carry of several runs is stopped at each of its writes, one after the other, and so
+//! is the end of a membership whose open run its coordinator holds whole.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -374,6 +375,141 @@ fn child_carries_two_stuck_runs() {
         .expect("seconds");
     let (host, ..) = open(&root, at);
     take_over(&carrying(&host));
+}
+
+/// The records the child appends once the membership ended.
+const LATE: [&str; 2] = ["late-1", "late-2"];
+
+/// The open run of a membership that ended with nothing its coordinator lacks, acknowledged whole
+/// or still empty, then appended to, or not, before the next membership fences a run: wherever the
+/// process dies, what was appended is carried, in order, nothing acknowledged before is, and
+/// nothing is left waiting. A run nothing was appended to is never named carried.
+#[test]
+fn a_run_with_nothing_to_carry_when_its_membership_ended_is_judged_when_it_is_carried() {
+    use permguard_host::composition::StreamShipping as _;
+    use permguard_stream::engine::ingest::{Answer, Outcome};
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let clock = i64::try_from(permguard_core::time::unix_now()).expect("in range");
+    let resource = ledger(1).to_string();
+    let mut stopped = 0;
+    for (shipped, late) in [(true, true), (false, true), (true, false)] {
+        for point in CARRY_POINTS {
+            for hit in 1.. {
+                let root = support::scratch("carry-late-crash");
+                let held = {
+                    let (host, ..) = open(&root, clock);
+                    let producer = host.sealer();
+                    let old = shipping(ENDED, 1, &covering);
+                    let held = producer
+                        .open_run(
+                            &ledger(1),
+                            Some(Fence {
+                                membership_id: ENDED,
+                                ..fence()
+                            }),
+                        )
+                        .expect("opened")
+                        .run_id;
+                    producer.due(&old).expect("due");
+                    if shipped {
+                        producer
+                            .append(&ledger(1), &"shipped".to_owned())
+                            .expect("appended");
+                        producer.due(&old).expect("due");
+                        let shipment = producer
+                            .next(&old, &resource, 448 * 1024, u64::MAX)
+                            .expect("next")
+                            .expect("a batch");
+                        let whole = Answer::of(Outcome::Ok, 1).encode().expect("encodes");
+                        producer
+                            .answered(&old, &resource, &shipment, &whole)
+                            .expect("answered");
+                    }
+                    held
+                };
+                let named = if late {
+                    "child_appends_after_its_membership_ended"
+                } else {
+                    "child_carries_two_stuck_runs"
+                };
+                let status = child(named, &root, clock, point, hit);
+                let died = aborted(status);
+                assert!(died || status.success(), "{point} {hit}: {status}");
+
+                let (host, ..) = open(&root, clock);
+                let producer = carrying(&host);
+                take_over(&producer);
+                let runs = producer.produced_runs(&ledger(1)).expect("read");
+                let records = |run: &[u8; 16]| -> Vec<Vec<u8>> {
+                    producer
+                        .produced_records(&ledger(1), run, 1, 10)
+                        .expect("read")
+                        .records
+                        .into_iter()
+                        .map(|(_, bytes)| bytes)
+                        .collect()
+                };
+                let what = format!("shipped {shipped}, late {late}, {point} {hit}");
+                let appended = records(&held).split_off(usize::from(shipped));
+                let receipts = acknowledged(&root).len();
+                assert!(
+                    (receipts..=receipts + usize::from(died)).contains(&appended.len()),
+                    "{what}: {receipts} receipts, {} records",
+                    appended.len()
+                );
+                assert!(died || appended.len() == if late { LATE.len() } else { 0 });
+                let mut carried: Vec<Vec<u8>> = runs
+                    .iter()
+                    .filter(|run| run.run != held && run.last_seq > 0)
+                    .flat_map(|run| records(&run.run))
+                    .collect();
+                let taken = carried.len();
+                carried.dedup();
+                assert_eq!(carried, appended, "{what}");
+                assert!(
+                    taken - carried.len() <= usize::from(died),
+                    "{what}: {taken} records"
+                );
+                assert!(producer.refused().expect("read").is_empty(), "{what}");
+                let _ = std::fs::remove_dir_all(&root);
+                if !died {
+                    break;
+                }
+                stopped += 1;
+            }
+        }
+    }
+    assert!(stopped > 30, "{stopped} deaths");
+}
+
+/// The child: ends the membership, appends to the run it left open, then lets the next one take
+/// the stream.
+#[test]
+#[ignore = "started by its parent, with a crash point"]
+fn child_appends_after_its_membership_ended() {
+    use permguard_host::composition::StreamShipping as _;
+    let root =
+        PathBuf::from(std::env::var(CHILD_DIRECTORY).expect("the parent names the directory"));
+    let at: i64 = std::env::var(CHILD_CLOCK)
+        .expect("the parent names the clock")
+        .parse()
+        .expect("seconds");
+    let (host, ..) = open(&root, at);
+    let producer = carrying(&host);
+    producer.retain(&ENDED, &[]).expect("retained");
+    let mut acks = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(ACKS))
+        .expect("the acknowledgements open");
+    for record in LATE {
+        let receipt = producer
+            .append(&ledger(1), &record.to_owned())
+            .expect("appended");
+        acks.write_all(format!("{} {} {record}\n", hex(&receipt.run_id), receipt.seq).as_bytes())
+            .expect("acknowledged");
+    }
+    take_over(&producer);
 }
 
 /// The child: appends, seals at every third sequence, cutting over to each new key, and rolls over

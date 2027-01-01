@@ -462,13 +462,18 @@ const CARRY: &str = "CARRY";
 const CARRY_NEXT: &str = "CARRY_NEXT";
 /// The runs a stream carried into a fenced successor (BUG-0115): `{1 [run]}`.
 const CARRIED: &str = "CARRIED";
+/// The ended runs whose coordinator had acknowledged every record when their membership ended:
+/// `{1 [run]}`. No other membership ships them, and nothing of them waits or is lost.
+const ACKNOWLEDGED: &str = "ACKNOWLEDGED";
 /// The runs a `dr` restore ended (BUG-0410): `{1 [run]}`. A coordinator may hold more of one
 /// than the snapshot kept, which is what the restore's rollover is for.
 const RESTORE_ENDED: &str = "RESTORE_ENDED";
 /// How many records a carry reads at a time.
 const CARRY_PAGE: usize = 256;
 
-/// A run whose records wait for a live membership's run: those past `done`, up to `through`.
+/// A run whose records a live membership's run takes: those past `done`, up to the last the run
+/// holds once it ended, `through` or a later one. An open run is marked with nothing to take too,
+/// as what is appended to it until then is taken with the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Carry {
     run: [u8; 16],
@@ -613,8 +618,28 @@ fn runs_view(dir: &Dir, name: &str, what: &'static str) -> Result<Vec<[u8; 16]>,
 }
 
 /// The runs `dir`'s stream carried into a fenced successor (BUG-0115).
-pub(super) fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
     runs_view(dir, CARRIED, "a stream's carried runs")
+}
+
+/// The runs of `dir`'s stream whose coordinator holds every record, of a membership that ended.
+fn acknowledged_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+    runs_view(dir, ACKNOWLEDGED, "a stream's acknowledged runs")
+}
+
+/// Names `runs` of `dir`'s stream as held whole by the coordinator of a membership that ended.
+fn note_acknowledged(dir: &Dir, runs: &[[u8; 16]]) -> Result<(), StreamError> {
+    let mut named = acknowledged_runs(dir)?;
+    let before = named.len();
+    for run in runs {
+        if !named.contains(run) {
+            named.push(*run);
+        }
+    }
+    if named.len() > before {
+        replace_view(dir, ACKNOWLEDGED, format::VIEW, &encode_runs(&named)?)?;
+    }
+    Ok(())
 }
 
 /// Names `run` of `dir`'s stream as ended by a `dr` restore (BUG-0410), before it is rolled over.
@@ -767,14 +792,31 @@ impl<C: RecordCodec> Producer<C> {
             }
         };
         if stale {
-            // The open run no membership fenced, unfenced or fenced by the local task, with
-            // records, when the Plane can rewrite them: carried into the run this subscription
-            // fences, so what was recorded before the first membership reaches its coordinator
-            // (BUG-0115). A Host running both Planes carries too: its local task reads the
-            // original and the copy, and its Control Plane reads the original alone, as each copy
-            // names it (BUG-0398). A run the local task rolls over itself, as the first
-            // subscription of the stream, is not carried: no coordinator waits for it. One whose
-            // turn comes after others still pending is carried after them, below.
+            // The open run no membership fenced, unfenced or fenced by the local task, when the
+            // Plane can rewrite its records: carried into the run this subscription fences, so
+            // what was recorded before the first membership reaches its coordinator (BUG-0115),
+            // and what an append adds before the run ends with it. A Host running both Planes
+            // carries too: its local task reads the original and the copy, and its Control Plane
+            // reads the original alone, as each copy names it (BUG-0398). A run the local task
+            // rolls over itself, as the first subscription of the stream, is not carried: no
+            // coordinator waits for it. One whose turn comes after others still pending is carried
+            // after them, below. The open run of a membership that ended is marked as its
+            // subscription leaves; one that had none is marked here.
+            let own = physical
+                .writer()
+                .run
+                .as_ref()
+                .and_then(|run| run.statement.fence.as_ref())
+                .is_some_and(|fence| {
+                    fence.membership_id == subscribed.membership_id
+                        && fence.task_id == subscribed.task_id
+                });
+            // A run of an older epoch of this very task is shipped by its subscription.
+            let left = if own || self.carrier().is_none() {
+                None
+            } else {
+                self.left_open(physical)?
+            };
             {
                 let writer = physical.writer();
                 let carry = writer
@@ -782,7 +824,6 @@ impl<C: RecordCodec> Producer<C> {
                     .as_ref()
                     .filter(|run| {
                         !run.ended
-                            && run.last_seq > 0
                             && subscribed.membership_id != LOCAL_MEMBERSHIP
                             && run
                                 .statement
@@ -795,7 +836,8 @@ impl<C: RecordCodec> Producer<C> {
                         through: run.last_seq,
                         done: 0,
                     })
-                    .filter(|_| self.carrier().is_some());
+                    .filter(|_| self.carrier().is_some())
+                    .or(left);
                 mark_carries(&writer.dir, carry.as_slice())?;
             }
             // The subscription is kept before its run opens, so a restart between the two never
@@ -822,8 +864,100 @@ impl<C: RecordCodec> Producer<C> {
             .clone()
     }
 
+    /// The carry of the open run of `physical` when a membership fences it that holds no
+    /// subscription of it any more, and none is marked: a run opened and never subscribed to
+    /// before its membership ended, or one an earlier build left, which marked an open run only
+    /// with records its coordinator had not acknowledged. Nothing seals such a run, so what lies
+    /// past its last batch was never shipped. With another carry an earlier build left pending,
+    /// this run was not judged then: taken only when none of it was ever sealed, stated otherwise.
+    /// A forked stream is its operator's, and one without a ring ships nothing.
+    fn left_open(&self, physical: &Physical) -> Result<Option<Carry>, StreamError> {
+        let Some(signer) = self.signer.as_deref() else {
+            return Ok(None);
+        };
+        let (run, last_seq, alone) = {
+            let writer = physical.writer();
+            if writer
+                .state
+                .as_ref()
+                .is_some_and(|state| state.forked_at_seq.is_some())
+            {
+                return Ok(None);
+            }
+            let Some(run) = writer.run.as_ref().filter(|run| {
+                !run.ended
+                    && run
+                        .statement
+                        .fence
+                        .as_ref()
+                        .is_some_and(|fence| fence.membership_id != LOCAL_MEMBERSHIP)
+            }) else {
+                return Ok(None);
+            };
+            let run_id = run.statement.run_id;
+            let fence = run.statement.fence.as_ref();
+            let subscribed = subscriptions_held(&writer.dir)?.iter().any(|held| {
+                fence.is_some_and(|fence| {
+                    held.membership_id == fence.membership_id && held.task_id == fence.task_id
+                })
+            });
+            let pending = pending_carries(&writer.dir)?;
+            if subscribed || pending.iter().any(|carry| carry.run == run_id) {
+                return Ok(None);
+            }
+            (run_id, run.last_seq, pending.is_empty())
+        };
+        let sealed = physical
+            .runs(signer, &self.descriptor)?
+            .iter()
+            .find(|(held, ..)| *held == run)
+            .map_or(0, |(.., sealed)| *sealed);
+        Ok((sealed == 0 || alone).then_some(Carry {
+            run,
+            through: last_seq,
+            done: sealed,
+        }))
+    }
+
+    /// The carries of `physical` not finished, each with how many records wait: those its run
+    /// holds now past what is done. One with none, an open run nothing was appended to since its
+    /// coordinator had it whole, is left out.
+    fn waiting(&self, physical: &Physical) -> Result<Vec<(Carry, u64)>, StreamError> {
+        let (pending, open) = {
+            let writer = physical.writer();
+            let open = writer
+                .run
+                .as_ref()
+                .filter(|run| !run.ended)
+                .map(|run| (run.statement.run_id, run.last_seq));
+            (pending_carries(&writer.dir)?, open)
+        };
+        let mut last: Vec<([u8; 16], u64)> = open.into_iter().collect();
+        // One that ended since it was marked, a crash before its carry.
+        if pending
+            .iter()
+            .any(|carry| last.iter().all(|(run, _)| *run != carry.run))
+        {
+            last = Self::journal_runs(physical)?
+                .into_iter()
+                .map(|(run, _, last_seq, ..)| (run, last_seq))
+                .collect();
+        }
+        Ok(pending
+            .into_iter()
+            .filter_map(|carry| {
+                let through = last
+                    .iter()
+                    .find(|(run, _)| *run == carry.run)
+                    .map_or(carry.through, |(_, last_seq)| carry.through.max(*last_seq));
+                let waiting = through.saturating_sub(carry.done);
+                (waiting > 0).then_some((carry, waiting))
+            })
+            .collect())
+    }
+
     /// Carries every run marked, one after the other in the order they were written. The next is
-    /// put under way only once the one before it is named carried, and leaves the list after that:
+    /// put under way only once the one before it is done with, and leaves the list after that:
     /// a restart between any two writes resumes with the same runs in the same order.
     fn carry_pending(&self, physical: &Physical) -> Result<(), StreamError> {
         let Some(rebase) = self.carrier() else {
@@ -835,12 +969,27 @@ impl<C: RecordCodec> Producer<C> {
                 match carry_of(&writer.dir)? {
                     Some(carry) => Some(carry),
                     // A build that knows one carry finished it, and left the others.
-                    None => pending_carries(&writer.dir)?.first().copied(),
+                    None => {
+                        let first = pending_carries(&writer.dir)?.first().copied();
+                        if let Some(first) = &first {
+                            replace_view(&writer.dir, CARRY, format::VIEW, &first.encode()?)?;
+                        }
+                        first
+                    }
                 }
             };
             let Some(carry) = under_way else {
                 return Ok(());
             };
+            // Never into itself: an open run waits for the one that takes its place.
+            if physical
+                .writer()
+                .run
+                .as_ref()
+                .is_some_and(|open| !open.ended && open.statement.run_id == carry.run)
+            {
+                return Ok(());
+            }
             self.carry_run(physical, &rebase, carry)?;
             let writer = physical.writer();
             let waiting: Vec<Carry> = pending_carries(&writer.dir)?
@@ -863,7 +1012,9 @@ impl<C: RecordCodec> Producer<C> {
 
     /// Appends again, to the current run, the records of the run `carry` names that are not yet
     /// carried, each rewritten for its new place by the Plane, the marker kept at every step so a
-    /// restart resumes where it stopped; then names the run carried (BUG-0115).
+    /// restart resumes where it stopped (BUG-0115). What there is to carry is judged now, the run
+    /// ended: the run is named carried before its first record is, and one of which nothing is
+    /// left to carry is named as its coordinator's, never as carried.
     fn carry_run(
         &self,
         physical: &Physical,
@@ -883,6 +1034,23 @@ impl<C: RecordCodec> Producer<C> {
             .iter()
             .find(|held| held.run == run)
             .map_or(through, |held| held.last_seq.max(through));
+        {
+            let writer = physical.writer();
+            let mut carried = carried_runs(&writer.dir)?;
+            if !carried.contains(&run) {
+                if done >= through {
+                    // Empty, the run is nobody's to name.
+                    return if through > 0 {
+                        note_acknowledged(&writer.dir, &[run])
+                    } else {
+                        Ok(())
+                    };
+                }
+                carried.push(run);
+                replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
+            }
+        }
+        let from = done;
         while done < through {
             let page = self.produced_records(&resource, &run, done + 1, CARRY_PAGE)?;
             if page.records.is_empty() {
@@ -916,20 +1084,13 @@ impl<C: RecordCodec> Producer<C> {
                 )?;
             }
         }
-        let writer = physical.writer();
-        let mut carried = carried_runs(&writer.dir)?;
-        if !carried.contains(&run) {
-            carried.push(run);
-            replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
-        }
-        drop(writer);
         tracing::info!(
             event.name = "host.stream.run_carried",
             component = "stream",
             stream = %self.stream_name(),
             resource = %physical.key.resource,
             run = %hex(&run),
-            records = done,
+            records = done - from,
             "the records of a run no live membership fences were carried into the run a live one \
              fences: its coordinator receives them"
         );
@@ -971,13 +1132,16 @@ impl<C: RecordCodec> Producer<C> {
             return Ok(());
         }
         let carried = carried_runs(&physical.writer().dir)?;
-        // A run whose carry is pending is on its way to a coordinator, not lost.
+        // A run whose carry is pending is on its way to a coordinator, not lost; one the
+        // coordinator of an ended membership holds whole never was.
         let carrying = pending_carries(&physical.writer().dir)?;
+        let acknowledged = acknowledged_runs(&physical.writer().dir)?;
         for (run, fence, last, _) in runs {
             if *last == 0
                 || *fence == Some(subscribed.membership_id)
                 || carried.contains(run)
                 || carrying.iter().any(|carry| carry.run == *run)
+                || acknowledged.contains(run)
             {
                 continue;
             }
@@ -1658,8 +1822,8 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         // Records a membership that ended never had acknowledged, waiting for a live one to carry
         // them to its coordinator: not shipped until then, and said so (BUG-0198, BUG-0164).
         for physical in self.every().map_err(wrap)? {
-            let writer = physical.writer();
-            for carry in pending_carries(&writer.dir).map_err(wrap)? {
+            for (carry, waiting) in self.waiting(&physical).map_err(wrap)? {
+                let writer = physical.writer();
                 let fence = writer
                     .run
                     .as_ref()
@@ -1673,7 +1837,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     state: format!(
                         "{} record(s) of run {} wait for a live membership covering the stream to \
                          carry them to its coordinator",
-                        carry.through.saturating_sub(carry.done),
+                        waiting,
                         hex(&carry.run)
                     ),
                 });
@@ -2231,6 +2395,24 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 (true, Some(signer)) => physical.runs(signer, &self.descriptor).map_err(wrap)?,
                 _ => Vec::new(),
             };
+            let fenced_by_it = |run: &&super::Run| {
+                !run.ended
+                    && run.statement.fence.as_ref().is_some_and(|fence| {
+                        fence.membership_id == *membership_id && !task_ids.contains(&fence.task_id)
+                    })
+            };
+            // Its open run without a subscription of it: marked too, when none is.
+            if carrier
+                && physical
+                    .writer()
+                    .run
+                    .as_ref()
+                    .filter(fenced_by_it)
+                    .is_some()
+            {
+                let left = self.left_open(&physical).map_err(wrap)?;
+                mark_carries(&physical.writer().dir, left.as_slice()).map_err(wrap)?;
+            }
             let writer = physical.writer();
             let dir = subscriptions_dir(&writer.dir).map_err(wrap)?;
             let held = subscriptions_of(&writer.dir).map_err(wrap)?;
@@ -2256,19 +2438,12 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             // run no membership fenced, so decisions answered while it ended still reach a
             // coordinator (BUG-0198, BUG-0164), on a Host running both Planes too, whose Control
             // Plane reads the original alone (BUG-0398). Marked now, while what it acknowledged is
-            // still known.
+            // still known, and whether or not anything waits: what is appended to it until the
+            // next membership fences a run is its to carry too.
             let open = writer
                 .run
                 .as_ref()
-                .filter(|run| {
-                    !run.ended
-                        && run.statement.fence.as_ref().is_some_and(|fence| {
-                            leaving.iter().any(|subscription| {
-                                fence.membership_id == subscription.membership_id
-                                    && fence.task_id == subscription.task_id
-                            })
-                        })
-                })
+                .filter(fenced_by_it)
                 .map(|run| (run.statement.run_id, run.last_seq));
             // And every other run the ended membership fenced, open or ended, oldest first: each
             // of its epochs opened one, and the first its coordinator did not take held back the
@@ -2281,16 +2456,25 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 .map(|(run, _, last, _)| (*run, *last))
                 .collect();
             fenced.extend(open);
-            let waiting: Vec<Carry> = fenced
+            let (marked, whole): (Vec<Carry>, Vec<Carry>) = fenced
                 .into_iter()
                 .map(|(run, through)| Carry {
                     run,
                     through,
                     done: acked(&run),
                 })
-                .filter(|carry| carrier && carry.done < carry.through)
+                .partition(|carry| {
+                    carry.done < carry.through || open.is_some_and(|(held, _)| held == carry.run)
+                });
+            let whole: Vec<[u8; 16]> = whole
+                .iter()
+                .filter(|carry| carry.through > 0)
+                .map(|carry| carry.run)
                 .collect();
-            mark_carries(&writer.dir, &waiting).map_err(wrap)?;
+            note_acknowledged(&writer.dir, &whole).map_err(wrap)?;
+            if carrier {
+                mark_carries(&writer.dir, &marked).map_err(wrap)?;
+            }
             for subscription in leaving {
                 dir.unlink(
                     &file_name(&subscription.membership_id, &subscription.task_id).map_err(wrap)?,

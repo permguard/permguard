@@ -10883,9 +10883,215 @@ fn every_stuck_run_of_an_ended_membership_is_carried_in_order() {
     }
     let stated = producer.stated.lock().expect("lock");
     assert!(
-        runs[1..].iter().all(|run| !stated.contains_key(run)),
-        "a carried run is not stated as unshipped"
+        runs.iter().all(|run| !stated.contains_key(run)),
+        "neither a carried run nor one acknowledged whole is stated as unshipped"
     );
+}
+
+/// The stream's refusals on health that name records waiting for a live membership.
+fn waiting_for_a_membership(producer: &Producer<Text>) -> Vec<String> {
+    producer
+        .refused()
+        .expect("read")
+        .into_iter()
+        .filter(|refusal| refusal.state.contains("wait for a live membership"))
+        .map(|refusal| refusal.state)
+        .collect()
+}
+
+/// The records of `run`, as their bytes.
+fn records_of(producer: &Producer<Text>, run: &[u8; 16]) -> Vec<Vec<u8>> {
+    producer
+        .produced_records(&ledger(1), run, 1, 10)
+        .expect("read")
+        .records
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect()
+}
+
+/// What a membership that ended leaves in the open run is judged when the next one fences a run,
+/// not when it ended: a run acknowledged whole then, or still empty, and appended to afterwards, is
+/// carried from there on, and only from there. Until something is appended nothing waits, and a run
+/// of which nothing was left is neither named carried nor stated as lost.
+#[test]
+fn what_is_appended_to_the_open_run_after_its_membership_ended_is_carried() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for (tag, shipped, late) in [
+        ("whole-late", &["shipped"][..], &["late-1", "late-2"][..]),
+        ("empty-late", &[][..], &["late-1", "late-2"][..]),
+        ("whole-quiet", &["shipped"][..], &[][..]),
+        ("empty-quiet", &[][..], &[][..]),
+    ] {
+        // Under this build, and under an earlier one that marked nothing, then this one.
+        for earlier in [false, true]
+            .into_iter()
+            .take(1 + usize::from(!late.is_empty()))
+        {
+            let host = Host::new(&format!("ended-open-{tag}-{earlier}"));
+            let coordinator = Host::new(&format!("ended-open-{tag}-{earlier}-c"));
+            let consumer = consumer_on(&coordinator);
+            let open = || {
+                let producer = host.sealer();
+                producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+                producer
+            };
+            let mut producer = open();
+            let old = subscribed_by(ENDED, &covering, 1);
+            let new = subscribed_by(MEMBERSHIP, &covering, 1);
+            let held = producer
+                .open_run(
+                    &ledger(1),
+                    Some(Fence {
+                        membership_id: ENDED,
+                        task_id: "decisions".to_owned(),
+                        epoch: 1,
+                    }),
+                )
+                .expect("opened")
+                .run_id;
+            producer.due(&old).expect("due");
+            for record in shipped {
+                producer
+                    .append(&ledger(1), &(*record).to_owned())
+                    .expect("appended");
+                assert_eq!(
+                    pump_as(&producer, &consumer, &host, &old),
+                    vec![Outcome::Ok]
+                );
+            }
+
+            producer.retain(&ENDED, &[]).expect("dropped");
+            assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+            if earlier {
+                // What a build before this one leaves: no mark on such a run, no subscription.
+                drop(producer);
+                std::fs::remove_file(host.producer_dir(&ledger(1)).join("CARRY"))
+                    .expect("the mark");
+                producer = open();
+            }
+            for record in late {
+                assert_eq!(
+                    producer
+                        .append(&ledger(1), &(*record).to_owned())
+                        .expect("appended")
+                        .run_id,
+                    held,
+                    "{tag}: no membership fenced another run yet"
+                );
+            }
+            // Every round drops it again.
+            producer.retain(&ENDED, &[]).expect("dropped");
+            let waiting = waiting_for_a_membership(&producer);
+            if late.is_empty() {
+                assert_eq!(waiting, Vec::<String>::new(), "{tag}");
+            } else {
+                assert_eq!(waiting.len(), 1, "{tag}: {waiting:?}");
+                assert!(
+                    waiting[0].starts_with(&format!("2 record(s) of run {} ", hex(&held))),
+                    "{tag}: {waiting:?}"
+                );
+            }
+
+            pump_as(&producer, &consumer, &host, &new);
+            assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+            let successor = producer
+                .produced_runs(&ledger(1))
+                .expect("read")
+                .into_iter()
+                .map(|run| run.run)
+                .find(|run| *run != held)
+                .expect("a successor");
+            let carried: Vec<Vec<u8>> = late.iter().map(|text| text.as_bytes().to_vec()).collect();
+            assert_eq!(records_of(&producer, &successor), carried, "{tag}");
+            assert_eq!(
+                consumer
+                    .acked(&ledger(1), host.identity.host_id(), successor)
+                    .expect("acked"),
+                carried.len() as u64,
+                "{tag}: at the coordinator"
+            );
+            assert_eq!(
+                host.producer_dir(&ledger(1)).join("CARRIED").exists(),
+                !late.is_empty(),
+                "{tag}: a run is named carried when something of it was"
+            );
+            assert!(
+                !producer.stated.lock().expect("lock").contains_key(&held),
+                "{tag}: nothing of it was lost"
+            );
+        }
+    }
+}
+
+/// A run opened under the fence of a membership that ended before its subscription of the stream
+/// was kept, and the one a `dr` restore opens in the place of a run its membership left: what they
+/// hold is carried too, no subscription naming them.
+#[test]
+fn a_run_of_an_ended_membership_without_its_subscription_is_carried() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for restored in [false, true] {
+        let host = Host::new(&format!("ended-unsubscribed-{restored}"));
+        let coordinator = Host::new(&format!("ended-unsubscribed-{restored}-c"));
+        let consumer = consumer_on(&coordinator);
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        let old = subscribed_by(ENDED, &covering, 1);
+        let new = subscribed_by(MEMBERSHIP, &covering, 1);
+        producer
+            .open_run(
+                &ledger(1),
+                Some(Fence {
+                    membership_id: ENDED,
+                    task_id: "decisions".to_owned(),
+                    epoch: 1,
+                }),
+            )
+            .expect("opened");
+        let mut expected = vec![b"before".to_vec()];
+        producer
+            .append(&ledger(1), &"before".to_owned())
+            .expect("appended");
+        if restored {
+            producer.due(&old).expect("due");
+            producer.retain(&ENDED, &[]).expect("dropped");
+            producer.succeed_restored().expect("restored");
+            producer
+                .append(&ledger(1), &"after".to_owned())
+                .expect("appended");
+            expected.push(b"after".to_vec());
+        }
+        producer.retain(&ENDED, &[]).expect("dropped");
+        assert_eq!(
+            waiting_for_a_membership(&producer).len(),
+            expected.len(),
+            "each run is named while it waits"
+        );
+        let left: Vec<[u8; 16]> = producer
+            .produced_runs(&ledger(1))
+            .expect("read")
+            .into_iter()
+            .map(|run| run.run)
+            .collect();
+        pump_as(&producer, &consumer, &host, &new);
+        let carried: Vec<Vec<u8>> = producer
+            .produced_runs(&ledger(1))
+            .expect("read")
+            .into_iter()
+            .filter(|run| !left.contains(&run.run))
+            .flat_map(|run| records_of(&producer, &run.run))
+            .collect();
+        assert_eq!(carried, expected, "restored: {restored}");
+        assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+        let stated = producer.stated.lock().expect("lock");
+        assert!(left.iter().all(|run| !stated.contains_key(run)));
+    }
 }
 
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with

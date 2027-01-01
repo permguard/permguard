@@ -185,6 +185,8 @@ is cut.
 - **Every run an ended membership left behind is carried to the Control Plane, not the latest alone.**
   A stream that ships nothing more begins a run at each revision of its membership, and only the last of them was carried once the membership was revoked: the records of the ones before stayed on the Host.
   Now each run with records its Control Plane never acknowledged is carried, the oldest first, into the run of the membership the space joins next; one wholly acknowledged is not.
+  What is recorded in the run still open after its membership ended, until the space joins again, is carried too, whatever that run had to carry at that moment: before, one acknowledged whole or still empty was left where it was, and only a WARN said so.
+  A run its Control Plane acknowledged whole is no longer named at WARN, or under `degraded`, as one that ships nothing.
   A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.
   A membership revoked under an earlier version has left the acknowledgements of its earlier runs behind, so the one run it had marked is carried, as before.
 
