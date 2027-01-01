@@ -380,6 +380,19 @@ pub trait TaskHandler: Send + Sync {
     /// Answers one message's body, or refuses it with a stable code; the session stays open.
     fn handle(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal>;
 
+    /// Starts the run `start` is the anchor of past its beginning, for the local task: a server
+    /// that comes to run both sides holds runs whose first records it had deleted. Called in this
+    /// process alone, before the batch that follows the anchor; no message of a session reaches
+    /// it, and a consumer takes no other run but from its first record. Refused by a handler that
+    /// keeps no run.
+    fn start(&self, context: &TaskContext, start: &[u8]) -> Result<(), Refusal> {
+        let _ = (context, start);
+        Err(Refusal {
+            code: codes::host::NOT_SERVED_YET,
+            reason: "this task starts no run past its beginning".to_owned(),
+        })
+    }
+
     /// [`TaskHandler::handle`] for a handler that may report an incident on the membership it
     /// answers for (WP-5.3); what the session calls.
     fn handle_with(

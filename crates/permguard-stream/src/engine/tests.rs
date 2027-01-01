@@ -12149,6 +12149,338 @@ fn a_stream_that_cannot_be_read_stops_no_other() {
     }
 }
 
+/// A membership that leaves the streams, ignored, and is in force again under its own id: what its
+/// coordinator has whole is not asked for again, whether or not a collection deleted it since, and
+/// what was recorded meanwhile ships, each record once.
+#[test]
+fn a_membership_back_in_force_goes_on_from_what_its_coordinator_has() {
+    use permguard_host::composition::StreamAppender as _;
+
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    for deleted in [false, true] {
+        let host = Host::new(&format!("back-in-force-{deleted}"));
+        let coordinator = Host::new(&format!("back-in-force-{deleted}-c"));
+        let consumer = consumer_on(&coordinator);
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        let append = |text: &str| {
+            producer
+                .append(&ledger(1), &text.to_owned())
+                .expect("appended")
+                .run_id
+        };
+        let mut runs = Vec::new();
+        for epoch in [1, 2] {
+            let of = subscribed_by(MEMBERSHIP, &covering, epoch);
+            producer.due(&of).expect("due");
+            runs.push(append(&format!("epoch-{epoch}")));
+            assert_eq!(
+                pump_as(&producer, &consumer, &host, &of),
+                [Outcome::Ok],
+                "epoch {epoch}"
+            );
+        }
+        if deleted {
+            assert_eq!(collected(&producer), 2, "both runs");
+        }
+        producer.retain(&MEMBERSHIP, &[]).expect("ignored");
+        append("meanwhile");
+
+        let back = subscribed_by(MEMBERSHIP, &covering, 2);
+        assert_eq!(
+            pump_as(&producer, &consumer, &host, &back),
+            [Outcome::Ok],
+            "deleted {deleted}: what is new, in one batch"
+        );
+        let host_id = host.identity.host_id();
+        let acked = |run| consumer.acked(&ledger(1), host_id, run).expect("acked");
+        assert_eq!((acked(runs[0]), acked(runs[1])), (1, 2));
+        assert!(producer.due(&back).expect("due").is_empty());
+        assert!(producer.refused().expect("read").is_empty());
+        assert!(producer.behind().expect("read").is_empty());
+        // And a collection goes past them again.
+        assert!(collected(&producer) > 0, "nothing holds it back");
+    }
+}
+
+/// A run another membership's run took the rest of, after its own had left: back in force, its own
+/// neither asks for it again nor, when it leaves once more, names its coordinator as having it.
+#[test]
+fn a_membership_back_in_force_leaves_a_run_another_one_carried() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const NEXT: [u8; 16] = [7; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let host = Host::new("back-after-carry");
+    let (first, second) = (
+        Host::new("back-after-carry-a"),
+        Host::new("back-after-carry-b"),
+    );
+    let (first, second) = (consumer_on(&first), consumer_on(&second));
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    let append = |text: &str| {
+        producer
+            .append(&ledger(1), &text.to_owned())
+            .expect("appended")
+            .run_id
+    };
+    let (own, next) = (
+        subscribed_by(MEMBERSHIP, &covering, 1),
+        subscribed_by(NEXT, &covering, 1),
+    );
+    producer.due(&own).expect("due");
+    let run = append("taken");
+    pump_as(&producer, &first, &host, &own);
+    append("left");
+    producer.retain(&MEMBERSHIP, &[]).expect("ignored");
+    assert_eq!(pump_as(&producer, &second, &host, &next), [Outcome::Ok]);
+    producer.retain(&NEXT, &[]).expect("revoked");
+
+    append("after");
+    assert_eq!(pump_as(&producer, &first, &host, &own), [Outcome::Ok]);
+    assert_eq!(
+        first
+            .acked(&ledger(1), host.identity.host_id(), run)
+            .expect("acked"),
+        1,
+        "what the other membership's coordinator has is not sent to this one"
+    );
+    assert!(producer.due(&own).expect("due").is_empty());
+    producer.retain(&MEMBERSHIP, &[]).expect("ignored again");
+    let acknowledged =
+        std::fs::read(host.producer_dir(&ledger(1)).join("ACKNOWLEDGED")).unwrap_or_default();
+    assert!(
+        !acknowledged.windows(16).any(|held| held == run),
+        "its coordinator has one record of two"
+    );
+}
+
+/// A Data Plane server that comes to run a Control Plane too: its own reader is newer than the runs
+/// the stream holds, whose first records a collection had deleted once their coordinator had them.
+/// It reads each from what is left, the gap below it answered with its anchor as one its own
+/// retention made is, goes on after it, and bounds the next collection no more than it should.
+#[test]
+fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
+    use permguard_host::composition::StreamAppender as _;
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let of = |epoch| subscribed_by(MEMBERSHIP, &covering, epoch);
+    for restarted in [false, true] {
+        let host = Host::new(&format!("late-local-{restarted}"));
+        let coordinator = Host::new(&format!("late-local-{restarted}-c"));
+        let remote = consumer_on(&coordinator);
+        let open = || {
+            let producer = Arc::new(host.sealer());
+            producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+            producer
+        };
+        let producer = open();
+        let append = |producer: &Producer<Text>, text: &str| {
+            producer
+                .append(&ledger(1), &text.to_owned())
+                .expect("appended")
+                .run_id
+        };
+        // A run acknowledged and deleted whole, and one with a part left.
+        producer.due(&of(1)).expect("due");
+        let whole = append(&producer, "gone-with-its-run");
+        pump_as(&producer, &remote, &host, &of(1));
+        producer.due(&of(2)).expect("due");
+        append(&producer, "gone-1");
+        let run = append(&producer, "gone-2");
+        pump_as(&producer, &remote, &host, &of(2));
+        assert_eq!(collected(&producer), 2);
+        append(&producer, "left-1");
+        pump_as(&producer, &remote, &host, &of(2));
+        append(&producer, "left-2");
+        assert_ne!(whole, run);
+
+        // The server starts again with a Control Plane of its own.
+        drop(producer);
+        let own = Arc::new(consumer_on(&host));
+        let local = |producer: &Arc<Producer<Text>>| {
+            LocalShipping::new(
+                Arc::clone(producer) as Arc<dyn StreamShipping>,
+                vec![(
+                    (TaskType::DECISIONS_SHIP, 1),
+                    Arc::new(super::ingest::Ingest {
+                        receipt: None,
+                        consumer: Arc::clone(&own),
+                        keys: Arc::new(permguard_host::membership::local::LocalKeys {
+                            ring: Arc::clone(&host.attest),
+                        }),
+                    })
+                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                )],
+                host.identity.host_id(),
+                Arc::clone(&host.attest),
+            )
+        };
+        let mut producer = open();
+        if restarted {
+            // Stopped once the run was named and before its first batch was taken.
+            producer
+                .due(&local_subscribed(
+                    &permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
+                ))
+                .expect("due");
+            drop(producer);
+            producer = open();
+        }
+        let shipping = local(&producer);
+        assert!(shipping.ship_due().shipped >= 1, "restarted {restarted}");
+        append(&producer, "left-3");
+        assert!(shipping.ship_due().shipped >= 1, "and what comes after");
+        assert_eq!(shipping.ship_due().shipped, 0);
+
+        let host_id = host.identity.host_id();
+        let page = own
+            .read(&ledger(1), host_id, run, 1, 10)
+            .expect("read from the start");
+        let texts: Vec<(u64, String)> = page.records;
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(seq, text)| (*seq, text.as_str()))
+                .take(2)
+                .collect::<Vec<_>>(),
+            [(3, "left-1"), (4, "left-2")]
+        );
+        let gap = page.gap.expect("never answered as whole");
+        assert_eq!((gap.low_watermark, gap.anchor.through), (3, 2));
+        assert_eq!(gap.anchor.run, run);
+        let held = producer
+            .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+            .expect("read")
+            .expect("held");
+        assert_eq!(held.state, SubscriptionState::Active);
+        assert_eq!(held.acked(&whole), 1, "nothing is left of it to read");
+        assert!(!host.producer_dir(&ledger(1)).join("STARTED").exists());
+        assert!(producer.unread(&local_subscribed(&covering)).is_empty());
+
+        // A consumer that loses what it acknowledged is still an incident, never started again.
+        let bare = Host::new(&format!("late-local-{restarted}-bare"));
+        drop(shipping);
+        producer.due(&of(2)).expect("due");
+        pump_as(&producer, &remote, &host, &of(2));
+        assert!(collected(&producer) > 0, "all of it");
+        append(&producer, "after-the-loss");
+        let lost = LocalShipping::new(
+            Arc::clone(&producer) as Arc<dyn StreamShipping>,
+            vec![(
+                (TaskType::DECISIONS_SHIP, 1),
+                Arc::new(super::ingest::Ingest {
+                    receipt: None,
+                    consumer: Arc::new(consumer_on(&bare)),
+                    keys: Arc::new(permguard_host::membership::local::LocalKeys {
+                        ring: Arc::clone(&host.attest),
+                    }),
+                }) as Arc<dyn permguard_host::membership::task::TaskHandler>,
+            )],
+            host.identity.host_id(),
+            Arc::clone(&host.attest),
+        );
+        lost.ship_due();
+        let held = producer
+            .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+            .expect("read")
+            .expect("held");
+        assert!(
+            matches!(&held.state, SubscriptionState::Stopped { reason } if reason == permguard_core::codes::stream::ACK_BEHIND),
+            "{:?}",
+            held.state
+        );
+    }
+}
+
+/// Only the local task starts a run past its beginning, and only with an anchor of the stream.
+#[test]
+fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
+    use permguard_host::membership::task::TaskHandler as _;
+
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let host = Host::new("start-alone");
+    let coordinator = Host::new("start-alone-c");
+    let remote = consumer_on(&coordinator);
+    let producer = host.sealer();
+    let of = subscribed_by(MEMBERSHIP, &covering, 1);
+    producer.due(&of).expect("due");
+    let run = producer
+        .append(&ledger(1), &"gone".to_owned())
+        .expect("appended")
+        .run_id;
+    pump_as(&producer, &remote, &host, &of);
+    assert_eq!(collected(&producer), 1);
+    let local = local_subscribed(&covering);
+    producer.due(&local).expect("due");
+    producer
+        .append(&ledger(1), &"left".to_owned())
+        .expect("appended");
+    let resource = ledger(1).to_string();
+    let shipment = producer
+        .next(&local, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("a batch");
+    let start = shipment.start.expect("the run has lost its first record");
+
+    let own = Arc::new(consumer_on(&host));
+    let ingest = super::ingest::Ingest {
+        receipt: None,
+        consumer: Arc::clone(&own),
+        keys: Arc::new(permguard_host::membership::local::LocalKeys {
+            ring: Arc::clone(&host.attest),
+        }),
+    };
+    let context = |membership_id, resource: String| permguard_host::membership::task::TaskContext {
+        membership_id,
+        task_id: "decisions".to_owned(),
+        task_type: TaskType::DECISIONS_SHIP,
+        version: 1,
+        epoch: 1,
+        resource,
+        selector: covering.clone(),
+        member: host.identity.host_id(),
+        member_plane_id: *permguard_host_core::rings::space_of(host.attest.id())
+            .expect("a space's ring")
+            .as_bytes(),
+        request_id: "start".to_owned(),
+        limits: permguard_host::membership::record::Limits {
+            max_body_bytes: 1 << 20,
+            max_concurrency: 1,
+            max_rate_per_minute: 60,
+            max_batch_records: 100,
+            retention_seconds: 0,
+        },
+        channel_binding: [0; 32],
+    };
+    let held = || {
+        own.acked(&ledger(1), host.identity.host_id(), run)
+            .expect("acked")
+    };
+    let nobody = permguard_host::membership::local::LOCAL_MEMBERSHIP;
+    let refused = ingest
+        .start(&context(MEMBERSHIP, resource.clone()), &start)
+        .expect_err("a member's run is taken from its first record");
+    assert_eq!(refused.code, permguard_core::codes::stream::BATCH_REJECTED);
+    ingest
+        .start(&context(nobody, ledger(2).to_string()), &start)
+        .expect_err("the anchor of another stream");
+    assert_eq!(held(), 0);
+    ingest
+        .start(&context(nobody, resource.clone()), &start)
+        .expect("started");
+    assert_eq!(held(), 1);
+    ingest
+        .handle(&context(nobody, resource.clone()), &shipment.body)
+        .expect("taken");
+    ingest
+        .start(&context(nobody, resource), &start)
+        .expect("begun already");
+    assert_eq!(held(), 2, "left as it is");
+}
+
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with
 /// its runs opened for each hold, the path the consumer takes on a backend any instance may
 /// write: what it keeps between holds is never what decides.

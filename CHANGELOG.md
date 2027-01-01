@@ -209,6 +209,11 @@ is cut.
   How many records that is, and of which run, is kept on the volume before the carry goes past them: it is said again at every restart, wherever a stop cut the carry, and such a run is never taken for one its Control Plane acknowledged.
   Set it longer to keep it longer.
   A stream an identity reset left behind counts what waited for a carry in each of its runs, in `host.stream.retired_unshipped` and as `retired` in `host streams list`: before, its newest run alone, and nothing of it once the server's own Control Plane had it.
+- **A reader that comes late to a stream reads it from what is left.**
+  Where the first records of a run had been acknowledged and deleted, a subscription newer than the run asked for the first one at every pass, and the stream shipped nothing more to it, with nothing on health.
+  Two cases led there: a Data Plane server that comes to run a Control Plane too, whose task toward its own started on a run already collected, and a membership ignored while the server ran one and in force again after it.
+  Now a run its Control Plane acknowledged whole, or that was carried into the run of another membership, is done, and any other is read from the first record left; `host.stream.run_started_late` at INFO says where it starts.
+  Only the server's own Control Plane is given a run from past its beginning, in the same process: one reached over the network refuses such a batch `out_of_order`, as before.
 - **On a Host of several spaces, a change to a membership is answered as done once it is.**
   Where one server runs a Control Plane and a Data Plane, or several of either, `host members approve`, `reject`, `record`, `suspend`, `resume`, `fence` and `revoke run` changed the membership and then answered `invalid_argument`, asking for the space that `--space` had named.
   They now answer the membership's new state and revision.

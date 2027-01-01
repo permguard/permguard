@@ -459,7 +459,11 @@ impl LocalShipping {
             LOCAL_BATCH_RECORDS,
         )? {
             let context = self.context(task, subscription.epoch, resource);
-            match handler.handle(&context, &shipment.body) {
+            let started = match &shipment.start {
+                Some(start) => handler.start(&context, start),
+                None => Ok(()),
+            };
+            match started.and_then(|()| handler.handle(&context, &shipment.body)) {
                 Ok(answer) => {
                     round.shipped += 1;
                     if !self
@@ -857,6 +861,7 @@ mod tests {
                 run: [1; 16],
                 first_seq: *sent,
                 last_seq: *sent,
+                start: None,
             }))
         }
 

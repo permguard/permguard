@@ -119,8 +119,9 @@ pub fn export(runs: &dyn Runs) -> Result<store::Exported, StreamError> {
 const ADMITTED: u16 = 4;
 const FORKED: &str = "FORKED";
 const STATE: &str = "STATE";
-/// A run imported from past its beginning (BUG-0128): its first sequence and the digest it chains
-/// from, as the coordinator's checkpoint named them.
+/// A run started past its beginning: its first sequence and the digest it chains from, as the
+/// coordinator's checkpoint named them for one imported (BUG-0128), or as the anchor of the same
+/// process's producer does for one the local task reads only from there.
 pub(crate) const START: &str = "START";
 const SIGNERS: &str = "signers.cbor";
 const STATEMENTS: &str = "statements";
@@ -273,6 +274,32 @@ fn decode_admitted(bytes: &[u8]) -> Result<(u64, u64), StreamError> {
 }
 
 impl Held {
+    /// Whether the run holds a record, or held one it deleted: a start cut short by a stop, its
+    /// STATE not written, is none, and is made again.
+    fn begun(&self) -> bool {
+        !self.groups.is_empty() || self.oldest_retained > 1
+    }
+
+    /// Starts the run at `first_seq`, which chains from `previous_head`: nothing below it is held.
+    fn start(&mut self, first_seq: u64, previous_head: &str) -> Result<(), StreamError> {
+        let start = encode_start(first_seq, previous_head)?;
+        decode_start(&start)?;
+        self.store.replace_view(START, &start)?;
+        self.store.replace_view(
+            STATE,
+            &ConsumerState {
+                acked: first_seq - 1,
+                oldest_retained: first_seq,
+                opened: self.opened,
+            }
+            .encode()?,
+        )?;
+        self.acked = first_seq - 1;
+        self.last = previous_head.to_owned();
+        self.oldest_retained = first_seq;
+        Ok(())
+    }
+
     /// The records held from `from` through `to`, read from the frame `from` is in.
     fn records(&self, from: u64, to: u64) -> Result<Vec<(u64, Vec<u8>)>, StreamError> {
         let at = self.groups.partition_point(|(first, _)| *first <= from);
@@ -703,6 +730,47 @@ impl<C: RecordCodec> Consumer<C> {
             }
             .encode()?,
         )?;
+        Ok(())
+    }
+
+    /// Starts the run of `resource` and `producer` that `anchor` is of past its beginning, for the
+    /// local task: what the producer of this same process keeps of the records it deleted before
+    /// the task read the stream, kept here as what this consumer deletes itself is, so a read from
+    /// the start answers the gap and its anchor, never the run as whole. A run already begun, and
+    /// one of a producer marked forked, is left as it is.
+    pub(super) fn start_after(
+        &self,
+        resource: &str,
+        producer: HostId,
+        anchor: &[u8],
+    ) -> Result<(), StreamError> {
+        let resource =
+            Resource::parse(resource).map_err(|error| StreamError::Invalid(error.to_string()))?;
+        let key = self.descriptor.key(&resource, producer)?;
+        let bytes = anchor;
+        let anchor = super::anchor::Anchor::decode(bytes)?;
+        let checkpoint = SealedBatch::decode(&anchor.checkpoint)?.envelope_unverified()?;
+        if anchor.resource != key.resource
+            || checkpoint.run != hex(&anchor.run)
+            || checkpoint.last_seq != anchor.through
+            || checkpoint.head != anchor.terminal_head
+            || anchor.covering.last() != Some(&super::anchor::envelope_digest(&checkpoint)?)
+        {
+            return Err(StreamError::Invalid(format!(
+                "the anchor of run {} is not one of this stream's",
+                hex(&anchor.run)
+            )));
+        }
+        if self.mark(&key)?.is_some() {
+            return Ok(());
+        }
+        self.with_held(&key, anchor.run, true, |held| {
+            if held.begun() {
+                return Ok(());
+            }
+            held.store.replace_view(super::anchor::ANCHOR, bytes)?;
+            held.start(anchor.low_watermark, &anchor.terminal_head)
+        })?;
         Ok(())
     }
 

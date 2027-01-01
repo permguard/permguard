@@ -659,7 +659,7 @@ Which coordinator a member follows is its Host's own: `control replace` and `con
 One it cannot end keeps no other in force: the release is then refused, naming each that is not known to have ended, with its status and why, and each that ended; asked again, it ends what is left.
 One that ended by itself meanwhile, revoked at its Control Plane or by another call, is over and refuses nothing.
 `control replace` does the same with the memberships of the Control Plane it leaves, and joins the new one once none of them is in force.
-So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
+Each membership it holds is its Host's too: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
 At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission is accepted on the other side.
 `control replace` moves one space: on a Host where several follow a Control Plane, `--space` beside `--host` names it, refused `invalid_argument` with their identifiers without it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.
@@ -826,6 +826,9 @@ Every task of the membership stops until then, not its shipping alone:
 
 Decisions then go on by themselves, and what was recorded and never acknowledged, decisions answered up to the first refusal included, is sealed again under the Data Plane's own keys and reaches the Control Plane.
 The batches as they were sealed first stay on the Host until it has reached it: no collection deletes what waits.
+
+A Data Plane server that comes to run a Control Plane too offers that one its streams from what they still hold: what was deleted before then, the Control Plane it follows had acknowledged.
+`host.stream.run_started_late` at INFO names the run, how many records were deleted and where the reading starts; nothing is lost and nothing is `degraded` for it.
 
 On a server that runs a Control Plane beside the Data Plane, what is recorded while no membership exists at all goes to that Control Plane alone, which holds it where it holds the ledger and refuses it where it does not.
 A collection, hourly and at each start, deletes it from the Data Plane once `operations.streams.acknowledged_retention` has passed since that one was done with it, `0s` by default, and a membership joined later is sent what is left.

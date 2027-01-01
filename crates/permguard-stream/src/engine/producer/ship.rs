@@ -532,6 +532,10 @@ const REFUSED: &str = "REFUSED";
 /// The records this Host's own Control Plane refused, as [`Unheld`]: it holds no such ledger, as
 /// of a Data Plane that follows another. The local task is done with them and nobody has them.
 const REFUSED_HERE: &str = "REFUSED_HERE";
+/// The runs the local task reads from past their beginning, their first records deleted before it
+/// read the stream: `{1 [run]}`, each until its consumer has the first batch there is. What tells
+/// such a run from one whose consumer lost what it had acknowledged, which is an incident.
+const STARTED: &str = "STARTED";
 /// The runs a `dr` restore ended (BUG-0410): `{1 [run]}`. A coordinator may hold more of one
 /// than the snapshot kept, which is what the restore's rollover is for.
 const RESTORE_ENDED: &str = "RESTORE_ENDED";
@@ -819,6 +823,25 @@ fn note_unheld(
         &encode(vec![(1, Value::Array(named))])?,
     )?;
     Ok(())
+}
+
+/// The runs of `dir`'s stream the local task starts past their beginning.
+fn started_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+    runs_view(dir, STARTED, "a stream's runs started past their beginning")
+}
+
+fn keep_started(dir: &Dir, runs: &[[u8; 16]]) -> Result<(), StreamError> {
+    if runs.is_empty() {
+        dir.unlink(STARTED)?;
+        return Ok(());
+    }
+    replace_view(dir, STARTED, format::VIEW, &encode_runs(runs)?)?;
+    Ok(())
+}
+
+/// The directory of the batches of `run` in `dir`'s stream.
+fn run_dir(dir: &Dir, run: &[u8; 16]) -> Result<Dir, StreamError> {
+    Ok(dir.subdir(BATCHES, true)?.subdir(&hex(run), true)?)
 }
 
 /// Names `run` of `dir`'s stream as ended by a `dr` restore (BUG-0410), before it is rolled over.
@@ -1117,6 +1140,8 @@ impl<C: RecordCodec> Producer<C> {
         // one, and the first its coordinator did not take held back the ones after it. One judged
         // when another of its tasks left is not judged again.
         let acknowledged = acknowledged_runs(&writer.dir)?;
+        // Nor is one another membership's run took the rest of, which its coordinator never had.
+        let carried = carried_runs(&writer.dir)?;
         let mut fenced: Vec<([u8; 16], u64)> = views
             .iter()
             .filter(|view| {
@@ -1125,6 +1150,7 @@ impl<C: RecordCodec> Producer<C> {
                     .is_some_and(|fence| leaves(&fence.membership_id, &fence.task_id))
                     && open.is_none_or(|(held, _)| held != view.run)
                     && !acknowledged.contains(&view.run)
+                    && !carried.contains(&view.run)
             })
             .map(|view| (view.run, view.last))
             .collect();
@@ -1717,6 +1743,7 @@ impl<C: RecordCodec> Producer<C> {
         {
             keep_subscription(&writer.dir, &subscription)?;
         }
+        self.start_where_it_can(&writer, subscribed, &mut subscription, &fenced)?;
         drop(writer);
         if subscription.state != SubscriptionState::Active {
             return Ok(false);
@@ -1733,6 +1760,112 @@ impl<C: RecordCodec> Producer<C> {
         Ok(fenced
             .iter()
             .any(|(run, _, last, _)| subscription.acked(run) < *last))
+    }
+
+    /// Moves `subscription` to where it can read each run it has not acknowledged through, when it
+    /// is newer than the run: a membership ignored and then in force again, and the local task of a
+    /// server that comes to run both sides. Kept before anything ships, as it bounds a deletion.
+    ///
+    /// A run its own membership fenced that its coordinator has whole, or that another
+    /// membership's run took the rest of, is done. Of any other, what was deleted had been
+    /// acknowledged by what bounds a deletion, so it starts from what is left. The local task's
+    /// consumer never had the rest, which the membership that fenced the run shipped: it is given
+    /// the run from there, with the anchor of what went.
+    fn start_where_it_can(
+        &self,
+        writer: &super::Writer,
+        subscribed: &Subscribed<'_>,
+        subscription: &mut Subscription,
+        fenced: &[&super::seal::RunView],
+    ) -> Result<(), StreamError> {
+        let unread: Vec<(&[u8; 16], u64)> = fenced
+            .iter()
+            .filter(|(run, _, last, _)| subscription.acked(run) < *last)
+            .map(|(run, _, last, _)| (run, *last))
+            .collect();
+        if unread.is_empty() {
+            return Ok(());
+        }
+        let local = subscribed.membership_id == LOCAL_MEMBERSHIP;
+        let done = if local {
+            Vec::new()
+        } else {
+            let mut done = acknowledged_runs(&writer.dir)?;
+            done.extend(carried_runs(&writer.dir)?);
+            done
+        };
+        let mut moved = false;
+        for (run, last) in unread {
+            if done.contains(run) {
+                subscription.set_acked(*run, last);
+                moved = true;
+                continue;
+            }
+            let batches = run_dir(&writer.dir, run)?;
+            let gone = pruned_of(&batches)?;
+            if gone <= subscription.acked(run) {
+                continue;
+            }
+            let open = writer
+                .run
+                .as_ref()
+                .is_some_and(|open| !open.ended && open.statement.run_id == *run);
+            // Nothing is left of an ended run deleted whole. Without the anchor of what went a
+            // consumer cannot start the run: it is passed over.
+            let anchored = read_view(&batches, super::super::anchor::ANCHOR, format::VIEW)?;
+            let from = match (local && (open || gone < last), anchored) {
+                (true, None) => last,
+                (true, Some(_)) => {
+                    let mut started = started_runs(&writer.dir)?;
+                    if !started.contains(run) {
+                        started.push(*run);
+                        keep_started(&writer.dir, &started)?;
+                    }
+                    gone
+                }
+                (false, _) => gone,
+            };
+            tracing::info!(
+                event.name = "host.stream.run_started_late",
+                component = "stream",
+                stream = %self.stream_name(),
+                run = %hex(run),
+                membership_id = %Uuid::from_bytes(subscribed.membership_id),
+                deleted = gone,
+                from = from + 1,
+                "the first records of this run were acknowledged and deleted before this task read \
+                 the stream: it reads the run from what is left"
+            );
+            subscription.set_acked(*run, from);
+            moved = true;
+        }
+        if moved {
+            keep_subscription(&writer.dir, subscription)?;
+        }
+        Ok(())
+    }
+
+    /// The anchor the local task's consumer starts `run` with, when it is about to read the first
+    /// batch left of a run started past its beginning.
+    fn start_of(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+        run: &[u8; 16],
+    ) -> Result<Option<Vec<u8>>, StreamError> {
+        if subscribed.membership_id != LOCAL_MEMBERSHIP {
+            return Ok(None);
+        }
+        let writer = physical.writer();
+        if !started_runs(&writer.dir)?.contains(run) {
+            return Ok(None);
+        }
+        read_view(
+            &run_dir(&writer.dir, run)?,
+            super::super::anchor::ANCHOR,
+            format::VIEW,
+        )
+        .map_err(StreamError::from)
     }
 
     /// Keeps what the last pass of `subscribed` could not read, in place of what the one before it
@@ -2714,6 +2847,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
             return Ok(None);
         }
+        let start = self.start_of(&physical, subscribed, run).map_err(wrap)?;
         Ok(Some(Shipment {
             request_id: format!(
                 "ship-{}-{}-{:016x}",
@@ -2725,6 +2859,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             run: *run,
             first_seq: envelope.first_seq,
             last_seq: envelope.last_seq,
+            start,
         }))
     }
 
@@ -2904,6 +3039,12 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 subscription.note_acked(shipment.run, self.context.time.now_secs(), retention);
             }
             keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
+            // Its consumer has the run now.
+            if shipment.start.is_some() && subscription.acked(&shipment.run) >= shipment.first_seq {
+                let mut started = started_runs(&writer.dir).map_err(wrap)?;
+                started.retain(|run| *run != shipment.run);
+                keep_started(&writer.dir, &started).map_err(wrap)?;
+            }
             go_on
         };
         // A batch the coordinator cannot verify yet is offered again later, backing off as a

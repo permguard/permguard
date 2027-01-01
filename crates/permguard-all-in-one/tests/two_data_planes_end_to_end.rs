@@ -941,116 +941,133 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     }
 }
 
-/// A Host running a Control Plane of its own and a Data Plane that follows another: every record
-/// is offered to both, and the one on the same Host, which holds no such ledger, is done with it
-/// first. The membership it ships under is revoked with decisions its Control Plane never had, and
-/// none can take its place yet. The Host restarts, and its collection deletes none of them, nor
-/// those recorded since: once a membership is given again, each reaches the Control Plane the
-/// space follows.
+/// The server of the Control Plane [`BILLING`] with the Platform and the Authority Planes, holding
+/// the example's policies and the grants that admit [`BILLING_DP`], and what reads the two sides.
 #[cfg(unix)]
-#[test]
-fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
-    let scratch = Scratch::new("both-planes-carry");
-    let (first, both) = (scratch.volume("billing"), scratch.volume("both"));
-    let [platform, authority, billing, peer] = [(); 4].map(|()| hosts::free_port());
-    let (operations, both_operations) = (hosts::free_port(), hosts::free_port());
-    let data_port = hosts::free_port();
-    let authority_url = format!("https://localhost:{authority}");
-    let config = |control: bool| {
-        format!(
-            "{}authorityPlane:\n  public:\n    {}\n{}",
-            hosts::host_config(
-                operations,
-                control.then_some(peer),
+struct Followed {
+    _running: hosts::Running,
+    cli: Cli,
+    first: std::path::PathBuf,
+    /// The ports of the Platform Plane, the Authority Plane, the Control Plane, its Peer API and
+    /// its Operations API.
+    platform: u16,
+    authority: u16,
+    billing: u16,
+    peer: u16,
+    operations: u16,
+    zone: String,
+    ledger: String,
+    grants: Vec<String>,
+}
+
+/// What the local task's subscription answers in place of a membership: none.
+#[cfg(unix)]
+const LOCAL: &str = "00000000-0000-0000-0000-000000000000";
+
+#[cfg(unix)]
+impl Followed {
+    fn start(scratch: &Scratch) -> Self {
+        let first = scratch.volume("billing");
+        let [platform, authority, billing, peer, operations] = [(); 5].map(|()| hosts::free_port());
+        let authority_url = format!("https://localhost:{authority}");
+        let config = |control: bool| {
+            format!(
+                "{}authorityPlane:\n  public:\n    {}\n{}",
+                hosts::host_config(
+                    operations,
+                    control.then_some(peer),
+                    if control {
+                        "[platform, authority, control]"
+                    } else {
+                        "[platform, authority]"
+                    },
+                    &support::platform(platform, &authority_url, &support::SHARED)
+                ),
+                hosts::public(authority, "authority-plane", "none", "    "),
                 if control {
-                    "[platform, authority, control]"
+                    format!("controlPlane:\n{}", keeping_decisions("billing", billing))
                 } else {
-                    "[platform, authority]"
+                    String::new()
                 },
-                &support::platform(platform, &authority_url, &support::SHARED)
-            ),
-            hosts::public(authority, "authority-plane", "none", "    "),
-            if control {
-                format!("controlPlane:\n{}", keeping_decisions("billing", billing))
-            } else {
-                String::new()
-            },
-        )
-    };
-    std::fs::write(first.join("config.yml"), config(false)).expect("written");
-    hosts::start(&first).stop();
-    hosts::issue_credential(&first, &first, "billing", BILLING);
-    std::fs::write(first.join("config.yml"), config(true)).expect("written");
-    let _billing = hosts::start(&first);
-    let cli = Cli {
-        first: first.clone(),
-        platform,
-    };
-    let logs = [first.as_path(), both.as_path()];
+            )
+        };
+        std::fs::write(first.join("config.yml"), config(false)).expect("written");
+        hosts::start(&first).stop();
+        hosts::issue_credential(&first, &first, "billing", BILLING);
+        std::fs::write(first.join("config.yml"), config(true)).expect("written");
+        let running = hosts::start(&first);
+        let cli = Cli {
+            first: first.clone(),
+            platform,
+        };
+        cli.attach(
+            &format!("{PREFIX}/host/"),
+            BILLING,
+            &["hosts.enroll@plane/control/*"],
+        );
+        cli.attach(
+            BILLING_DP,
+            BILLING,
+            &[
+                "data-plane-member@plane/control/tenant/platform/profile/native/*",
+                "data-plane-member@plane/data/tenant/platform/profile/native/*",
+            ],
+        );
+        cli.attach(
+            ADMINISTRATOR,
+            BILLING,
+            &[
+                "zone-manager@plane/control/*",
+                "ledger-manager@plane/control/tenant/platform/profile/native/*",
+                "ledger-pusher@plane/control/tenant/platform/profile/native/*",
+                "membership-manager@plane/control/tenant/platform/*",
+                "membership.read@plane/control/tenant/platform/*",
+                "membership-manager@plane/data/tenant/platform/*",
+                "membership.read@plane/data/tenant/platform/*",
+                "evidence-reader@plane/control/tenant/platform/profile/native/*",
+            ],
+        );
+        cli.attach(
+            ADMINISTRATOR,
+            BILLING_DP,
+            &["streams.read@plane/data/tenant/platform/*"],
+        );
+        let logs = [first.as_path()];
+        let (zone, ledger) = with_policies(&cli, scratch, &logs, BILLING, billing, &first);
+        let grants = granted(
+            &cli, scratch, operations, BILLING, BILLING_DP, &zone, &ledger,
+        );
+        Self {
+            _running: running,
+            cli,
+            first,
+            platform,
+            authority,
+            billing,
+            peer,
+            operations,
+            zone,
+            ledger,
+            grants,
+        }
+    }
 
-    cli.attach(
-        &format!("{PREFIX}/host/"),
-        BILLING,
-        &["hosts.enroll@plane/control/*"],
-    );
-    cli.attach(
-        BILLING_DP,
-        BILLING,
-        &[
-            "data-plane-member@plane/control/tenant/platform/profile/native/*",
-            "data-plane-member@plane/data/tenant/platform/profile/native/*",
-        ],
-    );
-    cli.attach(
-        ADMINISTRATOR,
-        BILLING,
-        &[
-            "zone-manager@plane/control/*",
-            "ledger-manager@plane/control/tenant/platform/profile/native/*",
-            "ledger-pusher@plane/control/tenant/platform/profile/native/*",
-            "membership-manager@plane/control/tenant/platform/*",
-            "membership.read@plane/control/tenant/platform/*",
-            "membership-manager@plane/data/tenant/platform/*",
-            "membership.read@plane/data/tenant/platform/*",
-            "evidence-reader@plane/control/tenant/platform/profile/native/*",
-        ],
-    );
-    cli.attach(
-        ADMINISTRATOR,
-        BILLING_DP,
-        &["streams.read@plane/data/tenant/platform/*"],
-    );
-    let (zone, ledger) = with_policies(&cli, &scratch, &logs, BILLING, billing, &first);
-    let grants = granted(
-        &cli, &scratch, operations, BILLING, BILLING_DP, &zone, &ledger,
-    );
+    /// The volume of a second server, `name`, with the credential of [`BILLING_DP`].
+    fn second(&self, scratch: &Scratch, name: &str) -> std::path::PathBuf {
+        let volume = scratch.volume(name);
+        hosts::share_authority(&self.first, &volume);
+        hosts::issue_credential(&self.first, &volume, "billing-dp-01", BILLING_DP);
+        volume
+    }
 
-    hosts::share_authority(&first, &both);
-    hosts::issue_credential(&first, &both, "payments", PAYMENTS);
-    hosts::issue_credential(&first, &both, "billing-dp-01", BILLING_DP);
-    std::fs::write(
-        both.join("config.yml"),
-        format!(
-            "{}controlPlane:\n{}dataPlane:\n{}",
-            hosts::host_config(
-                both_operations,
-                None,
-                "[control, data]",
-                &hosts::platform_reader(platform)
-            ),
-            keeping_decisions("payments", hosts::free_port()),
-            hosts::data_plane("billing-dp-01", data_port, peer, BILLING),
-        ),
-    )
-    .expect("written");
-    let running = hosts::start(&both);
-
-    let token = developer_toward(&first, authority, BILLING_DP);
-    let decide = || {
-        decided(&first, data_port, &token, &zone, &ledger)
+    /// What the Data Plane at `port` decides of the example's request, by its id.
+    fn decide(&self, port: u16, token: &str) -> Result<String, String> {
+        decided(&self.first, port, token, &self.zone, &self.ledger)
             .map(|answer| answer["context"]["id"].as_str().expect("its id").to_owned())
-    };
-    let arrived = |id: &str| {
+    }
+
+    /// Whether the Control Plane the space follows has the decision `id`.
+    fn arrived(&self, id: &str) -> bool {
         let line = [
             "decisions",
             "get",
@@ -1060,14 +1077,17 @@ fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
             "--ledger",
             "policies",
         ];
-        cli.toward(BILLING, billing, &line).status == 0
-    };
-    // What each membership of the stream has of every run: the local task's is the nil UUID.
-    const LOCAL: &str = "00000000-0000-0000-0000-000000000000";
-    let resource = format!("plane/data/tenant/platform/profile/native/zone/{zone}/ledger/{ledger}");
-    let acknowledged = || -> Vec<(String, u64)> {
-        let answered = cli.host(
-            both_operations,
+        self.cli.toward(BILLING, self.billing, &line).status == 0
+    }
+
+    /// What each membership of the stream on the Host at `operations` has of every run.
+    fn acknowledged(&self, operations: u16) -> Vec<(String, u64)> {
+        let resource = format!(
+            "plane/data/tenant/platform/profile/native/zone/{}/ledger/{}",
+            self.zone, self.ledger
+        );
+        let answered = self.cli.host(
+            operations,
             &[
                 "host",
                 "--space",
@@ -1093,7 +1113,46 @@ fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
                 )
             })
             .collect()
-    };
+    }
+}
+
+/// A Host running a Control Plane of its own and a Data Plane that follows another: every record
+/// is offered to both, and the one on the same Host, which holds no such ledger, is done with it
+/// first. The membership it ships under is revoked with decisions its Control Plane never had, and
+/// none can take its place yet. The Host restarts, and its collection deletes none of them, nor
+/// those recorded since: once a membership is given again, each reaches the Control Plane the
+/// space follows.
+#[cfg(unix)]
+#[test]
+fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
+    let scratch = Scratch::new("both-planes-carry");
+    let followed = Followed::start(&scratch);
+    let both = followed.second(&scratch, "both");
+    hosts::issue_credential(&followed.first, &both, "payments", PAYMENTS);
+    let (both_operations, data_port) = (hosts::free_port(), hosts::free_port());
+    let (cli, operations) = (&followed.cli, followed.operations);
+    let logs = [followed.first.as_path(), both.as_path()];
+    std::fs::write(
+        both.join("config.yml"),
+        format!(
+            "{}controlPlane:\n{}dataPlane:\n{}",
+            hosts::host_config(
+                both_operations,
+                None,
+                "[control, data]",
+                &hosts::platform_reader(followed.platform)
+            ),
+            keeping_decisions("payments", hosts::free_port()),
+            hosts::data_plane("billing-dp-01", data_port, followed.peer, BILLING),
+        ),
+    )
+    .expect("written");
+    let running = hosts::start(&both);
+
+    let token = developer_toward(&followed.first, followed.authority, BILLING_DP);
+    let decide = || followed.decide(data_port, &token);
+    let arrived = |id: &str| followed.arrived(id);
+    let acknowledged = || followed.acknowledged(both_operations);
     let mut shipped = None;
     hosts::wait_until(&logs, "a decision of the space", || {
         shipped = decide().ok();
@@ -1123,7 +1182,7 @@ fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
         answered.report
     };
     let turn = |step: &str| {
-        for grant in &grants {
+        for grant in &followed.grants {
             let view = members(&["grants", "get", grant]);
             let revision = view["grant"]["revision"]
                 .as_u64()
@@ -1179,6 +1238,100 @@ fn a_collection_keeps_what_an_ended_membership_left_on_a_host_of_both_planes() {
     }
     assert!(
         !hosts::logged(&both).contains("host.stream.run_unshipped"),
+        "nothing was lost"
+    );
+}
+
+/// A Data Plane server that comes to run a Control Plane too, its stream already without the first
+/// records: the Control Plane it follows had acknowledged them, and a start deleted them. The task
+/// toward its own Control Plane reads the stream from what is left and goes on with it, in place of
+/// asking for the first record for ever, and every decision still reaches the Control Plane the
+/// space follows.
+#[cfg(unix)]
+#[test]
+fn a_data_plane_server_that_gains_a_control_plane_reads_its_stream_from_what_is_left() {
+    let scratch = Scratch::new("gains-control");
+    let followed = Followed::start(&scratch);
+    let second = followed.second(&scratch, "second");
+    hosts::issue_credential(&followed.first, &second, "payments", PAYMENTS);
+    let (operations, data_port) = (hosts::free_port(), hosts::free_port());
+    let logs = [followed.first.as_path(), second.as_path()];
+    let config = |control: bool| {
+        format!(
+            "{}{}dataPlane:\n{}",
+            hosts::host_config(
+                operations,
+                None,
+                if control { "[control, data]" } else { "[data]" },
+                &hosts::platform_reader(followed.platform)
+            ),
+            if control {
+                format!(
+                    "controlPlane:\n{}",
+                    keeping_decisions("payments", hosts::free_port())
+                )
+            } else {
+                String::new()
+            },
+            hosts::data_plane("billing-dp-01", data_port, followed.peer, BILLING),
+        )
+    };
+    std::fs::write(second.join("config.yml"), config(false)).expect("written");
+    let running = hosts::start(&second);
+
+    let token = developer_toward(&followed.first, followed.authority, BILLING_DP);
+    let decide = |what: &str| {
+        let mut decided = None;
+        hosts::wait_until(&logs, what, || {
+            decided = followed.decide(data_port, &token).ok();
+            decided.is_some()
+        });
+        decided.expect("decided")
+    };
+    let acknowledged = |local: bool| -> u64 {
+        followed
+            .acknowledged(operations)
+            .iter()
+            .filter(|(membership, _)| (membership == LOCAL) == local)
+            .map(|(_, acked)| acked)
+            .sum()
+    };
+    for _ in 0..3 {
+        let id = decide("a decision of the space");
+        hosts::wait_until(&logs, "it at the Control Plane it follows", || {
+            followed.arrived(&id)
+        });
+    }
+    hosts::wait_until(&logs, "the three acknowledged", || acknowledged(false) >= 3);
+
+    // A start collects at once what the one membership of the stream has.
+    running.stop();
+    let running = hosts::start(&second);
+    hosts::wait_until(&logs, "a collection", || {
+        hosts::logged(&second).contains("host.stream.pruned")
+    });
+    let kept = decide("a decision after the collection");
+    running.stop();
+
+    std::fs::write(second.join("config.yml"), config(true)).expect("written");
+    let _running = hosts::start(&second);
+    let later = decide("a decision beside its own Control Plane");
+    for id in [&kept, &later] {
+        hosts::wait_until(&logs, "each at the Control Plane it follows", || {
+            followed.arrived(id)
+        });
+    }
+    hosts::wait_until(&logs, "the local task done with every record", || {
+        let theirs = acknowledged(false);
+        theirs >= 2 && acknowledged(true) >= theirs
+    });
+    let logged = hosts::logged(&second);
+    assert!(
+        logged.contains("host.stream.run_started_late"),
+        "it started past what was deleted"
+    );
+    assert!(
+        !logged.contains("host.stream.run_unshipped"),
         "nothing was lost"
     );
 }

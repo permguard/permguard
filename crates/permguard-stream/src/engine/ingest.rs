@@ -194,6 +194,31 @@ pub struct Ingest<C> {
 }
 
 impl<C: RecordCodec> Ingest<C> {
+    /// Filed on receipt (Tenants on the volume): only for a zone and a ledger the Plane holds,
+    /// under a fence that takes the run; a refused batch is kept nowhere, so a late batch never
+    /// brings back a deleted zone or tenant.
+    fn received(&self, context: &TaskContext) -> Result<(), Refusal> {
+        let Some(receipt) = &self.receipt else {
+            return Ok(());
+        };
+        Resource::parse(&context.resource)
+            .map_err(|error| Refusal {
+                code: codes::stream::LEDGER_NOT_HELD,
+                reason: format!("the lease names no resource this Plane holds: {error}"),
+            })
+            .and_then(|resource| receipt.receives(&resource))
+            .inspect_err(|refusal| {
+                tracing::warn!(
+                    event.name = "stream.ingest_refused",
+                    component = "stream",
+                    task = %context.task_id,
+                    code = refusal.code,
+                    member = %context.member.hex(),
+                    "a shipped batch is refused on receipt: nothing of it is kept"
+                );
+            })
+    }
+
     fn answer(
         &self,
         context: &TaskContext,
@@ -213,41 +238,8 @@ impl<C: RecordCodec> Ingest<C> {
             resource: &context.resource,
             registered: &registered,
         };
-        let deferred = |error: StreamError| {
-            // The member retries; the coordinator says why (after the review).
-            tracing::error!(
-                event.name = "host.stream.ingest_deferred",
-                component = "stream",
-                task = %context.task_id,
-                error = %error,
-                "a shipped batch could not be kept now: the member retries"
-            );
-            Refusal {
-                code: codes::stream::STORE_UNAVAILABLE,
-                reason: format!("the stream cannot keep the batch now: {error}"),
-            }
-        };
-        // Filed on receipt (Tenants on the volume): only for a zone and a ledger the Plane holds,
-        // under a fence that takes the run; a refused batch is kept nowhere, so a late batch never
-        // brings back a deleted zone or tenant.
-        if let Some(receipt) = &self.receipt
-            && let Err(refusal) = Resource::parse(&context.resource)
-                .map_err(|error| Refusal {
-                    code: codes::stream::LEDGER_NOT_HELD,
-                    reason: format!("the lease names no resource this Plane holds: {error}"),
-                })
-                .and_then(|resource| receipt.receives(&resource))
-        {
-            tracing::warn!(
-                event.name = "stream.ingest_refused",
-                component = "stream",
-                task = %context.task_id,
-                code = refusal.code,
-                member = %context.member.hex(),
-                "a shipped batch is refused on receipt: nothing of it is kept"
-            );
-            return Err(refusal);
-        }
+        let deferred = |error: StreamError| deferred(context, &error);
+        self.received(context)?;
         // The task's signed bound on a batch (BUG-0399), read from what the batch claims: one over
         // it is refused whole, before anything of it is verified or kept.
         if let Some(records) = claimed_records(body)
@@ -290,6 +282,22 @@ impl<C: RecordCodec> Ingest<C> {
     }
 }
 
+/// A store that cannot answer now: the member retries, and the coordinator says why (after the
+/// review).
+fn deferred(context: &TaskContext, error: &StreamError) -> Refusal {
+    tracing::error!(
+        event.name = "host.stream.ingest_deferred",
+        component = "stream",
+        task = %context.task_id,
+        error = %error,
+        "a shipped batch could not be kept now: the member retries"
+    );
+    Refusal {
+        code: codes::stream::STORE_UNAVAILABLE,
+        reason: format!("the stream cannot keep the batch now: {error}"),
+    }
+}
+
 /// The records a shipped batch claims to carry, unverified; `None` for a body that does not decode,
 /// which the ingest answers itself.
 fn claimed_records(body: &[u8]) -> Option<u64> {
@@ -309,6 +317,20 @@ fn claimed_records(body: &[u8]) -> Option<u64> {
 impl<C: RecordCodec> TaskHandler for Ingest<C> {
     fn handle(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal> {
         self.answer(context, body, None)
+    }
+
+    fn start(&self, context: &TaskContext, start: &[u8]) -> Result<(), Refusal> {
+        // A coordinator's consumer takes a member's run from its first record, whoever asks.
+        if context.membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
+            return Err(Refusal {
+                code: codes::stream::BATCH_REJECTED,
+                reason: "only the local task starts a run past its beginning".to_owned(),
+            });
+        }
+        self.received(context)?;
+        self.consumer
+            .start_after(&context.resource, context.member, start)
+            .map_err(|error| deferred(context, &error))
     }
 
     fn handle_with(

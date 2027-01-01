@@ -101,25 +101,10 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
     ) -> Result<(), String> {
         let key = self.descriptor.key(resource, *origin).map_err(wrap)?;
         self.with_held(&key, *run, true, |held| {
-            if held.acked > 0 {
+            if held.begun() {
                 return Ok(());
             }
-            let start = super::encode_start(first_seq, previous_head)?;
-            super::decode_start(&start)?;
-            held.store.replace_view(super::START, &start)?;
-            held.store.replace_view(
-                super::STATE,
-                &super::ConsumerState {
-                    acked: first_seq - 1,
-                    oldest_retained: first_seq,
-                    opened: held.opened,
-                }
-                .encode()?,
-            )?;
-            held.acked = first_seq - 1;
-            held.last = previous_head.to_owned();
-            held.oldest_retained = first_seq;
-            Ok(())
+            held.start(first_seq, previous_head)
         })
         .map_err(wrap)?;
         Ok(())

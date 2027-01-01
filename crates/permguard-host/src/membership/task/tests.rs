@@ -2278,6 +2278,7 @@ impl crate::composition::StreamShipping for Shipping {
             run: [1; 16],
             first_seq: 1,
             last_seq: 1,
+            start: None,
         }))
     }
 
@@ -2449,6 +2450,7 @@ impl crate::composition::StreamShipping for Queue {
             run: [1; 16],
             first_seq: *sent,
             last_seq: *sent,
+            start: None,
         }))
     }
 

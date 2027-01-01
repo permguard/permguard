@@ -3913,6 +3913,11 @@ pub struct Shipment {
     pub run: [u8; 16],
     pub first_seq: u64,
     pub last_seq: u64,
+    /// For the local task alone, the first batch of a run whose records before it were deleted
+    /// before that task read the stream: the anchor the engine keeps of them, which the consumer
+    /// starts the run with ([`crate::membership::task::TaskHandler::start`]). A coordinator is
+    /// sent none: what was deleted of a run its membership fences, it acknowledged.
+    pub start: Option<Vec<u8>>,
 }
 
 /// What an engine calls once an append is durable (iteration 04, WP-31.1): the shipper's wake.
