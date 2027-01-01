@@ -223,12 +223,20 @@ mod tests {
     use permguard_host::tasks::contracts::ContractRole;
     use permguard_host::tasks::local::LOCAL_TASK;
 
-    use permguard_core::PlaneContext;
     use permguard_core::keys::KeyManager;
+    use permguard_core::{PlaneContext, ServerContext};
     use permguard_host::api::HostApi;
     use permguard_host::api::members::MembershipsApi;
+    use permguard_host::audit::ship::ShippedState;
+    use permguard_host::composition::ArrivalsRelayed;
+    use permguard_host::jobs::Jobs;
     use permguard_host::membership::registrations::RegistrationSlot;
+    use permguard_host::membership::store::SharedMembers;
+    use permguard_host::membership::task::SharedSessions;
+    use permguard_host::registration::store::SharedRegistrations;
+    use permguard_host::tasks::watch::Relayed;
 
+    use super::super::super::Composition;
     use super::super::super::testing::TestHost;
     use crate::drain::DrivenParts;
     use permguard_host_core::statement::keys_digest;
@@ -406,15 +414,13 @@ mod tests {
         assert_eq!(verified_under, digest(CONTROL_ATTEST));
     }
 
-    /// SEC-018: no Plane reaches what a part hands the services of the Host, through which it would
-    /// change a membership, or the space of another Plane, with no authorization.
-    #[tokio::test]
-    async fn no_plane_reaches_what_the_memberships_hand_the_host() {
-        let host = TestHost::new("handed-apart");
-        host.administered();
-        host.signing();
-        let composition = host
-            .composition()
+    /// Has `reached` look at the server of `host`, whose Control Plane `composition` runs.
+    async fn composed(
+        host: &TestHost,
+        composition: Composition,
+        reached: impl FnOnce(&ServerContext<'_>),
+    ) {
+        let composition = composition
             .with_keys_factory(permguard_offline::factories::key_manager_for)
             .with_declared_settings(CONTROL_CREDENTIAL.settings())
             .with_plane_declaration(|_| Some(("control", true, control())));
@@ -445,21 +451,67 @@ mod tests {
             .register_planes(&storage, &identified, &capabilities, prepared)
             .await
             .expect("the Planes");
+        reached(&registered.prepared.context.server);
+    }
 
-        let server = &registered.prepared.context.server;
-        let plane = PlaneContext::new(server, server.plane_instances("control")[0].key);
-        let registration = plane.handles::<Registration>().expect("its registration");
-        assert!(
-            registration
-                .registration_slot::<RegistrationSlot>()
-                .is_some()
-        );
-        assert!(server.host_handles::<HostApi>().is_some());
-        assert!(server.host_handles::<MembershipsApi>().is_some());
-        assert!(server.host_handles::<DrivenParts>().is_some());
-        assert!(plane.extension::<HostApi>().is_none());
-        assert!(plane.extension::<MembershipsApi>().is_none());
-        assert!(plane.extension::<DrivenParts>().is_none());
-        assert!(plane.extension::<RegistrationSlot>().is_none());
+    /// SEC-018: no Plane reaches what a part hands the services of the Host, through which it would
+    /// change a membership, or the space of another Plane, with no authorization.
+    #[tokio::test]
+    async fn no_plane_reaches_what_the_memberships_hand_the_host() {
+        let host = TestHost::new("handed-apart");
+        host.administered();
+        host.signing();
+        composed(&host, host.composition(), |server| {
+            let plane = PlaneContext::new(server, server.plane_instances("control")[0].key);
+            let registration = plane.handles::<Registration>().expect("its registration");
+            assert!(
+                registration
+                    .registration_slot::<RegistrationSlot>()
+                    .is_some()
+            );
+            assert!(server.host_handles::<HostApi>().is_some());
+            assert!(server.host_handles::<MembershipsApi>().is_some());
+            assert!(server.host_handles::<DrivenParts>().is_some());
+            assert!(plane.extension::<HostApi>().is_none());
+            assert!(plane.extension::<MembershipsApi>().is_none());
+            assert!(plane.extension::<DrivenParts>().is_none());
+            assert!(plane.extension::<RegistrationSlot>().is_none());
+        })
+        .await;
+    }
+
+    /// SEC-018, on a backend other instances share: no Plane reaches the memberships of any space,
+    /// their sessions, or what the Host keeps and sends there for itself. It reaches what its own
+    /// stores are made of.
+    #[tokio::test]
+    async fn no_plane_reaches_what_the_host_keeps_on_a_shared_backend() {
+        let host = TestHost::new("handed-apart-shared");
+        host.administered();
+        let composition = host.on_a_shared_backend(host.composition());
+        composed(&host, composition, |server| {
+            let plane = PlaneContext::new(server, server.plane_instances("control")[0].key);
+            assert!(server.host_handles::<MembershipsApi>().is_some());
+            let of_the_host = [
+                (
+                    "SharedMembers",
+                    plane.extension::<SharedMembers>().is_some(),
+                ),
+                (
+                    "SharedSessions",
+                    plane.extension::<SharedSessions>().is_some(),
+                ),
+                ("ShippedState", plane.extension::<ShippedState>().is_some()),
+                ("Relayed", plane.extension::<Relayed>().is_some()),
+                (
+                    "ArrivalsRelayed",
+                    plane.extension::<ArrivalsRelayed>().is_some(),
+                ),
+            ];
+            let reached: Vec<_> = of_the_host.iter().filter(|(_, held)| *held).collect();
+            assert!(reached.is_empty(), "{reached:?}");
+            assert!(plane.extension::<SharedRegistrations>().is_some());
+            assert!(plane.extension::<Jobs>().is_some());
+        })
+        .await;
     }
 }

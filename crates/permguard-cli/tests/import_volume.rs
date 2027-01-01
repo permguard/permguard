@@ -438,7 +438,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     );
     assert_eq!(
         (shared
-            .handle::<SharedMembers>()
+            .host_handle::<SharedMembers>()
             .expect("the memberships")
             .space)(billing)
         .entries()
@@ -461,7 +461,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     assert_eq!(registrations.host.load().expect("read"), registered);
     assert_eq!(
         shared
-            .handle::<ShippedState>()
+            .host_handle::<ShippedState>()
             .expect("the acknowledgements")
             .0
             .load()

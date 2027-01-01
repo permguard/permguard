@@ -136,6 +136,7 @@ pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
             })
         },
         handles,
+        host_handles: host_handles(connected, &instance)?,
     })
 }
 
@@ -145,9 +146,48 @@ pub fn trails(connected: &Connected) -> PostgresTrails {
         .with_objects(Arc::new(SettledDays(connected.bucket.clone())))
 }
 
-/// What the stores of the Host's other crates are made of over `connected`, each found by its
+/// What the stores of the Planes, whichever it runs, are made of over `connected`, each found by its
 /// type; `instance` names this process in the leases it holds.
 fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
+    let database = connected.database.clone();
+    let instance = instance.to_owned();
+    Ok(vec![
+        // The single jobs of this instance, each run by the holder of its lease (WP-28.2).
+        Arc::new(permguard_host::jobs::Jobs(Arc::new(
+            permguard_host_postgres::jobs::PostgresJobs::new(database.clone(), drawn()?),
+        ))),
+        Arc::new(consumer_runs(connected)),
+        // The registrations: a coordinating space's registry, a row of its plane id, and the
+        // Host's own enrollments and registrations, written under the Host's lease.
+        Arc::new(permguard_host::registration::store::SharedRegistrations {
+            space: {
+                let database = database.clone();
+                Box::new(move |plane| {
+                    Ok(Arc::new(
+                        permguard_host_postgres::registrations::PostgresRegistrations::new(
+                            database.clone(),
+                            plane,
+                        ),
+                    )
+                        as Arc<
+                            dyn permguard_host::registration::registrar::RegistrationStore,
+                        >)
+                })
+            },
+            host: Arc::new(
+                permguard_host_postgres::registrations::SharedRegistered::new(
+                    database.clone(),
+                    instance,
+                ),
+            ),
+        }),
+    ])
+}
+
+/// What the Host, its parts and its offline commands alone are given over `connected`, each found by
+/// its type: the connection itself and every space's memberships among them. `instance` names this
+/// process in the leases it holds.
+fn host_handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
     let database = connected.database.clone();
     let instance = instance.to_owned();
     Ok(vec![
@@ -196,35 +236,6 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
         Arc::new(permguard_host::composition::ArrivalsRelayed(Arc::new(
             PostgresArrivals::new(database.clone(), drawn()?),
         ))),
-        // The single jobs of this instance, each run by the holder of its lease (WP-28.2).
-        Arc::new(permguard_host::jobs::Jobs(Arc::new(
-            permguard_host_postgres::jobs::PostgresJobs::new(database.clone(), drawn()?),
-        ))),
-        Arc::new(consumer_runs(connected)),
-        // The registrations: a coordinating space's registry, a row of its plane id, and the
-        // Host's own enrollments and registrations, written under the Host's lease.
-        Arc::new(permguard_host::registration::store::SharedRegistrations {
-            space: {
-                let database = database.clone();
-                Box::new(move |plane| {
-                    Ok(Arc::new(
-                        permguard_host_postgres::registrations::PostgresRegistrations::new(
-                            database.clone(),
-                            plane,
-                        ),
-                    )
-                        as Arc<
-                            dyn permguard_host::registration::registrar::RegistrationStore,
-                        >)
-                })
-            },
-            host: Arc::new(
-                permguard_host_postgres::registrations::SharedRegistered::new(
-                    database.clone(),
-                    instance,
-                ),
-            ),
-        }),
     ])
 }
 

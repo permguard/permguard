@@ -120,7 +120,7 @@ impl Shipped {
             Backend::Volume(volume) => Arc::new(VolumeShipped::new(volume.root())),
             Backend::Shared(shared) => Arc::clone(
                 &shared
-                    .handle::<ShippedState>()
+                    .host_handle::<ShippedState>()
                     .context("the shared backend keeps no audit.ship acknowledgements")?
                     .0,
             ),

@@ -201,7 +201,7 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
                     })?,
                     Backend::Shared(shared) => permguard_host::membership::Store::open_in(
                         (shared
-                            .handle::<permguard_host::membership::store::SharedMembers>()
+                            .host_handle::<permguard_host::membership::store::SharedMembers>()
                             .context("the shared backend keeps no memberships")?
                             .space)(plane_id),
                         Arc::clone(host.contracts),

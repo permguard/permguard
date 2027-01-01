@@ -233,8 +233,8 @@ impl Composition {
             server =
                 server.with_extension(Arc::clone(password) as Arc<dyn std::any::Any + Send + Sync>);
         }
-        // On a shared backend, what the Planes compose their own stores over: the one
-        // database and the one bucket of the process.
+        // On a shared backend, what the Planes compose their own stores over, and nothing of what
+        // the Host alone uses there (`Shared::host_handles`).
         if let Backend::Shared(shared) = storage.backend.open() {
             for handle in &shared.handles {
                 server = server.with_extension(Arc::clone(handle));
@@ -329,14 +329,6 @@ impl Composition {
         for placed in &identified.placed {
             server = server.with_identifier(placed.key, placed.served.identifier.clone());
         }
-        // What the Audit Plane acknowledged of the Host's trails, and how far they stand behind
-        // it: the one store and the one measure the shipper and the audit watch share.
-        server = server.with_extension(Arc::new(permguard_host::audit::ship::ShippedState(
-            Arc::clone(&capabilities.shipped.store),
-        )));
-        server = server.with_extension(
-            Arc::clone(&capabilities.shipped.lag) as Arc<dyn std::any::Any + Send + Sync>
-        );
         let (server, exchange) =
             exchange::published(self, server, &authority, identified, capabilities)?;
         let recovery = authority

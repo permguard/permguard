@@ -24,9 +24,10 @@
 //! | the platform record           | [`PlatformStore`], under the Host's lease        |
 //! | the backups                   | [`BackupStore`], over the mutation engine        |
 //!
-//! What is not the Host's own comes among the [`handles`](Shared::handles), each found by its type:
-//! the memberships, the stores of the other crates and those of the Planes the build composed into
-//! the backend.
+//! What is not here by its name is found by its type, in one of two lists: what the Planes the build
+//! composed into the backend make their stores of is among the [`handles`](Shared::handles), and what
+//! the Host, its parts and its offline commands alone use, the memberships of every space among them,
+//! among the [`host_handles`](Shared::host_handles). A Plane is handed the first and never the second.
 
 use std::sync::Arc;
 
@@ -145,10 +146,13 @@ pub struct Shared {
     /// The Host's application-consistent backups: a barrier every instance holds with, and the
     /// manifest of the database's rows and the bucket's objects.
     pub backups: Backups,
-    /// What the stores of other crates are made of over the same connection, each found by its
-    /// type: the stream consumers' runs, a Plane's stores. Every store of the process is over the
-    /// one database and the one bucket.
+    /// What the Planes' stores are made of over the same connection, each found by its type: the
+    /// stream consumers' runs, a Plane's own. Every Plane reaches them, `PlaneContext::extension`.
+    /// Every store of the process is over the one database and the one bucket.
     pub handles: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    /// What the Host, its parts and its offline commands alone use over it, each found by its type:
+    /// the memberships of every space, the connection itself. No Plane's context holds them.
+    pub host_handles: Vec<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Shared {
@@ -204,12 +208,25 @@ impl Shared {
         Ok(Arc::new(engine))
     }
 
-    /// The handle of type `T`, when the backend made one.
+    /// The handle of type `T` among the Planes', when the backend made one.
     pub fn handle<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.handles
-            .iter()
-            .find_map(|handle| Arc::clone(handle).downcast::<T>().ok())
+        found(&self.handles)
     }
+
+    /// The handle of type `T` among those of the Host alone, when the backend made one. For the
+    /// Host, its parts and the offline commands: a Plane that opens its stores asks [`Self::handle`].
+    pub fn host_handle<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        found(&self.host_handles)
+    }
+}
+
+/// The one of type `T` among `handles`.
+fn found<T: Send + Sync + 'static>(
+    handles: &[Arc<dyn std::any::Any + Send + Sync>],
+) -> Option<Arc<T>> {
+    handles
+        .iter()
+        .find_map(|handle| Arc::clone(handle).downcast::<T>().ok())
 }
 
 impl std::fmt::Debug for Shared {

@@ -190,7 +190,7 @@ impl Deployment {
             .offline_engine(permguard_host::membership::registry(), "test")
             .expect("the engine");
         let connected = shared
-            .handle::<permguard_host_postgres_s3::Connected>()
+            .host_handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
         let backups = SharedBackups::new((*connected).clone(), shared.home, Arc::clone(&engine));
         (engine, backups)
@@ -316,7 +316,7 @@ impl Opened {
     fn backups(&self, engine: Arc<dyn Engine>) -> SharedBackups {
         let connected = self
             .shared
-            .handle::<permguard_host_postgres_s3::Connected>()
+            .host_handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
         SharedBackups::new((*connected).clone(), self.shared.home, engine)
     }
@@ -601,7 +601,7 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
     let host = deployment.start(&[AUTHORITY, CONTROL]);
     let connected = host
         .shared
-        .handle::<permguard_host_postgres_s3::Connected>()
+        .host_handle::<permguard_host_postgres_s3::Connected>()
         .expect("the connection");
     connected
         .bucket
@@ -865,7 +865,7 @@ mod crashing {
         assert!(deployment.barrier_held());
         let connected = host
             .shared
-            .handle::<permguard_host_postgres_s3::Connected>()
+            .host_handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
         let restored = permguard_host_postgres_s3::backup::snapshot_manifest(&connected)
             .expect("read")

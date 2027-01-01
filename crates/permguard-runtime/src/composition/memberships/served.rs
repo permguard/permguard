@@ -110,8 +110,8 @@ pub(super) fn serve(
         Backend::Shared(shared) => Some(shared),
     };
     let heard = heard(
-        shared.and_then(Shared::handle),
-        shared.and_then(Shared::handle),
+        shared.and_then(Shared::host_handle),
+        shared.and_then(Shared::host_handle),
         host.every_stream.as_deref(),
         &memberships.hub,
     );
@@ -353,7 +353,7 @@ fn coordinated(
         // clone alarm meets an incarnation another instance holds (WP-28.4).
         let shared = match host.backend {
             Backend::Volume(_) => None,
-            Backend::Shared(shared) => shared.handle::<SharedSessions>(),
+            Backend::Shared(shared) => shared.host_handle::<SharedSessions>(),
         };
         let live = shared.map_or_else(Arc::default, |sessions| {
             Arc::new(LiveSessions::shared((sessions.0)(plane_id)))

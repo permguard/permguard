@@ -707,7 +707,7 @@ impl SharedBackend {
         let shared = opened(&config)?;
         trace.say(format!("backend: {}", shared.backend));
         let connected = shared
-            .handle::<permguard_host_postgres_s3::Connected>()
+            .host_handle::<permguard_host_postgres_s3::Connected>()
             .ok_or_else(|| Failure::internal("the shared backend names no connection"))?;
         Ok(Self {
             config,

@@ -28,8 +28,9 @@ use crate::time::TimeGuard;
 pub enum Backend<'a> {
     /// The volume this process claimed.
     Volume(&'a Volume),
-    /// The shared backend, with the stores its adapters made, each found by its type
-    /// ([`Shared::handle`]).
+    /// The shared backend, with the stores its adapters made, each found by its type: a Plane asks
+    /// for its own with [`Shared::handle`], the Host and its parts for theirs with
+    /// [`Shared::host_handle`].
     Shared(&'a Shared),
 }
 

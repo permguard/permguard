@@ -13,6 +13,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod shared;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
@@ -165,6 +167,16 @@ impl TestHost {
             cert.display(),
             key.display()
         ));
+    }
+
+    /// Keeps the state of this Host on a shared backend in the place of its volume, and gives it its
+    /// own ring.
+    pub(super) fn on_a_shared_backend(&self, composition: Composition) -> Composition {
+        self.stating(shared::SECTIONS);
+        let root = self.directory.join("backend");
+        composition
+            .with_secrets(Box::new(shared::OneKey))
+            .with_shared_backend(move |_, _| Ok(shared::backend(&root)))
     }
 
     pub(super) fn file(&self) -> PathBuf {

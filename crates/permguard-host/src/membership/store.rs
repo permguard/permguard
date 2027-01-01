@@ -92,7 +92,7 @@ pub struct Listed {
 pub type Change<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> Result<Option<Vec<u8>>, MembershipError>;
 
 /// The memberships on a backend that is not a volume: what the composition finds among
-/// [`crate::backend::Shared::handles`].
+/// [`crate::backend::Shared::host_handles`].
 pub struct SharedMembers {
     /// A space's side of its memberships, made for its plane id: every row it keeps names it
     /// (`req1-iam-community.md` Host Space Capabilities, Membership sides).
