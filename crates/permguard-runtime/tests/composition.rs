@@ -639,7 +639,8 @@ async fn iso_007_each_plane_opens_its_own_state_and_reads_it_back() {
     let edge = volume
         .join("spaces")
         .join(permguard_host_core::ids::PlaneId::HOST.to_string())
-        .join("data/edge");
+        .join("data")
+        .join("edge");
     assert_eq!(
         *read.lock().expect("not poisoned"),
         [
