@@ -1323,9 +1323,15 @@ impl Database {
                 .execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", &[&key])
                 .await
         });
-        hold.set("RESET lock_timeout")?;
+        // Asked whatever the lock was answered, for the connection may go back to the pool. Its own
+        // failure is told only when the lock was taken: on a connection the lock's wait ended, it
+        // says nothing of why.
+        let reset = hold.set("RESET lock_timeout");
         match taken {
-            Ok(_) => Ok(hold),
+            Ok(_) => {
+                reset?;
+                Ok(hold)
+            }
             Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
                 Err(DbError::Unavailable(format!(
                     "the scope `{scope}` stayed held for {wait:?} by {}",

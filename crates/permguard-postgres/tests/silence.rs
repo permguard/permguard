@@ -133,6 +133,21 @@ fn a_statement_of_this_crate_s_own_is_answered_within_the_wait() {
     }
 }
 
+/// A database that goes silent while a scope is waited for is told as silent, whatever this crate
+/// asks of the connection afterwards.
+#[test]
+fn a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent() {
+    // The keepalives, the version and the bound of the wait are answered, and the lock is not.
+    let server = Server::new(&[Answers::Statements(1), Answers::Statements(3)]);
+    let config = server.config(Tls::Disabled, WAIT);
+    let (refused, _) = within(LATE, move || {
+        let database = Database::connect(config).expect("the first connection answers");
+        database.hold("scope").map(|_| ())
+    });
+    assert_eq!(said(refused), "the database did not answer in 2s");
+    assert_eq!(server.left_open(), 0);
+}
+
 /// A unit dropped without a commit on a connection that stopped answering is given up within the
 /// wait, and its place in the pool is given back.
 #[test]

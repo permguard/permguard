@@ -25,7 +25,7 @@ pub enum Answers {
     TlsAccepted,
     /// That it speaks no TLS, and the startup as [`Answers::Statements`] of none.
     TlsRefused,
-    /// The startup, and so many requests.
+    /// The startup, and so many statements, sent as they are or prepared first.
     Statements(usize),
 }
 
@@ -131,20 +131,64 @@ fn serve(mut stream: TcpStream, answers: Answers, startups: &AtomicUsize) -> std
     }
     startups.fetch_add(1, Ordering::SeqCst);
     // Authenticated, and ready for a statement.
-    stream.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")?;
+    stream.write_all(b"R\0\0\0\x08\0\0\0\0")?;
+    stream.write_all(READY)?;
+    // What a prepared statement is answered so far, sent when the client asks for it.
+    let mut prepared = Vec::new();
     loop {
         let mut head = [0u8; 5];
         stream.read_exact(&mut head)?;
         let length = u32::from_be_bytes(head[1..].try_into().expect("four bytes")) as usize;
-        stream.read_exact(&mut vec![0u8; length - 4])?;
-        // A plain query is answered as one that gives no row; the other messages only read.
-        if head[0] == b'Q' && left > 0 {
+        let mut body = vec![0u8; length - 4];
+        stream.read_exact(&mut body)?;
+        if matches!(head[0], b'Q' | b'P') {
+            if left == 0 {
+                return drain(stream);
+            }
             left -= 1;
-            stream.write_all(b"C\0\0\0\x08SET\0Z\0\0\0\x05I")?;
-        } else if head[0] == b'Q' {
-            return drain(stream);
+        }
+        match head[0] {
+            b'Q' => {
+                stream.write_all(b"C\0\0\0\x08SET\0")?;
+                stream.write_all(READY)?;
+            }
+            b'P' => {
+                prepared.extend_from_slice(b"1\0\0\0\x04");
+                prepared.extend(described(body.contains(&b'$')));
+            }
+            b'B' => prepared.extend_from_slice(b"2\0\0\0\x04"),
+            b'E' => {
+                prepared.extend_from_slice(b"D\0\0\0\x0e\0\x01\0\0\0\x04");
+                prepared.extend_from_slice(&ANSWERED.to_be_bytes());
+                prepared.extend_from_slice(b"C\0\0\0\x0dSELECT 1\0");
+            }
+            b'C' => prepared.extend_from_slice(b"3\0\0\0\x04"),
+            b'S' => {
+                stream.write_all(&std::mem::take(&mut prepared))?;
+                stream.write_all(READY)?;
+            }
+            _ => {}
         }
     }
+}
+
+/// That the server is ready for a statement.
+const READY: &[u8] = b"Z\0\0\0\x05I";
+
+/// The one value of the one row every prepared statement is answered: a server version that has
+/// no `client_connection_check_interval`, to the question that asks for it.
+const ANSWERED: i32 = 130_000;
+
+/// The description of a prepared statement: a text parameter, when it has one, and an `int4`.
+fn described(parameter: bool) -> Vec<u8> {
+    let mut described = if parameter {
+        b"t\0\0\0\x0a\0\x01\0\0\0\x19".to_vec()
+    } else {
+        b"t\0\0\0\x06\0\0".to_vec()
+    };
+    described.extend_from_slice(b"T\0\0\0\x1a\0\x01a\0\0\0\0\0\0\0");
+    described.extend_from_slice(b"\0\0\0\x17\0\x04\xff\xff\xff\xff\0\0");
+    described
 }
 
 fn drain(mut stream: TcpStream) -> std::io::Result<()> {
