@@ -1,0 +1,122 @@
+[
+  {
+    "source": "crates/permguard-cli/src/commands/authority.rs",
+    "within": "bootstrap",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/authority.rs",
+    "within": "bootstrap",
+    "call": "offline_engine",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "audit_offline",
+    "call": "Engine::open",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "grants_bootstrap",
+    "call": "offline_engine",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "offline_engine",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "provision_shared",
+    "call": "offline_engine",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "reset",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/host.rs",
+    "within": "reset",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/restore.rs",
+    "within": "finish_clone",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/restore.rs",
+    "within": "plan",
+    "call": "Mutations::open_offline_as",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/shared.rs",
+    "within": "complete_reset",
+    "call": "offline_audit",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-cli/src/commands/shared.rs",
+    "within": "open",
+    "call": "offline_audit",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-control-plane/src/store/files.rs",
+    "within": "offline_ref_engine",
+    "call": "Mutations::open_offline",
+    "registry": "permguard_host::audit::REGISTRY"
+  },
+  {
+    "source": "crates/permguard-host-postgres-s3/src/import.rs",
+    "within": "at_rest",
+    "call": "Mutations::open_offline",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-host-postgres-s3/src/import.rs",
+    "within": "host_state",
+    "call": "Mutations::open_offline",
+    "registry": "permguard_host::membership::registry()"
+  },
+  {
+    "source": "crates/permguard-host/src/backend.rs",
+    "within": "offline_audit",
+    "call": "Engine::over",
+    "registry": "registry"
+  },
+  {
+    "source": "crates/permguard-host/src/backend.rs",
+    "within": "offline_engine",
+    "call": "offline_audit",
+    "registry": "registry"
+  },
+  {
+    "source": "crates/permguard-host/src/operations/mutation.rs",
+    "within": "open_offline_as",
+    "call": "Engine::open",
+    "registry": "registry"
+  },
+  {
+    "source": "crates/permguard-runtime/src/composition/identity/trail.rs",
+    "within": "opened_trails",
+    "call": "Engine::open",
+    "registry": "registry"
+  },
+  {
+    "source": "crates/permguard-runtime/src/composition/identity/trail.rs",
+    "within": "opened_trails",
+    "call": "Engine::over",
+    "registry": "registry"
+  }
+]

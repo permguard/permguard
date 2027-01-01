@@ -1,0 +1,174 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+action | class | root | component | facts | bytes | phases
+audit.access_dropped | access | plane/data | data-plane | dropped: uint | 8192 | once
+audit.recovery.read | security | plane/audit | host | host_id: text 36, plane_id: text 36, trails: uint | 8192 | once
+authority.host.revoked | security | plane/authority | host | - | 8192 | phases
+authority.identities.applied | security | plane/authority | host | - | 8192 | phases
+authority.identities.bootstrapped | security | plane/authority | host | - | 8192 | phases
+authority.identities.created | security | plane/authority | host | - | 8192 | phases
+authority.identities.credential_created | security | plane/authority | host | - | 8192 | phases
+authority.identities.credential_revoked | security | plane/authority | host | - | 8192 | phases
+authority.identities.deleted | security | plane/authority | host | - | 8192 | phases
+authority.identities.permissions_attached | security | plane/authority | host | - | 8192 | phases
+authority.identities.permissions_detached | security | plane/authority | host | - | 8192 | phases
+authority.identities.recorded | security | plane/authority | host | tenant: text 64, name: text 64, identifier: text 2048, before: text 28672, after: text 28672, moved_from: text 2048, moved_at: uint, move_ended: bool, barrier: text 16, expire_after: uint, max_session: uint, security_epoch: uint, security_number: uint, part: uint, parts: uint, plan_id: text 64, planned_by: text 2048, approved_by: text 4096, approved_at: uint | 65536 | phases
+authority.identities.resumed | security | plane/authority | host | - | 8192 | phases
+authority.identities.suspended | security | plane/authority | host | - | 8192 | phases
+authority.identities.updated | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.applied | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.created | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.deleted | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.disabled | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.enabled | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.fetched | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.recorded | security | plane/authority | host | tenant: text 64, name: text 64, before: text 30720, after: text 30720, security_epoch: uint, security_number: uint, part: uint, parts: uint, plan_id: text 64, planned_by: text 2048, approved_by: text 4096, approved_at: uint | 65536 | phases
+authority.identity_sources.retired | security | plane/authority | host | - | 8192 | phases
+authority.identity_sources.updated | security | plane/authority | host | - | 8192 | phases
+authority.keys.reported | security | plane/authority | host | - | 8192 | phases
+authority.plan.approved | security | plane/authority | host | - | 8192 | phases
+authority.plan.created | security | plane/authority | host | - | 8192 | phases
+authority.platform.followed | security | plane/authority | host | - | 8192 | phases
+authority.revocation.recorded | security | plane/authority | host | revocation: text 16, after: text 4096, security_epoch: uint, security_number: uint, part: uint, parts: uint | 16384 | phases
+authority.succession.recorded | security | plane/authority | host | succession: text 16, after: text 8192, security_epoch: uint, security_number: uint, part: uint, parts: uint | 16384 | phases
+authority.token.issued | security | plane/authority | host | client_id: text 2048, scope: text 4096, jti: text 64, expires_at: uint | 16384 | once
+authority.token.refused | security | plane/authority | host | client_id: text 2048, reason: text 64 | 4096 | once
+authority.token.revoked | security | plane/authority | host | - | 8192 | phases
+authority.tokens.completed | security | plane/authority | host | invalidated: uint, suspended: uint | 4096 | once
+authz.decision | access | plane/data | data-plane | - | 8192 | once
+authz.quarantine_closed | operations | plane/data | data-plane | - | 8192 | once
+authz.quarantine_opened | operations | plane/data | data-plane | - | 8192 | once
+catalog.ledger.archived | security | plane/control | control-plane | - | 8192 | phases
+catalog.ledger.created | security | plane/control | control-plane | - | 8192 | phases
+catalog.ledger.deleted | security | plane/control | control-plane | - | 8192 | phases
+catalog.ledger.renamed | security | plane/control | control-plane | - | 8192 | phases
+catalog.ledger.restored | security | plane/control | control-plane | - | 8192 | phases
+catalog.tenant.deleted | security | plane/control | control-plane | - | 8192 | phases
+catalog.tenant.recorded | security | plane/control | control-plane | change: text 16, after: text 49152, security_epoch: uint, security_number: uint | 65536 | phases
+catalog.zone.created | security | plane/control | control-plane | - | 8192 | phases
+catalog.zone.deleted | security | plane/control | control-plane | - | 8192 | phases
+catalog.zone.recorded | security | plane/control | control-plane | change: text 16, after: text 4096, security_epoch: uint, security_number: uint | 16384 | phases
+catalog.zone.renamed | security | plane/control | control-plane | - | 8192 | phases
+fence.unacknowledged | security | plane/control | control-plane | - | 8192 | once
+host.audit.rollback | security | host | host | audit_plane: text 512, trail: text 2048, plane_id: text 36, acknowledged: uint, kept: uint | 8192 | once
+host.audit.ship_closed | security | host | host | audit_plane: text 512 | 4096 | once
+host.audit.trail_lost | security | host | host | - | 8192 | once
+host.authority.first_contact | security | host | host | identity: text 80, issuer: text 2048, contact: text 16 | 8192 | once
+host.authority.recorded | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint, identity: text 80, issuer: text 2048 | 8192 | phases
+host.authority.trust_planned | security | host | host | reason: text 256 | 8192 | phases
+host.authority.trusted | security | host | host | - | 8192 | phases
+host.authz.bootstrap | security | host | host | memberships: uint | 4096 | once
+host.authz.token | access | host | host | jti: text 64, operation: text 64 | 4096 | once
+host.backup.aborted | security | host | host | - | 8192 | phases
+host.backup.finalized | security | host | host | - | 8192 | phases
+host.backup.prepared | security | host | host | - | 8192 | phases
+host.bootstrap.committed | security | host | host | - | 8192 | phases
+host.clock_anomaly | security | host | host | - | 8192 | once
+host.clock_restored | security | host | host | - | 8192 | once
+host.credential_expired | security | host | host | - | 8192 | once
+host.credential_expiring | security | host | host | - | 8192 | once
+host.gc.planned | security | host | host | - | 8192 | phases
+host.gc.ran | security | host | host | - | 8192 | phases
+host.hold.added | security | host | host | expires_at: uint, review_at: uint, digest: text 80 | 8192 | phases
+host.hold.released | security | host | host | - | 8192 | phases
+host.identity.provisioned | security | host | host | - | 8192 | once
+host.identity.reset | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint | 8192 | phases
+host.identity.reset_planned | security | host | host | - | 8192 | phases
+host.identity.rotated | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint | 8192 | phases
+host.imports.gap_accepted | security | host | host | reason: text 256 | 8192 | phases
+host.keys.revocation.recorded | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint, ring: text 128, kid: text 256, reason: text 256, compromised_at: uint | 8192 | phases
+host.keys.revoke_planned | security | host | host | - | 8192 | phases
+host.keys.revoked | security | host | host | - | 8192 | phases
+host.keys.rotated | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint | 8192 | phases
+host.keys.transition | operations | host | host | ring: text 128, kind: text 16, epoch: uint, reason: text 256 | 8192 | once
+host.membership.appraised | security | host | host | - | 8192 | phases
+host.membership.approved | security | host | host | - | 8192 | phases
+host.membership.assurance_approved | security | host | host | control: text 64, tasks: text 4200, reason: text 512, expires_at: uint, record: text 80 | 8192 | phases
+host.membership.assurance_revoked | security | host | host | controls: text 1200, reason: text 512 | 8192 | phases
+host.membership.clone_alarm | security | host | host | task: text 128, open_boot_id: text 32, new_boot_id: text 32 | 8192 | once
+host.membership.dormant | security | host | host | - | 8192 | phases
+host.membership.enrolled | security | host | host | - | 8192 | phases
+host.membership.epoch_stale | security | host | host | task: text 128, presented: uint, current: uint | 8192 | once
+host.membership.epoch_unknown | security | host | host | task: text 128, presented: uint, current: uint | 8192 | once
+host.membership.fenced | security | host | host | reason: text 256 | 8192 | phases
+host.membership.grant_resumed | security | host | host | - | 8192 | phases
+host.membership.grant_revoked | security | host | host | - | 8192 | phases
+host.membership.grant_suspended | security | host | host | - | 8192 | phases
+host.membership.granted | security | host | host | - | 8192 | phases
+host.membership.held | security | host | host | - | 8192 | phases
+host.membership.host_revoked | security | host | host | - | 8192 | phases
+host.membership.joined | security | host | host | - | 8192 | phases
+host.membership.lease_issued | security | host | host | task: text 128, epoch: uint, resource: text 512, member_boot_id: text 32, coordinator_boot_id: text 32, expires_at: uint | 8192 | once
+host.membership.member_record | security | host | host | - | 8192 | phases
+host.membership.orphaned | security | host | host | - | 8192 | phases
+host.membership.reanchored | security | host | host | - | 8192 | phases
+host.membership.recorded | security | plane | example-plane | change: text 16, after: text 49152, security_epoch: uint, security_number: uint | 65536 | phases
+host.membership.rejected | security | host | host | reason: text 256 | 8192 | phases
+host.membership.resumed | security | host | host | reason: text 256 | 8192 | phases
+host.membership.revoke_planned | security | host | host | reason: text 256 | 8192 | phases
+host.membership.revoked | security | host | host | reason: text 256 | 8192 | phases
+host.membership.suspended | security | host | host | reason: text 256 | 8192 | phases
+host.membership.synced | security | host | host | - | 8192 | phases
+host.membership.verified | security | host | host | - | 8192 | phases
+host.plan.approved | security | host | host | - | 8192 | phases
+host.plan.consumed | security | host | host | - | 8192 | phases
+host.platform.changed | security | host | host | held: text 80, offered: text 80, reason: text 1024 | 8192 | once
+host.platform.followed | security | host | host | before: text 80, after: text 80, change: text 16 | 8192 | once
+host.registration.enrolled | security | plane | example-plane | - | 8192 | phases
+host.registration.host_revoked | security | plane | example-plane | - | 8192 | phases
+host.registration.key_revoked | security | plane | example-plane | - | 8192 | phases
+host.registration.recorded | security | plane | example-plane | change: text 16, after: text 49152, security_epoch: uint, security_number: uint | 65536 | phases
+host.registration.registered | security | plane | example-plane | - | 8192 | phases
+host.registration.reported | security | plane | example-plane | - | 8192 | phases
+host.restore.completed | security | host | host | - | 8192 | phases
+host.restore.epoch_opened | security | plane | example-plane | plane_id: text 36, security_epoch: uint, security_number: uint, crossed_epoch: uint, crossed_number: uint | 8192 | once
+host.restore.planned | security | host | host | - | 8192 | phases
+host.restore.progressed | security | host | host | - | 8192 | phases
+host.restore.reconciled | security | host | host | - | 8192 | phases
+host.restore.resumed | security | host | host | - | 8192 | phases
+host.restore.risk_accepted | security | plane | example-plane | plane_id: text 36, security_epoch: uint, security_number: uint, crossed_epoch: uint, crossed_number: uint, finding: text 64, found: text 2048, not_applied: text 49152, reason: text 672 | 65536 | once
+host.restore.risk_planned | security | host | host | plan_id: text 36, plane_id: text 36, proved_epoch: uint, proved_number: uint, finding: text 64, found: text 2048, reason: text 512 | 8192 | phases
+host.restore.spent | security | host | host | - | 8192 | phases
+host.session.established | security | host | host | role: text 16, epoch: uint, operation: text 16, declared_assurance: text 16, host_id: text 36, plane_id: text 36 | 8192 | once
+host.session.refused | security | host | host | role: text 16, code: text 64, reason: text 512, epoch: uint, operation: text 16 | 8192 | once
+host.spaces.removal.recorded | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint, removed: text 36, identifier: text 2048 | 8192 | phases
+host.spaces.removed | security | host | host | - | 8192 | phases
+host.stream.dropped | security | host | host | task: text 128, stream: text 256, run: text 32, through: uint | 8192 | once
+host.stream.forked | security | host | host | task: text 128, stream: text 256, at_seq: uint | 8192 | once
+host.stream.pruned | security | host | host | stream: text 256, role: text 16, run: text 32, through: uint, batches: uint | 8192 | once
+ledger.archive.refused | security | plane/control | control-plane | - | 8192 | once
+ledger.create.refused | security | plane/control | control-plane | - | 8192 | once
+ledger.created | security | plane/control | control-plane | - | 8192 | once
+ledger.delete.refused | security | plane/control | control-plane | - | 8192 | once
+ledger.deleted | security | plane/control | control-plane | - | 8192 | once
+ledger.exported | security | plane/control | control-plane | - | 8192 | once
+ledger.pushed | security | plane/control | control-plane | - | 8192 | phases
+ledger.rename.refused | security | plane/control | control-plane | - | 8192 | once
+ledger.renamed | security | plane/control | control-plane | - | 8192 | once
+ledger.restore.refused | security | plane/control | control-plane | - | 8192 | once
+ledger.synchronized | operations | plane/data | data-plane | - | 8192 | once
+mirror.reaped | operations | plane/data | data-plane | - | 8192 | once
+mirror.restored | operations | plane/data | data-plane | - | 8192 | once
+mirror.tombstoned | operations | plane/data | data-plane | - | 8192 | once
+notp.push.commit.refused | security | plane/control | control-plane | - | 8192 | once
+notp.push.negotiate.refused | security | plane/control | control-plane | - | 8192 | once
+notp.upload.refused | security | plane/control | control-plane | - | 8192 | once
+server.start | operations | host | host | - | 8192 | once
+server.stop | operations | host | host | - | 8192 | once
+service.start | operations | host | host | - | 8192 | once
+service.stop | operations | host | host | - | 8192 | once
+store.swept | operations | plane/control | control-plane | - | 8192 | once
+tenants.fence.excluded | security | plane/control | control-plane | - | 8192 | phases
+tenants.fence.plan_approved | security | plane/control | control-plane | - | 8192 | phases
+tenants.fence.planned | security | plane/control | control-plane | - | 8192 | phases
+tenants.fence.recorded | security | plane/control | control-plane | change: text 16, after: text 49152, security_epoch: uint, security_number: uint | 65536 | phases
+tenants.fence.set | security | plane/control | control-plane | - | 8192 | phases
+zone.archive_imported | security | plane/control | control-plane | - | 8192 | once
+zone.create.refused | security | plane/control | control-plane | - | 8192 | once
+zone.created | security | plane/control | control-plane | - | 8192 | once
+zone.delete.refused | security | plane/control | control-plane | - | 8192 | once
+zone.deleted | security | plane/control | control-plane | - | 8192 | once
+zone.exported | security | plane/control | control-plane | - | 8192 | once
+zone.rename.refused | security | plane/control | control-plane | - | 8192 | once
+zone.renamed | security | plane/control | control-plane | - | 8192 | once

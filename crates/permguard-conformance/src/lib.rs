@@ -15,6 +15,7 @@
 //! | [`boundaries`]             | every untrusted decoder is registered, bounded and fuzzed, and nothing registered is dangling                            |
 //! | [`dal`]                    | a source reaches durable state through a store contract, a listed backend, or a listed package                           |
 //! | [`catalog_writers`]        | only the catalog facade, inside the WP-3.6 transaction, calls the catalog's writing methods                              |
+//! | [`audit_openings`]         | each place that opens the audit trails is recorded with the actions it gives them                                        |
 //! | [`metrics`]                | every metric an alert or a lab dashboard reads is one the server records, and the server declares none it never records  |
 //! | [`literals`]               | no Rust string literal holds a run of eight spaces between two words, a lost line continuation                           |
 //! | [`vocabulary`]             | no tracked file names a replaced name, outside the CHANGELOG, but a word that keeps another meaning (D25)                |
@@ -30,6 +31,7 @@
 //! processes and inject faults freely. Its commands, `permguard-bench` and `permguard-conformance`,
 //! run the release benchmark and the external profiles from the repository.
 
+pub mod audit_openings;
 pub mod authority_plane;
 pub mod bench;
 pub mod boundaries;

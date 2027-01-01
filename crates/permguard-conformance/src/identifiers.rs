@@ -232,7 +232,7 @@ pub(crate) fn test_support_files(path: &Path, text: &str) -> Vec<std::path::Path
 /// Whether an item is test code: `#[test]` or `#[<runtime>::test]`, or gated by a `cfg` that
 /// holds only when testing, `test` or the feature [`TEST_SUPPORT`], alone, in an `all(…)`,
 /// or as every leaf of an `any(…)`. `not(test)` is production.
-fn is_test_code(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn is_test_code(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| is_test_attribute(&attr.meta))
 }
 

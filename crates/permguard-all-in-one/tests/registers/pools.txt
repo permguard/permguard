@@ -1,0 +1,45 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+series | kind | labels | help
+permguard_blocking_capacity | Gauge | - | How many blocking operations may run at once.
+permguard_blocking_in_flight | Gauge | - | Blocking operations currently running, against the configured bound.
+permguard_blocking_refused_total | Counter | - | Blocking operations refused because the bound was reached.
+permguard_blocking_seconds | Histogram | - | How long one blocking operation ran.
+permguard_evaluation_capacity | Gauge | - | How many policy evaluations may run at once.
+permguard_evaluation_in_flight | Gauge | - | Policy evaluations currently running, against the evaluation pool's size.
+permguard_evaluation_queued | Gauge | - | Policy evaluations waiting for a slot.
+permguard_evaluation_refused_total | Counter | - | Policy evaluations refused: the queue was full, or the request's deadline passed waiting.
+permguard_evaluation_seconds | Histogram | - | How long one policy evaluation ran, once it had a slot.
+permguard_evidence_capacity | Gauge | - | How many decision records may be appended or awaiting their flush at once.
+permguard_evidence_in_flight | Gauge | - | Decision records being appended or waiting for their group flush.
+permguard_evidence_refused_total | Counter | - | Decision records refused because the evidence pool's bound was reached.
+permguard_evidence_seconds | Histogram | - | How long one decision record took to append and settle.
+permguard_store_pool_capacity | Gauge | pool=audit-plane | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_capacity | Gauge | pool=authority-plane | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_capacity | Gauge | pool=control-plane | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_capacity | Gauge | pool=inventory-plane | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_capacity | Gauge | pool=operations-api | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_capacity | Gauge | pool=peer-api | How many store calls a surface's pool may run at once, by pool.
+permguard_store_pool_in_flight | Gauge | pool=audit-plane | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_in_flight | Gauge | pool=authority-plane | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_in_flight | Gauge | pool=control-plane | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_in_flight | Gauge | pool=inventory-plane | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_in_flight | Gauge | pool=operations-api | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_in_flight | Gauge | pool=peer-api | Store calls a surface's pool is running, against its bound, by pool.
+permguard_store_pool_refused_total | Counter | pool=audit-plane | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_refused_total | Counter | pool=authority-plane | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_refused_total | Counter | pool=control-plane | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_refused_total | Counter | pool=inventory-plane | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_refused_total | Counter | pool=operations-api | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_refused_total | Counter | pool=peer-api | Requests a surface refused `overloaded` because its store pool was full, by pool.
+permguard_store_pool_seconds | Histogram | pool=audit-plane | How long one store call ran in a surface's pool, once it had a slot, by pool.
+permguard_store_pool_seconds | Histogram | pool=authority-plane | How long one store call ran in a surface's pool, once it had a slot, by pool.
+permguard_store_pool_seconds | Histogram | pool=control-plane | How long one store call ran in a surface's pool, once it had a slot, by pool.
+permguard_store_pool_seconds | Histogram | pool=inventory-plane | How long one store call ran in a surface's pool, once it had a slot, by pool.
+permguard_store_pool_seconds | Histogram | pool=operations-api | How long one store call ran in a surface's pool, once it had a slot, by pool.
+permguard_store_pool_seconds | Histogram | pool=peer-api | How long one store call ran in a surface's pool, once it had a slot, by pool.
+
+max_blocking | threads beside the evaluations
+1 | 8
+default | 512

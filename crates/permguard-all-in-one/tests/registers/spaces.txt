@@ -1,0 +1,61 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+host: the Host
+  kind: host
+  section: credential
+  settings: PERMGUARD_CREDENTIAL_CERT, PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_CHAIN, PERMGUARD_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_CREDENTIAL_SPIFFE_ID
+  name: -
+  development: tls/host.pem, tls/host.key
+  development host: localhost
+  development identifier: -
+platform: the Platform Plane
+  kind: platform-plane
+  section: platformPlane.credential
+  settings: PERMGUARD_PLATFORM_PLANE_CREDENTIAL_CERT, PERMGUARD_PLATFORM_PLANE_CREDENTIAL_KEY, PERMGUARD_PLATFORM_PLANE_CREDENTIAL_CHAIN, PERMGUARD_PLATFORM_PLANE_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_PLATFORM_PLANE_CREDENTIAL_SPIFFE_ID
+  name: -
+  development: tls/platform-plane.pem, tls/platform-plane.key
+  development host: localhost
+  development identifier: permguard://cluster.local/global/local-region/platform/platform-plane
+authority: the Authority Plane
+  kind: authority-plane
+  section: authorityPlane.credential
+  settings: PERMGUARD_AUTHORITY_CREDENTIAL_CERT, PERMGUARD_AUTHORITY_CREDENTIAL_KEY, PERMGUARD_AUTHORITY_CREDENTIAL_CHAIN, PERMGUARD_AUTHORITY_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_AUTHORITY_CREDENTIAL_SPIFFE_ID
+  name: -
+  development: tls/authority-plane.pem, tls/authority-plane.key
+  development host: localhost
+  development identifier: permguard://cluster.local/global/local-region/platform/authority-plane
+  person: permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/administrator, administration, tls/administrator.pem, tls/administrator.key
+  person: permguard://cluster.local/global/local-region/platform/identity-pool/default/identity/developer, application, tls/developer.pem, tls/developer.key
+audit: the Audit Plane
+  kind: audit-plane
+  section: auditPlane.credential
+  settings: PERMGUARD_AUDIT_PLANE_CREDENTIAL_CERT, PERMGUARD_AUDIT_PLANE_CREDENTIAL_KEY, PERMGUARD_AUDIT_PLANE_CREDENTIAL_CHAIN, PERMGUARD_AUDIT_PLANE_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_AUDIT_PLANE_CREDENTIAL_SPIFFE_ID
+  name: PERMGUARD_AUDIT_PLANE_NAME
+  development: tls/audit-plane.pem, tls/audit-plane.key
+  development host: audit-plane.localhost
+  development identifier: -
+control: the Control Plane
+  kind: control-plane
+  section: controlPlane.credential
+  settings: PERMGUARD_CONTROL_CREDENTIAL_CERT, PERMGUARD_CONTROL_CREDENTIAL_KEY, PERMGUARD_CONTROL_CREDENTIAL_CHAIN, PERMGUARD_CONTROL_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_CONTROL_CREDENTIAL_SPIFFE_ID
+  name: PERMGUARD_CONTROL_NAME
+  development: tls/control-plane.pem, tls/control-plane.key
+  development host: localhost
+  development identifier: -
+data: the Data Plane
+  kind: data-plane
+  section: dataPlane.credential
+  settings: PERMGUARD_DATA_CREDENTIAL_CERT, PERMGUARD_DATA_CREDENTIAL_KEY, PERMGUARD_DATA_CREDENTIAL_CHAIN, PERMGUARD_DATA_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_DATA_CREDENTIAL_SPIFFE_ID
+  name: PERMGUARD_DATA_NAME
+  development: tls/data-plane.pem, tls/data-plane.key
+  development host: localhost
+  development identifier: -
+inventory: the Inventory Plane
+  kind: inventory-plane
+  section: inventoryPlane.credential
+  settings: PERMGUARD_INVENTORY_PLANE_CREDENTIAL_CERT, PERMGUARD_INVENTORY_PLANE_CREDENTIAL_KEY, PERMGUARD_INVENTORY_PLANE_CREDENTIAL_CHAIN, PERMGUARD_INVENTORY_PLANE_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_INVENTORY_PLANE_CREDENTIAL_SPIFFE_ID
+  name: PERMGUARD_INVENTORY_PLANE_NAME
+  development: tls/inventory-plane.pem, tls/inventory-plane.key
+  development host: inventory-plane.localhost
+  development identifier: -
