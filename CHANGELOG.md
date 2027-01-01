@@ -262,6 +262,10 @@ is cut.
   A Plane written outside this repository declares an action with `plane_id`, `security_epoch` and `security_number`, and the record of the change's outcome carried none of them on a volume: they were written for the actions of Permguard alone.
   They are now written for every action that declares them.
   Every record of Permguard's own actions is as before.
+- **On PostgreSQL, the record of a rotation or a reset of the Host carries the number it took.**
+  `host.identity.rotated`, `host.identity.reset` and `host.keys.rotated` take the next number of the Host's `security_seq`, and on PostgreSQL their outcome record carried neither the space nor the number, so a restore found a number missing that no record could supply.
+  The record now carries `plane_id`, `security_epoch` and `security_number`, as on a volume.
+  A record written before this version stays without them.
 
 ## [0.4.4] - 2026-12-30
 

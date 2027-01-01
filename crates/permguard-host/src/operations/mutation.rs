@@ -186,6 +186,56 @@ impl Projection for crate::audit::Engine {
     }
 }
 
+/// The number an operation took of a space's `security_seq`, as its outcome record carries it
+/// (`req1-iam-community.md` Restore and clone): the one rule of both engines, on a volume and on
+/// `postgresql-s3`, so a restore reads the same numbers on either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeNumber {
+    space: String,
+    number: SecuritySeq,
+}
+
+impl OutcomeNumber {
+    /// The number the record of `action` at `phase` carries, of those its operation took, `taken`
+    /// in their order: the first. Only the record of a committed operation carries one, and only
+    /// when `registry` declares it of the action: a mutation recorded whole in a record of its own
+    /// carries it in that one.
+    pub fn carried(
+        registry: &[crate::audit::ActionSchema],
+        action: &str,
+        phase: AuditPhase,
+        taken: &[([u8; 16], SecuritySeq)],
+    ) -> Option<Self> {
+        let committed = matches!(phase, AuditPhase::Applied | AuditPhase::Reconciled);
+        let (space, number) = taken.first().filter(|_| committed)?;
+        let declares = |schema: &crate::audit::ActionSchema, name: &str| {
+            schema.facts.iter().any(|(fact, _)| *fact == name)
+        };
+        registry
+            .iter()
+            .any(|schema| {
+                schema.action == action
+                    && declares(schema, "security_number")
+                    && declares(schema, "plane_id")
+            })
+            .then(|| Self {
+                space: permguard_host_core::ids::PlaneId::from_bytes(*space).to_string(),
+                number: *number,
+            })
+    }
+
+    /// The facts of the record: the space's plane id, then its epoch and its number.
+    pub fn facts(&self) -> [(&'static str, permguard_core::audit::Fact<'_>); 3] {
+        use permguard_core::audit::Fact;
+
+        [
+            ("plane_id", Fact::Text(&self.space)),
+            ("security_epoch", Fact::Uint(self.number.epoch())),
+            ("security_number", Fact::Uint(self.number.number())),
+        ]
+    }
+}
+
 /// How many operations' intent records [`Mutations::intent_recorded`] remembers: far more than
 /// are ever in flight, so every receipt of this process finds its own.
 const RECENT_INTENTS: usize = 4096;
@@ -1720,7 +1770,7 @@ impl Mutations {
         crash::point("mutation.intent_written");
 
         // 3: its audit record.
-        match self.project_phase(&intent, AuditPhase::Intent, None, None) {
+        match self.project_phase(&intent, AuditPhase::Intent, None, &[]) {
             Ok(Some(recorded)) => self
                 .intents
                 .lock()
@@ -1922,12 +1972,7 @@ impl Mutations {
                 End::Commit(commit) => (AuditPhase::Applied, commit.target.clone()),
                 End::Failed { .. } => (AuditPhase::Failed, intent.target.clone()),
             };
-            // A committed security mutation's outcome record carries the number its space gave it.
-            let numbered = match phase {
-                AuditPhase::Applied | AuditPhase::Reconciled => numbered.first().copied(),
-                AuditPhase::Intent | AuditPhase::Failed => None,
-            };
-            if let Err(error) = self.project_phase(&intent, phase, target.as_deref(), numbered) {
+            if let Err(error) = self.project_phase(&intent, phase, target.as_deref(), &numbered) {
                 outcome = Err(Halt::Audit(error));
                 break;
             }
@@ -1960,7 +2005,7 @@ impl Mutations {
         intent: &Intent,
         phase: AuditPhase,
         target: Option<&str>,
-        numbered: Option<([u8; 16], SecuritySeq)>,
+        numbered: &[([u8; 16], SecuritySeq)],
     ) -> Result<Option<crate::audit::Recorded>, String> {
         let subject = match &intent.initiator {
             Initiator::Principal { name, .. } => Subject::Principal(name),
@@ -1983,36 +2028,11 @@ impl Mutations {
         if let Some(space) = crate::spaces::qualified_space(&intent.domain) {
             event = event.in_space(*space.as_bytes());
         }
-        // Its outcome record carries the number when the action keeps it there: a Plane that
-        // records its security mutation whole in a record of its own carries it in that one.
-        let numbered = numbered.filter(|_| {
-            self.projection.registry().iter().any(|schema| {
-                schema.action == intent.action
-                    && schema
-                        .facts
-                        .iter()
-                        .any(|(fact, _)| *fact == "security_number")
-                    && schema.facts.iter().any(|(fact, _)| *fact == "plane_id")
-            })
-        });
-        let space = numbered
-            .map(|(space, _)| permguard_host_core::ids::PlaneId::from_bytes(space).to_string());
-        let facts: Vec<(&str, permguard_core::audit::Fact<'_>)> = match (&space, numbered) {
-            (Some(space), Some((_, number))) => vec![
-                ("plane_id", permguard_core::audit::Fact::Text(space)),
-                (
-                    "security_epoch",
-                    permguard_core::audit::Fact::Uint(number.epoch()),
-                ),
-                (
-                    "security_number",
-                    permguard_core::audit::Fact::Uint(number.number()),
-                ),
-            ],
-            _ => Vec::new(),
-        };
-        if !facts.is_empty() {
-            event = event.with_facts(&facts);
+        let number =
+            OutcomeNumber::carried(self.projection.registry(), &intent.action, phase, numbered);
+        let facts = number.as_ref().map(OutcomeNumber::facts);
+        if let Some(facts) = &facts {
+            event = event.with_facts(facts);
         }
         self.projection.project_recorded(&event)
     }

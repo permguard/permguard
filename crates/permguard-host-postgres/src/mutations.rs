@@ -47,8 +47,8 @@ use permguard_core::security::SecuritySeq;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{
-    AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, Projection,
-    RecentIntents, Recovered, Stopped, Subsystem,
+    AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, OutcomeNumber,
+    Projection, RecentIntents, Recovered, Stopped, Subsystem,
 };
 use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::crash;
@@ -236,9 +236,10 @@ impl PostgresMutations {
         self
     }
 
-    /// Writes the audit record of `begin` at `phase`, inside the operation's transaction. A
-    /// record the database could not serialize with another's is the operation to run again;
-    /// any other that is not written stops it, and nothing of it is kept.
+    /// Writes the audit record of `begin` at `phase`, inside the operation's transaction, with the
+    /// number it carries of those its operation took, `numbered`. A record the database could not
+    /// serialize with another's is the operation to run again; any other that is not written stops
+    /// it, and nothing of it is kept.
     fn project(
         &self,
         unit: &Unit,
@@ -246,16 +247,24 @@ impl PostgresMutations {
         operation_id: &OperationId,
         phase: AuditPhase,
         target: Option<&str>,
+        numbered: &[([u8; 16], SecuritySeq)],
     ) -> Result<Option<permguard_host::audit::Recorded>, Attempted> {
+        let mut event = phase_event(
+            begin.domain,
+            begin.action,
+            &begin.initiator,
+            operation_id,
+            phase,
+            target,
+        );
+        let number =
+            OutcomeNumber::carried(self.projection.registry(), begin.action, phase, numbered);
+        let facts = number.as_ref().map(OutcomeNumber::facts);
+        if let Some(facts) = &facts {
+            event = event.with_facts(facts);
+        }
         self.projection
-            .project_recorded(&phase_event(
-                begin.domain,
-                begin.action,
-                &begin.initiator,
-                operation_id,
-                phase,
-                target,
-            ))
+            .project_recorded(&event)
             .map_err(|error| match unit.failure() {
                 Some(failure) if again(&failure) => Attempted::Sql(failure),
                 _ => Attempted::Stopped(Stopped::AuditUnavailable(error)),
@@ -367,10 +376,10 @@ impl PostgresMutations {
         // and `false`, by its drop, on any other way out of the attempt.
         let ends = Ends::default();
         let answered = apply(&Applying::within(operation_id, unit.as_ref(), &ends));
-        let (intent_written, mut intent_recorded) = RUNNING
+        let (intent_written, mut intent_recorded, numbered) = RUNNING
             .with(|running| running.borrow_mut().take())
-            .map_or((false, None), |running| {
-                (running.intent, running.intent_recorded)
+            .map_or((false, None, Vec::new()), |running| {
+                (running.intent, running.intent_recorded, running.numbered)
             });
         // Whatever the write answered: when one of its statements could not be serialized, the
         // database kept nothing of the transaction and the whole operation is run again.
@@ -396,6 +405,7 @@ impl PostgresMutations {
                     &operation_id,
                     AuditPhase::Intent,
                     begin.target.as_deref(),
+                    &[],
                 )?;
                 self.project(
                     &unit,
@@ -403,6 +413,7 @@ impl PostgresMutations {
                     &operation_id,
                     AuditPhase::Failed,
                     begin.target.as_deref(),
+                    &[],
                 )?;
                 unit.commit()?;
                 return Err(Stopped::Refused.into());
@@ -433,6 +444,7 @@ impl PostgresMutations {
                 &operation_id,
                 AuditPhase::Intent,
                 begin.target.as_deref(),
+                &[],
             )?;
         }
         self.project(
@@ -441,6 +453,7 @@ impl PostgresMutations {
             &operation_id,
             AuditPhase::Applied,
             applied.target.as_deref().or(begin.target.as_deref()),
+            &numbered,
         )?;
         crash::point("postgres.mutation.written");
         match unit.commit() {

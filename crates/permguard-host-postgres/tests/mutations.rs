@@ -1464,3 +1464,187 @@ fn granted(
     )?;
     store.record_grant(applying, &grant, now)
 }
+
+/// The place `record` carries of its space's `security_seq`, with that space.
+fn place(
+    record: &permguard_host::audit::record::AuditRecord,
+) -> Option<(String, permguard_core::security::SecuritySeq)> {
+    use permguard_host::audit::record::FactValue;
+
+    let uint = |name: &str| match record.facts.get(name) {
+        Some(FactValue::Uint(number)) => Some(*number),
+        _ => None,
+    };
+    let Some(FactValue::Text(space)) = record.facts.get("plane_id") else {
+        assert!(
+            !record.facts.contains_key("security_epoch")
+                && !record.facts.contains_key("security_number"),
+            "a number with no space: {record:?}"
+        );
+        return None;
+    };
+    Some((
+        space.clone(),
+        permguard_core::security::SecuritySeq::new(
+            uint("security_epoch")?,
+            uint("security_number")?,
+        )?,
+    ))
+}
+
+/// What both engines keep of a security mutation's number (Restore and clone, "its record carries
+/// it, whatever trail the record goes to"), asked of `engine`, whose records `audited` reads: the
+/// outcome of an operation whose action declares the number carries its space and the number, and
+/// no other phase does; the next takes the next, with no gap; one recorded whole in a record of its
+/// own carries it in that one alone.
+fn an_outcome_carries_its_number(
+    engine: &dyn permguard_host::operations::mutation::Engine,
+    audited: &dyn Fn() -> Vec<permguard_host::audit::record::AuditRecord>,
+) {
+    use permguard_core::security::SecuritySeq;
+    use permguard_host::restore::host;
+    use permguard_host_core::ids::PlaneId;
+
+    let run = |action: &'static str, whole: bool, refuse: bool| {
+        engine.run(
+            Begin {
+                domain: "identity",
+                operation: "test.numbered",
+                action,
+                initiator: Initiator::System("test".to_owned()),
+                request: None,
+                target: None,
+            },
+            |applying: &Applying<'_>| {
+                let taken = engine
+                    .security_seq(applying, &PlaneId::HOST)
+                    .map_err(Failure::Refused)?
+                    .expect("both engines keep a counter");
+                if whole {
+                    host::record(
+                        engine,
+                        applying,
+                        permguard_core::Subject::System("test"),
+                        taken,
+                        &host::Mutation::SpaceRemoved {
+                            plane_id: PlaneId::from_bytes([7; 16]).to_string(),
+                            identifier: "a space".to_owned(),
+                        },
+                    )
+                    .map_err(Failure::Refused)?;
+                }
+                if refuse {
+                    return Err(Failure::Refused("refused".to_owned()));
+                }
+                Ok::<_, Failure<String>>(Applied {
+                    revision: 1,
+                    target: None,
+                    value: (),
+                })
+            },
+        )
+    };
+    let rotated = permguard_host::identity::AUDIT_ROTATED;
+    let removed = permguard_host::spaces::AUDIT_REMOVED;
+    run(rotated, false, false).expect("applied");
+    run(rotated, false, true).expect_err("refused");
+    run(permguard_host::keys::ring::AUDIT_ROTATED, false, false).expect("applied");
+    run(removed, true, false).expect("applied");
+    run(permguard_host::identity::reset::AUDIT_RESET, false, false).expect("applied");
+
+    let host = PlaneId::HOST.to_string();
+    let at = |number| Some((host.clone(), SecuritySeq::new(0, number).expect("a place")));
+    let kept: Vec<_> = audited()
+        .iter()
+        .map(|record| {
+            (
+                record.action.clone(),
+                record.phase.clone().unwrap_or_default(),
+                place(record),
+            )
+        })
+        .collect();
+    let row = |action: &str, phase: &str, place| (action.to_owned(), phase.to_owned(), place);
+    assert_eq!(
+        kept,
+        [
+            row(rotated, "intent", None),
+            row(rotated, "applied", at(1)),
+            row(rotated, "intent", None),
+            row(rotated, "failed", None),
+            row(permguard_host::keys::ring::AUDIT_ROTATED, "intent", None),
+            row(permguard_host::keys::ring::AUDIT_ROTATED, "applied", at(2)),
+            row(removed, "intent", None),
+            row(host::SPACE_REMOVED, "intent", at(3)),
+            row(removed, "applied", None),
+            row(permguard_host::identity::reset::AUDIT_RESET, "intent", None),
+            row(
+                permguard_host::identity::reset::AUDIT_RESET,
+                "applied",
+                at(4)
+            ),
+        ]
+    );
+}
+
+/// SEC-027 (Restore and clone): the number a security mutation took is in its record on
+/// PostgreSQL, or a restore finds a gap nobody can fill.
+#[test]
+fn sec_027_an_outcome_record_carries_its_number_on_postgresql() {
+    let Some(server) = server("sec_027_an_outcome_record_carries_its_number_on_postgresql") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    let engine = permguard_host_postgres::testing::engine(Database::clone(database));
+    an_outcome_carries_its_number(&engine, &|| audited(database));
+}
+
+/// SEC-027: the same of the engine of a volume, whose records the other's are to equal.
+#[test]
+fn sec_027_an_outcome_record_carries_its_number_on_a_volume() {
+    use permguard_host::audit;
+    use permguard_host::operations::mutation::{Mutations, Projection};
+    use std::sync::Arc;
+
+    let root =
+        std::env::temp_dir().join(format!("permguard-outcome-number-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let volume = permguard_host_core::storage::volume::Volume::claim(
+        &root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("claimed");
+    let time = Arc::new(permguard_host::time::TimeGuard::system(
+        std::time::Duration::from_secs(30),
+    ));
+    let trails = Arc::new(
+        audit::Engine::open(
+            &volume,
+            permguard_host::membership::registry(),
+            audit::Stamp {
+                host_id: permguard_core::identifier::HostId::from_bytes([1; 16]),
+                boot_id: [2; 16],
+                build: "0.0.0-test".to_owned(),
+                config_revision: permguard_objects::digest::Digest::compute(b"test"),
+            },
+            Arc::clone(&time),
+            None,
+        )
+        .expect("the audit engine opens"),
+    );
+    let engine = Mutations::open(&volume, Arc::clone(&trails) as Arc<dyn Projection>, time)
+        .expect("the journal opens");
+    an_outcome_carries_its_number(&engine, &|| {
+        trails
+            .read(
+                audit::Class::Security,
+                audit::HOST,
+                &audit::query::Query::default(),
+            )
+            .expect("the trail reads")
+            .records
+    });
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&root);
+}
