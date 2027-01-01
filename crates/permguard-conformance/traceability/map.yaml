@@ -1487,6 +1487,7 @@ sections:
       - crates/permguard-postgres/tests/lost.rs::a_connection_lost_at_the_commit_is_told_as_possibly_applied_and_never_run_again
       - crates/permguard-postgres/tests/lost.rs::a_unit_tells_a_commit_with_no_answer_from_one_never_asked
       - crates/permguard-postgres/tests/lost.rs::a_connection_the_server_ends_as_a_unit_begins_leaves_the_pool
+      - crates/permguard-host-postgres/tests/unanswered.rs::a_mutation_whose_commit_is_not_answered_is_told_as_possibly_applied_and_made_once
       - crates/permguard-postgres/tests/attempts.rs::attempts_on_a_database_that_does_not_answer_leave_no_thread_and_no_socket
       - crates/permguard-all-in-one/tests/silent_database.rs::a_start_on_a_database_that_does_not_answer_ends_within_its_wait_and_says_so
       - crates/permguard-host-postgres/tests/mutations.rs::an_operation_is_kept_whole_and_a_retry_learns_its_answer
