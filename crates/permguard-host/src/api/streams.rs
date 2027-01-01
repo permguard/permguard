@@ -54,8 +54,9 @@ pub struct ResourceState {
     /// `retired` (an identity a reset retired left records no subscription acknowledged, which
     /// can never ship).
     pub state: String,
-    /// How many records `operations.streams.acknowledged_retention` deleted before a membership
-    /// covered the stream: no membership's coordinator is sent them. Absent when there are none.
+    /// How many records `operations.streams.acknowledged_retention` deleted before a membership's
+    /// coordinator had them: before a membership covered the stream, or under a task that is not
+    /// `required`. No membership's coordinator is sent them. Absent when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collected: Option<u64>,
 }

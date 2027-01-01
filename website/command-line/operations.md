@@ -834,7 +834,8 @@ A Data Plane server that comes to run a Control Plane too offers that one its st
 On a server that runs a Control Plane beside the Data Plane, what is recorded while no membership exists at all goes to that Control Plane alone, which holds it where it holds the ledger and refuses it where it does not.
 A collection, hourly and at each start, deletes it from the Data Plane once `operations.streams.acknowledged_retention` has passed since that one was done with it, `0s` by default, and a membership joined later is sent what is left.
 Set it longer, before the join, to keep it longer.
-`host.stream.run_unshipped` in the log says at every start how many records the new membership is not sent, and whether that server's own Control Plane had refused them, which means nobody has them; `host streams list` counts them at any time, `collected` beside the stream's resource.
+A membership's shipping task that is not `required` holds no deletion back either: what is deleted once the server's own Control Plane is done with it, and before the membership's had it, is not sent to that one, and what is left of the run reaches it in the next run.
+`host.stream.run_unshipped` in the log says at every start how many records a membership is not sent, and whether that server's own Control Plane had refused them, which means nobody has them; `host streams list` counts them at any time, `collected` beside the stream's resource.
 The Host is not `degraded` for them: the setting deleted them, and nothing brings them back.
 A record a Control Plane should have had and never got, deleted before it was carried or refused by it, does keep the Host `degraded: evidence_shipping`.
 

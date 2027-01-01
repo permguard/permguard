@@ -12842,3 +12842,358 @@ fn sec_023_a_resources_runs_are_read_from_its_own_directory_alone() {
         vec![(run, 2)]
     );
 }
+
+/// What a Host running both Planes ships under a task that is not `required`: its own Control
+/// Plane has each record at once, and a deletion waits for that one alone.
+struct NotRequired {
+    host: Host,
+    own: Consumer<Text>,
+    theirs: Consumer<Text>,
+    covering: permguard_core::authz::Selector,
+}
+
+impl NotRequired {
+    fn new(tag: &str) -> Self {
+        Self {
+            host: Host::new(tag),
+            own: consumer_on(&Host::new(&format!("{tag}-own"))),
+            theirs: consumer_on(&Host::new(&format!("{tag}-c"))),
+            covering: permguard_core::authz::Selector::exactly(ledger(1)),
+        }
+    }
+
+    fn producer(&self) -> Producer<Text> {
+        use permguard_host::composition::StreamAppender as _;
+
+        let producer = self.host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, from| {
+            Ok([bytes, origin(from).as_bytes()].concat())
+        }));
+        producer
+    }
+
+    /// The membership's task at `epoch`, its coordinator at its incarnation `boot`.
+    fn task(&self, epoch: u64, boot: u8) -> Subscribed<'_> {
+        Subscribed {
+            required: false,
+            coordinator_boot_id: Some([boot; 16]),
+            ..subscribed_by(MEMBERSHIP, &self.covering, epoch)
+        }
+    }
+
+    /// `text` recorded and, when `deleted`, not shipped to the membership's coordinator, which is
+    /// due it, before this Host's own Control Plane has it and it is deleted.
+    fn record(&self, producer: &Producer<Text>, text: &str, deleted: bool) -> [u8; 16] {
+        let run = producer
+            .append(&ledger(1), &text.to_owned())
+            .expect("appended")
+            .run_id;
+        if deleted {
+            producer.due(&self.task(1, 1)).expect("due");
+            pump_as(
+                producer,
+                &self.own,
+                &self.host,
+                &local_subscribed(&self.covering),
+            );
+            assert!(collected(producer) > 0, "{text}: nothing holds it back");
+        }
+        run
+    }
+
+    /// The next batch this Host's own Control Plane is due, sealed and not sent yet.
+    fn seal_for_its_own(&self, producer: &Producer<Text>) {
+        let local = local_subscribed(&self.covering);
+        producer.due(&local).expect("due");
+        producer
+            .next(&local, &ledger(1).to_string(), 448 * 1024, u64::MAX)
+            .expect("next");
+    }
+
+    /// What `consumer` holds of every run of `producer`, in order, without where it was carried
+    /// from.
+    fn held(&self, producer: &Producer<Text>, consumer: &Consumer<Text>) -> Vec<String> {
+        producer
+            .produced_runs(&ledger(1))
+            .expect("read")
+            .iter()
+            .filter_map(|run| {
+                consumer
+                    .read(&ledger(1), self.host.identity.host_id(), run.run, 1, 10)
+                    .ok()
+            })
+            .flat_map(|page| page.records)
+            .map(|(_, text)| text.split(" <- ").next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    fn names(&self, view: &str, run: [u8; 16]) -> bool {
+        std::fs::read(self.host.producer_dir(&ledger(1)).join(view))
+            .is_ok_and(|held| held.windows(16).any(|held| held == run))
+    }
+}
+
+/// How many records `producer`'s stream list counts as deleted by the operator's setting.
+fn listed_collected(producer: &Producer<Text>) -> Option<u64> {
+    use permguard_host::streams::Inspect as _;
+
+    producer.view().expect("read").resources[0].collected
+}
+
+/// A task that is not `required` holds no deletion back, so a record may be gone before its
+/// coordinator had it. It is stated as what the operator's setting deleted, counted and never on
+/// health, and no run with one is named as acknowledged. Its coordinator takes nothing of that run
+/// after the gap, so what is left of it, open or ended, and what follows reach it in another.
+#[test]
+fn what_a_task_not_required_lost_to_a_deletion_is_never_acknowledged() {
+    for ended in [false, true] {
+        for had in [false, true] {
+            for left in [false, true] {
+                let tag = format!("not-required-{ended}-{had}-{left}");
+                let held = NotRequired::new(&tag);
+                let producer = held.producer();
+                let mut expected = Vec::new();
+                producer.due(&held.task(1, 1)).expect("due");
+                if had {
+                    held.record(&producer, "had", false);
+                    pump_as(&producer, &held.theirs, &held.host, &held.task(1, 1));
+                    expected.push("had");
+                }
+                let run = held.record(&producer, "gone", true);
+                if left {
+                    held.record(&producer, "left", false);
+                    expected.push("left");
+                }
+                let epoch = if ended { 2 } else { 1 };
+                let lines = Unshipped::default();
+                tracing::subscriber::with_default(lines.clone(), || {
+                    producer.due(&held.task(epoch, 1)).expect("due");
+                    held.record(&producer, "after", false);
+                    expected.push("after");
+                    // The coordinator restarts too: nothing of the run is asked of it again, though
+                    // what is left of it, sealed for this Host's own Control Plane, is still there.
+                    for boot in [1, 1, 2] {
+                        if boot == 2 {
+                            held.seal_for_its_own(&producer);
+                            held.record(&producer, "later", false);
+                            expected.push("later");
+                        }
+                        let outcomes =
+                            pump_as(&producer, &held.theirs, &held.host, &held.task(epoch, boot));
+                        assert!(
+                            outcomes.iter().all(|outcome| *outcome == Outcome::Ok),
+                            "{tag}: {outcomes:?}"
+                        );
+                    }
+                });
+                assert_eq!(held.held(&producer, &held.theirs), expected, "{tag}");
+                let subscription = producer
+                    .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+                    .expect("read")
+                    .expect("held");
+                assert_eq!(subscription.state, SubscriptionState::Active, "{tag}");
+                assert!(producer.refused().expect("read").is_empty(), "{tag}");
+                assert_eq!(listed_collected(&producer), Some(1), "{tag}");
+                {
+                    let lines = lines.0.lock().expect("lock");
+                    assert_eq!(lines.len(), 1, "{tag}: {lines:?}");
+                    assert_eq!(lines[0].0, 1, "{tag}");
+                    assert!(
+                        lines[0].1.ends_with("its task not being `required`"),
+                        "{tag}: {lines:?}"
+                    );
+                }
+                producer.retain(&MEMBERSHIP, &[]).expect("left");
+                assert!(!held.names("ACKNOWLEDGED", run), "{tag}");
+                assert!(!held.names("NOT_CARRIED", run), "{tag}");
+
+                // The next membership's coordinator is sent nothing of it again.
+                const NEXT: [u8; 16] = [7; 16];
+                let next = consumer_on(&Host::new(&format!("{tag}-next")));
+                let of = subscribed_by(NEXT, &held.covering, 1);
+                producer.due(&of).expect("due");
+                held.record(&producer, "next", false);
+                pump_as(&producer, &next, &held.host, &of);
+                assert_eq!(held.held(&producer, &next), ["next"], "{tag}");
+                assert!(producer.refused().expect("read").is_empty(), "{tag}");
+                assert_eq!(listed_collected(&producer), Some(1), "{tag}");
+            }
+        }
+    }
+}
+
+/// The same when the membership ends, or the task is renamed, before any pass met the deletion:
+/// what was deleted is stated by the setting, and what is left reaches a coordinator.
+#[test]
+fn what_a_task_not_required_lost_is_stated_as_it_leaves_too() {
+    for (left, renamed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let tag = format!("not-required-leaves-{left}-{renamed}");
+        let held = NotRequired::new(&tag);
+        let producer = held.producer();
+        producer.due(&held.task(1, 1)).expect("due");
+        let run = held.record(&producer, "gone", true);
+        let mut expected = Vec::new();
+        if left {
+            held.record(&producer, "left", false);
+            expected.push("left");
+        }
+        let (membership_id, kept) = if renamed {
+            (MEMBERSHIP, vec!["renamed".to_owned()])
+        } else {
+            ([7; 16], Vec::new())
+        };
+        producer.retain(&MEMBERSHIP, &kept).expect("left");
+        let of = Subscribed {
+            membership_id,
+            task_id: if renamed { "renamed" } else { "decisions" },
+            ..held.task(2, 1)
+        };
+        producer.due(&of).expect("due");
+        held.record(&producer, "after", false);
+        expected.push("after");
+        pump_as(&producer, &held.theirs, &held.host, &of);
+        assert_eq!(held.held(&producer, &held.theirs), expected, "{tag}");
+        assert!(producer.refused().expect("read").is_empty(), "{tag}");
+        assert_eq!(listed_collected(&producer), Some(1), "{tag}");
+        assert!(
+            !held.names("ACKNOWLEDGED", run) && !held.names("NOT_CARRIED", run),
+            "{tag}"
+        );
+    }
+}
+
+/// A coordinator that is down ends no run: the open one does once the subscription stops backing
+/// off, however many passes and deletions come before.
+#[test]
+fn a_run_with_a_deleted_record_ends_only_when_its_coordinator_is_tried() {
+    let held = NotRequired::new("not-required-down");
+    let producer = held.producer();
+    producer.due(&held.task(1, 1)).expect("due");
+    let resource = ledger(1).to_string();
+    producer
+        .deferred(&held.task(1, 1), &resource)
+        .expect("deferred");
+    // The hold-off is drawn: this one outlasts the test.
+    for (_, until) in producer.backoff.lock().expect("lock").values_mut() {
+        *until = u64::MAX;
+    }
+    for at in 0..3 {
+        held.record(&producer, &format!("gone-{at}"), true);
+        held.record(&producer, &format!("left-{at}"), false);
+        producer.due(&held.task(1, 1)).expect("due");
+    }
+    assert_eq!(producer.produced_runs(&ledger(1)).expect("read").len(), 1);
+    assert_eq!(listed_collected(&producer), Some(5));
+    drop(producer);
+
+    let producer = held.producer();
+    pump_as(&producer, &held.theirs, &held.host, &held.task(1, 1));
+    assert_eq!(held.held(&producer, &held.theirs), ["left-2"]);
+    assert_eq!(producer.produced_runs(&ledger(1)).expect("read").len(), 2);
+}
+
+/// A stop between any two writes of a pass that meets a deletion is finished by the next start:
+/// nothing stated twice, nothing sent twice, nothing lost.
+#[test]
+fn a_stop_while_a_deletion_is_passed_over_is_finished_by_the_next_start() {
+    use permguard_host::composition::StreamAppender as _;
+
+    for ended in [false, true] {
+        for written in 0..=3 {
+            let tag = format!("not-required-stop-{ended}-{written}");
+            let held = NotRequired::new(&tag);
+            let epoch = if ended { 2 } else { 1 };
+            let producer = held.producer();
+            producer.due(&held.task(1, 1)).expect("due");
+            held.record(&producer, "gone", true);
+            let run = held.record(&producer, "left", false);
+            let dir = held.host.producer_dir(&ledger(1));
+            let subscription = dir
+                .join("subscriptions")
+                .read_dir()
+                .expect("listed")
+                .map(|entry| entry.expect("an entry").file_name())
+                .map(|name| PathBuf::from("subscriptions").join(name))
+                .find(|name| {
+                    std::fs::read(dir.join(name))
+                        .expect("read")
+                        .windows(16)
+                        .any(|held| held == MEMBERSHIP)
+                })
+                .expect("its subscription");
+            let writes = [
+                PathBuf::from("COLLECTED"),
+                subscription,
+                PathBuf::from("CARRY"),
+            ];
+            drop(producer);
+            let before = scratch(&format!("{tag}-before"));
+            copy_tree(&dir, &before);
+            // The carry fails, so every write before it is there. The stream as it was before the
+            // pass, and the first of them over it, is what a stop after that many leaves.
+            let producer = held.producer();
+            producer.carry_with(Arc::new(|_, _, _| Err("no space left".to_owned())));
+            producer.due(&held.task(epoch, 1)).expect("due");
+            assert!(producer.unread(&held.task(epoch, 1))[0].ends_with("no space left"));
+            drop(producer);
+            for name in &writes[..written] {
+                std::fs::copy(dir.join(name), before.join(name)).expect("copied");
+            }
+            std::fs::remove_dir_all(&dir).expect("removed");
+            copy_tree(&before, &dir);
+            let producer = held.producer();
+            held.record(&producer, "after", false);
+            let outcomes = pump_as(&producer, &held.theirs, &held.host, &held.task(epoch, 1));
+            assert!(
+                outcomes.iter().all(|outcome| *outcome == Outcome::Ok),
+                "{tag}: {outcomes:?}"
+            );
+            let mut got = held.held(&producer, &held.theirs);
+            got.sort();
+            assert_eq!(got, ["after", "left"], "{tag}");
+            assert!(producer.refused().expect("read").is_empty(), "{tag}");
+            assert_eq!(listed_collected(&producer), Some(1), "{tag}");
+            producer.retain(&MEMBERSHIP, &[]).expect("left");
+            assert!(!held.names("ACKNOWLEDGED", run), "{tag}");
+        }
+    }
+}
+
+/// A batch sent before the deletion was met and answered after is no incident: the coordinator
+/// has less of the run than the subscription passed over, and is asked nothing of it any more.
+#[test]
+fn an_answer_that_comes_after_a_deletion_was_passed_over_stops_nothing() {
+    let held = NotRequired::new("not-required-late-answer");
+    let producer = held.producer();
+    let resource = ledger(1).to_string();
+    producer.due(&held.task(1, 1)).expect("due");
+    held.record(&producer, "sent", false);
+    producer.due(&held.task(1, 1)).expect("due");
+    let sent = producer
+        .next(&held.task(1, 1), &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("a batch");
+    held.record(&producer, "gone", true);
+    held.record(&producer, "left", false);
+    producer.due(&held.task(1, 1)).expect("due");
+    let answer = super::ingest::Answer::of(Outcome::Ok, 1);
+    producer
+        .answered(
+            &held.task(1, 1),
+            &resource,
+            &sent,
+            &answer.encode().expect("encodes"),
+        )
+        .expect("answered");
+    held.record(&producer, "after", false);
+    held.seal_for_its_own(&producer);
+    pump_as(&producer, &held.theirs, &held.host, &held.task(1, 1));
+    // Nor by the coordinator's next incarnation, which goes on with what comes.
+    held.record(&producer, "later", false);
+    pump_as(&producer, &held.theirs, &held.host, &held.task(1, 2));
+    assert_eq!(
+        held.held(&producer, &held.theirs),
+        ["left", "after", "later"]
+    );
+    assert!(producer.refused().expect("read").is_empty());
+}

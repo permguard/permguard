@@ -12108,7 +12108,7 @@
           "collected": {
             "type": "integer",
             "minimum": 1,
-            "description": "How many records `operations.streams.acknowledged_retention` deleted before a membership covered the stream: no membership's coordinator is sent them. Absent when there are none.",
+            "description": "How many records `operations.streams.acknowledged_retention` deleted before a membership's coordinator had them: before a membership covered the stream, or under a task that is not `required`. No membership's coordinator is sent them. Absent when there are none.",
             "x-grpc-field": "collected"
           }
         },

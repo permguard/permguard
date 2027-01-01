@@ -185,6 +185,13 @@ impl Subscription {
         }
     }
 
+    /// Counts `run` through `through` as done with, no coordinator having acknowledged it: no
+    /// incarnation of one answers for it, so none is asked again.
+    fn pass_over(&mut self, run: [u8; 16], through: u64) {
+        self.set_acked(run, through);
+        self.boots.retain(|(held, _)| *held != run);
+    }
+
     /// The acknowledgement of `run`.
     pub fn acked(&self, run: &[u8; 16]) -> u64 {
         self.runs
@@ -522,11 +529,12 @@ const ACKNOWLEDGED: &str = "ACKNOWLEDGED";
 /// The records of a run an ended membership fenced that were gone before a carry could read them,
 /// as [`Unheld`]: no coordinator gets them from this stream, and every process says so.
 const NOT_CARRIED: &str = "NOT_CARRIED";
-/// The records of a run no membership fenced that `acknowledged_retention` had deleted before a
-/// carry could read them, as [`Unheld`]: the local task was done with them and no membership's
-/// coordinator gets them from this stream. The operator's setting deleted them and nothing brings
-/// them back, so every process logs it and `host streams list` counts them, and health does not
-/// degrade for them.
+/// The records `acknowledged_retention` deleted before a membership's coordinator had them, as
+/// [`Unheld`]: of a run no membership fenced, gone before a carry could read them, or of one a
+/// membership fenced whose task is not `required`, which holds no deletion back. Whatever does was
+/// done with them and no membership's coordinator gets them from this stream. The operator's
+/// setting deleted them and nothing brings them back, so every process logs it and `host streams
+/// list` counts them, and health does not degrade for them.
 const COLLECTED: &str = "COLLECTED";
 /// The records the coordinator of the membership that fenced their run refused, as [`Unheld`]: it
 /// holds no such ledger. They are not sent again, and not taken for its own.
@@ -759,8 +767,8 @@ struct Unheld {
     records: u64,
 }
 
-/// How many records of `dir`'s stream `acknowledged_retention` deleted before a membership
-/// covered it, which no membership's coordinator is sent.
+/// How many records of `dir`'s stream `acknowledged_retention` deleted that no membership's
+/// coordinator is sent.
 pub(super) fn collected_records(dir: &Dir) -> Result<u64, StreamError> {
     Ok(unheld(dir, COLLECTED)?
         .iter()
@@ -837,6 +845,36 @@ fn note_unheld(
         &encode(vec![(1, Value::Array(named))])?,
     )?;
     Ok(())
+}
+
+/// What of `run` was deleted before the coordinator of the membership that fenced it had it,
+/// `(first, last)`, `theirs` being every subscription of the stream that membership holds. `None`
+/// while one of them is required: that one bounds a deletion, so what is gone was acknowledged.
+fn deleted_unacknowledged(
+    dir: &Dir,
+    theirs: &[&Subscription],
+    run: &[u8; 16],
+) -> Result<Option<(u64, u64)>, StreamError> {
+    if theirs.is_empty() || theirs.iter().any(|subscription| subscription.required) {
+        return Ok(None);
+    }
+    let gone = pruned_of(&run_dir(dir, run)?)?;
+    let acked = theirs.iter().map(|subscription| subscription.acked(run));
+    // What their coordinator refused is stated as refused.
+    let refused = unheld(dir, REFUSED)?
+        .into_iter()
+        .filter(|refused| refused.run == *run)
+        .map(|refused| refused.through);
+    let done = acked.chain(refused).max().unwrap_or(0);
+    Ok((gone > done).then_some((done + 1, gone)))
+}
+
+/// The runs of `dir`'s stream `acknowledged_retention` deleted a part of that nobody is sent.
+fn collected_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+    Ok(unheld(dir, COLLECTED)?
+        .iter()
+        .map(|collected| collected.run)
+        .collect())
 }
 
 /// The runs of `dir`'s stream the local task starts past their beginning.
@@ -960,10 +998,12 @@ impl<C: RecordCodec> Producer<C> {
     /// Rolls the stream of `physical` over to a successor fenced by `subscribed` when its task
     /// covers the stream and the current run is unfenced, or fenced by an older epoch of the same
     /// task (owner decision of 2026-10-13, WP-6.1): the run a subscription ships carries its
-    /// fence. A run fenced by a task no live subscription holds any more, a membership that ended,
-    /// belongs to nobody and is rolled over too (BUG-0198); so is one fenced by the local task
-    /// when a membership covers the stream, which the local task reads whatever fences it
-    /// (BUG-0229, DEC-0034 option A). A run fenced by another live membership is left to it, and
+    /// fence. So is one of this epoch whose coordinator cannot go on with it, its next records
+    /// deleted before it had them. A run fenced by a task no live subscription holds any more, a
+    /// membership that ended, belongs to nobody and is rolled over too (BUG-0198); so is one
+    /// fenced by the local task when a membership covers the stream, which the local task reads
+    /// whatever fences it (BUG-0229, DEC-0034 option A). A run fenced by another live membership
+    /// is left to it, and
     /// a forked stream to its operator.
     fn fence_for(
         &self,
@@ -992,7 +1032,14 @@ impl<C: RecordCodec> Producer<C> {
                         if fence.membership_id == subscribed.membership_id
                             && fence.task_id == subscribed.task_id =>
                     {
+                        // Or its coordinator cannot go on with it: what is left of it is carried
+                        // ([`Self::pass_over_deleted`]).
+                        let run = run.statement.run_id;
                         fence.epoch < subscribed.epoch
+                            || (pending_carries(&writer.dir)?
+                                .iter()
+                                .any(|carry| carry.run == run)
+                                && collected_runs(&writer.dir)?.contains(&run))
                     }
                     Some(fence) => {
                         let live = self.remembers(&fence.membership_id, &fence.task_id)
@@ -1130,6 +1177,10 @@ impl<C: RecordCodec> Producer<C> {
             .iter()
             .filter(|held| leaves(&held.membership_id, &held.task_id))
             .collect();
+        let theirs: Vec<&Subscription> = held
+            .iter()
+            .filter(|held| held.membership_id == *membership_id)
+            .collect();
         // What the coordinator holds of `run`, whichever of its tasks shipped it.
         let acked = |run: &[u8; 16]| {
             leaving
@@ -1173,23 +1224,30 @@ impl<C: RecordCodec> Producer<C> {
         // another task of it that ships the stream goes on from there ([`Self::take_over`]).
         let lives = !task_ids.is_empty();
         let refused = unheld(&writer.dir, REFUSED)?;
-        let (marked, whole): (Vec<Carry>, Vec<Carry>) = fenced
-            .into_iter()
-            .map(|(run, through)| Carry {
-                run,
-                through,
-                done: acked(&run),
-            })
-            .partition(|carry| {
-                carry.done < carry.through
-                    || lives
-                    || open.is_some_and(|(held, _)| held == carry.run)
-            });
-        // One with a batch the coordinator refused is done with, and not its coordinator's.
+        let mut left = Vec::new();
+        for (run, through) in fenced {
+            let mut done = acked(&run);
+            // What a task that holds no deletion back lost before its coordinator had it is not
+            // its coordinator's: said, and what is left of the run goes on after it.
+            if let Some((first, gone)) = deleted_unacknowledged(&writer.dir, &theirs, &run)?
+                && (carrier || gone >= through)
+            {
+                note_unheld(&writer.dir, COLLECTED, run, first, gone)?;
+                done = gone;
+            }
+            left.push(Carry { run, through, done });
+        }
+        let collected = collected_runs(&writer.dir)?;
+        let (marked, whole): (Vec<Carry>, Vec<Carry>) = left.into_iter().partition(|carry| {
+            carry.done < carry.through || lives || open.is_some_and(|(held, _)| held == carry.run)
+        });
+        // One with a batch the coordinator refused, or with records deleted before it had them,
+        // is done with, and not its coordinator's.
         let whole: Vec<[u8; 16]> = whole
             .iter()
             .filter(|carry| carry.through > 0)
             .filter(|carry| !refused.iter().any(|refused| refused.run == carry.run))
+            .filter(|carry| !collected.contains(&carry.run))
             .map(|carry| carry.run)
             .collect();
         note_acknowledged(&writer.dir, &whole)?;
@@ -1209,7 +1267,8 @@ impl<C: RecordCodec> Producer<C> {
     /// Gives `subscribed` the runs marked for a carry that an earlier task of its own membership
     /// fenced: its subscription reads them, so it ships what is left of each as it was sealed,
     /// from where their coordinator has it, and nothing of them is carried to the same one. A run
-    /// another membership's run took a part of is left to its carry.
+    /// another membership's run took a part of is left to its carry, and so is one whose
+    /// coordinator cannot go on with it, its next records deleted before it had them.
     fn take_over(
         &self,
         physical: &Physical,
@@ -1225,9 +1284,14 @@ impl<C: RecordCodec> Producer<C> {
             .collect();
         let writer = physical.writer();
         let carried = carried_runs(&writer.dir)?;
+        let collected = collected_runs(&writer.dir)?;
         let (taken, rest): (Vec<Carry>, Vec<Carry>) = pending_carries(&writer.dir)?
             .into_iter()
-            .partition(|carry| own.contains(&carry.run) && !carried.contains(&carry.run));
+            .partition(|carry| {
+                own.contains(&carry.run)
+                    && !carried.contains(&carry.run)
+                    && !collected.contains(&carry.run)
+            });
         if taken.is_empty() {
             return Ok(());
         }
@@ -1708,19 +1772,30 @@ impl<C: RecordCodec> Producer<C> {
                         .min(refused.records)
                         .min(lost.records)
                 });
-            for (records, reason) in [
+            let of_a_membership = runs
+                .iter()
+                .find(|(run, ..)| *run == lost.run)
+                .and_then(|(_, fence, ..)| *fence)
+                .is_some_and(|fence| fence != LOCAL_MEMBERSHIP);
+            let (done, refused) = if of_a_membership {
                 (
-                    lost.records - nobody,
+                    "deleted under `acknowledged_retention` before the coordinator of the \
+                     membership that fenced the run had them, its task not being `required`",
+                    "deleted under `acknowledged_retention` before the coordinator of the \
+                     membership that fenced the run had them, its task not being `required`, and \
+                     refused by the local task's coordinator, which held no such ledger: nobody \
+                     has them",
+                )
+            } else {
+                (
                     "deleted under `acknowledged_retention` before a membership covered the \
                      stream, once the local task was done with them",
-                ),
-                (
-                    nobody,
                     "deleted under `acknowledged_retention` before a membership covered the \
                      stream, and refused by the local task's coordinator, which held no such \
                      ledger: nobody has them",
-                ),
-            ] {
+                )
+            };
+            for (records, reason) in [(lost.records - nobody, done), (nobody, refused)] {
                 let first = records > 0
                     && self
                         .collected
@@ -1806,10 +1881,20 @@ impl<C: RecordCodec> Producer<C> {
         self.note_holder(physical, subscribed);
         // A forked stream ships nothing until its operator approves a successor, and keeps no
         // other stream from shipping (WP-6.1, found by its test).
-        let runs = match physical.runs(signer, &self.descriptor) {
+        let mut runs = match physical.runs(signer, &self.descriptor) {
             Err(StreamError::Forked { .. }) => return Ok(false),
             runs => runs?,
         };
+        let backing_off = self
+            .backoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&Self::backoff_key(&physical.key.resource, subscribed))
+            .is_some_and(|(_, until)| *until > now);
+        if self.pass_over_deleted(physical, subscribed, &runs, backing_off)? {
+            self.fence_for(physical, subscribed)?;
+            runs = physical.runs(signer, &self.descriptor)?;
+        }
         if Resource::parse(&physical.key.resource)
             .is_ok_and(|resource| subscribed.selector.contains(&resource))
         {
@@ -1839,18 +1924,88 @@ impl<C: RecordCodec> Producer<C> {
         if subscription.state != SubscriptionState::Active {
             return Ok(false);
         }
-        let backing_off = self
-            .backoff
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&Self::backoff_key(&physical.key.resource, subscribed))
-            .is_some_and(|(_, until)| *until > now);
         if backing_off {
             return Ok(false);
         }
         Ok(fenced
             .iter()
             .any(|(run, _, last, _)| subscription.acked(run) < *last))
+    }
+
+    /// Counts, of each run `subscribed`'s membership fenced, what was deleted before its
+    /// coordinator had it, which a task that is not `required` holds back no deletion of: stated
+    /// as what the setting deleted, never acknowledged. A coordinator takes a run from its first
+    /// record on, without a gap, so it takes nothing of this one any more: what is left is marked
+    /// to be carried into the next run of the membership, and the open run ends for it. Answers
+    /// whether one was marked, which waits for a record to carry and for the subscription not to
+    /// back off: a coordinator that is down is no reason to end a run at every pass. Without a
+    /// carrier what is left cannot reach the coordinator, and the subscription stops there.
+    fn pass_over_deleted(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+        runs: &[super::seal::RunView],
+        backing_off: bool,
+    ) -> Result<bool, StreamError> {
+        if subscribed.membership_id == LOCAL_MEMBERSHIP {
+            return Ok(false);
+        }
+        let writer = physical.writer();
+        let held = subscriptions_of(&writer.dir)?;
+        let theirs: Vec<&Subscription> = held
+            .iter()
+            .filter(|held| held.membership_id == subscribed.membership_id)
+            .collect();
+        let Some(mut subscription) = theirs
+            .iter()
+            .find(|held| {
+                held.task_id == subscribed.task_id && held.state == SubscriptionState::Active
+            })
+            .map(|held| (*held).clone())
+        else {
+            return Ok(false);
+        };
+        let carrier = self.carrier().is_some();
+        let mut done = acknowledged_runs(&writer.dir)?;
+        done.extend(carried_runs(&writer.dir)?);
+        let collected = collected_runs(&writer.dir)?;
+        let (mut marked, mut moved) = (Vec::new(), false);
+        for (run, fence, last, _) in runs {
+            if *fence != Some(subscribed.membership_id)
+                || subscription.acked(run) >= *last
+                || done.contains(run)
+            {
+                continue;
+            }
+            let open = writer
+                .run
+                .as_ref()
+                .is_some_and(|open| !open.ended && open.statement.run_id == *run);
+            let lost = deleted_unacknowledged(&writer.dir, &theirs, run)?
+                .filter(|(_, gone)| carrier || (!open && gone >= last));
+            if let Some((first, gone)) = lost {
+                note_unheld(&writer.dir, COLLECTED, *run, first, gone)?;
+                subscription.pass_over(*run, gone);
+                moved = true;
+            }
+            let acked = subscription.acked(run);
+            if (lost.is_some() || collected.contains(run))
+                && carrier
+                && !backing_off
+                && acked < *last
+            {
+                marked.push(Carry {
+                    run: *run,
+                    through: *last,
+                    done: acked,
+                });
+            }
+        }
+        if moved {
+            keep_subscription(&writer.dir, &subscription)?;
+        }
+        mark_carries(&writer.dir, &marked)?;
+        Ok(!marked.is_empty())
     }
 
     /// Moves `subscription` to where it can read each run it has not acknowledged through, when it
@@ -3010,7 +3165,16 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             } else {
                 0
             };
+            // A run with records deleted before its coordinator had them: where the subscription
+            // stands on it is not what one acknowledged ([`Self::pass_over_deleted`]).
+            let passed_over = subscribed.membership_id != LOCAL_MEMBERSHIP
+                && collected_runs(&writer.dir)
+                    .map_err(wrap)?
+                    .contains(&shipment.run);
             let go_on = match answer.outcome {
+                // Sent before the deletion was met and answered after: nothing of the run is asked
+                // of the coordinator any more, and the next pass goes on with what there is.
+                Outcome::Ok | Outcome::OutOfOrder if passed_over && answer.acked < held => false,
                 // A run a `dr` restore ended, of which the coordinator holds more than the
                 // snapshot kept: what the restore's rollover is for. The run counts as shipped
                 // whole, and its successors ship (BUG-0410).
@@ -3121,6 +3285,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             // An answer that states a position names the incarnation that gave it; one that does
             // not, `unverifiable` above all, leaves the next its chance to be read as a restore.
             if let Some(boot) = subscribed.coordinator_boot_id
+                && !passed_over
                 && matches!(answer.outcome, Outcome::Ok | Outcome::OutOfOrder)
             {
                 subscription.set_boot(shipment.run, boot);

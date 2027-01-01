@@ -212,6 +212,8 @@ is cut.
   `host.stream.run_unshipped` says it at WARN once per start, apart for those the server's own Control Plane had refused, which nobody has, and `host streams list` counts them in a field it gains, `collected`, over REST and gRPC.
   The Host is not `degraded` for them: the setting deleted them and nothing brings them back, and a state nobody can end would hide the next one.
   Set it longer to keep it longer.
+  A membership's shipping task that is not `required` holds no deletion back, so there too a record could go before the Control Plane the space follows had it: its run was then counted as acknowledged by that one, and the subscription stopped at the gap, `ack_behind`.
+  Such records are now counted and logged the same way, their run is never named acknowledged, and what is left of it is carried into the next run, which that Control Plane takes.
   A stream an identity reset left behind counts what waited for a carry in each of its runs, in `host.stream.retired_unshipped` and as `retired` in `host streams list`: before, its newest run alone, and nothing of it once the server's own Control Plane had it.
 - **A record carried from the other branch of a fork is read.**
   A tenant view leaves out a carried copy where it holds the place the copy names, and looked at its run and sequence alone.

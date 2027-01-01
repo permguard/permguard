@@ -130,7 +130,7 @@ pub struct Producer<C> {
     signer: Option<Arc<Ring>>,
     /// Each subscription backing off: its attempts and the monotonic millisecond it waits until
     /// (WP-5.4; iteration 04, G4).
-    backoff: Mutex<BTreeMap<String, (u32, u64)>>,
+    pub(crate) backoff: Mutex<BTreeMap<String, (u32, u64)>>,
     /// The `history` floor the Plane registered (WP-5.6b), replaced when the Plane registers its
     /// own through the composition (WP-6.2a).
     floor: std::sync::RwLock<Option<Arc<dyn super::retention::RetentionFloor>>>,
@@ -153,8 +153,8 @@ pub struct Producer<C> {
     /// The runs whose records no live membership ships, stated at WARN by this process
     /// (BUG-0105): each said once, and named on health while the process runs (BUG-0115).
     pub(crate) stated: Mutex<BTreeMap<[u8; 16], permguard_host::composition::RefusedShipping>>,
-    /// The runs whose records `acknowledged_retention` deleted before a membership covered their
-    /// stream, each said once at WARN by this process with why, and never on health.
+    /// The runs whose records `acknowledged_retention` deleted before a membership's coordinator
+    /// had them, each said once at WARN by this process with why, and never on health.
     pub(crate) collected: Mutex<std::collections::BTreeSet<([u8; 16], &'static str)>>,
     /// The streams whose seal or garbage collection found them corrupt, by resource, with why:
     /// named on health until a seal of the stream succeeds again (BUG-0116).
