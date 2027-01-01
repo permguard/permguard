@@ -272,10 +272,14 @@ impl StreamShipping for Served {
     }
 
     fn retain(&self, membership_id: &[u8; 16], task_ids: &[String]) -> Result<(), String> {
+        // A stream type that fails keeps no other from being left.
+        let mut failed = None;
         for (_, producer) in &self.producers {
-            producer.retain(membership_id, task_ids)?;
+            if let Err(error) = producer.retain(membership_id, task_ids) {
+                failed.get_or_insert(error);
+            }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn behind(&self) -> Result<Vec<Unshipped>, String> {

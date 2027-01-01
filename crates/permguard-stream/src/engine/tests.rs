@@ -11677,6 +11677,355 @@ fn what_its_own_control_plane_refused_waits_for_the_next_membership() {
     assert!(collected(&producer) > 0, "no membership ever held it");
 }
 
+/// One stream forked beside one whose coordinator took nothing, the membership of both ended: the
+/// other is left and its records are carried, whichever comes first. The forked one is left once
+/// its operator approves a successor.
+#[test]
+fn a_forked_stream_keeps_no_other_from_being_left() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::parse("plane/data/*").expect("a selector");
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    for forked in [1, 2] {
+        let other = 3 - forked;
+        let host = Host::new(&format!("leave-beside-a-fork-{forked}"));
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        for stream in [1, 2] {
+            producer
+                .append(&ledger(stream), &"before".to_owned())
+                .expect("appended");
+        }
+        producer.due(&old).expect("due");
+        for stream in [1, 2] {
+            producer
+                .append(&ledger(stream), &format!("stuck-{stream}"))
+                .expect("appended");
+        }
+        producer.report_fork(&ledger(forked), 1).expect("forked");
+        producer.retain(&ENDED, &[]).expect("the other one left");
+        let held = |stream| {
+            producer
+                .subscription(&ledger(stream), &ENDED, "decisions")
+                .expect("read")
+                .is_some()
+        };
+        assert!(held(forked) && !held(other), "{forked}");
+        assert_eq!(
+            producer.due(&new).expect("due"),
+            [ledger(other).to_string()],
+            "what it held ships"
+        );
+        let newest = producer
+            .produced_runs(&ledger(other))
+            .expect("read")
+            .last()
+            .expect("a run")
+            .run;
+        let texts: Vec<String> = producer
+            .produced_records(&ledger(other), &newest, 1, 10)
+            .expect("read")
+            .records
+            .into_iter()
+            .map(|(_, bytes)| String::from_utf8(bytes).expect("text"))
+            .collect();
+        assert!(texts.contains(&format!("stuck-{other}")), "{texts:?}");
+    }
+}
+
+/// A ledger the coordinator does not hold: what it refused is not what it acknowledged. Once the
+/// membership ended the run is named on health with the records refused, after a restart too, and
+/// is never named acknowledged; what the coordinator had is not counted.
+#[test]
+fn a_refused_batch_stays_stated_after_its_membership_ended() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    let resource = ledger(1).to_string();
+    for (rest, ended) in [(false, false), (false, true), (true, false), (true, true)] {
+        let host = Host::new(&format!("refused-there-{rest}-{ended}"));
+        let coordinator = Host::new(&format!("refused-there-{rest}-{ended}-c"));
+        let consumer = consumer_on(&coordinator);
+        let open = || {
+            let producer = host.sealer();
+            producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+            producer
+        };
+        let producer = open();
+        let append = |text: &str| {
+            producer
+                .append(&ledger(1), &text.to_owned())
+                .expect("appended")
+                .run_id
+        };
+        producer
+            .open_run(&ledger(1), None)
+            .expect("opened by nobody");
+        producer.due(&old).expect("due");
+        let run = append("had");
+        pump_as(&producer, &consumer, &host, &old);
+        for text in ["refused-0", "refused-1"] {
+            append(text);
+            producer.due(&old).expect("due");
+            let shipment = producer
+                .next(&old, &resource, 448 * 1024, u64::MAX)
+                .expect("next")
+                .expect("a batch");
+            producer
+                .dropped(&old, &resource, &shipment)
+                .expect("dropped");
+        }
+        assert_eq!(lost_on_health(&producer), Vec::<String>::new(), "it lives");
+        if rest {
+            append("kept");
+        }
+        if ended {
+            // Another epoch of the membership opened the run after it.
+            producer
+                .due(&subscribed_by(ENDED, &covering, 2))
+                .expect("due");
+        }
+        producer.retain(&ENDED, &[]).expect("dropped");
+        pump_as(&producer, &consumer, &host, &new);
+        drop(producer);
+        let producer = open();
+        pump_as(&producer, &consumer, &host, &new);
+        let lost = lost_on_health(&producer);
+        assert!(
+            lost.len() == 1
+                && lost[0].starts_with(&format!("2 record(s) of run {} ", hex(&run)))
+                && lost[0].contains("refused by the coordinator"),
+            "{rest} {ended}: {lost:?}"
+        );
+        let named =
+            std::fs::read(host.producer_dir(&ledger(1)).join("ACKNOWLEDGED")).unwrap_or_default();
+        assert!(
+            !named.windows(16).any(|held| held == run),
+            "never as acknowledged"
+        );
+        let expected: &[&str] = if rest { &["kept"] } else { &[] };
+        let first: Vec<[u8; 16]> = producer
+            .produced_runs(&ledger(1))
+            .expect("read")
+            .iter()
+            .map(|held| held.run)
+            .take_while(|held| *held != run)
+            .chain([run])
+            .collect();
+        assert_eq!(texts_past(&producer, &first), expected);
+    }
+}
+
+/// A manifest that drops the ship task before the membership ends: what its runs held and the
+/// coordinator never had is marked then, and carried once another membership covers the stream,
+/// the earlier runs as well as the open one.
+#[test]
+fn what_a_dropped_ship_task_left_is_carried_to_the_next_membership() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let host = Host::new("task-dropped");
+    let coordinator = Host::new("task-dropped-c");
+    let consumer = consumer_on(&coordinator);
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    for epoch in [1, 2] {
+        producer
+            .due(&subscribed_by(ENDED, &covering, epoch))
+            .expect("due");
+        for at in 0..2 {
+            producer
+                .append(&ledger(1), &format!("e{epoch}-{at}"))
+                .expect("appended");
+        }
+    }
+    producer
+        .retain(&ENDED, &["policy-mirror".to_owned()])
+        .expect("the task dropped");
+    producer
+        .append(&ledger(1), &"after the task".to_owned())
+        .expect("appended");
+    producer.retain(&ENDED, &[]).expect("the membership ended");
+    let before: Vec<[u8; 16]> = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .iter()
+        .map(|run| run.run)
+        .collect();
+    pump_as(
+        &producer,
+        &consumer,
+        &host,
+        &subscribed_by(MEMBERSHIP, &covering, 1),
+    );
+    assert_eq!(
+        texts_past(&producer, &before),
+        ["e1-0", "e1-1", "e2-0", "e2-1", "after the task"]
+    );
+    assert_eq!(lost_on_health(&producer), Vec::<String>::new());
+}
+
+/// A manifest that gives the ship task another id: the new one ships the runs of the old from
+/// where their coordinator has them, a collection having deleted what it had, and each record
+/// once: none is carried into a run of the same membership.
+#[test]
+fn another_task_of_the_membership_goes_on_where_the_first_stood() {
+    use permguard_host::composition::StreamAppender as _;
+
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let one = subscribed_by(MEMBERSHIP, &covering, 1);
+    let two = Subscribed {
+        task_id: "renamed",
+        ..subscribed_by(MEMBERSHIP, &covering, 2)
+    };
+    for left in [false, true] {
+        let host = Host::new(&format!("task-renamed-{left}"));
+        let coordinator = Host::new(&format!("task-renamed-{left}-c"));
+        let consumer = consumer_on(&coordinator);
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        producer
+            .open_run(&ledger(1), None)
+            .expect("opened by nobody");
+        producer.due(&one).expect("due");
+        let append = |text: &str| {
+            producer
+                .append(&ledger(1), &text.to_owned())
+                .expect("appended")
+                .run_id
+        };
+        let run = append("had");
+        pump_as(&producer, &consumer, &host, &one);
+        assert!(collected(&producer) > 0);
+        if left {
+            append("left");
+        }
+        producer
+            .retain(&MEMBERSHIP, &["renamed".to_owned()])
+            .expect("dropped");
+        pump_as(&producer, &consumer, &host, &two);
+        append("new");
+        pump_as(&producer, &consumer, &host, &two);
+        let acked = |run: &[u8; 16]| {
+            consumer
+                .acked(&ledger(1), host.identity.host_id(), *run)
+                .expect("read")
+        };
+        assert_eq!(acked(&run), 1 + u64::from(left), "{left}: as it was sealed");
+        let runs = producer.produced_runs(&ledger(1)).expect("read");
+        let last = runs.last().expect("a run");
+        assert_ne!(last.run, run);
+        assert_eq!(records_of(&producer, &last.run), [b"new".to_vec()]);
+        assert_eq!(acked(&last.run), 1);
+        assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+    }
+}
+
+/// A stream whose directory cannot be read fails the drop of an ended membership's subscriptions,
+/// and keeps no other stream, of its type or of another, from being left.
+#[test]
+fn a_stream_that_cannot_be_left_keeps_no_other() {
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::parse("plane/data/*").expect("a selector");
+    let old = subscribed_by(ENDED, &covering, 1);
+    let (one, two) = (Host::new("unreadable-one"), Host::new("unreadable-two"));
+    let (first, second) = (Arc::new(one.sealer()), Arc::new(two.sealer()));
+    for producer in [&first, &second] {
+        for stream in [1, 2] {
+            producer
+                .append(&ledger(stream), &"a".to_owned())
+                .expect("appended");
+        }
+        producer.due(&old).expect("due");
+    }
+    let subscriptions = one.producer_dir(&ledger(1)).join("subscriptions");
+    std::fs::write(subscriptions.join("unreadable.cbor"), b"?").expect("written");
+    let served = permguard_host::streams::Served::default()
+        .with("one", Arc::clone(&first) as Arc<_>)
+        .with("two", Arc::clone(&second) as Arc<_>);
+    StreamShipping::retain(&served, &ENDED, &[]).expect_err("it is said");
+    for (producer, stream) in [(&first, 2), (&second, 1), (&second, 2)] {
+        assert!(
+            producer
+                .subscription(&ledger(stream), &ENDED, "decisions")
+                .expect("read")
+                .is_none(),
+            "{stream}"
+        );
+    }
+}
+
+/// Two memberships revoked one after the other, the second in the middle of the carry of what the
+/// first had left: every record reaches the third once. What the second one's run had taken by
+/// then is its own to leave, so it comes after what the first had left, each part in its order.
+#[test]
+fn a_second_revocation_in_the_middle_of_a_carry_loses_nothing() {
+    use permguard_host::composition::StreamAppender as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const FIRST: [u8; 16] = [6; 16];
+    const SECOND: [u8; 16] = [7; 16];
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let host = Host::new("two-revocations");
+    let coordinator = Host::new("two-revocations-c");
+    let consumer = consumer_on(&coordinator);
+    let producer = host.sealer();
+    // The carry stops after three records, until it is let go on.
+    let allowed = Arc::new(AtomicUsize::new(3));
+    let counter = Arc::clone(&allowed);
+    producer.carry_with(Arc::new(move |bytes: &[u8], _, _| {
+        counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .map_err(|_| "stopped".to_owned())?;
+        Ok(bytes.to_vec())
+    }));
+    let append = |text: &str| {
+        producer
+            .append(&ledger(1), &text.to_owned())
+            .expect("appended");
+    };
+    for (epoch, texts) in [(1, ["a0", "a1"]), (2, ["a2", "a3"])] {
+        producer
+            .due(&subscribed_by(FIRST, &covering, epoch))
+            .expect("due");
+        texts.into_iter().for_each(append);
+    }
+    producer.retain(&FIRST, &[]).expect("revoked");
+    producer
+        .due(&subscribed_by(SECOND, &covering, 1))
+        .expect_err("stopped in the middle");
+    append("b0");
+    producer.retain(&SECOND, &[]).expect("revoked");
+    append("b1");
+    allowed.store(usize::MAX, Ordering::SeqCst);
+    let before: Vec<[u8; 16]> = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .iter()
+        .map(|run| run.run)
+        .collect();
+    pump_as(
+        &producer,
+        &consumer,
+        &host,
+        &subscribed_by(MEMBERSHIP, &covering, 1),
+    );
+    assert_eq!(
+        texts_past(&producer, &before),
+        ["a3", "a0", "a1", "a2", "b0", "b1"]
+    );
+    assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
+    assert_eq!(lost_on_health(&producer), Vec::<String>::new());
+}
+
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with
 /// its runs opened for each hold, the path the consumer takes on a backend any instance may
 /// write: what it keeps between holds is never what decides.

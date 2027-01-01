@@ -522,6 +522,9 @@ const ACKNOWLEDGED: &str = "ACKNOWLEDGED";
 /// The records of a run an ended membership fenced that were gone before a carry could read them,
 /// as [`Unheld`]: no coordinator gets them from this stream, and every process says so.
 const NOT_CARRIED: &str = "NOT_CARRIED";
+/// The records the coordinator of the membership that fenced their run refused, as [`Unheld`]: it
+/// holds no such ledger. They are not sent again, and not taken for its own.
+const REFUSED: &str = "REFUSED";
 /// The records this Host's own Control Plane refused, as [`Unheld`]: it holds no such ledger, as
 /// of a Data Plane that follows another. The local task is done with them and nobody has them.
 const REFUSED_HERE: &str = "REFUSED_HERE";
@@ -1030,8 +1033,181 @@ impl<C: RecordCodec> Producer<C> {
         if subscribed.membership_id == LOCAL_MEMBERSHIP {
             return Ok(());
         }
+        self.take_over(physical, subscribed)?;
         // A carry begun is finished, here or after a restart (BUG-0115).
         self.carry_pending(physical, subscribed)
+    }
+
+    /// Drops from `physical` every subscription of `membership_id` but those of `task_ids`, what
+    /// its coordinator never acknowledged marked to be carried first.
+    fn leave(
+        &self,
+        physical: &Physical,
+        membership_id: &[u8; 16],
+        task_ids: &[String],
+    ) -> Result<(), StreamError> {
+        let carrier = self.carrier().is_some();
+        let leaves = |membership: &[u8; 16], task: &String| {
+            membership == membership_id && !task_ids.contains(task)
+        };
+        let fenced_by_it = |run: &&super::Run| {
+            !run.ended
+                && run
+                    .statement
+                    .fence
+                    .as_ref()
+                    .is_some_and(|fence| leaves(&fence.membership_id, &fence.task_id))
+        };
+        // Its open run without a subscription of it: marked too, when none is.
+        if carrier
+            && physical
+                .writer()
+                .run
+                .as_ref()
+                .filter(fenced_by_it)
+                .is_some()
+        {
+            let left = self.left_open(physical)?;
+            mark_carries(&physical.writer().dir, left.as_slice())?;
+        }
+        if !subscriptions_held(&physical.writer().dir)?
+            .iter()
+            .any(|held| leaves(&held.membership_id, &held.task_id))
+        {
+            return Ok(());
+        }
+        // It leaves every run it fenced, the ones a restart ended too: read before the writer is
+        // held, as reading them holds it.
+        let views = match self.signer.as_deref() {
+            Some(signer) => physical.fences(signer, &self.descriptor)?,
+            None => Vec::new(),
+        };
+        let writer = physical.writer();
+        let dir = subscriptions_dir(&writer.dir)?;
+        let held = subscriptions_of(&writer.dir)?;
+        let leaving: Vec<&Subscription> = held
+            .iter()
+            .filter(|held| leaves(&held.membership_id, &held.task_id))
+            .collect();
+        // What the coordinator holds of `run`, whichever of its tasks shipped it.
+        let acked = |run: &[u8; 16]| {
+            leaving
+                .iter()
+                .map(|subscription| subscription.acked(run))
+                .max()
+                .unwrap_or(0)
+        };
+        // The open run a subscription that leaves fences outlives it: what its coordinator
+        // never acknowledged is carried into the run a live membership fences next, as for a
+        // run no membership fenced, so decisions answered while it ended still reach a
+        // coordinator (BUG-0198, BUG-0164), on a Host running both Planes too, whose Control
+        // Plane reads the original alone (BUG-0398). Marked now, while what it acknowledged is
+        // still known, and whether or not anything waits: what is appended to it until the
+        // next membership fences a run is its to carry too.
+        let open = writer
+            .run
+            .as_ref()
+            .filter(fenced_by_it)
+            .map(|run| (run.statement.run_id, run.last_seq));
+        // And every other run it fenced, open or ended, oldest first: each of its epochs opened
+        // one, and the first its coordinator did not take held back the ones after it. One judged
+        // when another of its tasks left is not judged again.
+        let acknowledged = acknowledged_runs(&writer.dir)?;
+        let mut fenced: Vec<([u8; 16], u64)> = views
+            .iter()
+            .filter(|view| {
+                view.fence
+                    .as_ref()
+                    .is_some_and(|fence| leaves(&fence.membership_id, &fence.task_id))
+                    && open.is_none_or(|(held, _)| held != view.run)
+                    && !acknowledged.contains(&view.run)
+            })
+            .map(|view| (view.run, view.last))
+            .collect();
+        fenced.extend(open);
+        // While the membership lives, each is marked with what its coordinator had, were it all:
+        // another task of it that ships the stream goes on from there ([`Self::take_over`]).
+        let lives = !task_ids.is_empty();
+        let refused = unheld(&writer.dir, REFUSED)?;
+        let (marked, whole): (Vec<Carry>, Vec<Carry>) = fenced
+            .into_iter()
+            .map(|(run, through)| Carry {
+                run,
+                through,
+                done: acked(&run),
+            })
+            .partition(|carry| {
+                carry.done < carry.through
+                    || lives
+                    || open.is_some_and(|(held, _)| held == carry.run)
+            });
+        // One with a batch the coordinator refused is done with, and not its coordinator's.
+        let whole: Vec<[u8; 16]> = whole
+            .iter()
+            .filter(|carry| carry.through > 0)
+            .filter(|carry| !refused.iter().any(|refused| refused.run == carry.run))
+            .map(|carry| carry.run)
+            .collect();
+        note_acknowledged(&writer.dir, &whole)?;
+        if carrier {
+            mark_carries(&writer.dir, &marked)?;
+        }
+        for subscription in leaving {
+            dir.unlink(&file_name(
+                &subscription.membership_id,
+                &subscription.task_id,
+            )?)?;
+        }
+        dir.sync()?;
+        Ok(())
+    }
+
+    /// Gives `subscribed` the runs marked for a carry that an earlier task of its own membership
+    /// fenced: its subscription reads them, so it ships what is left of each as it was sealed,
+    /// from where their coordinator has it, and nothing of them is carried to the same one. A run
+    /// another membership's run took a part of is left to its carry.
+    fn take_over(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+    ) -> Result<(), StreamError> {
+        if pending_carries(&physical.writer().dir)?.is_empty() {
+            return Ok(());
+        }
+        let own: Vec<[u8; 16]> = Self::journal_runs(physical)?
+            .into_iter()
+            .filter(|(_, fence, ..)| *fence == Some(subscribed.membership_id))
+            .map(|(run, ..)| run)
+            .collect();
+        let writer = physical.writer();
+        let carried = carried_runs(&writer.dir)?;
+        let (taken, rest): (Vec<Carry>, Vec<Carry>) = pending_carries(&writer.dir)?
+            .into_iter()
+            .partition(|carry| own.contains(&carry.run) && !carried.contains(&carry.run));
+        if taken.is_empty() {
+            return Ok(());
+        }
+        let mut subscription =
+            subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)?
+                .unwrap_or_else(|| Subscription::new(subscribed));
+        for carry in &taken {
+            if subscription.acked(&carry.run) < carry.done {
+                subscription.set_acked(carry.run, carry.done);
+            }
+        }
+        // Kept before the marks go: one of the two bounds a deletion at every moment.
+        keep_subscription(&writer.dir, &subscription)?;
+        match rest.split_first() {
+            Some((first, after)) => {
+                replace_view(&writer.dir, CARRY, format::VIEW, &first.encode()?)?;
+                keep_next_carries(&writer.dir, after)
+            }
+            None => {
+                keep_next_carries(&writer.dir, &[])?;
+                writer.dir.unlink(CARRY)?;
+                Ok(())
+            }
+        }
     }
 
     /// The Plane's rewriter of its records, when it registered one (BUG-0115).
@@ -1265,9 +1441,11 @@ impl<C: RecordCodec> Producer<C> {
             let writer = physical.writer();
             let named = carried_runs(&writer.dir)?.contains(&run);
             if done >= through && !named {
-                // Empty, the run is nobody's to name; with records not found, it is named there.
+                // Empty, the run is nobody's to name; with records not found, or refused, it is
+                // named there.
                 let lost = unheld(&writer.dir, NOT_CARRIED)?
                     .iter()
+                    .chain(&unheld(&writer.dir, REFUSED)?)
                     .any(|lost| lost.run == run);
                 return if through > 0 && !lost {
                     note_acknowledged(&writer.dir, &[run])
@@ -1401,7 +1579,28 @@ impl<C: RecordCodec> Producer<C> {
         let acknowledged = acknowledged_runs(&physical.writer().dir)?;
         // One of which nothing was left to carry is said below, with what was not found of it.
         let lost = unheld(&physical.writer().dir, NOT_CARRIED)?;
+        // And one of which the coordinator of an ended membership refused a part, whatever was
+        // carried of the rest. Without a carrier nothing was: the whole run is said, below.
+        let refused = match self.carrier() {
+            Some(_) => unheld(&physical.writer().dir, REFUSED)?,
+            None => Vec::new(),
+        };
         for (run, fence, last, _) in runs {
+            let refused = refused.iter().find(|refused| refused.run == *run);
+            if let (Some(refused), Some(held)) = (refused, fence)
+                && *held != subscribed.membership_id
+                && !self.membership_live(physical, held)?
+            {
+                self.state_lost(
+                    physical,
+                    subscribed,
+                    run,
+                    refused.records,
+                    "refused by the coordinator of a membership that ended, which held no such \
+                     ledger",
+                );
+                continue;
+            }
             if *last == 0
                 || *fence == Some(subscribed.membership_id)
                 || carried.contains(run)
@@ -1436,7 +1635,7 @@ impl<C: RecordCodec> Producer<C> {
     }
 
     /// Says `records` of `run` never reach the coordinator of `subscribed`'s membership, and why:
-    /// at WARN once per run and process, and on health while the process runs.
+    /// at WARN once per run, reason and process, and on health while the process runs.
     fn state_lost(
         &self,
         physical: &Physical,
@@ -1447,23 +1646,27 @@ impl<C: RecordCodec> Producer<C> {
     ) {
         {
             let mut stated = self.stated.lock().unwrap_or_else(PoisonError::into_inner);
-            if stated.contains_key(run) {
-                return;
-            }
-            stated.insert(
-                *run,
-                composition::RefusedShipping {
-                    membership_id: subscribed.membership_id,
-                    stream: self.stream_name(),
-                    resource: physical.key.resource.clone(),
-                    task_id: subscribed.task_id.to_owned(),
-                    state: format!(
-                        "{records} record(s) of run {} are not shipped to this membership's \
-                         coordinator: {reason}",
-                        hex(run)
-                    ),
-                },
+            let text = format!(
+                "{records} record(s) of run {} are not shipped to this membership's coordinator: \
+                 {reason}",
+                hex(run)
             );
+            match stated.get_mut(run) {
+                Some(held) if held.state.contains(reason) => return,
+                Some(held) => held.state = format!("{}; {text}", held.state),
+                None => {
+                    stated.insert(
+                        *run,
+                        composition::RefusedShipping {
+                            membership_id: subscribed.membership_id,
+                            stream: self.stream_name(),
+                            resource: physical.key.resource.clone(),
+                            task_id: subscribed.task_id.to_owned(),
+                            state: text,
+                        },
+                    );
+                }
+            }
         }
         tracing::warn!(
             event.name = "host.stream.run_unshipped",
@@ -2637,16 +2840,19 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             let acked = subscription.acked(&shipment.run);
             if acked < sealed {
                 // Said before the acknowledgement that lets a collection have them.
-                if subscribed.membership_id == LOCAL_MEMBERSHIP {
-                    note_unheld(
-                        &writer.dir,
-                        REFUSED_HERE,
-                        shipment.run,
-                        shipment.first_seq.max(acked + 1),
-                        sealed,
-                    )
-                    .map_err(wrap)?;
-                }
+                let refused = if subscribed.membership_id == LOCAL_MEMBERSHIP {
+                    REFUSED_HERE
+                } else {
+                    REFUSED
+                };
+                note_unheld(
+                    &writer.dir,
+                    refused,
+                    shipment.run,
+                    shipment.first_seq.max(acked + 1),
+                    sealed,
+                )
+                .map_err(wrap)?;
                 subscription.set_acked(shipment.run, sealed);
             }
             keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
@@ -2687,103 +2893,18 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(_, held, task), _| held != membership_id || task_ids.contains(task));
-        let carrier = self.carrier().is_some();
+        // One stream that fails keeps no other from being left: a forked one, its operator's until a
+        // successor is approved, is left then, as every round asks again.
+        let mut failed = None;
         for physical in self.every().map_err(wrap)? {
-            // A membership that ended leaves every run it fenced, the ones a restart ended too:
-            // read before the writer is held, as reading them holds it.
-            let views = match (task_ids.is_empty(), self.signer.as_deref()) {
-                (true, Some(signer)) => physical.runs(signer, &self.descriptor).map_err(wrap)?,
-                _ => Vec::new(),
-            };
-            let fenced_by_it = |run: &&super::Run| {
-                !run.ended
-                    && run.statement.fence.as_ref().is_some_and(|fence| {
-                        fence.membership_id == *membership_id && !task_ids.contains(&fence.task_id)
-                    })
-            };
-            // Its open run without a subscription of it: marked too, when none is.
-            if carrier
-                && physical
-                    .writer()
-                    .run
-                    .as_ref()
-                    .filter(fenced_by_it)
-                    .is_some()
-            {
-                let left = self.left_open(&physical).map_err(wrap)?;
-                mark_carries(&physical.writer().dir, left.as_slice()).map_err(wrap)?;
+            match self.leave(&physical, membership_id, task_ids) {
+                Ok(()) | Err(StreamError::Forked { .. }) => {}
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
-            let writer = physical.writer();
-            let dir = subscriptions_dir(&writer.dir).map_err(wrap)?;
-            let held = subscriptions_of(&writer.dir).map_err(wrap)?;
-            let leaving: Vec<&Subscription> = held
-                .iter()
-                .filter(|held| {
-                    held.membership_id == *membership_id && !task_ids.contains(&held.task_id)
-                })
-                .collect();
-            if leaving.is_empty() {
-                continue;
-            }
-            // What the coordinator holds of `run`, whichever of its tasks shipped it.
-            let acked = |run: &[u8; 16]| {
-                leaving
-                    .iter()
-                    .map(|subscription| subscription.acked(run))
-                    .max()
-                    .unwrap_or(0)
-            };
-            // The open run a subscription that leaves fences outlives it: what its coordinator
-            // never acknowledged is carried into the run a live membership fences next, as for a
-            // run no membership fenced, so decisions answered while it ended still reach a
-            // coordinator (BUG-0198, BUG-0164), on a Host running both Planes too, whose Control
-            // Plane reads the original alone (BUG-0398). Marked now, while what it acknowledged is
-            // still known, and whether or not anything waits: what is appended to it until the
-            // next membership fences a run is its to carry too.
-            let open = writer
-                .run
-                .as_ref()
-                .filter(fenced_by_it)
-                .map(|run| (run.statement.run_id, run.last_seq));
-            // And every other run the ended membership fenced, open or ended, oldest first: each
-            // of its epochs opened one, and the first its coordinator did not take held back the
-            // ones after it.
-            let mut fenced: Vec<([u8; 16], u64)> = views
-                .iter()
-                .filter(|(run, fence, ..)| {
-                    *fence == Some(*membership_id) && open.is_none_or(|(held, _)| held != *run)
-                })
-                .map(|(run, _, last, _)| (*run, *last))
-                .collect();
-            fenced.extend(open);
-            let (marked, whole): (Vec<Carry>, Vec<Carry>) = fenced
-                .into_iter()
-                .map(|(run, through)| Carry {
-                    run,
-                    through,
-                    done: acked(&run),
-                })
-                .partition(|carry| {
-                    carry.done < carry.through || open.is_some_and(|(held, _)| held == carry.run)
-                });
-            let whole: Vec<[u8; 16]> = whole
-                .iter()
-                .filter(|carry| carry.through > 0)
-                .map(|carry| carry.run)
-                .collect();
-            note_acknowledged(&writer.dir, &whole).map_err(wrap)?;
-            if carrier {
-                mark_carries(&writer.dir, &marked).map_err(wrap)?;
-            }
-            for subscription in leaving {
-                dir.unlink(
-                    &file_name(&subscription.membership_id, &subscription.task_id).map_err(wrap)?,
-                )
-                .map_err(|error| error.to_string())?;
-            }
-            dir.sync().map_err(|error| error.to_string())?;
         }
-        Ok(())
+        failed.map_or(Ok(()), |error| Err(wrap(error)))
     }
 }
 

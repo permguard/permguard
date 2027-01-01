@@ -284,6 +284,14 @@ struct Held {
 /// watermark.
 pub(super) type RunView = ([u8; 16], Option<[u8; 16]>, u64, u64);
 
+/// One run of a stream, as the one that leaves it reads it.
+pub(super) struct Fenced {
+    pub run: [u8; 16],
+    pub fence: Option<super::super::run::Fence>,
+    /// Its last sequence.
+    pub last: u64,
+}
+
 /// `jwk` as RFC 8785 canonical JSON: what a span keeps.
 pub fn canonical_jwk(jwk: &Jwk) -> Result<String, StreamError> {
     let value =
@@ -514,6 +522,29 @@ impl Physical {
                     run.last_seq,
                     *sealed,
                 )
+            })
+            .collect();
+        writer.next = Some(next);
+        Ok(runs)
+    }
+
+    /// Every run of the stream.
+    pub(super) fn fences(
+        &self,
+        signer: &Ring,
+        descriptor: &Descriptor,
+    ) -> Result<Vec<Fenced>, StreamError> {
+        let mut writer = self.writer();
+        let Some(next) = self.next(&mut writer, signer, descriptor)? else {
+            return Ok(Vec::new());
+        };
+        let runs = next
+            .runs
+            .iter()
+            .map(|run| Fenced {
+                run: run.statement.run_id,
+                fence: run.statement.fence.clone(),
+                last: run.last_seq,
             })
             .collect();
         writer.next = Some(next);
