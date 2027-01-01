@@ -81,3 +81,83 @@ fn plane_rules(placed: &[Placed]) -> PlaneRules {
             held.with(kind, rules)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::KeyManager as _;
+    use permguard_host::operations::backup::{DIRECTORY, INVENTORY, ROOTS, Signing};
+    use permguard_host::operations::journal::Initiator;
+    use permguard_host::spaces::rules::StorageRules;
+
+    use super::super::super::testing::TestHost;
+
+    /// What a Plane declares of its space reaches the Host's backups: a store it writes past the
+    /// barrier is bound as one that grows, so the backup it is found longer in verifies.
+    #[test]
+    fn a_backup_reads_what_the_planes_declare_of_their_spaces() {
+        let host = TestHost::new("backups-rules");
+        let composition = host
+            .with_data_plane(|declaration| {
+                declaration.storage(StorageRules {
+                    issued_outside_the_barrier_in_a_tenant: &["tokens/"],
+                    ..StorageRules::default()
+                })
+            })
+            .with_keys_factory(permguard_offline::factories::key_manager_for);
+        let (storage, identified) = host.identified(&composition);
+        let capabilities = composition
+            .open_capabilities(&[], &storage, &identified)
+            .expect("the capabilities");
+        let plane_id = identified.placed[0].space.plane_id();
+        let tenant = format!("spaces/{plane_id}/data/tenants/platform");
+        for store in ["tokens", "zones"] {
+            let store = host.volume().join(&tenant).join(store);
+            std::fs::create_dir_all(&store).expect("the store");
+            std::fs::write(store.join("1.cborseq"), b"").expect("written");
+        }
+        let ring = capabilities.rings.operations.as_ref().expect("the ring");
+        ring.maintain().expect("its first key");
+
+        let prepared = capabilities
+            .backups
+            .as_ref()
+            .expect("the backups of a volume")
+            .prepare(
+                Initiator::System("test".to_owned()),
+                &Signing {
+                    ring,
+                    host_id: identified.identity.host_id(),
+                    recovery_key_id: None,
+                    encryption_profile: None,
+                },
+                storage.time.now_secs(),
+            )
+            .expect("prepared");
+
+        let inventory = std::fs::read(
+            host.volume()
+                .join("host")
+                .join(DIRECTORY)
+                .join(prepared.operation_id.to_string())
+                .join(INVENTORY),
+        )
+        .expect("the inventory");
+        let entries = permguard_host::operations::backup::decode_inventory(&inventory, &ROOTS)
+            .expect("its items");
+        let grows = |store: &str| {
+            let path = format!("{tenant}/{store}/1.cborseq");
+            entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .expect("inventoried")
+                .append
+        };
+        assert!(
+            grows("tokens"),
+            "the store the Plane writes past the barrier"
+        );
+        assert!(!grows("zones"), "one it declares nothing of");
+    }
+}
