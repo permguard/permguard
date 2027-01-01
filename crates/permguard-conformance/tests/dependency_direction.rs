@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+use permguard_conformance::plane_names::shared_crates;
+
 /// The crates a Plane is, or that compose one.
 const ABOVE_THE_HOST: &[&str] = &[
     "permguard-audit-plane",
@@ -854,6 +856,46 @@ fn a_standalone_server_links_no_plane_but_its_own() {
     assert!(
         problems.is_empty(),
         "a standalone server serves its own Plane:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
+/// No shared crate links the memberships of a Host, with any feature (ISO-001): they are a part of
+/// it that a Plane brings, so a server whose Plane holds none links nothing of them. Nor do the
+/// Planes that hold none, which follow nobody and admit no member (D-044).
+#[test]
+fn only_what_holds_memberships_links_them() {
+    const MEMBERSHIP: &str = "permguard-membership";
+    let linked = |package: &str| {
+        features_with(package, &["--all-features"])
+            .keys()
+            .any(|name| name == MEMBERSHIP)
+    };
+    let mut problems = Vec::new();
+    for package in shared_crates() {
+        if linked(package) {
+            problems.push(format!("the shared crate {package} links them"));
+        }
+    }
+    for plane in ["audit", "authority", "inventory", "platform"] {
+        let server = format!("permguard-{plane}-plane-server");
+        if linked(&server) {
+            problems.push(format!("{server}, whose Plane holds none, links them"));
+        }
+    }
+    for package in [
+        "permguard-all-in-one",
+        "permguard-control-plane-server",
+        "permguard-data-plane-server",
+        "permguard-embedded",
+    ] {
+        if !linked(package) {
+            problems.push(format!("{package} does not link them"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the memberships are brought by the Planes that hold them:\n  {}",
         problems.join("\n  ")
     );
 }

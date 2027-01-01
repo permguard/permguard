@@ -148,12 +148,10 @@ impl PlaneModule for AuditPlaneModule {
         "audit plane"
     }
 
-    /// Its Host answers for its memberships and its streams as every server of Permguard does.
+    /// Its Host answers for its streams as every server of Permguard does, and holds no membership:
+    /// no space of it follows a Control Plane or coordinates members.
     fn host_parts(&self) -> Vec<Arc<dyn permguard_host::composition::HostPart>> {
-        vec![
-            permguard_server::plane::stream_reads(),
-            permguard_membership::part(),
-        ]
+        vec![permguard_server::plane::stream_reads()]
     }
 
     fn section(&self) -> Option<PlaneSection> {

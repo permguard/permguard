@@ -44,8 +44,6 @@ axum.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
 permguard-inventory-plane.workspace = true
-# The memberships every server of Permguard answers for.
-permguard-membership = { workspace = true, features = ["dial"] }
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true

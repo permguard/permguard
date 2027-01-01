@@ -158,6 +158,14 @@ pub fn scope_of(name: &str) -> Option<Scope> {
         .map(|(_, scope)| *scope)
 }
 
+/// The crates every server shares, which name no Plane and no capability.
+pub fn shared_crates() -> impl Iterator<Item = &'static str> {
+    SCOPES
+        .iter()
+        .filter(|(_, scope)| *scope == Scope::Shared)
+        .map(|(name, _)| *name)
+}
+
 /// What the scan read and what it found.
 #[derive(Debug, Default)]
 pub struct Report {

@@ -144,12 +144,16 @@ is cut.
   The refusal names the space, the first membership and both ways out: start it again with what reads them, or end them first, with a build that does, by `permguard host members revoke`.
   A membership that ended, and one of a Host with itself, refuse nothing.
   A part says that it reads them with `HostPart::reads_sides`; on a backend of your own, `permguard_host::standing::SharedEntries` among `backend::Shared::host_handles` hands over what its spaces keep.
-  Every server of this release reads them, so nothing changes for it.
+  Every server of this release whose spaces keep memberships reads them, so nothing changes for it.
+- **The Authority, Audit, Inventory and Platform Plane's servers hold no memberships.**
+  Their spaces follow no Control Plane and admit no member: the routes and the services of the memberships are not there, nor is the PeerChannel on their Peer API.
+  `host identity verify`, asked of one of them, is refused with `peer_client_unconfigured`: it answers on a Host that follows a Control Plane or coordinates members.
+  The Control Plane's and the Data Plane's answer as before, and so does the all-in-one that runs one of the two.
 - **An application whose Data Plane follows a Control Plane needs the feature `membership` of `permguard-embedded`.**
   Without it a configuration with `dataPlane.control` is refused as it is read, naming the feature: that build holds no memberships, and would never join that Control Plane.
   It was refused once the Host was open, over a certificate it does not have.
 - **For Rust callers, the memberships of a Host are a crate, `permguard-membership`.**
-  `permguard_membership::part()` is the part a Plane brings, under the feature `dial`, and `permguard_membership::MembershipsPart` the one a program makes for itself.
+  `permguard_membership::part()` is the part the Control Plane and the Data Plane bring, under the feature `dial`, and `permguard_membership::MembershipsPart` the one a program makes for itself.
   `permguard_membership::dial` takes the place of `permguard_outbound::peer` and `permguard_membership::run` that of `shipping`, `zone`, `dormancy`, `join`, `imports` and `memberships` of `permguard_runtime` and `permguard_server`; what was `memberships` is `run::member`.
   The Host, its runtime, `permguard-outbound` and the server kit link none of it, and a Plane that holds a membership names it: `permguard_server::plane::memberships_and_streams()` is gone.
 - **For Rust callers, a Plane declares the key sets it keeps.**

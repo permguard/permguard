@@ -86,8 +86,8 @@ const KIT: &[Held] = &[
     ("transport", ""),
 ];
 
-/// The memberships of a Host and how a member reaches the Control Plane it follows, a part of every
-/// server's.
+/// The memberships of a Host and how a member reaches the Control Plane it follows, a part the two
+/// Planes that hold one bring.
 const MEMBERSHIPS: &[Held] = &[("contracts", "host-client"), ("membership", "dial")];
 
 /// The stream engine, whose consumers the shared backend's adapter keeps.
@@ -272,7 +272,6 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             AUDIT,
-            MEMBERSHIPS,
             &[
                 ("audit-plane-postgres-s3", ""),
                 ("audit-plane-server", "bin default"),
@@ -289,7 +288,6 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             AUTHORITY,
-            MEMBERSHIPS,
             &[
                 ("authority-plane-postgres-s3", ""),
                 ("authority-plane-server", "bin default"),
@@ -339,7 +337,6 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             INVENTORY,
-            MEMBERSHIPS,
             &[
                 ("inventory-plane-postgres-s3", ""),
                 ("inventory-plane-server", "bin default"),
@@ -354,7 +351,6 @@ const BUILDS: &[Build] = &[
             KIT,
             BINARY,
             PLATFORM,
-            MEMBERSHIPS,
             &[("platform-plane-server", "bin default")],
         ],
         until: &[],
@@ -467,13 +463,13 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-audit-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, AUDIT, MEMBERSHIPS],
+        holds: &[KIT, TABLES, AUDIT],
         until: &[],
     },
     Build {
         package: "permguard-authority-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, AUTHORITY, MEMBERSHIPS],
+        holds: &[KIT, TABLES, AUTHORITY],
         until: &[],
     },
     Build {
@@ -491,13 +487,13 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-inventory-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, INVENTORY, MEMBERSHIPS],
+        holds: &[KIT, TABLES, INVENTORY],
         until: &[],
     },
     Build {
         package: "permguard-platform-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, PLATFORM, MEMBERSHIPS],
+        holds: &[KIT, PLATFORM],
         until: &[],
     },
     // The client's library, under each of its features (ISO-008).

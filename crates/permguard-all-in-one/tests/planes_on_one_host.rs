@@ -14,6 +14,7 @@ use permguard_host::composition::{
     CompositionError, DATA_ATTEST, DecisionBatchV1, Declaration, HOST_OPERATIONS, HeadStatementV1,
     Host,
 };
+use permguard_server::plane::stream_reads;
 
 #[path = "../../permguard-control-plane-server/tests/support/host.rs"]
 mod support;
@@ -28,6 +29,40 @@ fn both_planes_register_on_one_host_without_colliding() {
         .expect("the control plane registers");
     host.register(permguard_data_plane::plane::declaration(&config))
         .expect("the data plane registers beside it");
+}
+
+/// D-044: the two Planes whose spaces hold memberships bring what reads them, and the other four
+/// follow no Control Plane and admit no member. Every one brings the reads of its streams.
+#[test]
+fn only_the_planes_that_hold_memberships_bring_them() {
+    let brought = [
+        permguard_platform_plane_server::module(),
+        permguard_authority_plane_server::module(),
+        permguard_audit_plane_server::module(),
+        permguard_control_plane_server::module(),
+        permguard_data_plane_server::module(),
+        permguard_inventory_plane_server::module(),
+    ]
+    .map(|plane| {
+        let parts = plane.host_parts();
+        let reads = parts.iter().any(|part| Arc::ptr_eq(part, &stream_reads()));
+        let memberships = parts
+            .iter()
+            .any(|part| Arc::ptr_eq(part, &permguard_membership::part()));
+        (plane.id(), parts.len(), reads, memberships)
+    });
+
+    assert_eq!(
+        brought,
+        [
+            ("platform", 1, true, false),
+            ("authority", 1, true, false),
+            ("audit", 1, true, false),
+            ("control", 2, true, true),
+            ("data", 2, true, true),
+            ("inventory", 1, true, false),
+        ]
+    );
 }
 
 #[test]
