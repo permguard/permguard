@@ -11,6 +11,8 @@ pub mod descriptor;
 pub mod reads;
 pub mod retention;
 pub mod served;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod verify;
 
 pub use descriptor::{RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry};

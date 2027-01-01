@@ -504,7 +504,7 @@ mod tests {
     use permguard_host_core::manifest::TaskType;
 
     use super::*;
-    use crate::streams::tests::Empty;
+    use permguard_host::streams::testing::Empty;
 
     /// What is called with each stream another instance announces.
     type Heeds = Box<dyn Fn(&str) + Send + Sync>;
