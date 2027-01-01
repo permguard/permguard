@@ -12,6 +12,9 @@ use permguard_core::identifier::{HostId, Uuid};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/credential.rs"]
+mod credential;
+
 const KEK: &str = "0123456789abcdef0123456789abcdef";
 /// The backups' recovery key (TS-5).
 const RECOVERY_KEY: &[u8] = b"the right recovery key";
@@ -1627,47 +1630,87 @@ const UNREACHABLE_BACKEND: &str = "storage:\n  backend: postgresql-s3\n  postgre
      endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    \
      access_key: AKIA\n    secret_ref: s3-secret\n";
 
-/// The tables on a shared backend are those of the Planes the server runs: every offline command
-/// that checks them asks the configuration which those are, and one that does not name them is a
-/// usage error, exit 64, before the database is asked for anything and with the volume as it was.
-#[test]
-fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
-    let snapshot = Snapshot::new("planes-unnamed", "");
-    let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str(UNREACHABLE_BACKEND);
-    // Where an import reads the volume's Planes.
-    config.push_str(&format!("working_dir: {}\n", snapshot.volume.display()));
-    std::fs::write(&snapshot.config, config).expect("the configuration writes");
-    let before = tree(&snapshot.volume);
-    let out = snapshot.dir.join("out");
+/// Every offline command that reads `runtime.planes` of a server on a shared backend, each with what
+/// it needs to get as far as the configuration, its files below `dir`.
+fn commands_on_a_backend(dir: &Path) -> Vec<Vec<String>> {
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("the file");
+        path.to_str().expect("a path").to_owned()
+    };
+    let unread = file("unread", "unread");
+    let bundle = file(
+        "bundle.yaml",
+        "version: 1\ntenant: platform\nidentity_sources: []\nidentities: []\n",
+    );
+    let out = dir.join("out");
     let out = out.to_str().expect("a path");
-    let receipt = snapshot.dir.join("receipt");
-    std::fs::write(&receipt, b"unread").expect("the receipt");
-    let receipt = receipt.to_str().expect("a path");
     let fingerprint = "ab".repeat(32);
-    for args in [
+    let space = "0198f2aa-0000-7000-8000-000000000001";
+    [
         &["host", "identity", "provision", "--if-missing"][..],
         &["host", "grants", "bootstrap", "--fingerprint", &fingerprint][..],
         &["host", "audit", "copy", "--out", out][..],
-        &[
-            "host",
-            "spaces",
-            "remove",
-            "--space",
-            "0198f2aa-0000-7000-8000-000000000001",
-        ][..],
+        &["host", "spaces", "remove", "--space", space][..],
+        &["authority", "bootstrap", "--file", &bundle][..],
         &["database", "status"][..],
         &["database", "plan"][..],
         &["database", "migrate", "--backup", "snap-1"][..],
         &["evidence", "rotate-cursor-root", "--store", "decisions"][..],
         &["migrate", "import"][..],
         &[
+            "backup",
+            "verify",
+            "--manifest",
+            &unread,
+            "--bundle",
+            &keys_bundle(dir),
+            "--pin",
+            "sha256:ab",
+        ][..],
+        &[
             "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", out,
         ][..],
-        &["restore", "run", "--mode", "dr", "--confirm-file", receipt][..],
+        &["restore", "run", "--mode", "dr", "--confirm-file", &unread][..],
         &["restore", "reconcile"][..],
-    ] {
-        let refused = snapshot.run(args);
+    ]
+    .map(|args| args.iter().map(|&arg| arg.to_owned()).collect())
+    .into()
+}
+
+/// A keys bundle whose form is right and whose content nothing signed, in a file below `dir`.
+fn keys_bundle(dir: &Path) -> String {
+    let path = dir.join("keys.json");
+    std::fs::write(&path, r#"{"manifest":"AAAA","items":[]}"#).expect("the bundle");
+    path.to_str().expect("a path").to_owned()
+}
+
+/// The configuration of `snapshot` on [`UNREACHABLE_BACKEND`], its working directory the volume,
+/// which is where an import reads the volume's Planes, and then `sections`.
+fn on_an_unreachable_backend(text: &str, snapshot: &Snapshot, sections: &str) {
+    let config = format!(
+        "{text}{UNREACHABLE_BACKEND}working_dir: {}\n{sections}",
+        snapshot.volume.display()
+    );
+    std::fs::write(&snapshot.config, config).expect("the configuration writes");
+}
+
+/// The tables on a shared backend are those of the Planes the server runs: every offline command
+/// that checks them asks the configuration which those are, and one that does not name them is a
+/// usage error, exit 64, before the database is asked for anything and with the volume as it was.
+#[test]
+fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
+    let snapshot = Snapshot::new("planes-unnamed", "");
+    let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let authority = format!(
+        "authorityPlane:\n{}",
+        credential::section_of(AUTHORITY, &snapshot.dir)
+    );
+    on_an_unreachable_backend(&text, &snapshot, &authority);
+    let before = tree(&snapshot.volume);
+    for args in commands_on_a_backend(&snapshot.dir) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let refused = snapshot.run(&args);
         let said = stderr(&refused);
         assert_eq!(refused.status.code(), Some(64), "{args:?}: {said}");
         assert!(
@@ -1676,9 +1719,7 @@ fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
         );
     }
     // Named, and without the Control Plane, whose stores a rotation acts on.
-    let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str("runtime:\n  planes: [authority]\n");
-    std::fs::write(&snapshot.config, config).expect("the configuration writes");
+    on_an_unreachable_backend(&text, &snapshot, "runtime:\n  planes: [authority]\n");
     let refused = snapshot.run(&["evidence", "rotate-cursor-root", "--store", "events"]);
     let said = stderr(&refused);
     assert_eq!(refused.status.code(), Some(64), "{said}");
@@ -1686,8 +1727,48 @@ fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
         said.contains("the Control Plane, which the configuration does not serve"),
         "{said}"
     );
-    assert!(!Path::new(out).exists());
+    assert!(!snapshot.dir.join("out").exists());
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
+}
+
+/// A name of `runtime.planes` this command line does not know is another product's Plane, or one
+/// misspelt: every offline command that reads them on a backend says it, once, before whatever it
+/// then meets, and refuses nothing for it.
+#[test]
+fn an_offline_command_warns_of_a_plane_it_does_not_know() {
+    let snapshot = Snapshot::new("planes-not-known", "");
+    let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let serving = format!(
+        "controlPlane:\n  public: {{ http: {{ addr: 127.0.0.1:6443 }} }}\n\
+         authorityPlane:\n  public: {{ http: {{ addr: 127.0.0.1:8443 }} }}\n{}",
+        credential::section_of(AUTHORITY, &snapshot.dir)
+    );
+    let outcome = |planes: &str| {
+        let sections = format!("runtime:\n  planes: {planes}\n{serving}");
+        on_an_unreachable_backend(&text, &snapshot, &sections);
+        let mut ran = Vec::new();
+        for args in commands_on_a_backend(&snapshot.dir) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = snapshot.run(&args);
+            ran.push((args.join(" "), output.status.code(), stderr(&output)));
+        }
+        ran
+    };
+    let known = outcome("[authority, control]");
+    let with_others = outcome("[authority, contrl, control, edge]");
+    for ((args, code, said), (_, expected, without)) in with_others.iter().zip(&known) {
+        assert_eq!(code, expected, "{args}: {said}");
+        assert!(!without.contains("does not know"), "{args}: {without}");
+        let warned: Vec<&str> = said
+            .lines()
+            .filter(|line| line.contains("does not know"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{args}: {said}");
+        assert!(
+            warned[0].starts_with("warning: `runtime.planes` names `contrl`, `edge`,"),
+            "{args}: {said}"
+        );
+    }
 }
 
 /// An import carries a Host whole: with a configuration that does not serve the Plane of a space the
@@ -1705,14 +1786,8 @@ fn an_import_is_refused_a_space_of_a_plane_not_served() {
         .plane_id();
     let before = tree(&snapshot.volume);
     for planes in ["[control]", "[control, authority]"] {
-        std::fs::write(
-            &snapshot.config,
-            format!(
-                "{text}{UNREACHABLE_BACKEND}working_dir: {}\nruntime:\n  planes: {planes}\n",
-                snapshot.volume.display()
-            ),
-        )
-        .expect("the configuration writes");
+        let sections = format!("runtime:\n  planes: {planes}\n");
+        on_an_unreachable_backend(&text, &snapshot, &sections);
         let refused = snapshot.run(&["migrate", "import"]);
         let said = stderr(&refused);
         assert_eq!(refused.status.code(), Some(64), "{planes}: {said}");
@@ -1738,52 +1813,18 @@ fn an_offline_command_reads_the_lists_of_several_planes() {
         let snapshot = Snapshot::new(name, "");
         let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
         let volume = format!(
-            "{text}{sections}working_dir: {}\n",
+            "{text}{sections}authorityPlane:\n  public: {{ http: {{ addr: 127.0.0.1:8443 }} }}\n{}\
+             working_dir: {}\n",
+            credential::section_of(AUTHORITY, &snapshot.dir),
             snapshot.volume.display()
         );
         let shared = format!("{volume}{UNREACHABLE_BACKEND}");
-        let bundle = snapshot.dir.join("bundle.yaml");
-        std::fs::write(
-            &bundle,
-            "version: 1\ntenant: platform\nidentity_sources: []\nidentities: []\n",
-        )
-        .expect("the bundle");
-        let out = snapshot.dir.join("out");
-        let unread = snapshot.dir.join("unread");
-        std::fs::write(&unread, b"unread").expect("the file");
-        let [bundle, out, unread] =
-            [&bundle, &out, &unread].map(|path| path.to_str().expect("a path"));
-        let fingerprint = "ab".repeat(32);
-        let space = "0198f2aa-0000-7000-8000-000000000001";
         let mut said = Vec::new();
         for (backend, text) in [("volume", &volume), ("shared", &shared)] {
             std::fs::write(&snapshot.config, text).expect("the configuration writes");
-            for args in [
-                &["host", "identity", "provision", "--if-missing"][..],
-                &["host", "grants", "bootstrap", "--fingerprint", &fingerprint][..],
-                &["host", "audit", "copy", "--out", out][..],
-                &["host", "spaces", "remove", "--space", space][..],
-                &["authority", "bootstrap", "--file", bundle][..],
-                &["database", "status"][..],
-                &["evidence", "rotate-cursor-root", "--store", "decisions"][..],
-                &["migrate", "import"][..],
-                &[
-                    "backup",
-                    "verify",
-                    "--manifest",
-                    unread,
-                    "--bundle",
-                    unread,
-                    "--pin",
-                    "sha256:ab",
-                ][..],
-                &[
-                    "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", out,
-                ][..],
-                &["restore", "run", "--mode", "dr", "--confirm-file", unread][..],
-                &["restore", "reconcile"][..],
-            ] {
-                let ran = snapshot.run(args);
+            for args in commands_on_a_backend(&snapshot.dir) {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let ran = snapshot.run(&args);
                 let error = stderr(&ran);
                 said.push((backend, args.join(" "), ran.status.code(), error));
             }
@@ -1804,14 +1845,12 @@ fn an_offline_command_reads_the_lists_of_several_planes() {
     let one = outcomes(
         "one-of-each",
         "runtime:\n  planes: [authority, control, data]\n\
-         authorityPlane:\n  public: { http: { addr: 127.0.0.1:8443 } }\n\
          controlPlane:\n  public: { http: { addr: 127.0.0.1:6443 } }\n\
          dataPlane:\n  public: { http: { addr: 127.0.0.1:7443 } }\n",
     );
     let several = outcomes(
         "several-of-each",
         "runtime:\n  planes: [authority, control, data]\n\
-         authorityPlane:\n  public: { http: { addr: 127.0.0.1:8443 } }\n\
          controlPlane:\n  - public: { http: { addr: 127.0.0.1:6443 } }\n  \
            - public: { http: { addr: 127.0.0.1:6444 } }\n\
          dataPlane:\n  - public: { http: { addr: 127.0.0.1:7443 } }\n  \
@@ -1819,6 +1858,22 @@ fn an_offline_command_reads_the_lists_of_several_planes() {
     );
     for (several, one) in several.iter().zip(&one) {
         assert_eq!(several, one);
+    }
+    // None of them is one it cannot read: over the backend each gets as far as the database, which
+    // does not answer; over the volume each does its work, or says what the volume lacks for it.
+    for (backend, args, code, said) in &one {
+        let expected = match (*backend, args.as_str()) {
+            ("shared", _) => 69,
+            (_, args) if args.starts_with("backup verify") => 2,
+            (_, args)
+                if args.starts_with("host identity provision")
+                    || args.starts_with("host grants bootstrap") =>
+            {
+                0
+            }
+            _ => 64,
+        };
+        assert_eq!(*code, Some(expected), "{backend}: {args}: {said}");
     }
 }
 

@@ -326,6 +326,7 @@ The commands that work on a stopped server take its configuration, `--server-con
 
 The configuration names the Planes its server runs in `runtime.planes`, as every shipped one that can use this backend does: a command that does not find it there is refused, exit `64`, before it connects.
 It works on the tables of those Planes alone.
+A name in `runtime.planes` that the command line does not know, a Plane of another product or one misspelt, is in a warning and in `planes_not_known` of the JSON answer, and refuses nothing.
 A restore and a reconcile cover every space of the Host, so they are refused while the database keeps a space of a Plane the configuration does not serve.
 
 Given with `--volume` too, they still act on the database: the server reads no volume.

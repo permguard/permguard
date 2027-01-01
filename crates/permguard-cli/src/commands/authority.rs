@@ -1588,22 +1588,18 @@ fn bootstrap(
         .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
     let shared = server_config.is_some()
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
-    let bootstrapped = if shared {
-        let config = super::shared::config_of(server_config)?;
+    let config = shared
+        .then(|| super::shared::shared_config(server_config, super::host::ON_A_VOLUME))
+        .transpose()?;
+    let bootstrapped = if let Some(config) = &config {
         let configured =
-            permguard_authority_plane::plane::own_identifier(&config).map_err(Failure::usage)?;
-        if !config.storage_backend().has_volume() {
-            super::shared::serves(
-                &config,
-                permguard_authority_plane::PLANE,
-                "the Authority Plane",
-            )?;
-        }
-        let Some(backend) = super::shared::open(&config)? else {
-            return Err(Failure::usage(
-                "the configuration keeps its state on a volume: name it with --volume <dir>",
-            ));
-        };
+            permguard_authority_plane::plane::own_identifier(config).map_err(Failure::usage)?;
+        super::shared::serves(
+            config,
+            permguard_authority_plane::PLANE,
+            "the Authority Plane",
+        )?;
+        let backend = super::shared::open(config)?;
         trace.say(format!("backend: {}", backend.backend));
         let stores = backend
             .handles
@@ -1668,7 +1664,7 @@ fn bootstrap(
             mutations,
             configured,
             bundle,
-            permguard_authority_plane::plane::platform_anchor(&config).map_err(Failure::usage)?,
+            permguard_authority_plane::plane::platform_anchor(config).map_err(Failure::usage)?,
         )
     } else {
         use permguard_host_core::storage::Dir;
@@ -1751,7 +1747,7 @@ fn bootstrap(
     }
     .map_err(|refusal| Failure::usage(refused_text(&refusal)))?;
     shown(
-        &bootstrapped,
+        &super::shared::answered(&bootstrapped, config.as_ref()),
         BootstrappedView(bootstrapped.clone()),
         globals,
         trace,

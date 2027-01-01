@@ -326,13 +326,14 @@ fn spaces_remove(
                 .map(drop)
                 .map_err(|error| error.to_string())
         })
+        .map(|space| super::shared::answered(space, None))
         .map_err(refused)?
     };
     render(
-        &SpaceRemoved {
-            plane_id: removed.plane_id().to_string(),
-            identifier: removed.identifier().to_string(),
-        },
+        &removed.map(|space| SpaceRemoved {
+            plane_id: space.plane_id().to_string(),
+            identifier: space.identifier().to_string(),
+        }),
         globals.output,
         trace,
     )?;
@@ -397,6 +398,10 @@ pub(super) fn confirmed_space(
     Ok(())
 }
 
+/// What an offline command on the backend `--server-config` names says of a configuration that
+/// keeps its state on a volume.
+pub(super) const ON_A_VOLUME: &str = "name it with --volume <dir>";
+
 /// `permguard host grants bootstrap`: the recovery principal, offline, on the volume.
 fn grants_bootstrap(
     globals: &Globals,
@@ -410,14 +415,12 @@ fn grants_bootstrap(
     // volume's (BUG-0347).
     let shared = server_config.is_some()
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
-    let (commitment, written) = match server_config.filter(|_| shared) {
-        Some(path) => {
-            let config = super::shared::config_of(Some(path))?;
-            let Some(shared) = super::shared::open(&config)? else {
-                return Err(Failure::usage(
-                    "the configuration keeps its state on a volume: name it with --volume <dir>",
-                ));
-            };
+    let config = shared
+        .then(|| super::shared::shared_config(server_config, ON_A_VOLUME))
+        .transpose()?;
+    let (commitment, written) = match &config {
+        Some(config) => {
+            let shared = super::shared::open(config)?;
             trace.say(format!("backend: {}", shared.backend));
             let mutations = shared
                 .offline_engine(
@@ -440,14 +443,17 @@ fn grants_bootstrap(
         }
     };
     render(
-        &BootstrapReport {
-            principal: commitment.principal.to_string(),
-            fingerprint: commitment.fingerprint,
-            created_at: permguard_core::time::to_rfc3339(
-                i64::try_from(commitment.created_at).unwrap_or(i64::MAX),
-            ),
-            already_there: !written,
-        },
+        &super::shared::answered(
+            BootstrapReport {
+                principal: commitment.principal.to_string(),
+                fingerprint: commitment.fingerprint,
+                created_at: permguard_core::time::to_rfc3339(
+                    i64::try_from(commitment.created_at).unwrap_or(i64::MAX),
+                ),
+                already_there: !written,
+            },
+            config.as_ref(),
+        ),
         globals.output,
         trace,
     )?;
@@ -2485,20 +2491,17 @@ fn provision_shared(
             "`{suite}` is not a suite: pg-ed25519-sha256-v1 or pg-p256-sha256-v1"
         ))
     })?;
-    let config = super::shared::config_of(Some(server_config))?;
-    let Some(shared) = super::shared::open(&config)? else {
-        return Err(Failure::usage(
-            "the configuration keeps its state on a volume: name it with --volume <dir>",
-        ));
-    };
+    let config = super::shared::shared_config(Some(server_config), ON_A_VOLUME)?;
+    let shared = super::shared::open(&config)?;
     trace.say(format!("backend: {}", shared.backend));
     let held_already = || -> Result<ExitCode, Failure> {
-        render_json(
-            &serde_json::json!({
-                "provisioned": false,
-                "reason": "the database holds its identity already: its witness was printed when it was provisioned",
-            }),
-            globals,
+        let report = JsonReport(serde_json::json!({
+            "provisioned": false,
+            "reason": "the database holds its identity already: its witness was printed when it was provisioned",
+        }));
+        render(
+            &super::shared::answered(report, Some(&config)),
+            globals.output,
             trace,
         )?;
         Ok(ExitCode::SUCCESS)
@@ -2565,7 +2568,7 @@ fn provision_shared(
         .map_err(|error| Failure::unavailable(format!("recording the provisioning: {error}")))?;
     let custody = custodian.custody_of(HOST_IDENTITY).as_str();
     render(
-        &identity_report(&opened, true, Some(custody)),
+        &super::shared::answered(identity_report(&opened, true, Some(custody)), Some(&config)),
         globals.output,
         trace,
     )?;

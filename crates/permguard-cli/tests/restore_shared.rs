@@ -21,6 +21,9 @@ use permguard_core::identifier::PermguardId;
 use permguard_host::spaces::Spaces;
 use permguard_host_core::ids::PlaneId;
 
+#[path = "support/credential.rs"]
+mod credential;
+
 const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
 const CONTROL: &str = "permguard://cluster.local/global/local-region/platform/control-plane/test";
 const DATA: &str = "permguard://cluster.local/global/local-region/platform/data-plane/test";
@@ -701,6 +704,84 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
     assert_eq!(snapshot.registry(), spaces);
 }
 
+/// A name of `runtime.planes` this command line does not know is in the answer of every offline
+/// command that reads them on a backend, and refuses none: another product's Plane is legitimate.
+#[test]
+fn every_answer_names_the_planes_not_known_on_postgresql_and_s3() {
+    let test = "every_answer_names_the_planes_not_known_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL, DATA]);
+    let data = plane(&spaces, DATA).to_string();
+    let credential = credential::section_of(AUTHORITY, &snapshot.dir);
+    let anchor = std::fs::read_to_string(snapshot.dir.join("ca.pem")).expect("the CA");
+    let anchor = serde_json::to_string(&anchor).expect("a JSON string");
+    let administrator = "permguard://cluster.local/global/local-region/platform/identity-pool/\
+                         default/identity/mario";
+    let bundle = snapshot.dir.join("bundle.yaml");
+    std::fs::write(
+        &bundle,
+        format!(
+            "version: 1\ntenant: platform\nidentity_sources:\n  - name: people\n    \
+             type: administration\n    kind: x509\n    anchor: {{ pem: {anchor} }}\n\
+             identities:\n  - name: mario\n    type: administration\n    \
+             identifier: {administrator}\n    subject: {administrator}\n    \
+             sources: [people]\n    permissions:\n      - resource: {AUTHORITY}\n        \
+             assignments: [\"authority-admin@plane/authority\"]\n"
+        ),
+    )
+    .expect("the bundle");
+    let (copy, plan) = (
+        snapshot.dir.join("trails"),
+        snapshot.dir.join("restore.plan"),
+    );
+    let [bundle, copy, plan] = [&bundle, &copy, &plan].map(|path| path.to_str().expect("utf-8"));
+    let fingerprint = "ab".repeat(32);
+    let commands = [
+        &["host", "identity", "provision", "--if-missing"][..],
+        &["host", "grants", "bootstrap", "--fingerprint", &fingerprint][..],
+        &["authority", "bootstrap", "--file", bundle][..],
+        &["host", "audit", "copy", "--out", copy][..],
+        &["evidence", "rotate-cursor-root", "--store", "decisions"][..],
+        &[
+            "host",
+            "spaces",
+            "remove",
+            "--space",
+            &data,
+            "--confirm",
+            DATA,
+        ][..],
+        &["database", "status"][..],
+        &["database", "migrate", "--no-backup"][..],
+        &[
+            "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", plan,
+        ][..],
+        &["restore", "run", "--mode", "dr", "--confirm-file", plan][..],
+    ];
+
+    let known = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let known = known.replace(
+        "authorityPlane:\n",
+        &format!("authorityPlane:\n{credential}"),
+    );
+    let others = known.replace("planes: [authority,", "planes: [contrl, edge, authority,");
+    assert_ne!(known, others);
+    std::fs::write(&snapshot.config, others).expect("the configuration writes");
+    for args in commands {
+        let answer = json(&snapshot.run(args));
+        assert_eq!(
+            answer["planes_not_known"],
+            serde_json::json!(["contrl", "edge"]),
+            "{args:?}: {answer}"
+        );
+    }
+    std::fs::write(&snapshot.config, known).expect("the configuration writes");
+    let answer = json(&snapshot.run(commands[0]));
+    assert!(answer.get("planes_not_known").is_none(), "{answer}");
+}
+
 /// SEC-027 on `postgresql-s3` (Restore and clone: a snapshot taken after a settlement carries the
 /// record it judged): the database holds the marker of the restore before, so a later `dr` leaves
 /// each space awaiting with what was judged of its trails then, and names the Audit Plane the
@@ -799,9 +880,19 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
         .expect("written");
     let old_host = snapshot.host_id();
 
+    // The run opens the backend twice, and says once what it does not know.
+    let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    std::fs::write(
+        &snapshot.config,
+        text.replace("planes: [", "planes: [edge, "),
+    )
+    .expect("the configuration writes");
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("clone", &plan));
-    let restored = json(&snapshot.restore("clone", &plan));
+    let ran = snapshot.restore("clone", &plan);
+    let restored = json(&ran);
+    assert_eq!(restored["planes_not_known"], serde_json::json!(["edge"]));
+    assert_eq!(stderr(&ran).matches("does not know").count(), 1);
     let mut retired: Vec<String> = restored["spaces_retired"]
         .as_array()
         .expect("the spaces retired")

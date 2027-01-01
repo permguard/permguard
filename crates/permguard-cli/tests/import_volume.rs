@@ -778,7 +778,7 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
         ..bucket
     };
     let (on_files, on_the_backend) =
-        configurations(&dir, &root, &database, &bucket, "[control, data]");
+        configurations(&dir, &root, &database, &bucket, "[control, data, edge]");
     let run = |config: &std::path::Path, args: &[&str]| {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_permguard"));
         let ran = command
@@ -827,7 +827,10 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
         &["database", "migrate", "--backup", "snap-1"],
     );
     assert_eq!(migrated["mode"], "manual");
+    let not_known = serde_json::json!(["edge"]);
+    assert_eq!(migrated["planes_not_known"], not_known);
     let (imported, said) = run(&on_the_backend, &["migrate", "import", "--volume", volume]);
+    assert_eq!(imported["planes_not_known"], not_known);
     let left = imported["left"].as_array().expect("what is left");
     assert_eq!(left.len(), 1, "{imported}");
     assert_eq!(left[0]["space"], data.to_string());

@@ -136,6 +136,9 @@ pub fn backup_command(
         pin,
     } = action;
     let shared = super::shared::keeps_no_volume(server_config)?;
+    let config = shared
+        .then(|| super::shared::shared_config(server_config, super::host::ON_A_VOLUME))
+        .transpose()?;
     let manifest = manifest_bytes(read(
         &rooted_file(globals, &manifest),
         "--manifest",
@@ -158,8 +161,8 @@ pub fn backup_command(
         .iter()
         .map(|item| decode(item))
         .collect::<Result<Vec<_>, _>>()?;
-    let verified = if shared {
-        super::shared::backup_verified(server_config, &manifest, &bundle_manifest, &items, &pin)?
+    let verified = if let Some(config) = &config {
+        super::shared::backup_verified(config, &manifest, &bundle_manifest, &items, &pin)?
     } else {
         backup::verify(
             &volume_of(globals)?,
@@ -191,8 +194,9 @@ pub fn backup_command(
         started: verdict.started,
         refreshed: verdict.refreshed,
     };
-    render(&report, globals.output, trace)?;
-    if report.differences.is_empty() {
+    let answered = super::shared::answered(report, config.as_ref());
+    render(&answered, globals.output, trace)?;
+    if answered.report().differences.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {
         Err(Failure::not_passed(
@@ -227,7 +231,7 @@ pub fn database_command(
 ) -> Result<ExitCode, Failure> {
     let report = super::shared::database(server_config, action, trace)?;
     render(&report, globals.output, trace)?;
-    Ok(if report.current() {
+    Ok(if report.report().current() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(crate::failure::EXIT_NOT_READY)

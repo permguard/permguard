@@ -1764,20 +1764,23 @@ fn planned_shared(
     }
     trace.say(format!("plan receipt written to {}", out.display()));
     render(
-        &RestorePlan {
-            mode: mode.as_str().to_owned(),
-            host_id: host.identity.host_id().hyphenated(),
-            volume_id: None,
-            deployment: Some(deployment),
-            generation: fence.generation(),
-            previous_boot_id,
-            files_checked: None,
-            spaces,
-            reason,
-            plan_id: issued.plan.plan_id.clone(),
-            plan_digest: issued.plan_digest,
-            expires: permguard_host::api::rfc3339(issued.expires),
-        },
+        &super::shared::answered(
+            RestorePlan {
+                mode: mode.as_str().to_owned(),
+                host_id: host.identity.host_id().hyphenated(),
+                volume_id: None,
+                deployment: Some(deployment),
+                generation: fence.generation(),
+                previous_boot_id,
+                files_checked: None,
+                spaces,
+                reason,
+                plan_id: issued.plan.plan_id.clone(),
+                plan_digest: issued.plan_digest,
+                expires: permguard_host::api::rfc3339(issued.expires),
+            },
+            Some(&host.config),
+        ),
         globals.output,
         trace,
     )
@@ -1836,9 +1839,13 @@ fn run_shared(
         let ran = resumable(&spent, mode, &receipt, fence.generation()).and_then(|()| {
             let resumed_after = spent.step.as_str().to_owned();
             let deployment = hex(&backend.shared.home);
-            let cloned = resume_shared_clone(server_config, backend, &fence, spent, now, trace)?;
+            let config = backend.config.clone();
+            let cloned = resume_shared_clone(backend, &fence, spent, now, trace)?;
             render(
-                &cloned.report(Some(deployment), fence.generation(), Some(resumed_after)),
+                &super::shared::answered(
+                    cloned.report(Some(deployment), fence.generation(), Some(resumed_after)),
+                    Some(&config),
+                ),
                 globals.output,
                 trace,
             )
@@ -1922,7 +1929,6 @@ fn run_shared(
     let guard = fence.guard();
     let ran = ran_shared(
         globals,
-        server_config,
         backend,
         &fence,
         (&plan, &receipt),
@@ -1943,7 +1949,6 @@ fn run_shared(
 #[allow(clippy::too_many_arguments)]
 fn ran_shared(
     globals: &Globals,
-    server_config: Option<&Path>,
     backend: SharedBackend,
     fence: &permguard_host_postgres_s3::restore::Fence,
     (plan, receipt): (&permguard_host::api::replay::Plan, &[u8]),
@@ -1998,11 +2003,15 @@ fn ran_shared(
         )
         .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
         let (spent, retired) = shared_retire_spent(&host, fence, spent, trace)?;
+        let config = host.config.clone();
         drop((rings, host));
-        let mut cloned = finish_shared_clone(server_config, fence, spent, false, now, trace)?;
+        let mut cloned = finish_shared_clone(config.clone(), fence, spent, false, now, trace)?;
         cloned.retired = Some(retired);
         return render(
-            &cloned.report(Some(deployment), fence.generation(), None),
+            &super::shared::answered(
+                cloned.report(Some(deployment), fence.generation(), None),
+                Some(&config),
+            ),
             globals.output,
             trace,
         );
@@ -2069,21 +2078,24 @@ fn ran_shared(
     record()?;
     consume()?;
     render(
-        &RestoreReport {
-            mode: mode.as_str().to_owned(),
-            deployment: Some(deployment),
-            host_id: host.identity.host_id().hyphenated(),
-            generation: fence.generation(),
-            previous_boot_id: hex(&previous_boot_id),
-            plan_id: plan.plan_id.clone(),
-            reset: None,
-            streams: None,
-            token_keys_revoked,
-            status_lists_retired,
-            awaiting_reconcile,
-            spaces_retired: None,
-            resumed_after: None,
-        },
+        &super::shared::answered(
+            RestoreReport {
+                mode: mode.as_str().to_owned(),
+                deployment: Some(deployment),
+                host_id: host.identity.host_id().hyphenated(),
+                generation: fence.generation(),
+                previous_boot_id: hex(&previous_boot_id),
+                plan_id: plan.plan_id.clone(),
+                reset: None,
+                streams: None,
+                token_keys_revoked,
+                status_lists_retired,
+                awaiting_reconcile,
+                spaces_retired: None,
+                resumed_after: None,
+            },
+            Some(&host.config),
+        ),
         globals.output,
         trace,
     )
@@ -2134,7 +2146,6 @@ fn shared_retire_spent(
 /// resumption.
 #[cfg(feature = "shared-backend")]
 fn resume_shared_clone(
-    server_config: Option<&Path>,
     backend: SharedBackend,
     fence: &permguard_host_postgres_s3::restore::Fence,
     mut spent: Spent,
@@ -2147,8 +2158,9 @@ fn resume_shared_clone(
         spent.step.as_str()
     ));
     if spent.step != Step::Spent {
+        let config = backend.config.clone();
         drop(backend);
-        return finish_shared_clone(server_config, fence, spent, true, now, trace);
+        return finish_shared_clone(config, fence, spent, true, now, trace);
     }
     // Nothing but the plan changed: the Host opens as the snapshot held it.
     let host = backend.open()?;
@@ -2170,8 +2182,9 @@ fn resume_shared_clone(
         .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
     }
     let (spent, retired) = shared_retire_spent(&host, fence, spent, trace)?;
+    let config = host.config.clone();
     drop(host);
-    let mut cloned = finish_shared_clone(server_config, fence, spent, false, now, trace)?;
+    let mut cloned = finish_shared_clone(config, fence, spent, false, now, trace)?;
     cloned.retired = Some(retired);
     Ok(cloned)
 }
@@ -2181,14 +2194,14 @@ fn resume_shared_clone(
 /// stopped it inside, then the marker. `resumption` records this run as one that resumed `spent`.
 #[cfg(feature = "shared-backend")]
 fn finish_shared_clone(
-    server_config: Option<&Path>,
+    config: permguard_core::Config,
     fence: &permguard_host_postgres_s3::restore::Fence,
     mut spent: Spent,
     resumption: bool,
     now: u64,
     trace: &Trace,
 ) -> Result<Cloned, Failure> {
-    let backend = SharedBackend::connect(server_config, trace)?;
+    let backend = SharedBackend::of(config, trace)?;
     let mut reset = backend
         .complete_reset(now)?
         .map(|(resumed, rings)| resumed_report(resumed, &rings));

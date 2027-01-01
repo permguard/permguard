@@ -647,6 +647,7 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
         permguard_core::encoding::hex(&host.shared.home)
     );
     assert!(verified.get("volume_id").is_none(), "{verified}");
+    assert!(verified.get("planes_not_known").is_none(), "{verified}");
     assert!(
         verified["started"]
             .as_array()
@@ -657,6 +658,16 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
                 .is_some_and(|path| path.starts_with("database/permguard_mutations/"))),
         "{verified}"
     );
+
+    // A Plane of another product in the configuration is said, and refuses nothing.
+    let text = std::fs::read_to_string(&deployment.config).expect("the configuration");
+    std::fs::write(
+        &deployment.config,
+        text.replace("planes: [", "planes: [edge, "),
+    )
+    .expect("the configuration writes");
+    let named = json(&verify(&pin));
+    assert_eq!(named["planes_not_known"], serde_json::json!(["edge"]));
 
     // A row no writer outside the barrier adds, past the prepare, and an object gone.
     deployment

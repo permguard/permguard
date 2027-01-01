@@ -249,6 +249,7 @@ fn the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql()
     let left = serde_json::json!(["authority", "control", "inventory"]);
     let (code, status) = deployment.database(&["status"]);
     assert_eq!(code, Some(2), "{status}");
+    assert!(status.get("planes_not_known").is_none(), "{status}");
     assert_eq!(owners(&status), ["host", "audit"]);
     assert_eq!(status["not_served"], left);
 

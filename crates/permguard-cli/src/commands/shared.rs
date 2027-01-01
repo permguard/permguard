@@ -19,16 +19,12 @@ use crate::backend::PLANES;
 use crate::failure::Failure;
 
 /// The shared backend `config` names, opened, its schema the build's, for an offline command that
-/// writes the Host it keeps; `None` when the configuration keeps its state on a volume. A Host
-/// restored for forensics is refused: no offline command writes it, as none writes a forensic
+/// writes the Host it keeps; `config` is [`shared_config`]'s. A Host restored for forensics is refused: no offline command writes it, as none writes a forensic
 /// volume; and so is one a `clone` run left under way, which only `restore run` completes
 /// (D-1166).
 pub(crate) fn open(
     config: &permguard_core::Config,
-) -> Result<Option<permguard_host::backend::Shared>, Failure> {
-    if config.storage_backend().has_volume() {
-        return Ok(None);
-    }
+) -> Result<permguard_host::backend::Shared, Failure> {
     let shared = opened(config)?;
     let marker = shared
         .restore
@@ -46,7 +42,7 @@ pub(crate) fn open(
             shared.backend
         )));
     }
-    Ok(Some(shared))
+    Ok(shared)
 }
 
 /// The refusal of an offline command that writes a Host restored for forensics on `backend`.
@@ -92,6 +88,76 @@ fn served(config: &permguard_core::Config) -> Result<Vec<Owner>, Failure> {
     }
     permguard_host_postgres_s3::served(config, PLANES)
         .map_err(|error| Failure::usage(format!("{error:#}")))
+}
+
+/// The names `runtime.planes` gives in `config` that are no Plane this command line knows. One is a
+/// Plane of another product, whose tables its own command keeps, or a name misspelt: a server would
+/// say which at its start, and an offline command says it read nothing of it.
+fn planes_not_known(config: &permguard_core::Config) -> Vec<String> {
+    let named = config
+        .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
+        .unwrap_or_default();
+    let known = |name: &str| {
+        let mut planes = config.planes().iter();
+        planes.any(|plane| plane.id().as_str() == name)
+    };
+    named
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !known(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Warns of [`planes_not_known`], so a refusal that follows is read beside it.
+fn warn_of_planes_not_known(config: &permguard_core::Config) {
+    let names = planes_not_known(config);
+    if !names.is_empty() {
+        crate::trace::warn(format!(
+            "`runtime.planes` names `{}`, which this command line does not know: nothing of it is \
+             read or changed; it is a Plane of another product, or a name misspelt",
+            names.join("`, `")
+        ));
+    }
+}
+
+/// An offline command's answer, with [`planes_not_known`] beside it when it read `runtime.planes`.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Answered<R> {
+    #[serde(flatten)]
+    report: R,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    planes_not_known: Vec<String>,
+}
+
+/// `report` as the command that read `config` answers it; `None` for a command on a volume, which
+/// reads no Plane's name.
+pub(crate) fn answered<R>(report: R, config: Option<&permguard_core::Config>) -> Answered<R> {
+    Answered {
+        report,
+        planes_not_known: config.map(planes_not_known).unwrap_or_default(),
+    }
+}
+
+impl<R> Answered<R> {
+    pub(crate) fn report(&self) -> &R {
+        &self.report
+    }
+
+    /// The same names beside what `shown` makes of the report.
+    pub(crate) fn map<S>(self, shown: impl FnOnce(R) -> S) -> Answered<S> {
+        Answered {
+            report: shown(self.report),
+            planes_not_known: self.planes_not_known,
+        }
+    }
+}
+
+impl<R: crate::output::Report> crate::output::Report for Answered<R> {
+    /// The warning said it already ([`warn_of_planes_not_known`]).
+    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        self.report.render_terminal(out)
+    }
 }
 
 /// Refuses, before anything is connected to, the command of `plane`, named `name`, when `config`
@@ -222,7 +288,7 @@ pub(crate) fn import(
     volume: &Path,
     server_config: Option<&Path>,
     trace: &crate::trace::Trace,
-) -> Result<Imported, Failure> {
+) -> Result<Answered<Imported>, Failure> {
     let config = shared_config(
         server_config,
         "name the server's configuration on `postgresql-s3`",
@@ -237,7 +303,8 @@ pub(crate) fn import(
             volume.display()
         )));
     }
-    imported(&config, volume, trace)
+    let imported = imported(&config, volume, trace)?;
+    Ok(answered(imported, Some(&config)))
 }
 
 #[cfg(feature = "shared-backend")]
@@ -409,12 +476,13 @@ pub(crate) fn database(
     server_config: Option<&Path>,
     action: crate::args::DatabaseAction,
     trace: &crate::trace::Trace,
-) -> Result<Database, Failure> {
+) -> Result<Answered<Database>, Failure> {
     let config = shared_config(
         server_config,
         "its tables are the volume's, versioned with the build",
     )?;
-    database_on(&config, action, trace)
+    let database = database_on(&config, action, trace)?;
+    Ok(answered(database, Some(&config)))
 }
 
 #[cfg(feature = "shared-backend")]
@@ -540,8 +608,9 @@ fn database_on(
 }
 
 /// The configuration of an offline command on the shared backend: `--server-config`, refused when
-/// it keeps its state on a volume, where `on_files` says what to do instead.
-fn shared_config(
+/// it keeps its state on a volume, where `on_files` says what to do instead. A command reads it
+/// once, and first: the names of `runtime.planes` it does not know are warned of here.
+pub(crate) fn shared_config(
     server_config: Option<&Path>,
     on_files: &str,
 ) -> Result<permguard_core::Config, Failure> {
@@ -552,6 +621,7 @@ fn shared_config(
             config.storage_backend().as_str()
         )));
     }
+    warn_of_planes_not_known(&config);
     Ok(config)
 }
 
@@ -570,22 +640,11 @@ fn connected(
 }
 
 /// `permguard backup verify --server-config <file>` (`req1-iam-community.md` CL Storage backends:
-/// backup as on a volume): the database and the bucket the configuration names, restored from a
-/// snapshot, against the manifest of the backup it was taken in. The outer error is the command's
-/// own, the inner one the verification's refusal.
-pub(crate) fn backup_verified(
-    server_config: Option<&Path>,
-    manifest: &[u8],
-    bundle_manifest: &[u8],
-    bundle_items: &[Vec<u8>],
-    pin: &str,
-) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
-    let config = shared_config(server_config, "verify the snapshot with --volume <dir>")?;
-    verified_backend(&config, manifest, bundle_manifest, bundle_items, pin)
-}
-
+/// backup as on a volume): the database and the bucket `config` names, restored from a snapshot,
+/// against the manifest of the backup it was taken in. The outer error is the command's own, the
+/// inner one the verification's refusal.
 #[cfg(feature = "shared-backend")]
-fn verified_backend(
+pub(crate) fn backup_verified(
     config: &permguard_core::Config,
     manifest: &[u8],
     bundle_manifest: &[u8],
@@ -606,7 +665,7 @@ fn verified_backend(
 }
 
 #[cfg(not(feature = "shared-backend"))]
-fn verified_backend(
+pub(crate) fn backup_verified(
     config: &permguard_core::Config,
     _manifest: &[u8],
     _bundle_manifest: &[u8],
@@ -655,7 +714,7 @@ pub(crate) fn audit_copy(
         )));
     }
     let copied = audit_copied(&config, &out)?;
-    crate::session::render(&copied, globals.output, trace)?;
+    crate::session::render(&answered(copied, Some(&config)), globals.output, trace)?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -740,10 +799,13 @@ pub(crate) fn rotate_cursor_root(
     )?;
     let rotated = rotated(&config, store)?;
     crate::session::render(
-        &CursorRootRotated {
-            store: store.to_owned(),
-            rotated,
-        },
+        &answered(
+            CursorRootRotated {
+                store: store.to_owned(),
+                rotated,
+            },
+            Some(&config),
+        ),
         globals.output,
         trace,
     )?;
@@ -780,7 +842,7 @@ pub(crate) fn remove_space(
     plane_id: permguard_host_core::ids::PlaneId,
     confirm: Option<&str>,
     trace: &crate::trace::Trace,
-) -> Result<permguard_host::spaces::Space, Failure> {
+) -> Result<Answered<permguard_host::spaces::Space>, Failure> {
     let host = SharedBackend::connect(server_config, trace)?.open()?;
     let registry = host.spaces()?;
     let space = registry
@@ -799,7 +861,7 @@ pub(crate) fn remove_space(
         other => Failure::unavailable(other.to_string()),
     });
     host.put_back_start()?;
-    removed
+    Ok(answered(removed?, Some(&host.config)))
 }
 
 #[cfg(not(feature = "shared-backend"))]
@@ -808,7 +870,7 @@ pub(crate) fn remove_space(
     _plane_id: permguard_host_core::ids::PlaneId,
     _confirm: Option<&str>,
     _trace: &crate::trace::Trace,
-) -> Result<permguard_host::spaces::Space, Failure> {
+) -> Result<Answered<permguard_host::spaces::Space>, Failure> {
     Err(unsupported(&config_of(server_config)?))
 }
 
@@ -853,7 +915,17 @@ impl SharedBackend {
         server_config: Option<&Path>,
         trace: &crate::trace::Trace,
     ) -> Result<Self, Failure> {
-        let config = shared_config(server_config, "name the volume with --volume <dir>")?;
+        Self::of(
+            shared_config(server_config, "name the volume with --volume <dir>")?,
+            trace,
+        )
+    }
+
+    /// The backend `config` names, for a command that connects again with what it read already.
+    pub(crate) fn of(
+        config: permguard_core::Config,
+        trace: &crate::trace::Trace,
+    ) -> Result<Self, Failure> {
         let shared = opened(&config)?;
         trace.say(format!("backend: {}", shared.backend));
         let connected = shared
