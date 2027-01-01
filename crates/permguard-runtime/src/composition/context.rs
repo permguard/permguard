@@ -27,6 +27,7 @@ use super::memberships;
 use super::storage::OpenedStorage;
 use crate::registering::Driven;
 use crate::tasks::Tasks;
+use crate::time::HostClockObserver;
 use authority::Authority;
 use exchange::Exchange;
 
@@ -46,6 +47,8 @@ pub(super) struct Prepared<'a> {
     /// What reads the Platform Plane's document; `None` on an unfederated Host.
     _platform_client: Option<Box<dyn Any + Send>>,
     pub(super) memberships: memberships::Served,
+    /// What tells readiness and the trail of the clock's anomalies.
+    _clock_observer: Arc<HostClockObserver>,
     pub(super) context: HostContext<'a>,
 }
 
@@ -89,7 +92,7 @@ impl Composition {
         if let Some(api) = &memberships.api {
             context.server = context.server.with_host_handles(Arc::clone(api) as _);
         }
-        self.watch_the_host(&context, storage, identified, &mut tasks)?;
+        let clock_observer = self.watch_the_host(&context, storage, identified, &mut tasks)?;
         let (registering, registered) = self
             .registering(&context, storage, identified, capabilities, &memberships)?
             .unzip();
@@ -119,6 +122,7 @@ impl Composition {
             zone_keys,
             _platform_client: platform_client,
             memberships,
+            _clock_observer: clock_observer,
             context,
         })
     }
@@ -321,6 +325,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use anyhow::bail;
+    use permguard_host::time::files::FileClockMark;
+    use permguard_host::time::{CAPABILITY, ClockMark as _};
 
     use super::super::testing::TestHost;
     use super::*;
@@ -387,6 +393,60 @@ mod tests {
             );
             assert!(held.3.upgrade().is_none(), "the record is still held");
         }
+
+        drop((identified, storage));
+        host.left_nothing(tasks, &[], "no part of it kept").await;
+    }
+
+    /// A prepared Host hears of its clock for as long as it is held: an anomaly found at its start
+    /// degrades it, and the end of that anomaly restores it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prepared_host_hears_of_its_clock_while_it_is_held() {
+        let host = host("context-clock");
+        host.signing();
+        host.stating("time:\n  max_clock_skew: 1s\n");
+        {
+            let volume = host.claimed().expect("the volume");
+            let ahead = permguard_core::time::unix_now() + 4;
+            FileClockMark::open(&volume)
+                .expect("the mark opens")
+                .raise(i64::try_from(ahead).expect("a time"))
+                .expect("a mark ahead of the clock");
+        }
+        let composition = composition(&host);
+        let config = host.data_plane(&composition, "default", &[]);
+        let (storage, identified) = host.identified_with(&composition, &config);
+        let declared = [Declaration::new("data")];
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+        let prepared = composition
+            .prepare(
+                &host.file(),
+                &declared,
+                &storage,
+                &identified,
+                &capabilities,
+            )
+            .await
+            .expect("the Host");
+        let health = prepared.context.server.health();
+        let degraded = || {
+            let report = health.lifecycle().report(permguard_core::lifecycle::HOST);
+            report
+                .degraded
+                .iter()
+                .any(|degraded| degraded.capability == CAPABILITY)
+        };
+
+        assert!(degraded(), "the clock is behind its mark");
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while degraded() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the clock reached its mark");
     }
 
     /// ISO-014: refused at its start, by its memberships and once its watches run, the phase leaves

@@ -133,6 +133,9 @@ is cut.
 - **For Rust callers, a Host that ended or did not start keeps no audit trail and no signing key open.**
   The audit trails, the ring `host.operations` that seals them and what holds their retention to the Audit Plane held each other, so their files, their keys and the trails' writing thread stayed until the process ended.
   `audit::Engine::seal_no_more` gives the signer back, and `ShippedFloor` takes the acknowledgements alone.
+- **For Rust callers, a Host that ended or did not start releases its clock.**
+  The clock kept whoever records its anomalies, and the trails it records to read the clock, so their files stayed open until the process ended.
+  `permguard_host::time::TimeGuard::observe` takes an observer by reference and hears it only while its owner keeps it.
 - **The audit records of a stop share `shutdown.timeout`, and one that is not written makes the drain incomplete.**
   Before, an audit store that stopped answering held the process past the budget, until the orchestrator killed it.
   It keeps no service running either: every service stops and the storage is released while the records are written, in their order.

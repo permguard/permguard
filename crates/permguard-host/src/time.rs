@@ -26,7 +26,7 @@
 //! Ordering never depends on any of this: journals and trails order by sequence, and keep doing so
 //! through an anomaly, which is itself recorded.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 pub use permguard_core::time::{Clock, ManualClock, SystemClock};
@@ -232,7 +232,8 @@ pub struct TimeGuard {
     store: Option<Arc<dyn ClockMark>>,
     /// The outage that preceded this process, read from the mark at its start.
     downtime: Option<Downtime>,
-    observers: Mutex<Vec<Arc<dyn Observer>>>,
+    /// Each for as long as whoever registered it keeps it.
+    observers: Mutex<Vec<Weak<dyn Observer>>>,
     /// Held while transitions are delivered, so observers hear them one at a time and in order.
     delivering: Mutex<()>,
 }
@@ -360,11 +361,12 @@ impl TimeGuard {
         Ok(guard)
     }
 
-    /// Registers `observer`; when the clock is already in anomaly it is told at once, so a guard
-    /// opened in anomaly at Bootstrap reaches readiness and the trail like a later one. The
-    /// replay and the transitions still to be delivered never overlap or reorder. An observer may
-    /// read the guard; it may not register another observer.
-    pub fn observe(&self, observer: Arc<dyn Observer>) {
+    /// Registers `observer` for as long as its owner keeps it: what an observer records to reads
+    /// this guard, and each would keep the other open for good. When the clock is already in
+    /// anomaly it is told at once, so a guard opened in anomaly at Bootstrap reaches readiness and
+    /// the trail like a later one. The replay and the transitions still to be delivered never
+    /// overlap or reorder. An observer may read the guard; it may not register another observer.
+    pub fn observe<O: Observer + 'static>(&self, observer: &Arc<O>) {
         let held = self
             .delivering
             .lock()
@@ -378,10 +380,11 @@ impl TimeGuard {
                 Some(Transition::Closed { anomaly, .. }) => Some(anomaly.clone()),
                 None => state.anomaly.clone(),
             };
+            let registered: Weak<dyn Observer> = Arc::<O>::downgrade(observer);
             self.observers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(Arc::clone(&observer));
+                .push(registered);
             heard
         };
         if let Some(anomaly) = replay {
@@ -550,11 +553,13 @@ impl TimeGuard {
                 if batch.is_empty() {
                     break;
                 }
-                let observers = self
+                let observers: Vec<_> = self
                     .observers
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .collect();
                 for transition in &batch {
                     for observer in &observers {
                         observer.transition(transition);
@@ -618,7 +623,7 @@ mod tests {
     fn a_backward_jump_beyond_the_bound_opens_the_anomaly_and_refuses_trusted_time() {
         let (wall, mono, guard) = guard();
         let seen = Arc::new(Recorded(Mutex::new(Vec::new())));
-        guard.observe(seen.clone());
+        guard.observe(&seen);
         assert_eq!(guard.trusted_now(), Ok(START));
 
         mono.advance(Duration::from_secs(100));
@@ -689,7 +694,7 @@ mod tests {
             seen: Mutex::new(Vec::new()),
         });
         let _ = observer.guard.set(Arc::clone(&guard));
-        guard.observe(observer.clone());
+        guard.observe(&observer);
         wall.jump(-120);
         guard.tick();
         let seen = observer.seen.lock().expect("held").clone();
@@ -718,7 +723,7 @@ mod tests {
     fn the_anomaly_closes_once_the_wall_clock_reaches_the_expected_time() {
         let (wall, mono, guard) = guard();
         let seen = Arc::new(Recorded(Mutex::new(Vec::new())));
-        guard.observe(seen.clone());
+        guard.observe(&seen);
         wall.jump(-120);
         guard.tick();
         let anomaly = guard.anomaly().expect("open");
@@ -816,7 +821,7 @@ mod tests {
         let anomaly = guard.anomaly().expect("set back across the restart");
         assert_eq!(anomaly.expected, START);
         let seen = Arc::new(Recorded(Mutex::new(Vec::new())));
-        guard.observe(seen.clone());
+        guard.observe(&seen);
         assert_eq!(
             seen.0.lock().expect("held").as_slice(),
             &[Transition::Opened(anomaly)],

@@ -171,10 +171,11 @@ mod tests {
             Arc::new(ManualMonotonic::default()),
             Duration::from_secs(30),
         );
-        time.observe(Arc::new(HostClockObserver::new(
+        let observer = Arc::new(HostClockObserver::new(
             health.clone(),
             Some(AuditRecorder::new(kept.clone())),
-        )));
+        ));
+        time.observe(&observer);
 
         wall.jump(-120);
         time.tick();

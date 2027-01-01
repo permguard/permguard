@@ -17,23 +17,26 @@ use super::super::storage::OpenedStorage;
 use super::super::{AuthorityObserving, AuthoritySource, Composition, runs_in_no_space};
 use super::HostContext;
 use crate::tasks::Tasks;
+use crate::time::HostClockObserver;
 
 impl Composition {
-    /// Watches the Host's clock and its credentials.
+    /// Watches the Host's clock and its credentials: answers what hears of the clock's anomalies,
+    /// for as long as it is held.
     pub(super) fn watch_the_host(
         &self,
         context: &HostContext<'_>,
         storage: &OpenedStorage,
         identified: &Identified,
         tasks: &mut Tasks,
-    ) -> Result<()> {
+    ) -> Result<Arc<HostClockObserver>> {
         let (time, config) = (&storage.time, &identified.config);
         // Readiness, the log and the trail hear of every clock anomaly, one already found at
         // Bootstrap included; a periodic pass notices a jump when no request reads the time.
-        time.observe(Arc::new(crate::time::HostClockObserver::new(
+        let observer = Arc::new(HostClockObserver::new(
             context.server.health().clone(),
             Some(context.recorder.clone()),
-        )));
+        ));
+        time.observe(&observer);
         tasks.spawn("the clock's pass", crate::time::tick(Arc::clone(time)));
         // The Host's credential and its spaces', warned of near their end and recorded, then
         // recorded once expired.
@@ -46,7 +49,7 @@ impl Composition {
                 Arc::clone(time),
             ),
         );
-        Ok(())
+        Ok(observer)
     }
 
     /// Starts reading the Platform Plane's document, by what it answers for as long as it is held.
