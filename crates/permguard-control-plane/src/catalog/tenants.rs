@@ -483,6 +483,10 @@ type Facts = (String, Vec<(String, String)>);
 struct Numbers(std::sync::Mutex<Vec<Facts>>);
 
 impl permguard_host::operations::mutation::Projection for Numbers {
+    fn registry(&self) -> &[permguard_host::audit::ActionSchema] {
+        permguard_host::audit::REGISTRY
+    }
+
     fn project(&self, event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
         if !event.facts().is_empty() {
             let facts = event

@@ -44,6 +44,10 @@ struct Trail {
 }
 
 impl Projection for Trail {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        crate::audit::REGISTRY
+    }
+
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
         let (id, phase) = event.operation().expect("every record names its operation");
         if self.refuse.load(Ordering::SeqCst)
@@ -1627,6 +1631,87 @@ fn sec_027_a_space_numbers_its_security_mutations_once_each_and_a_failed_one_tak
     let engine = open(&volume, &trail, &time);
     assert_eq!(numbered(&engine, space(1)).0, seq(5));
     assert_eq!(numbered(&engine, space(2)).0, seq(2));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The outcome record of a numbered mutation carries its number when the action says it does, and
+/// what an action says is read where the engine records it: an action the Host does not register
+/// itself, a Plane's or a part's, keeps its number as the Host's own do.
+#[test]
+fn sec_027_an_action_registered_beside_the_hosts_own_keeps_its_number_in_its_outcome() {
+    use crate::audit::{ActionSchema, Class, FactType};
+
+    const NUMBERED: ActionSchema = ActionSchema {
+        action: "edge.receipt.issued",
+        class: Class::Security,
+        root: "plane/edge",
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    };
+    let root = scratch("security-seq-registered");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let audit = Arc::new(
+        crate::audit::Engine::open_with(
+            &volume,
+            crate::audit::registry_with([NUMBERED]),
+            crate::audit::Stamp {
+                host_id: HostId::from_bytes([1; 16]),
+                boot_id: [2; 16],
+                build: "9.9.9".to_owned(),
+                config_revision: permguard_objects::digest::Digest::compute(b"settings"),
+            },
+            Arc::clone(&time),
+            None,
+        )
+        .expect("the audit engine opens"),
+    );
+    let engine = Mutations::open(
+        &volume,
+        Arc::clone(&audit) as Arc<dyn Projection>,
+        Arc::clone(&time),
+    )
+    .expect("the journal opens");
+    let ledger = Ledger::default();
+    let begin = Begin {
+        action: NUMBERED.action,
+        ..begin(None, "d")
+    };
+    engine
+        .run(begin, |applying| {
+            engine
+                .security_seq(applying.operation_id(), &space(1))
+                .map_err(Failure::Refused)?;
+            Ok::<_, Failure<String>>(ledger.apply(applying, "z1"))
+        })
+        .expect("applied");
+
+    let page = audit
+        .read(
+            Class::Security,
+            NUMBERED.root,
+            &crate::audit::query::Query::default(),
+        )
+        .expect("read");
+    let applied = page
+        .records
+        .iter()
+        .find(|record| record.phase.as_deref() == Some("applied"))
+        .expect("the outcome is recorded");
+    let fact = |name: &str| applied.facts.get(name).cloned();
+    assert_eq!(
+        fact("plane_id"),
+        Some(crate::audit::record::FactValue::Text(space(1).to_string()))
+    );
+    assert_eq!(
+        fact("security_number"),
+        Some(crate::audit::record::FactValue::Uint(1))
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

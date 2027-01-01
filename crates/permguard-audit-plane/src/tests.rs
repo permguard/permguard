@@ -2461,6 +2461,10 @@ fn sec_003_a_revoked_host_and_its_spaces_ship_nothing_more() {
 struct Late(Mutex<Option<Arc<ManualClock>>>);
 
 impl permguard_host::operations::mutation::Projection for Late {
+    fn registry(&self) -> &[permguard_host::audit::ActionSchema] {
+        permguard_host::audit::REGISTRY
+    }
+
     fn project(&self, _event: &AuditEvent<'_>) -> Result<(), String> {
         if let Some(clock) = self.0.lock().unwrap().take() {
             clock.jump(3600);

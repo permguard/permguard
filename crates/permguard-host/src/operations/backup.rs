@@ -2373,6 +2373,10 @@ mod tests {
 
         struct Silent;
         impl Projection for Silent {
+            fn registry(&self) -> &[crate::audit::ActionSchema] {
+                crate::audit::REGISTRY
+            }
+
             fn project(&self, _: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
                 Ok(())
             }
@@ -2485,6 +2489,10 @@ mod tests {
 
         struct Silent;
         impl Projection for Silent {
+            fn registry(&self) -> &[crate::audit::ActionSchema] {
+                crate::audit::REGISTRY
+            }
+
             fn project(&self, _: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
                 Ok(())
             }

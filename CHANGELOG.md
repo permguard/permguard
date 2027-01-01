@@ -68,7 +68,6 @@ is cut.
   A Plane that opens a producer of a stream it declares as consumed, or the other way round, declares the other side too with `Declaration::keeps_stream_side`.
   A Plane that runs in no space reads what it keeps itself, never what another Plane does: `HostBuilder::plane_streams` takes the place of `HostBuilder::streams`, and names the Plane.
   The streams of a Plane that runs in a space are handed with `HostBuilder::space_streams` alone.
-  `Contract` has a field more, `ring`: the key set that seals the batches the task ships.
   `permguard-runtime` links neither `permguard-stream`, `permguard-decisions` nor `permguard-events`.
   A Plane that runs in no space keeps its streams below its own name, `spaces/<nil>/streams/<plane>/<type>/<version>`, so two such Planes may each have a stream of one type; those of a Plane with a space stay where they are.
   A stream has one producer and one consumer open at a time on a Host, whatever engine opens them; a second is refused, before only within one engine, and two of them lost records that had been answered.
@@ -247,6 +246,10 @@ is cut.
   On a server of several spaces the API refuses a list under a token for the Host, naming the spaces: a membership is then read by its id.
 - **`host imports gaps accept` takes `--host` too.**
   The Operations API accepts the gaps on the ledger, with a token for the Data Plane that imports it, or on the Host, with a token for the Host, and the command refused `--host`.
+- **An audit action a Plane registers itself keeps the number of the change it records.**
+  A Plane written outside this repository declares an action with `plane_id`, `security_epoch` and `security_number`, and the record of the change's outcome carried none of them on a volume: they were written for the actions of Permguard alone.
+  They are now written for every action that declares them.
+  Every record of Permguard's own actions is as before.
 
 ## [0.4.4] - 2026-12-30
 

@@ -107,6 +107,10 @@ impl HostProjection {
 }
 
 impl Projection for HostProjection {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        self.engine.registry()
+    }
+
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
         self.project_recorded(event).map(|_| ())
     }
@@ -149,6 +153,10 @@ pub trait Projection: Send + Sync {
     /// Writes `event` durably, or says why it could not.
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String>;
 
+    /// Every action it records: the Host's own, and those the process composed beside them. An
+    /// outcome record carries the facts its action declares here.
+    fn registry(&self) -> &[crate::audit::ActionSchema];
+
     /// Writes `event` as [`Projection::project`] does, and answers where the trail recorded it
     /// when the projection knows (BUG-0095).
     fn project_recorded(
@@ -160,6 +168,10 @@ pub trait Projection: Send + Sync {
 }
 
 impl Projection for crate::audit::Engine {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        self.registry()
+    }
+
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
         self.append(event, None)
             .map_err(|refused| refused.to_string())
@@ -1969,7 +1981,7 @@ impl Mutations {
         // Its outcome record carries the number when the action keeps it there: a Plane that
         // records its security mutation whole in a record of its own carries it in that one.
         let numbered = numbered.filter(|_| {
-            crate::audit::REGISTRY.iter().any(|schema| {
+            self.projection.registry().iter().any(|schema| {
                 schema.action == intent.action
                     && schema
                         .facts

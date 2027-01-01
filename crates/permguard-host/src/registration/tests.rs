@@ -48,6 +48,10 @@ type Recorded = (String, Option<[u8; 16]>, Vec<(String, String)>);
 struct Records(Mutex<Vec<Recorded>>);
 
 impl Projection for Records {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        crate::audit::REGISTRY
+    }
+
     fn project(&self, event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
         if !event.facts().is_empty() {
             let facts = event

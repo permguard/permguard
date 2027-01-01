@@ -1435,6 +1435,11 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(audit_plane);
     }
 
+    /// Every action this engine records: the registry it was opened with.
+    pub fn registry(&self) -> &[ActionSchema] {
+        &self.inner.registry
+    }
+
     /// Asks `witness` to co-sign every checkpoint from now on.
     pub fn witness_with(&self, witness: Arc<dyn CheckpointWitness>) {
         let _ = self.inner.witness.set(witness);

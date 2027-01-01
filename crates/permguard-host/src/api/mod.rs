@@ -999,6 +999,10 @@ pub(crate) mod testing {
     }
 
     impl Projection for Recording {
+        fn registry(&self) -> &[crate::audit::ActionSchema] {
+            crate::audit::REGISTRY
+        }
+
         fn project(&self, event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
             let phase = event.operation().map(|(_, phase)| phase.as_str());
             let refused_phase = *self

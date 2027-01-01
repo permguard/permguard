@@ -1156,6 +1156,10 @@ mod tests {
     }
 
     impl permguard_host::operations::mutation::Projection for Trail {
+        fn registry(&self) -> &[permguard_host::audit::ActionSchema] {
+            permguard_host::audit::REGISTRY
+        }
+
         fn project(&self, event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
             let (_, phase) = event.operation().expect("every record names its operation");
             if *self.refuse.lock().expect("lock") == Some(phase.as_str()) {

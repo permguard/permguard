@@ -1318,6 +1318,10 @@ fn the_inventory_planes_reports_hold_with_the_backup_barrier() {
 struct Late(std::sync::Mutex<Option<Arc<permguard_host::time::ManualClock>>>);
 
 impl permguard_host::operations::mutation::Projection for Late {
+    fn registry(&self) -> &[permguard_host::audit::ActionSchema] {
+        permguard_host::audit::REGISTRY
+    }
+
     fn project(&self, _event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
         if let Some(clock) = self
             .0

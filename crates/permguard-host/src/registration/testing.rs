@@ -323,6 +323,10 @@ pub fn data_space(host: &TestHost) -> TestSpace {
 pub struct Discarding;
 
 impl crate::operations::mutation::Projection for Discarding {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        crate::audit::REGISTRY
+    }
+
     fn project(&self, _event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
         Ok(())
     }

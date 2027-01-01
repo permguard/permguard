@@ -39,6 +39,10 @@ type Projected = (String, &'static str, Option<String>, String);
 struct Trail(Mutex<Vec<Projected>>);
 
 impl Projection for Trail {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        crate::audit::REGISTRY
+    }
+
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
         let (_, phase) = event.operation().expect("every record names its operation");
         self.0.lock().expect("lock").push((
@@ -889,6 +893,10 @@ fn an_add_recorded_without_its_facts_is_checked_for_presence_and_resource() {
 struct RefusingFacts(Trail);
 
 impl Projection for RefusingFacts {
+    fn registry(&self) -> &[crate::audit::ActionSchema] {
+        crate::audit::REGISTRY
+    }
+
     fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
         if !event.facts().is_empty() {
             return Err("the trail is full".to_owned());
