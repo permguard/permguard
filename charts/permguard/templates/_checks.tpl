@@ -244,3 +244,127 @@ release go by too.
 {{- fail (printf "%s names `authority`, and authorityPlane.enabled=false says another release or product runs the partition's Authority Plane: remove it there, or set authorityPlane.enabled=true." $named.where) }}
 {{- end }}
 {{- end -}}
+
+{{/*
+What a Plane's values say when nobody states them, of those that are not empty: a value of one is
+stated when it says another thing. `chart.rs` holds them to `values.yaml`. YAML, by Plane.
+*/}}
+{{- define "permguard.planeDefaults" -}}
+controlPlane:
+  repository: control-plane
+  replicaCount: 1
+  assurance: { profile: production }
+  storage: { backend: files, postgresql: { port: 5432 } }
+  ports: { http: 6443, grpc: 6443, telemetry: 5443, peer: 5445 }
+  hostListener: { port: 5444 }
+  service: { type: ClusterIP }
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+  podDisruptionBudget: { enabled: true, budget: minAvailable, value: 1 }
+  autoscaling: { minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+authorityPlane:
+  repository: authority-plane
+  replicaCount: 1
+  assurance: { profile: production }
+  storage: { backend: files, postgresql: { port: 5432 } }
+  ports: { http: 8443, grpc: 8443, telemetry: 5443 }
+  hostListener: { port: 5444 }
+  service: { type: ClusterIP }
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+  podDisruptionBudget: { enabled: true, budget: minAvailable, value: 1 }
+platformPlane:
+  repository: platform-plane
+  replicaCount: 1
+  assurance: { profile: production }
+  ports: { http: 11443, telemetry: 5443 }
+  service: { type: ClusterIP }
+  resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 128Mi } }
+  podDisruptionBudget: { enabled: true, budget: minAvailable, value: 1 }
+auditPlane:
+  repository: audit-plane
+  replicaCount: 1
+  assurance: { profile: production }
+  storage: { backend: files, postgresql: { port: 5432 } }
+  ports: { http: 9443, grpc: 9443, peer: 5445, telemetry: 5443 }
+  hostListener: { port: 5444 }
+  service: { type: ClusterIP }
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+  podDisruptionBudget: { enabled: true, budget: minAvailable, value: 1 }
+inventoryPlane:
+  repository: inventory-plane
+  replicaCount: 1
+  assurance: { profile: production }
+  storage: { backend: files, postgresql: { port: 5432 } }
+  ports: { http: 10443, grpc: 10443, peer: 5445, telemetry: 5443 }
+  hostListener: { port: 5444 }
+  service: { type: ClusterIP }
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+  podDisruptionBudget: { enabled: true, budget: minAvailable, value: 1 }
+dataPlane:
+  repository: data-plane
+  groupDefaults:
+    replicas: 3
+    autoscaling: { minReplicas: 3, maxReplicas: 12, targetCPUUtilizationPercentage: 70, scaleDownStabilizationSeconds: 1200 }
+    service: { enabled: true, type: ClusterIP }
+    evidence: { mode: required }
+    persistence: { enabled: true, retention: { whenScaled: Retain, whenDeleted: Retain } }
+    assurance: { profile: production }
+    podDisruptionBudget: { enabled: true, budget: maxUnavailable, value: 1 }
+    shutdown: { timeoutSeconds: 30, drainTimeoutSeconds: 25, deregisterDelaySeconds: 3 }
+  ports: { http: 7443, grpc: 7443, telemetry: 5443 }
+  hostListener: { port: 5444 }
+  drainController: { schedule: "*/5 * * * *", repository: cli, jobDeadlineSeconds: 600 }
+  resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }
+{{- end -}}
+
+{{/*
+The values of `value`, at `path`, that say another thing than `default`, each by its path and never
+by what it says. Takes `(dict "path" "controlPlane" "value" $values "default" $defaults)`; answers
+`{"paths": […]}` as JSON.
+*/}}
+{{- define "permguard.stated" -}}
+{{- $paths := list -}}
+{{- $default := .default -}}
+{{- if kindIs "map" .value -}}
+{{- range $key, $value := .value -}}
+{{- $of := "" -}}
+{{- if and (kindIs "map" $default) (hasKey $default $key) }}{{ $of = get $default $key }}{{ end -}}
+{{- $paths = concat $paths (include "permguard.stated" (dict "path" (printf "%s.%s" $.path $key) "value" $value "default" $of) | fromJson).paths -}}
+{{- end -}}
+{{- else if $default -}}
+{{- if ne (toString .value) (toString $default) }}{{ $paths = append $paths .path }}{{ end -}}
+{{- else if .value -}}
+{{- $paths = append $paths .path -}}
+{{- end -}}
+{{- /* `concat` of nothing with nothing is null, which the next one refuses. */ -}}
+{{- dict "paths" ($paths | default list) | toJson -}}
+{{- end -}}
+
+{{/*
+What a Plane's own values say beside the all-in-one: its one workload is described by `allInOne`, so
+anything of `controlPlane`, `dataPlane` or a shared Plane's values that describes a workload would be
+read by nobody, and the operator who stated a storage, a credential or a port there would believe it
+in force. Each is refused, by its path. What is the partition's or the Plane's, and not its
+workload's, is read there too: the names, what the Platform Plane publishes, and the Authority
+Plane's address, egress and first administrator. An image's `digest` is taken and not read: a
+deployment states the digests of a release as one list, every image's.
+*/}}
+{{- define "permguard.checkAllInOneValues" -}}
+{{- $read := dict
+      "controlPlane" (list "name" "identifier")
+      "authorityPlane" (list "publicUrl" "egress" "administrator" "identitySources")
+      "platformPlane" (list "infrastructure" "authority" "audit" "inventory")
+      "auditPlane" (list "name")
+      "inventoryPlane" (list "name")
+      "dataPlane" list }}
+{{- $defaults := include "permguard.planeDefaults" . | fromYaml }}
+{{- $unread := list }}
+{{- range $plane, $keys := $read }}
+{{- $values := get $.Values $plane }}
+{{- range $key := concat (list "enabled" "digest") $keys }}{{ $values = omit $values $key }}{{ end }}
+{{- with $values.drainController }}{{ $values = merge (dict "drainController" (omit . "digest")) (omit $values "drainController") }}{{ end }}
+{{- $unread = concat $unread (include "permguard.stated" (dict "path" $plane "value" $values "default" (get $defaults $plane)) | fromJson).paths }}
+{{- end }}
+{{- with $unread }}
+{{- fail (printf "allInOne.enabled=true, and its one workload reads none of %s: the all-in-one is described by `allInOne`, its credentials, ports, TLS, resources and volume there, and a Plane's settings in allInOne.extraConfig. Move them there, or remove them." (join ", " .)) }}
+{{- end }}
+{{- end -}}

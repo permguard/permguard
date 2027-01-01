@@ -565,11 +565,11 @@ the Service rather than to the pod's `0.0.0.0`.
 
 {{/*
 What every token of the Authority Plane this release runs names as its issuer, and the Platform Plane
-publishes for it: its workload's Service or its `publicUrl`, or the all-in-one's Service on its
-authority port.
+publishes for it: `authorityPlane.publicUrl`, else the Service of its workload, or the all-in-one's
+on its authority port.
 */}}
 {{- define "permguard.authorityUrl" -}}
-{{- if .Values.allInOne.enabled -}}
+{{- if and .Values.allInOne.enabled (not .Values.authorityPlane.publicUrl) -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "all-in-one" "port" .Values.allInOne.ports.authority) }}
 {{- else -}}
 {{ include "permguard.publicUrl" (dict "root" . "component" "authority-plane" "plane" .Values.authorityPlane) }}

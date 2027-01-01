@@ -1,0 +1,25 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The identities the chart's CI renders an all-in-one with, as `identities.yaml` states them for the
+# default shape: the partition's Platform Plane, its anchor and its Identity Source, the Control
+# Plane's identifier, and the credential of the all-in-one's Host and of each Plane it runs.
+platform:
+  url: https://platform.example:11443
+  identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
+  anchor: { secretName: platform-anchor }
+platformPlane:
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+controlPlane:
+  identifier: permguard://acme.com/global/eu-west-1/platform/control-plane/default
+allInOne:
+  credentials:
+    host: { secretName: all-in-one-host, key: "pkcs11:host" }
+    platform: { secretName: platform-plane, key: "pkcs11:platform" }
+    authority: { secretName: authority-plane, key: "pkcs11:authority" }
+    audit: { secretName: audit-plane, key: "pkcs11:audit" }
+    inventory: { secretName: inventory-plane, key: "pkcs11:inventory" }
+    control: { secretName: control-plane, key: "pkcs11:control" }
+    data: { secretName: data-plane, key: "pkcs11:data" }

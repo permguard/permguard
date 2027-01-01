@@ -37,6 +37,12 @@ is cut.
   `hostControls.storage.backend`, `.postgresql` and `.s3` are refused: they stated one store for every Host of the release.
 - **The Helm chart's all-in-one runs the Planes its configuration names.**
   Its environment named all six, so `authorityPlane.enabled: false` published the Authority Plane elsewhere and still ran one, and `allInOne.extraConfig.runtime.planes` was not read.
+  Its credentials, its ports, its Services, its NetworkPolicy and what its Platform Plane publishes are those of these Planes too.
+  A list that contradicts `authorityPlane.enabled`, that names no Plane, or whose `extraConfig` states the section of a Plane it does not run is refused.
+- **The Helm chart refuses a Plane's value the all-in-one would not read.**
+  `allInOne` describes its one workload, and a storage, a credential, a port or any other value of a workload stated in `controlPlane`, `dataPlane` or a shared Plane's values was ignored in silence.
+  Each is refused, all of them named at once: move them to `allInOne`, or to `allInOne.extraConfig`, or remove them.
+  It still reads the Planes' names, what `platformPlane` publishes, and `authorityPlane.egress`, `.administrator` and `.identitySources`, and now `authorityPlane.publicUrl` too, which it ignored.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.

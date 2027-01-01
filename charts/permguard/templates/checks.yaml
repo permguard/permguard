@@ -30,6 +30,7 @@ identifiers): the all-in-one runs them, so a release that runs it runs no other.
 {{- fail (printf "allInOne.enabled=true and %s.enabled=true: the all-in-one runs the partition's Platform, Audit and Inventory Plane, one of each per partition. Turn %s off." $values $values) }}
 {{- end }}
 {{- end }}
+{{- include "permguard.checkAllInOneValues" . }}
 {{- end }}
 
 {{- /*

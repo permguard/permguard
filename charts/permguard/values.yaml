@@ -6,8 +6,8 @@
 # The defaults deploy the Control, Authority and Data Planes, each in a workload of its own, which is
 # how they are meant to run: they scale for different reasons — the data plane with request volume,
 # the control plane with administration — and each keeps its keys and its state on a Host of its own.
-# Set `allInOne.enabled` and turn the Control and Data Planes off to run the single-process runtime instead, which is what a small installation or a test environment
-# wants.
+# Set `allInOne.enabled` and turn the Control and Data Planes off to run the single-process runtime
+# instead, which is what a small installation or a test environment wants.
 
 # Where the images come from — registry *and* namespace, because the two registries do not agree on
 # the namespace: Docker Hub publishes `permguard/<name>`, while GHCR nests under the repository as
@@ -595,7 +595,14 @@ allInOne:
   digest: ""
   replicaCount: 1
   # Every Plane in one process, each in its own space: the partition's Platform, Authority, Audit
-  # and Inventory Plane, and a Control Plane with its Data Plane. Its Platform Plane names the
+  # and Inventory Plane, and a Control Plane with its Data Plane, or those
+  # `extraConfig.runtime.planes` names: it takes the credentials, the ports and the Services of the
+  # Planes it runs and of no other, and `authority` is among them as `authorityPlane.enabled` says.
+  # These values describe its one workload. Of a Plane's own values it reads what is not a
+  # workload's: `controlPlane.name` and `identifier`, `auditPlane.name`, `inventoryPlane.name`,
+  # `authorityPlane.publicUrl`, `egress`, `administrator` and `identitySources`, and what
+  # `platformPlane` publishes; an image's `digest` is taken and not read. Anything else stated there
+  # is refused, by its name: it would be in force nowhere. Its Platform Plane names the
   # Authority, Audit and Inventory Plane it runs, by `<org>/<partition>/<region>` of
   # `platform.identifier` and at this release's Services, and `platform.url` is its own when empty.
   # Each space's credential, and the Host's (see `platform` above):
@@ -707,9 +714,9 @@ allInOne:
 #   enabled: whether this release runs Permguard's Authority Plane, on by default: one per
 #     partition, so a second release of the partition, one of Data Planes alone for one, turns it
 #     off. Beside `allInOne.enabled` it says whether the all-in-one runs it, and no workload of its
-#     own is rendered. `false` points the partition
-#     at the one `platformPlane.authority` names, its `url` stated: every Host takes its tokens
-#     there, and the bootstrap bundle, `<release>-bootstrap`, is what it imports.
+#     own is rendered. `false` points the partition at the one `platformPlane.authority` names, its
+#     `url` stated: every Host takes its tokens there, and the bootstrap bundle,
+#     `<release>-bootstrap`, is what it imports.
 #   administrator: the bootstrap bundle's first administrator, a person of the platform of type
 #     `administration`, `…/platform/identity-pool/default/identity/<name>`, given
 #     `authority-admin` toward the Authority Plane: `name`; `subject`, what their certificate

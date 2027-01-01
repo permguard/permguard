@@ -46,20 +46,6 @@ platform:
   anchor: { secretName: platform-anchor }
 controlPlane:
   identifier: permguard://acme.com/global/eu-west-1/platform/control-plane/default
-  tls: { secretName: control-plane-tls }
-  credentials:
-    host: { secretName: control-plane-host, key: \"pkcs11:control-plane-host\" }
-    control: { secretName: control-plane, key: \"pkcs11:control-plane\" }
-authorityPlane:
-  tls: { secretName: authority-plane-tls }
-  credentials:
-    host: { secretName: authority-plane-host, key: \"pkcs11:authority-plane-host\" }
-    authority: { secretName: authority-plane, key: \"pkcs11:authority-plane\" }
-dataPlane:
-  tls: { secretName: data-plane-tls }
-  credentials:
-    host: { secretName: data-plane-hosts, key: \"pkcs11:data-plane-host\" }
-    data: { secretName: data-plane, key: \"pkcs11:data-plane\" }
 platformPlane:
   infrastructure:
     sources:
@@ -74,6 +60,26 @@ allInOne:
     inventory: { secretName: inventory-plane, key: \"pkcs11:inventory\" }
     control: { secretName: control-plane, key: \"pkcs11:control\" }
     data: { secretName: data-plane, key: \"pkcs11:data\" }
+";
+
+/// What each workload of the default shape states, beside [`BASE`]: its listener's TLS and its
+/// credentials. The all-in-one states its own, and is refused beside another workload's.
+const WORKLOADS: &str = "\
+controlPlane:
+  tls: { secretName: control-plane-tls }
+  credentials:
+    host: { secretName: control-plane-host, key: \"pkcs11:control-plane-host\" }
+    control: { secretName: control-plane, key: \"pkcs11:control-plane\" }
+authorityPlane:
+  tls: { secretName: authority-plane-tls }
+  credentials:
+    host: { secretName: authority-plane-host, key: \"pkcs11:authority-plane-host\" }
+    authority: { secretName: authority-plane, key: \"pkcs11:authority-plane\" }
+dataPlane:
+  tls: { secretName: data-plane-tls }
+  credentials:
+    host: { secretName: data-plane-hosts, key: \"pkcs11:data-plane-host\" }
+    data: { secretName: data-plane, key: \"pkcs11:data-plane\" }
 ";
 
 /// The storage, backup and objectives declarations every `production` render needs (TS-5).
@@ -110,12 +116,21 @@ struct Rendered(Vec<Value>);
 
 fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
     let directory = scratch("values");
-    let base = directory.join("base.yaml");
-    let file = directory.join("values.yaml");
-    std::fs::write(&base, BASE).expect("the base values are written");
-    std::fs::write(&file, values).expect("the values are written");
+    let all_in_one = serde_norway::from_str::<Value>(values)
+        .is_ok_and(|values| values["allInOne"]["enabled"] == true);
+    let mut files = Vec::new();
+    for (name, text) in [
+        ("base.yaml", BASE),
+        ("workloads.yaml", if all_in_one { "{}" } else { WORKLOADS }),
+        ("values.yaml", values),
+    ] {
+        let file = directory.join(name);
+        std::fs::write(&file, text).expect("the values are written");
+        files.push(file);
+    }
+    files.insert(2, production_controls());
     let mut args = vec!["--namespace".to_owned(), "pg".to_owned()];
-    for path in [base, production_controls(), file] {
+    for path in files {
         args.extend(["-f".to_owned(), path.display().to_string()]);
     }
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -4547,7 +4562,7 @@ fn ci_shapes() -> [Vec<String>; 9] {
     tls.extend(ids.clone());
     tls.extend([
         "--set".to_owned(),
-        "authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls".to_owned(),
+        "authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8}".to_owned(),
     ]);
     let with = |shape: &[String], extra: &[&str]| -> Vec<String> {
         shape
@@ -4568,13 +4583,16 @@ fn ci_shapes() -> [Vec<String>; 9] {
     [
         tls.clone(),
         with(&production, &["--values", &file("ci/identities.yaml")]),
-        with(
-            &tls,
-            &[
-                "--set",
-                "allInOne.enabled=true,controlPlane.enabled=false,dataPlane.enabled=false",
-            ],
-        ),
+        [
+            "--values",
+            &file("ci/production-controls.yaml"),
+            "--values",
+            &file("ci/identities-all-in-one.yaml"),
+            "--set",
+            "allInOne.enabled=true,allInOne.tls.secretName=permguard-all-in-one-tls,controlPlane.enabled=false,dataPlane.enabled=false",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
         with(&tls, &["--set", "persistence.enabled=true"]),
         with(&tls, &["--set", "dataPlane.replicaCount=1"]),
         with(&tls, &["--set", "metrics.serviceMonitor.enabled=true"]),
@@ -4765,9 +4783,9 @@ fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
     );
 
     // The all-in-one, every Plane but the Authority Plane in one process.
-    let all_in_one = render(&format!(
-        "{external}controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nallInOne: {{ enabled: true, tls: {{ secretName: all-in-one-tls }} }}\n"
-    ).replace("platformPlane:\n  enabled: true\n", "platformPlane:\n  enabled: false\n"));
+    let all_in_one = render(
+        "authorityPlane: { enabled: false }\nplatformPlane: { authority: { identifier: \"permguard://acme.com/global/eu-west-1/platform/authority-plane\", url: \"https://ap.other.example:8443\" } }\ncontrolPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: all-in-one-tls } }\n",
+    );
     let config = all_in_one.config("permguard-all-in-one");
     assert_eq!(
         config["runtime"]["planes"],
@@ -6112,6 +6130,217 @@ fn the_operations_api_names_its_secret_in_every_workload() {
             "extraConfig: { admin: { addr: \"127.0.0.1:5444\" } }"
         )
     ));
+}
+
+/// The leaves of `value`, each by its path.
+fn leaves(path: &str, value: &Value, into: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(fields) if !fields.is_empty() => {
+            for (key, value) in fields {
+                leaves(&format!("{path}.{key}"), value, into);
+            }
+        }
+        _ => into.push((path.to_owned(), value.clone())),
+    }
+}
+
+/// The all-in-one's one workload is described by `allInOne`: what a Plane's own values say of a
+/// workload would be in force nowhere there, so each is refused, by its path and never with what it
+/// says; what they say of the partition or of the Plane is read. Every value of every Plane is
+/// tried, as `values.yaml` lists them, so one the chart gains is judged too.
+#[test]
+fn a_planes_value_the_all_in_one_would_not_read_is_refused() {
+    const STATED: &str = "stated-beside-it";
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    let defaults: Value = serde_norway::from_str(
+        &std::fs::read_to_string(chart().join("values.yaml")).expect("values.yaml is readable"),
+    )
+    .expect("values.yaml is YAML");
+    let mut stated = Vec::new();
+    for plane in [
+        "controlPlane",
+        "authorityPlane",
+        "platformPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "dataPlane",
+    ] {
+        leaves(plane, &defaults[plane], &mut stated);
+    }
+    assert!(
+        stated.len() > 200,
+        "every value is walked: {}",
+        stated.len()
+    );
+    // What is not its workload's, and so is read.
+    let read = [
+        "controlPlane.name",
+        "controlPlane.identifier",
+        "authorityPlane.publicUrl",
+        "authorityPlane.egress.",
+        "authorityPlane.administrator.",
+        "authorityPlane.identitySources",
+        "platformPlane.infrastructure.",
+        "platformPlane.authority.",
+        "platformPlane.audit.",
+        "platformPlane.inventory.",
+        "auditPlane.name",
+        "inventoryPlane.name",
+    ];
+    for path in read {
+        assert!(
+            stated.iter().any(|(stated, _)| stated.starts_with(path)),
+            "values.yaml has no {path}"
+        );
+    }
+    // The schema would refuse some of these values for what they are, before the chart reads them.
+    let render = |path: &str, value: &Value| -> Result<String, String> {
+        let directory = scratch(&format!("beside-{path}"));
+        let file = |name: &str, text: &str| {
+            let file = directory.join(name);
+            std::fs::write(&file, text).expect("the values are written");
+            file
+        };
+        let mut nested = value.clone();
+        for key in path.rsplit('.') {
+            nested = json!({ key: nested });
+        }
+        let output = Command::new("helm")
+            .args(["template", "permguard", "--skip-schema-validation"])
+            .arg(chart())
+            .arg("-f")
+            .arg(file("base.yaml", BASE))
+            .arg("-f")
+            .arg(production_controls())
+            .arg("-f")
+            .arg(file("values.yaml", &all_in_one))
+            .arg("-f")
+            .arg(file("stated.yaml", &nested.to_string()))
+            .output()
+            .expect("helm runs: install it and put it on the PATH");
+        let _ = std::fs::remove_dir_all(&directory);
+        if output.status.success() {
+            Ok(String::from_utf8(output.stdout).expect("the render is UTF-8"))
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).into_owned())
+        }
+    };
+    let untouched = render("nothing", &Value::Null).expect("the all-in-one renders");
+
+    let judge = |path: &str, default: &Value| {
+        let value = match (path, default) {
+            (path, _) if path.ends_with("Plane.enabled") => json!(path != "authorityPlane.enabled"),
+            (path, _) if path.ends_with(".extraEnv") => {
+                json!([{ "name": STATED, "value": STATED }])
+            }
+            // Read by the identifier it is stated for.
+            ("platformPlane.infrastructure.svids", _) => json!({
+                "permguard://acme.com/global/eu-west-1/platform/audit-plane/default": format!("spiffe://{STATED}")
+            }),
+            // Read where the identifier names it not.
+            ("controlPlane.name", _) => json!({ "name": STATED, "identifier": "" }),
+            // Read beside the administrator's name.
+            ("authorityPlane.administrator.subject", _) => {
+                json!({ "name": "ada", "source": "acme-ca", "subject": STATED })
+            }
+            ("authorityPlane.administrator.source", _) => {
+                json!({ "name": "ada", "source": "acme-ca" })
+            }
+            (_, Value::Bool(stated)) => json!(!stated),
+            (_, Value::Number(stated)) => json!(stated.as_i64().expect("an integer") + 1),
+            (_, Value::String(_) | Value::Null) => json!(STATED),
+            (_, Value::Array(_)) => json!([STATED]),
+            (_, Value::Object(_)) => json!({ STATED: STATED }),
+        };
+        let at = match path {
+            "controlPlane.name" => "controlPlane",
+            "authorityPlane.administrator.subject" | "authorityPlane.administrator.source" => {
+                "authorityPlane.administrator"
+            }
+            path => path,
+        };
+        let rendered = render(at, &value);
+        let unread = "and its one workload reads none of ";
+        if path.ends_with(".digest") {
+            assert!(
+                rendered.as_deref() == Ok(untouched.as_str()),
+                "{path}: a release's digests are stated as one list, and the image the Pod runs is the all-in-one's"
+            );
+        } else if path.ends_with("Plane.enabled") || read.iter().any(|read| path.starts_with(read))
+        {
+            match rendered {
+                Ok(rendered) => {
+                    assert!(rendered != untouched, "{path} is read and changes nothing")
+                }
+                Err(refused) => assert!(!refused.contains(unread), "{path}: {refused}"),
+            }
+        } else {
+            let Err(refused) = rendered else {
+                panic!("{path} is read by nobody beside the all-in-one, and is taken in silence")
+            };
+            assert!(
+                refused.contains(unread) && refused.contains(path),
+                "{path}: {refused}"
+            );
+            // Named by its path: what it says may be a secret's name or an address.
+            assert!(
+                !refused
+                    .replace(&format!("{path}.{STATED}"), path)
+                    .contains(STATED),
+                "{path}: {refused}"
+            );
+        }
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = stated
+            .chunks(stated.len().div_ceil(8))
+            .map(|share| {
+                scope.spawn(move || {
+                    for (path, default) in share {
+                        judge(path, default);
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            if let Err(panicked) = worker.join() {
+                std::panic::resume_unwind(panicked);
+            }
+        }
+    });
+
+    // Every one of them at once, so a values file is put right at once.
+    refused(
+        &format!(
+            "{all_in_one}authorityPlane: {{ storage: {{ backend: postgresql-s3 }}, tls: {{ secretName: t }} }}\nauditPlane: {{ resources: {{ limits: {{ memory: 1Gi }} }} }}\n"
+        ),
+        "allInOne.enabled=true, and its one workload reads none of auditPlane.resources.limits.memory, authorityPlane.storage.backend, authorityPlane.tls.secretName: the all-in-one is described by `allInOne`",
+    );
+}
+
+/// `authorityPlane.publicUrl` is the issuer of every token where the all-in-one runs the Authority
+/// Plane too: its listener publishes it, and its Platform Plane names it to every Host.
+#[test]
+fn the_all_in_ones_authority_plane_is_published_where_its_values_say() {
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    for (stated, published) in [
+        ("", "https://permguard-all-in-one:8443"),
+        (
+            "authorityPlane: { publicUrl: \"https://authority.acme.example/\" }\n",
+            "https://authority.acme.example",
+        ),
+    ] {
+        let config = render(&format!("{all_in_one}{stated}")).config("permguard-all-in-one");
+        assert_eq!(
+            config["authorityPlane"]["public"]["http"]["public_url"],
+            published
+        );
+        assert_eq!(config["platformPlane"]["authority"]["url"], published);
+    }
 }
 
 /// D-010: the all-in-one runs the Planes its configuration names, and everything it is given is
