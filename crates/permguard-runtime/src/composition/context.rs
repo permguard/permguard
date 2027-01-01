@@ -368,8 +368,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use anyhow::bail;
-    use permguard_host::time::files::FileClockMark;
-    use permguard_host::time::{CAPABILITY, ClockMark as _};
+    use permguard_host::time::CAPABILITY;
 
     use super::super::testing::TestHost;
     use super::*;
@@ -442,23 +441,13 @@ mod tests {
     }
 
     /// A prepared Host hears of its clock for as long as it is held: an anomaly found at its start
-    /// degrades it, and the end of that anomaly restores it.
+    /// degrades it, and the end of that anomaly, which its own pass notices, restores it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_prepared_host_hears_of_its_clock_while_it_is_held() {
         let host = host("context-clock");
-        host.signing();
-        host.stating("time:\n  max_clock_skew: 1s\n");
-        {
-            let volume = host.claimed().expect("the volume");
-            let ahead = permguard_core::time::unix_now() + 4;
-            FileClockMark::open(&volume)
-                .expect("the mark opens")
-                .raise(i64::try_from(ahead).expect("a time"))
-                .expect("a mark ahead of the clock");
-        }
         let composition = composition(&host);
-        let config = host.data_plane(&composition, "default", &[]);
-        let (storage, identified) = host.identified_with(&composition, &config);
+        let (wall, storage, identified) = host.identified_at_will(&composition, &[]);
+        wall.jump(-120);
         let declared = [Declaration::new("data")];
         let capabilities = composition
             .open_capabilities(&declared, &storage, &identified)
@@ -474,22 +463,26 @@ mod tests {
             .await
             .expect("the Host");
         let health = prepared.context.server.health();
-        let degraded = || {
-            let report = health.lifecycle().report(permguard_core::lifecycle::HOST);
-            report
-                .degraded
-                .iter()
-                .any(|degraded| degraded.capability == CAPABILITY)
+        // Long enough for a machine under load: what is waited for comes at the pass's next turn.
+        let until = |degraded: bool, why: &'static str| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                loop {
+                    let report = health.lifecycle().report(permguard_core::lifecycle::HOST);
+                    let named =
+                        |held: &permguard_core::lifecycle::Degraded| held.capability == CAPABILITY;
+                    if report.degraded.iter().any(named) == degraded {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect(why);
         };
 
-        assert!(degraded(), "the clock is behind its mark");
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            while degraded() {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the clock reached its mark");
+        until(true, "the clock is behind where it was").await;
+        wall.jump(120);
+        until(false, "the clock is back").await;
     }
 
     /// ISO-014: refused at its start, by its memberships and once its watches run, the phase leaves

@@ -22,6 +22,7 @@ use permguard_core::{
     BoxFuture, BuildSettings, Config, Layers, ProductIdentity, ServerContext, ServerHost,
 };
 use permguard_host::composition::Declaration;
+use permguard_host::time::{Clock, ManualClock, ManualMonotonic, SystemClock, TimeGuard};
 use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
@@ -262,6 +263,30 @@ impl TestHost {
             .open_identity(&storage, &mut std::io::sink())
             .expect("the identity");
         (storage, identified)
+    }
+
+    /// [`TestHost::identified`], with `settings` over the file's, on a clock that moves only when
+    /// the test moves it.
+    pub(super) fn identified_at_will(
+        &self,
+        composition: &Composition,
+        settings: &[(&str, &str)],
+    ) -> (Arc<ManualClock>, OpenedStorage, Identified) {
+        self.signing();
+        let config = self.data_plane(composition, "default", settings);
+        let mut storage = composition
+            .open_storage(&config, &self.file())
+            .expect("the storage");
+        let wall = Arc::new(ManualClock::at(SystemClock.now()));
+        storage.time = Arc::new(TimeGuard::new(
+            Arc::clone(&wall) as Arc<dyn Clock>,
+            Arc::new(ManualMonotonic::default()),
+            std::time::Duration::from_secs(1),
+        ));
+        let identified = composition
+            .open_identity(&storage, &mut std::io::sink())
+            .expect("the identity");
+        (wall, storage, identified)
     }
 
     /// The configuration `composition` reads for this Host, with `settings` over the file's.
