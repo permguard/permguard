@@ -11,7 +11,6 @@ use permguard_host::composition::Backend;
 use super::super::Composition;
 use super::super::capabilities::Capabilities;
 use super::super::identity::Identified;
-use super::super::memberships::Served;
 use super::super::storage::OpenedStorage;
 use super::HostContext;
 use crate::registering::Driven;
@@ -19,14 +18,15 @@ use crate::tasks::Tasks;
 
 impl Composition {
     /// Starts it, when this Host has any, and answers how many of its spaces are registered at the
-    /// Control Plane each follows.
+    /// Control Plane each follows. `calls_out` says whether an embedded Host opens the sessions of its
+    /// memberships.
     pub(super) fn registering(
         &self,
         context: &HostContext<'_>,
         storage: &OpenedStorage,
         identified: &Identified,
         capabilities: &Capabilities,
-        memberships: &Served,
+        calls_out: bool,
         tasks: &mut Tasks,
     ) -> Result<Option<(Driven, tokio::sync::watch::Receiver<usize>)>> {
         let (time, config, exchange) = (&storage.time, &identified.config, &context.exchange);
@@ -79,7 +79,7 @@ impl Composition {
         // How many spaces the registering pass registered at the Control Plane each follows: what
         // a join at start waits for (SEC-002).
         let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
-        (ships || memberships.dials_out)
+        (ships || calls_out)
             .then(|| -> Result<_> {
                 use crate::registering::{Driving, Registers};
                 use permguard_host::registration::host::Registrant;

@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::Config;
+use permguard_host::api::HostApi;
 use permguard_host::composition::{Backend, Declaration};
 
 use super::super::capabilities::Capabilities;
 use super::super::identity::Identified;
-use super::super::memberships::Served;
 use super::super::storage::OpenedStorage;
 use super::super::{AuthorityObserving, AuthoritySource, Composition, runs_in_no_space};
 use super::HostContext;
@@ -140,7 +140,7 @@ pub(super) fn watch_the_storage(
     storage: &OpenedStorage,
     identified: &Identified,
     capabilities: &Capabilities,
-    memberships: &Served,
+    api: Option<&Arc<HostApi>>,
     tasks: &mut Tasks,
 ) {
     let (time, config) = (&storage.time, &identified.config);
@@ -196,11 +196,7 @@ pub(super) fn watch_the_storage(
                 }
                 _ => None,
             },
-            shipping: memberships
-                .api
-                .as_ref()
-                .map(|api| Arc::clone(api.host()))
-                .filter(|api| api.ships_streams()),
+            shipping: api.filter(|api| api.ships_streams()).cloned(),
             audit: Some(Arc::clone(&capabilities.shipped.lag)),
             // Not in force on an unfederated Host, which has no audit target yet: published as
             // such, never enforced against an Audit Plane it does not have.

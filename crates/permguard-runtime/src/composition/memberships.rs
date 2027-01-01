@@ -26,7 +26,7 @@ mod passes;
 mod served;
 
 pub(super) use passes::{DeliveredZoneKeys, drive};
-pub(super) use served::{Served, serve};
+pub(super) use served::{Served, calls_out, serve};
 
 /// The memberships of this Host, open and recovered.
 pub(super) struct Memberships {

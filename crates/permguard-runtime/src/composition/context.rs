@@ -9,6 +9,7 @@
 //! | `authority`   | opens what the Host decides with, and the platform record it follows         |
 //! | `exchange`    | hands the Planes where they meet the Host's own work                         |
 //! | `memberships` | serves the memberships of each space, and runs what keeps them               |
+//! | `operations`  | makes the facade the Host is operated through                                |
 //! | `registering` | registers, ships and reports at the Planes the platform record names         |
 //! | `watches`     | runs the watches over the Host's clock, credentials, trails and storage      |
 
@@ -33,6 +34,7 @@ use exchange::Exchange;
 
 mod authority;
 mod exchange;
+mod operations;
 mod registering;
 mod watches;
 
@@ -123,13 +125,26 @@ impl Composition {
 
         let mut context =
             self.host_context(config_file, declared, storage, identified, capabilities)?;
-        let memberships =
-            memberships::serve(self, declared, &context, storage, identified, capabilities)?;
-        if let Some(api) = &memberships.api {
+        let config = &identified.config;
+        let calls_out = memberships::calls_out(identified)?;
+        // Nobody serves the facade yet, and nothing runs over it, until its memberships answer it.
+        let api = (config.admin_addr().is_some() || config.peer_addr().is_some() || calls_out)
+            .then(|| self.operations_api(&context, storage, identified, capabilities))
+            .transpose()?;
+        let memberships = memberships::serve(
+            self,
+            api.as_ref(),
+            declared,
+            &context,
+            storage,
+            identified,
+            capabilities,
+        )?;
+        if let (Some(api), Some(memberships)) = (&api, &memberships.api) {
             context.server = context
                 .server
-                .with_host_handles(Arc::clone(api.host()) as _)
-                .with_extension(Arc::clone(api) as _);
+                .with_host_handles(Arc::clone(api) as _)
+                .with_extension(Arc::clone(memberships) as _);
         }
         let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self
@@ -138,7 +153,7 @@ impl Composition {
                 storage,
                 identified,
                 capabilities,
-                &memberships,
+                calls_out,
                 tasks,
             )?
             .unzip();
@@ -148,7 +163,7 @@ impl Composition {
             storage,
             identified,
             capabilities,
-            &memberships,
+            api.as_ref(),
             tasks,
         );
         let platform_client = self.read_the_platform(&context, storage, identified)?;
