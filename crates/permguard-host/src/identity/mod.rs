@@ -16,6 +16,7 @@
 //! successions, proof transcripts and ring bindings.
 
 pub mod files;
+pub mod prover;
 pub mod reset;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

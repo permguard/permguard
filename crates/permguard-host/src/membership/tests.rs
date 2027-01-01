@@ -2122,7 +2122,7 @@ pub(crate) mod protocol {
             target: Target,
         ) -> permguard_core::BoxFuture<
             '_,
-            Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
+            Result<crate::identity::prover::ProvedPeer, crate::refusal::Refusal>,
         > {
             let result = self
                 .opened(
@@ -2132,7 +2132,7 @@ pub(crate) mod protocol {
                     None,
                     EXPORTER,
                 )
-                .map(|(_, peer, _)| crate::membership::member::ProvedPeer {
+                .map(|(_, peer, _)| crate::identity::prover::ProvedPeer {
                     identifier: target.identifier.clone(),
                     host_id: peer.host_id,
                     epoch: peer.epoch,
@@ -4033,7 +4033,10 @@ fn a_peer_address_is_a_scheme_a_host_and_a_port() {
         ("https://cp1.internal:5444", "https://cp1.internal:5444"),
         ("https://9cp.internal:5444", "https://9cp.internal:5444"),
     ] {
-        assert_eq!(super::peer_address(address).as_deref(), Ok(canonical));
+        assert_eq!(
+            permguard_core::peer::peer_address(address).as_deref(),
+            Ok(canonical)
+        );
     }
     for address in [
         "",
@@ -4065,14 +4068,17 @@ fn a_peer_address_is_a_scheme_a_host_and_a_port() {
         "https://5444:5444",
         "https://cp.internal.1:5444",
     ] {
-        let why = super::peer_address(address).expect_err(address);
+        let why = permguard_core::peer::peer_address(address).expect_err(address);
         assert!(why.contains("https://<host>:<port>"), "{address}: {why}");
     }
     let long = format!("https://{}.internal:5444", "a".repeat(64));
-    let why = super::peer_address(&long).expect_err("a label of 64 bytes");
+    let why = permguard_core::peer::peer_address(&long).expect_err("a label of 64 bytes");
     assert!(why.contains("a DNS name or an IP address"), "{why}");
     let longest = format!("https://{}.internal:5444", "a".repeat(63));
-    assert!(super::peer_address(&longest).is_ok(), "a label of 63 bytes");
+    assert!(
+        permguard_core::peer::peer_address(&longest).is_ok(),
+        "a label of 63 bytes"
+    );
 }
 
 /// BUG-0289: an enrollment asking for a name another live member Host holds is refused

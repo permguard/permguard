@@ -47,8 +47,9 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{ChannelBinding, codes};
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::server::UnderPublished;
+use permguard_host::identity::prover::ProvedPeer;
 use permguard_host::membership::member::{
-    Connector, Exchange, Exchanged, ProvedPeer, Target, TaskChannel, TaskOpen, TaskOpened,
+    Connector, Exchange, Exchanged, Target, TaskChannel, TaskOpen, TaskOpened,
 };
 use permguard_host::refusal::Refusal;
 use permguard_host::session::record::Operation;
@@ -387,7 +388,7 @@ impl PeerConnector {
             return (vec![target.address.clone()], 0);
         };
         let mut candidates = endpoints.named.clone();
-        let named = permguard_host::membership::peer_address(&target.address)
+        let named = permguard_core::peer::peer_address(&target.address)
             .unwrap_or_else(|_| target.address.clone());
         if !candidates.contains(&named) {
             candidates.push(target.address.clone());

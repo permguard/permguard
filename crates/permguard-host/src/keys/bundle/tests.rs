@@ -93,7 +93,7 @@ impl Host {
         Source {
             identity: &self.identity,
             rings: &self.rings,
-            memberships: None,
+            peers: None,
         }
     }
 

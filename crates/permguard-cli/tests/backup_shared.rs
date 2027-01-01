@@ -345,7 +345,7 @@ impl Opened {
         let source = bundle::Source {
             identity: &self.identity,
             rings: &rings,
-            memberships: None,
+            peers: None,
         };
         let now = permguard_core::time::unix_now();
         let frontier = source.frontier("host", now).expect("a frontier");

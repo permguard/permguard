@@ -1498,7 +1498,7 @@ impl Connector for Forging<'_> {
     fn prove(
         &self,
         target: Target,
-    ) -> permguard_core::BoxFuture<'_, Result<crate::membership::member::ProvedPeer, Refusal>> {
+    ) -> permguard_core::BoxFuture<'_, Result<crate::identity::prover::ProvedPeer, Refusal>> {
         self.inner.prove(target)
     }
 

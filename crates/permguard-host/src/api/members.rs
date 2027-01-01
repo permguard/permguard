@@ -77,12 +77,14 @@ use permguard_host_core::manifest::{
 use permguard_objects::cose::Sign1;
 
 mod control;
+mod declared;
 mod grants;
 
 pub use control::{
     ClusterLeft, ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT,
     DRAIN_TIMEOUT_MAX, ReleaseControl, ReplaceControl, StreamAbandoned,
 };
+pub use declared::Declared;
 pub use grants::{ChangeGrant, CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer};
 
 /// The revocation a plan names.
@@ -101,6 +103,7 @@ const MEMBERSHIP_CONFLICT: &str = codes::host::MEMBERSHIP_CONFLICT;
 const AUTHORITY_MISMATCH: &str = codes::host::AUTHORITY_MISMATCH;
 
 /// What the composition hands the facade for the memberships.
+#[cfg_attr(test, derive(Clone))]
 pub struct MembershipService {
     /// The space whose side this is: a Control Plane's coordinates, a Data Plane's follows.
     pub space: crate::spaces::Space,
@@ -951,18 +954,6 @@ impl MemberView {
     }
 }
 
-/// A required task of a member's active membership past its lease and its offline grace
-/// (BUG-0437).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OfflineTask {
-    pub membership_id: [u8; 16],
-    pub task_id: String,
-    pub task_type: TaskType,
-    /// When its grace ended, Unix seconds.
-    pub grace_until: u64,
-    pub offline_grace_seconds: u64,
-}
-
 impl TaskLeaseView {
     fn of(task_id: &str, bounds: Option<crate::membership::member::LeaseBounds>, now: u64) -> Self {
         Self {
@@ -1445,27 +1436,6 @@ impl HostApi {
         self.memberships.iter().map(AsRef::as_ref)
     }
 
-    /// The side whose coordinated memberships cover `resource`, a zone being one Control Plane's;
-    /// the one side of a Host that keeps one when none covers it.
-    pub(super) fn coordinating_for(
-        &self,
-        resource: &permguard_core::authz::Resource,
-    ) -> Option<&MembershipService> {
-        self.sides()
-            .find(|side| {
-                side.store.memberships().into_iter().any(|(_, held)| {
-                    held.role == Role::Coordinator
-                        && held.manifest.as_ref().is_some_and(|(manifest, ..)| {
-                            manifest
-                                .tasks
-                                .iter()
-                                .any(|task| task.selector.contains(resource))
-                        })
-                })
-            })
-            .or_else(|| self.memberships().ok())
-    }
-
     /// Every membership side of this Host, each as its store holds it now.
     pub(super) fn sides_now(&self) -> Vec<&MembershipService> {
         self.sides().inspect(|side| side.store.catch_up()).collect()
@@ -1578,17 +1548,6 @@ impl HostApi {
         Err(refused.unwrap_or_else(|| {
             refusal_of(MembershipError::Unknown(format!("no membership `{id}`")))
         }))
-    }
-
-    /// The assurance profile this Host declares to a coordinator: the one its volume runs under.
-    pub(super) fn declared_assurance(&self) -> Result<AssuranceProfile, Refusal> {
-        self.assurance.profile.parse().map_err(|_| {
-            Refusal::new(
-                ErrorClass::Internal,
-                codes::common::INTERNAL,
-                "the assurance profile in force does not read back",
-            )
-        })
     }
 
     /// What the member views read beside a membership: the appraisal, this Host as coordinator
@@ -1748,10 +1707,7 @@ impl HostApi {
     }
 
     pub(super) fn coordinator(&self) -> Result<Coordinator<'_>, Refusal> {
-        Ok(Coordinator {
-            identity: self.host_identity()?,
-            rings: self.keys.rings(),
-        })
+        self.declared.coordinator()
     }
 
     /// `GET /host/v1/members?status=&page_size=&page_token=`: the memberships by id, a page at a
@@ -2905,7 +2861,7 @@ impl HostApi {
                 ),
             )
         })?;
-        crate::membership::peer_address(&control.url).map_err(invalid)?;
+        permguard_core::peer::peer_address(&control.url).map_err(invalid)?;
         Ok(Target {
             address: control.url.clone(),
             identifier: control.identifier.clone(),
@@ -3434,53 +3390,6 @@ impl HostApi {
             .collect()
     }
 
-    /// The required tasks of the active memberships this Host holds as a member that stand
-    /// `offline`: past the last lease this incarnation kept and the offline grace the manifest
-    /// signs (BUG-0437). What `host status` reports as degraded until a session leases them
-    /// again; a lease that cannot be read is logged where the lapse is judged and left out here.
-    pub(crate) fn offline_tasks(&self) -> Vec<OfflineTask> {
-        self.sides()
-            .flat_map(|memberships| self.offline_tasks_in(memberships))
-            .collect()
-    }
-
-    fn offline_tasks_in(&self, memberships: &MembershipService) -> Vec<OfflineTask> {
-        let Ok(identity) = self.host_identity() else {
-            return Vec::new();
-        };
-        let boot_id = identity.boot_id();
-        let now = self.time.now_secs();
-        let mut offline = Vec::new();
-        for (id, held) in memberships.store.memberships() {
-            let Some((manifest, ..)) = &held.manifest else {
-                continue;
-            };
-            if held.role != Role::Member || held.status != Status::Active {
-                continue;
-            }
-            for task in manifest.tasks.iter().filter(|task| task.required) {
-                let Ok(Some(bounds)) = crate::membership::member::Member::lease_bounds(
-                    &memberships.store,
-                    &id,
-                    &task.task_id,
-                    &boot_id,
-                ) else {
-                    continue;
-                };
-                if bounds.standing(now) == crate::membership::member::Standing::Offline {
-                    offline.push(OfflineTask {
-                        membership_id: id,
-                        task_id: task.task_id.clone(),
-                        task_type: task.task_type,
-                        grace_until: bounds.grace_until,
-                        offline_grace_seconds: manifest.lease_policy.offline_grace_seconds,
-                    });
-                }
-            }
-        }
-        offline
-    }
-
     /// Opens a `policy.mirror` task session for `task` and turns it into a watch from
     /// `positions` (WP-7.2c, `WatchRefs`): the coordinator answers at once, then sends the hints
     /// of refs that move past them, and heartbeats.
@@ -3700,17 +3609,8 @@ impl HostApi {
         memberships: &'a MembershipService,
         connector: &'a dyn Connector,
     ) -> Result<Member<'a>, Refusal> {
-        Ok(Member {
-            space: &memberships.space,
-            store: &memberships.store,
-            mutations: self.mutations()?,
-            identity: self.host_identity()?,
-            contracts: &memberships.contracts,
-            connector,
-            declared_assurance: self.declared_assurance()?,
-            time: &self.time,
-            shipping: memberships.shipping.as_deref(),
-        })
+        self.declared
+            .acting_member(memberships, connector, self.mutations()?)
     }
 
     /// `POST /host/v1/members/enroll` as a request of its own: an enrollment runs only inside a

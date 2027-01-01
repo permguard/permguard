@@ -1414,7 +1414,7 @@ pub(super) fn rooted_file(globals: &Globals, path: &Path) -> std::path::PathBuf 
 
 /// The Host-to-Host session endpoint corresponding to an administrative Host endpoint.
 fn peer_address(address: &str) -> Result<String, Failure> {
-    permguard_host::membership::peer_address(address).map_err(Failure::usage)
+    permguard_core::peer::peer_address(address).map_err(Failure::usage)
 }
 
 /// `permguard host members …`: each call asks its token for the space `--space` names, the

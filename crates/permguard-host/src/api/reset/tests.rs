@@ -8,10 +8,11 @@ use std::sync::Arc;
 use super::*;
 use crate::api::members::tests::{enrolled, task_view};
 use crate::api::members::{ApproveMember, TaskView};
-use crate::api::testing::{admin, reopen, scratch};
+use crate::api::testing::{admin, change_side, reopen, scratch};
 use crate::membership::record::Pending;
 use crate::membership::tests::{Host, decisions};
 use crate::operations::mutation::Applying;
+use permguard_core::identifier::Uuid;
 use permguard_host_core::rings::HOST_OPERATIONS;
 
 fn code(refusal: &Refusal) -> &str {
@@ -590,9 +591,9 @@ impl crate::composition::StreamShipping for Closing {
 }
 
 fn with_streams(api: &mut HostApi, engine: &Arc<Closing>) {
-    let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service");
-    service.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
+    change_side(api, 0, |side| {
+        side.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
+    });
     // Every stream the Host ships, what a reset seals and closes.
     api.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
 }

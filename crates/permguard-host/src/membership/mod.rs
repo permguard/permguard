@@ -349,10 +349,6 @@ pub fn named_tenant(selector: &Selector) -> Option<permguard_core::identifier::T
     }
 }
 
-/// Where a member reaches its coordinator, in its one canonical form (BUG-0290, DEC-0017): the
-/// grammar is the configuration's too, which names a coordinator's endpoints (WP-28.7).
-pub use permguard_core::peer::peer_address;
-
 /// One membership as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {

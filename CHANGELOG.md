@@ -48,6 +48,9 @@ is cut.
   `audit::REGISTRY` holds the Host's own actions, and `permguard_host::membership::registry()` adds those of the memberships.
   An engine refuses an action its registry does not hold.
   A shared backend gives the memberships' store among its handles, as `permguard_host::membership::store::SharedMembers`, and not as a field of `backend::Shared`.
+- **For Rust callers, the Host asks its memberships through what they answer it.**
+  A key bundle is built from `keys::bundle::BundledPeers`, a peer is proved by `identity::prover::PeerProver`, and a reset of the identity settles what `api::reset::ResetPart` holds.
+  `keys::bundle::Source` has `peers` in place of `memberships`, `ProvedPeer` is in `permguard_host::identity::prover`, and `peer_address` is `permguard_core::peer`'s alone.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

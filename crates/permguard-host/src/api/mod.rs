@@ -67,7 +67,7 @@ pub use keys::{
     RunKeyRevoke,
 };
 pub use replay::Replay;
-pub use status::{Assurance, ComponentView, DegradedView, StatusView};
+pub use status::{Assurance, ComponentView, DegradedSource, DegradedView, StatusView};
 
 /// The `component` every record of the facade carries: the operators' operations it records are
 /// the Operations API's.
@@ -187,6 +187,15 @@ pub struct HostApi {
     peer_sessions: sessions::PeerSessions,
     listeners: Vec<permguard_core::ListenerReport>,
     memberships: Vec<Arc<members::MembershipService>>,
+    declared: Arc<members::Declared>,
+    /// The memberships the key bundle projects.
+    peers: Arc<dyn crate::keys::bundle::BundledPeers>,
+    /// The Host's one peer client, when it has one.
+    prover: Option<Arc<dyn crate::identity::prover::PeerProver>>,
+    /// What a reset of the identity settles first.
+    reset: Arc<dyn reset::ResetPart>,
+    /// What each capability of the whole Host serves without, beside the lifecycle's.
+    degraded: Vec<status::DegradedSource>,
     audit: Option<Arc<crate::audit::Engine>>,
     /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
     streams: Option<Arc<dyn streams::StreamReads>>,
@@ -254,6 +263,14 @@ impl HostApi {
 
     /// Builds the facade. For composition roots and tests only.
     pub fn new(composition: Composition) -> Self {
+        let declared = Arc::new(members::Declared::new(
+            composition.memberships.clone(),
+            composition.identity.clone(),
+            Arc::clone(&composition.keys),
+            composition.assurance.profile.clone(),
+            Arc::clone(&composition.time),
+        ));
+        let degraded = Arc::clone(&declared);
         Self {
             authorization: composition.authorization,
             replay: composition.replay,
@@ -270,6 +287,11 @@ impl HostApi {
             peer_sessions: composition.peer_sessions,
             listeners: composition.listeners,
             memberships: composition.memberships,
+            declared: Arc::clone(&declared),
+            peers: Arc::clone(&declared) as _,
+            prover: declared.prover(),
+            reset: Arc::clone(&declared) as _,
+            degraded: vec![Arc::new(move || degraded.degraded())],
             audit: composition.audit,
             streams: None,
             spaces: Vec::new(),
@@ -1200,6 +1222,36 @@ pub(crate) mod testing {
     pub(crate) fn facade(tag: &str) -> HostApi {
         // `host.operations` signs the plan receipts (WP-3.9).
         facade_with(tag, vec![permguard_host_core::rings::HOST_OPERATIONS])
+    }
+
+    /// Changes the side `at` of `api`, which the Host then asks as one made with the change.
+    pub(crate) fn change_side(
+        api: &mut HostApi,
+        at: usize,
+        change: impl FnOnce(&mut members::MembershipService),
+    ) {
+        let mut side = api.memberships[at].as_ref().clone();
+        change(&mut side);
+        let mut sides = api.memberships.clone();
+        sides[at] = Arc::new(side);
+        give_sides(api, sides);
+    }
+
+    /// Gives `api` the membership sides `sides`, as one made with them.
+    pub(crate) fn give_sides(api: &mut HostApi, sides: Vec<Arc<members::MembershipService>>) {
+        let declared = Arc::new(members::Declared::new(
+            sides.clone(),
+            api.identity.clone(),
+            Arc::clone(&api.keys),
+            api.assurance.profile.clone(),
+            Arc::clone(&api.time),
+        ));
+        api.memberships = sides;
+        api.declared = Arc::clone(&declared);
+        api.peers = Arc::clone(&declared) as _;
+        api.prover = declared.prover();
+        api.reset = Arc::clone(&declared) as _;
+        api.degraded = vec![Arc::new(move || declared.degraded())];
     }
 
     /// `receipt` with its signature's last byte changed: the same plan, not the bytes the plan

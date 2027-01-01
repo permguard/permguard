@@ -4,7 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use super::*;
-use crate::api::testing::{actor, admin, reopen, scratch};
+use crate::api::testing::{actor, admin, change_side, give_sides, reopen, scratch};
 use crate::membership::Enrolling;
 use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, ZONE_SECRETS};
 use crate::membership::record::{EnrollRequest, Pending};
@@ -82,7 +82,7 @@ impl Connector for DownConnector {
         _target: crate::membership::member::Target,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
+        Result<crate::identity::prover::ProvedPeer, crate::refusal::Refusal>,
     > {
         self.down()
     }
@@ -143,12 +143,10 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
         )
         .expect("joined twice");
     let down = Arc::new(DownConnector::default());
-    {
-        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-            .expect("the test owns the membership service");
+    change_side(&mut api, 0, |service| {
         service.store = Arc::clone(&member.store);
         service.connector = Some(down.clone());
-    }
+    });
     let memberships = Arc::clone(api.memberships.first().expect("memberships"));
 
     let verify = VerifyMember {
@@ -2502,11 +2500,9 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     let root = scratch("members-refused-shipping");
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let engine = Arc::new(Refusing::default());
-    {
-        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-            .expect("the test owns the membership service");
+    change_side(&mut api, 0, |service| {
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
-    }
+    });
     api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
@@ -2572,12 +2568,10 @@ async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_heal
             permguard_core::time::unix_now(),
         )
         .expect("joined");
-    {
-        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-            .expect("the test owns the membership service");
+    change_side(&mut api, 0, |service| {
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
         service.store = Arc::clone(&member.store);
-    }
+    });
     api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
@@ -2639,28 +2633,30 @@ async fn a_changed_coordinator_is_named_on_health_for_every_space_of_the_host() 
             (member, pending.membership_id)
         })
         .collect();
-    api.memberships = held
-        .iter()
-        .zip([(0x31, crate::api::testing::DATA_PLANE), (0x32, SHOP)])
-        .map(|((member, _), (plane, identifier))| {
-            Arc::new(MembershipService {
-                space: crate::spaces::Space::new(
-                    permguard_host_core::ids::PlaneId::from_bytes([plane; 16]),
-                    permguard_core::identifier::PermguardId::parse(identifier)
-                        .expect("an identifier"),
-                )
-                .expect("a space"),
-                store: Arc::clone(&member.store),
-                contracts: Arc::clone(&data.contracts),
-                connector: None,
-                control: None,
-                appraisal: crate::membership::appraisal::tests::appraisal(),
-                live: Arc::default(),
-                shipping: Some(Arc::clone(&engine)),
-                importing: None,
+    give_sides(
+        &mut api,
+        held.iter()
+            .zip([(0x31, crate::api::testing::DATA_PLANE), (0x32, SHOP)])
+            .map(|((member, _), (plane, identifier))| {
+                Arc::new(MembershipService {
+                    space: crate::spaces::Space::new(
+                        permguard_host_core::ids::PlaneId::from_bytes([plane; 16]),
+                        permguard_core::identifier::PermguardId::parse(identifier)
+                            .expect("an identifier"),
+                    )
+                    .expect("a space"),
+                    store: Arc::clone(&member.store),
+                    contracts: Arc::clone(&data.contracts),
+                    connector: None,
+                    control: None,
+                    appraisal: crate::membership::appraisal::tests::appraisal(),
+                    live: Arc::default(),
+                    shipping: Some(Arc::clone(&engine)),
+                    importing: None,
+                })
             })
-        })
-        .collect();
+            .collect(),
+    );
     api.shipping = Some(engine);
 
     for changed in [[false, true], [true, true], [true, false], [false, false]] {
@@ -2716,9 +2712,7 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
             .expect("joined");
     }
     let set_store = |api: &mut HostApi, store: &Arc<crate::membership::Store>| {
-        Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-            .expect("the test owns the membership service")
-            .store = Arc::clone(store);
+        change_side(api, 0, |side| side.store = Arc::clone(store));
     };
     set_store(&mut api, &member.store);
     let degraded = |api: &HostApi| {
@@ -2766,9 +2760,7 @@ async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
     let root = scratch("members-zone-ambiguous");
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("members-zone-ambiguous-m");
-    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .store = Arc::clone(&member.store);
+    change_side(&mut api, 0, |side| side.store = Arc::clone(&member.store));
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2843,9 +2835,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
             permguard_core::time::unix_now(),
         )
         .expect("joined");
-    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .store = Arc::clone(&member.store);
+    change_side(&mut api, 0, |side| side.store = Arc::clone(&member.store));
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2946,9 +2936,7 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
             "https://authority.other",
         ))),
     );
-    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .store = Arc::clone(&member.store);
+    change_side(&mut api, 0, |side| side.store = Arc::clone(&member.store));
     let views = api
         .members(&admin(), None, None, None)
         .expect("listed")
@@ -3150,9 +3138,7 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
             .keep_lease(&raw, &task.task_id, &envelope)
             .expect("kept");
     };
-    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .store = Arc::clone(&m.host.store);
+    change_side(&mut api, 0, |side| side.store = Arc::clone(&m.host.store));
     let standing = |api: &HostApi| {
         let view = api.member(&admin(), &id).expect("the view");
         let listed = api
@@ -3401,7 +3387,8 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     )
     .expect("billing's side opens");
     let data = Arc::clone(&api.memberships[0]);
-    api.memberships.push(Arc::new(MembershipService {
+    let mut sides = api.memberships.clone();
+    sides.push(Arc::new(MembershipService {
         space: billing_space,
         store: Arc::clone(&billing_store),
         contracts: Arc::clone(&data.contracts),
@@ -3412,6 +3399,7 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
         shipping: None,
         importing: None,
     }));
+    give_sides(&mut api, sides);
 
     // The Host's token names no side of two: refused, naming both, nothing written.
     let several = api
@@ -3501,16 +3489,14 @@ async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_befor
             )
             .expect("joined");
     }
-    {
-        let side = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-            .expect("the test owns the membership service");
+    change_side(&mut api, 0, |side| {
         side.store = Arc::clone(&member.store);
         // The configuration now names the new Control Plane.
         side.control = Some(permguard_core::planes::settings::FollowedControl {
             url: "https://new-coordinator:7443".to_owned(),
             identifier: new.control_space().identifier().clone(),
         });
-    }
+    });
     let space = api.memberships[0].space.clone();
     let dir = root
         .join(crate::spaces::DIRECTORY)
@@ -3570,9 +3556,7 @@ async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_befor
     assert!(brought.exists());
 
     // A side that follows no Control Plane drops nothing.
-    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .control = None;
+    change_side(&mut api, 0, |side| side.control = None);
     assert_eq!(
         api.leave_other_cluster(space.plane_id(), &cluster)
             .expect("read"),
@@ -3655,7 +3639,10 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
         })
     };
     // The coordinator's side first, which holds the membership too.
-    api.memberships = vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)];
+    give_sides(
+        &mut api,
+        vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)],
+    );
     assert_eq!(
         api.sides()
             .find(|side| side.store.membership(&id).is_some())
@@ -3696,7 +3683,8 @@ async fn a_coordinators_changes_are_answered_on_a_host_of_several_spaces() {
         permguard_core::identifier::PermguardId::parse(SHOP).expect("an identifier"),
     )
     .expect("a space");
-    api.memberships.insert(
+    let mut sides = api.memberships.clone();
+    sides.insert(
         0,
         Arc::new(MembershipService {
             store: crate::membership::Store::open(
@@ -3715,6 +3703,7 @@ async fn a_coordinators_changes_are_answered_on_a_host_of_several_spaces() {
             importing: None,
         }),
     );
+    give_sides(&mut api, sides);
     let operator = admin_toward(DATA_PLANE);
     let revision = |id: &str| api.member(&operator, id).expect("read").revision;
 
@@ -3863,7 +3852,7 @@ async fn a_revocation_asks_each_side_its_own_operation() {
         (4, true, true, &operator),
     ] {
         let member = Host::new(&format!("api-revoke-sides-{at}"));
-        api.memberships = vec![Arc::clone(&coordinating)];
+        give_sides(&mut api, vec![Arc::clone(&coordinating)]);
         let (id, pending) = enrolled(&api, &member, &format!("sides-{at}")).await;
         approved(&api, &id, &format!("sides-approve-{at}")).await;
         member
@@ -3909,7 +3898,7 @@ async fn a_revocation_asks_each_side_its_own_operation() {
                 );
             }
             // Where it is its member, what a space's token carries ends nothing.
-            api.memberships = vec![Arc::clone(&followed)];
+            give_sides(&mut api, vec![Arc::clone(&followed)]);
             denied(
                 api.plan_member_revoke(&manager(SHOP), &id, plan())
                     .await
@@ -3925,9 +3914,15 @@ async fn a_revocation_asks_each_side_its_own_operation() {
                 .expect_err("a space's operation"),
             );
         } else if member_side_first {
-            api.memberships = vec![Arc::clone(&followed), Arc::clone(&coordinating)];
+            give_sides(
+                &mut api,
+                vec![Arc::clone(&followed), Arc::clone(&coordinating)],
+            );
         } else {
-            api.memberships = vec![Arc::clone(&coordinating), Arc::clone(&followed)];
+            give_sides(
+                &mut api,
+                vec![Arc::clone(&coordinating), Arc::clone(&followed)],
+            );
         }
         assert_eq!(
             (on_coordinator(), on_member()),
@@ -3951,7 +3946,7 @@ async fn a_revocation_asks_each_side_its_own_operation() {
 
         // The coordinator's side.
         if !both {
-            api.memberships = vec![Arc::clone(&coordinating)];
+            give_sides(&mut api, vec![Arc::clone(&coordinating)]);
         }
         let planned = api
             .plan_member_revoke(&manager(DATA_PLANE), &id, plan())
@@ -4052,11 +4047,14 @@ fn two_followers_recorded(tag: &str, trail: Arc<crate::api::testing::Recording>)
         tail: 10,
         truncate_safe: 4,
     };
-    api.memberships = vec![
-        side(0x31, IDLE, &data.store, None, Vec::new()),
-        side(0x32, DATA_PLANE, &one.store, Some(&first), Vec::new()),
-        side(0x33, SHOP, &two.store, Some(&second), vec![stuck.clone()]),
-    ];
+    give_sides(
+        &mut api,
+        vec![
+            side(0x31, IDLE, &data.store, None, Vec::new()),
+            side(0x32, DATA_PLANE, &one.store, Some(&first), Vec::new()),
+            side(0x33, SHOP, &two.store, Some(&second), vec![stuck.clone()]),
+        ],
+    );
     TwoFollowers {
         api,
         volume,
@@ -4272,7 +4270,7 @@ impl Connector for EndsMeanwhile {
         target: crate::membership::member::Target,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
+        Result<crate::identity::prover::ProvedPeer, crate::refusal::Refusal>,
     > {
         self.end();
         self.down.prove(target)
@@ -4310,17 +4308,9 @@ fn with_connector(
     connector: Arc<dyn Connector>,
     control: Option<permguard_core::planes::settings::FollowedControl>,
 ) {
-    let side = Arc::clone(&api.memberships[at]);
-    api.memberships[at] = Arc::new(MembershipService {
-        space: side.space.clone(),
-        store: Arc::clone(&side.store),
-        contracts: Arc::clone(&side.contracts),
-        connector: Some(connector),
-        control: control.or_else(|| side.control.clone()),
-        appraisal: crate::membership::appraisal::tests::appraisal(),
-        live: Arc::default(),
-        shipping: None,
-        importing: None,
+    change_side(api, at, |side| {
+        side.connector = Some(connector);
+        side.control = control.or_else(|| side.control.clone());
     });
 }
 
@@ -4638,13 +4628,13 @@ async fn a_stream_that_cannot_be_read_refuses_a_replace_and_not_a_release() {
         Arc::new(DownConnector::default()),
         Some(second),
     );
-    Arc::get_mut(&mut held.api.memberships[1])
-        .expect("the test owns the side")
-        .shipping = Some(Arc::new(Refusing(
-        std::sync::Mutex::default(),
-        Vec::new(),
-        Some("a file shorter than its header"),
-    )));
+    change_side(&mut held.api, 1, |side| {
+        side.shipping = Some(Arc::new(Refusing(
+            std::sync::Mutex::default(),
+            Vec::new(),
+            Some("a file shorter than its header"),
+        )))
+    });
     let operator = bearer(
         "unread-operator",
         vec![AuthorizationDetail {

@@ -34,6 +34,7 @@ use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, DOMAIN, Held, JOIN, MembershipError, SYNC, Store,
 };
 use crate::identity::Identity;
+use crate::identity::prover::ProvedPeer;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::refusal::Refusal;
@@ -118,19 +119,6 @@ pub struct TaskOpened {
     pub exporter: [u8; 32],
     pub answer: Vec<u8>,
     pub channel: Box<dyn TaskChannel>,
-}
-
-/// The Control Plane that answered a `prove` session: the identifier its proof named, and the Host
-/// identity the proof bound to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProvedPeer {
-    pub identifier: PermguardId,
-    pub host_id: HostId,
-    pub epoch: u64,
-    /// The current epoch's key fingerprint.
-    pub fingerprint: String,
-    /// The epoch-1 key's fingerprint.
-    pub first_fingerprint: String,
 }
 
 /// The connection of an open task session: one message, one answer, in order; closed when

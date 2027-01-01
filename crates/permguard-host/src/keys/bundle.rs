@@ -44,6 +44,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::identifier::HostId;
 use sha2::{Digest as _, Sha256};
 
+use permguard_core::authz::Resource;
 use permguard_core::domains::protected;
 use permguard_core::keys::{Jwk, Sign as _};
 use permguard_objects::cbor::Value;
@@ -54,7 +55,6 @@ use permguard_objects::crypto::thumbprint::{self, KeySet};
 use super::record::State;
 use super::ring::{Ring, RingError, suite_of};
 use crate::identity::Identity;
-use crate::membership::{self};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 use permguard_host_core::rings::{HOST_OPERATIONS, has_keys};
 use permguard_host_core::statement::{Binding, RingStatement};
@@ -81,6 +81,8 @@ const PEER: &str = "peer";
 const PEERS: &str = "peers";
 /// The most memberships one bundle projects: the `peers` item stays within [`MAX_ITEM_BYTES`].
 pub const MAX_PEERS: usize = 8192;
+/// The most statements of its coordinator one peer carries.
+const MAX_RINGS: usize = 16;
 
 /// Why a bundle was not built or did not verify.
 #[derive(Debug)]
@@ -326,7 +328,7 @@ impl Item {
                 let manifest = map.bytes(2)?;
                 let presentation = map.bytes(3)?;
                 let values = map.array(5)?;
-                if values.is_empty() || values.len() > membership::record::MAX_RINGS {
+                if values.is_empty() || values.len() > MAX_RINGS {
                     return Err(RecordError(
                         "a peer carries 1 to MAX_RINGS coordinator statements".to_owned(),
                     ));
@@ -613,11 +615,30 @@ pub fn bundle_digest(digests: &[[u8; 32]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// What a bundle is built from: the open identity, the Host's rings and its memberships.
+/// Who keeps the memberships a bundle projects (WP-4.1).
+pub trait BundledPeers: Send + Sync {
+    /// The journal entry a bundle for `resource` is fixed at now, `None` where nothing that could
+    /// cover it is kept.
+    fn seq(&self, resource: &Resource) -> Option<u64>;
+
+    /// The memberships a bundle for `resource` issued at `issued_at` projects, as they stood at
+    /// the journal's entry `seq`, sorted by their ids and at most [`MAX_PEERS`]: each as the
+    /// `peers` item lists it, with its own item. Deterministic for one
+    /// `(resource, seq, issued_at)`, so a later page rebuilds the same list.
+    fn at(
+        &self,
+        resource: &Resource,
+        seq: u64,
+        issued_at: u64,
+    ) -> Result<(Vec<PeerFrontier>, Vec<Item>), BundleError>;
+}
+
+/// What a bundle is built from: the open identity, the Host's rings and who keeps the
+/// memberships it projects.
 pub struct Source<'a> {
     pub identity: &'a Identity,
     pub rings: &'a [Arc<Ring>],
-    pub memberships: Option<&'a membership::Store>,
+    pub peers: Option<&'a dyn BundledPeers>,
 }
 
 /// A bundle built at one frontier: its items in digest order and its manifest, unsigned.
@@ -655,11 +676,13 @@ impl Source<'_> {
     /// The peers a bundle for `resource` issued at `issued_at` projects, fixed at the membership
     /// journal's current entry.
     fn peer_set(&self, resource: &str, issued_at: u64) -> Result<Option<PeerSet>, BundleError> {
-        let Some(store) = self.memberships else {
+        let (Some(peers), Ok(resource)) = (self.peers, Resource::parse(resource)) else {
             return Ok(None);
         };
-        let seq = store.seq();
-        let (entries, _) = self.peers_at(resource, seq, issued_at)?;
+        let Some(seq) = peers.seq(&resource) else {
+            return Ok(None);
+        };
+        let (entries, _) = peers.at(&resource, seq, issued_at)?;
         if entries.is_empty() {
             return Ok(None);
         }
@@ -674,55 +697,17 @@ impl Source<'_> {
         }))
     }
 
-    /// The memberships a bundle for `resource` issued at `issued_at` projects, as they stood at
-    /// the membership journal's entry `seq`: those this Host coordinates, active, not past their
-    /// `not_after`, one of their tasks covering `resource`, the member's identity held; each with
-    /// its peer item, carrying only the statements its manifest pins. Deterministic for one
-    /// `(resource, seq, issued_at)`, so a later page rebuilds the same list.
+    /// What [`BundledPeers::at`] answers; none of them for a resource that does not read.
     fn peers_at(
         &self,
         resource: &str,
         seq: u64,
         issued_at: u64,
     ) -> Result<(Vec<PeerFrontier>, Vec<Item>), BundleError> {
-        let (Some(store), Ok(resource)) = (
-            self.memberships,
-            permguard_core::authz::Resource::parse(resource),
-        ) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let mut projected: Vec<(PeerFrontier, Item)> = Vec::new();
-        for (request, manifest, envelope, digest, coordinator) in store.coordinated_at(seq) {
-            let covered = manifest
-                .tasks
-                .iter()
-                .any(|task| task.selector.contains(&resource));
-            let Some(presentation) = request.identity.clone() else {
-                continue;
-            };
-            if manifest.status != Status::Active || manifest.not_after <= issued_at || !covered {
-                continue;
-            }
-            projected.push((
-                PeerFrontier {
-                    membership_id: manifest.membership_id,
-                    epoch: manifest.epoch,
-                    manifest_digest: *digest.raw(),
-                },
-                Item::Peer {
-                    manifest: envelope,
-                    presentation,
-                    coordinator,
-                },
-            ));
+        match (self.peers, Resource::parse(resource)) {
+            (Some(peers), Ok(resource)) => peers.at(&resource, seq, issued_at),
+            _ => Ok((Vec::new(), Vec::new())),
         }
-        if projected.len() > MAX_PEERS {
-            return Err(BundleError::Malformed(format!(
-                "a bundle projects at most {MAX_PEERS} memberships: ask for a narrower resource"
-            )));
-        }
-        projected.sort_by_key(|(entry, _)| entry.membership_id);
-        Ok(projected.into_iter().unzip())
     }
 
     /// The bundle at `frontier` for `resource`, rebuilt from the journals' prefixes; `issued_at`

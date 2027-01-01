@@ -20,7 +20,6 @@ use permguard_core::{ErrorClass, codes};
 
 use super::{HostApi, Mutation, Receipt, Refusal};
 use crate::identity::{self, Identity, IdentityError};
-use crate::membership::member::Target;
 use crate::operations::mutation::{Applied, Failure};
 
 /// `GET /host/v1/identity`.
@@ -215,28 +214,18 @@ impl HostApi {
                     format!("`identifier`: {error}"),
                 )
             })?;
-        crate::membership::peer_address(&request.address).map_err(|why| {
+        permguard_core::peer::peer_address(&request.address).map_err(|why| {
             Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         })?;
-        // The Host's one peer client, which every side of its memberships is given.
-        let connector = self
-            .memberships
-            .iter()
-            .find_map(|memberships| memberships.connector.as_deref())
-            .ok_or_else(|| {
-                Refusal::new(
-                    ErrorClass::Unavailable,
-                    codes::host::PEER_CLIENT_UNCONFIGURED,
-                    "this Host has no peer client: it reaches no Peer API",
-                )
-            })?;
-        let proved = connector
-            .prove(Target {
-                address: request.address,
-                identifier: identifier.clone(),
-                space: None,
-                coordinator: None,
-            })
+        let prover = self.prover.as_deref().ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Unavailable,
+                codes::host::PEER_CLIENT_UNCONFIGURED,
+                "this Host has no peer client: it reaches no Peer API",
+            )
+        })?;
+        let proved = prover
+            .prove(request.address, identifier.clone())
             .await
             .map_err(|refusal| {
                 Refusal::new(ErrorClass::Unavailable, refusal.code, refusal.reason)
@@ -352,27 +341,36 @@ impl HostApi {
 
     /// The Host identity, or the refusal a route without one answers.
     pub(super) fn host_identity(&self) -> Result<&Identity, Refusal> {
-        let identity = self.open_identity()?;
-        if identity.is_retired() {
-            return Err(Refusal::new(
-                ErrorClass::Unavailable,
-                codes::host::IDENTITY_UNAVAILABLE,
-                "the Host identity was reset: restart the process to serve the new one",
-            ));
-        }
-        Ok(identity)
+        in_force(self.identity.as_deref())
     }
 
     /// The identity open in this process, retired or not.
     pub(super) fn open_identity(&self) -> Result<&Identity, Refusal> {
-        self.identity.as_deref().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::host::IDENTITY_UNAVAILABLE,
-                "no Host identity is open on this process",
-            )
-        })
+        opened(self.identity.as_deref())
     }
+}
+
+/// The identity open in the process, when it may still act: not one a reset retired.
+pub(super) fn in_force(identity: Option<&Identity>) -> Result<&Identity, Refusal> {
+    let identity = opened(identity)?;
+    if identity.is_retired() {
+        return Err(Refusal::new(
+            ErrorClass::Unavailable,
+            codes::host::IDENTITY_UNAVAILABLE,
+            "the Host identity was reset: restart the process to serve the new one",
+        ));
+    }
+    Ok(identity)
+}
+
+fn opened(identity: Option<&Identity>) -> Result<&Identity, Refusal> {
+    identity.ok_or_else(|| {
+        Refusal::new(
+            ErrorClass::Unavailable,
+            codes::host::IDENTITY_UNAVAILABLE,
+            "no Host identity is open on this process",
+        )
+    })
 }
 
 /// The presentation of `identity`, as a peer session carries it: its document, its successions
@@ -425,10 +423,9 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::api::testing::{Recording, actor, admin, facade, reopen_with, scratch};
-    use crate::membership::member::{
-        Connector, Exchange, Exchanged, ProvedPeer, TaskOpen, TaskOpened,
-    };
+    use crate::api::testing::{Recording, actor, admin, change_side, facade, reopen_with, scratch};
+    use crate::identity::prover::ProvedPeer;
+    use crate::membership::member::{Connector, Exchange, Exchanged, Target, TaskOpen, TaskOpened};
     use permguard_core::authz::Actor;
 
     struct Proof(ProvedPeer);
@@ -546,9 +543,9 @@ mod tests {
             .expect("members before proof");
 
         let install = |api: &mut HostApi, peer| {
-            std::sync::Arc::get_mut(api.memberships.first_mut().expect("memberships"))
-                .expect("the facade owns its membership service")
-                .connector = Some(std::sync::Arc::new(Proof(peer)));
+            change_side(api, 0, |side| {
+                side.connector = Some(std::sync::Arc::new(Proof(peer)))
+            });
         };
         let proved_as = |identifier: &str| ProvedPeer {
             identifier: permguard_core::identifier::PermguardId::parse(identifier)
