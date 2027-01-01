@@ -362,6 +362,8 @@ is cut.
   A token is issued wholly before a change or wholly after it, as before.
   A change, or a token, that waits longer than half of `limits.request_timeout` is refused, `503`, and nothing of it is done: ask again.
   In one database the Authority Planes of several spaces wait for each other.
+- **`restore reconcile` says what holds the changes it could not make.**
+  Before, it said that a backup held them also when the database did not answer.
 - **A list of Identity Sources is read over gRPC whatever their CRLs weigh.**
   Before, the client read at most 4 MiB over gRPC, and one source with 16 full CRLs is larger: `permguard authority identity-sources list` failed on it, and over REST it did not.
   A page now ends before its sources pass 32 MiB, so it may hold fewer than `page_size`: read on until `next_page_token` is empty, as the command does.

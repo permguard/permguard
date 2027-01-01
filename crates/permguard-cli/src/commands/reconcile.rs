@@ -990,7 +990,7 @@ fn in_words(error: MutationError<String>) -> String {
         }
         MutationError::Unrecorded(why) => format!("its end cannot be recorded: {why}"),
         MutationError::Unavailable(why) => format!("the mutation journal cannot be written: {why}"),
-        MutationError::Quiesced(why) => format!("a backup holds every change: {why}"),
+        MutationError::Quiesced(why) => format!("every change is held: {why}"),
         MutationError::IdempotencyConflict(_) | MutationError::InFlight(_) => {
             "another run of it is under way".to_owned()
         }
@@ -2214,6 +2214,22 @@ mod tests {
             .expect("an identifier"),
         )
         .expect("a space")
+    }
+
+    /// What holds every change is said as its engine says it: a backup, a backend that does not
+    /// answer, or a turn that did not come. None is called a backup that is not one.
+    #[test]
+    fn a_change_held_says_what_holds_it() {
+        let backup = "a backup is being prepared: mutations resume when it is finalized or aborted";
+        for holds in [
+            backup,
+            "the database or the bucket does not answer, and no change is made until both do",
+            "the work that holds `permguard_authority_issuing` did not end within 60s",
+        ] {
+            let said = in_words(MutationError::Quiesced(holds.to_owned()));
+            assert_eq!(said.contains("backup"), holds == backup, "{said}");
+            assert!(said.ends_with(holds), "{said}");
+        }
     }
 
     /// D-047: the Authority Plane's space says what it does not know again and what to do; no other
