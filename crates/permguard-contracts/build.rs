@@ -7,7 +7,12 @@
 //! services with `<contract>-client`, the server stubs with `<contract>-server`. Before this
 //! package the client library, each server, the Host and the conformance crate generated their own
 //! copies, so one message was a different Rust type in each.
+//!
+//! A contract's file is read only by a build that selects the contract, or one that imports it: a
+//! Plane's contract can be changed or taken away and no other Plane is built again (ISO-011).
+//! `scripts/check-contracts-apart.sh` holds it.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -51,20 +56,41 @@ fn on(feature: &str) -> bool {
     std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some()
 }
 
+/// Names to Cargo each of `files` and every file they import, so that a change of one of them, and
+/// of no other, runs this script again, and refuses one that is not there. What protoc brings of
+/// its own, `google/protobuf`, is left out.
+fn watched(root: &Path, files: &[&str]) -> Result<(), Box<dyn Error>> {
+    let mut seen = BTreeSet::new();
+    let mut waiting: Vec<String> = files.iter().map(ToString::to_string).collect();
+    while let Some(file) = waiting.pop() {
+        if file.starts_with("google/protobuf/") || !seen.insert(file.clone()) {
+            continue;
+        }
+        let path = root.join(&file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("a contract is not at {}: {error}", path.display()))?;
+        waiting.extend(
+            text.lines()
+                .filter(|line| line.trim_start().starts_with("import "))
+                .filter_map(|line| line.split('"').nth(1))
+                .map(ToOwned::to_owned),
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new("../../contracts/proto");
-    println!("cargo:rerun-if-changed={}", root.display());
+    // Cargo watches this script by itself only while it names no other file.
+    println!("cargo:rerun-if-changed=build.rs");
 
     for (feature, files, serializes) in CONTRACTS {
-        let protos: Vec<PathBuf> = files.iter().map(|file| root.join(file)).collect();
-        for proto in &protos {
-            if !proto.exists() {
-                return Err(format!("a contract is not at {}", proto.display()).into());
-            }
-        }
         if !on(feature) {
             continue;
         }
+        watched(root, files)?;
+        let protos: Vec<PathBuf> = files.iter().map(|file| root.join(file)).collect();
         let mut builder = tonic_prost_build::configure()
             .build_client(on(&format!("{feature}_CLIENT")))
             .build_server(on(&format!("{feature}_SERVER")));
@@ -80,11 +106,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let out = PathBuf::from(std::env::var("OUT_DIR")?);
         let scratch = out.join("descriptors");
         std::fs::create_dir_all(&scratch)?;
-        let every: Vec<PathBuf> = CONTRACTS
+        let every: Vec<&str> = CONTRACTS
             .iter()
             .filter(|(feature, _, _)| *feature != "HEALTH")
-            .flat_map(|(_, files, _)| files.iter().map(|file| root.join(file)))
+            .flat_map(|(_, files, _)| files.iter().copied())
             .collect();
+        watched(root, &every)?;
+        let every: Vec<PathBuf> = every.iter().map(|file| root.join(file)).collect();
         tonic_prost_build::configure()
             .build_client(false)
             .build_server(false)

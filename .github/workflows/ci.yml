@@ -154,6 +154,9 @@ jobs:
       - name: every profile of the group compiles and passes its tests on its own
         if: matrix.group != 'measures'
         run: ./scripts/test-profiles.sh "${{ matrix.group }}"
+      - name: each contract is read only by the builds that select it
+        if: matrix.group == 'libraries'
+        run: ./scripts/check-contracts-apart.sh
       # The reference embedding application measured in every profile: packages, build, stripped
       # size, resident memory, threads and shutdown. Held to this runner's budget file once one is
       # written from a run here, `fixtures/embedded-application/budgets/linux-x86_64.tsv`; until

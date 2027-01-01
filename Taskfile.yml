@@ -551,6 +551,11 @@ tasks:
     cmds:
       - ./scripts/test-profiles.sh
 
+  check:contracts:
+    desc: Check that each contract is read only by the builds that select it, each built apart.
+    cmds:
+      - ./scripts/check-contracts-apart.sh
+
   measure:embedded:
     desc: Measure the reference embedding application in every named profile, packages, build, size, memory, threads and shutdown.
     cmds:
