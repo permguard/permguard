@@ -942,6 +942,29 @@ fn decided(
     .map_err(|failure| format!("{} {}", failure.reason, failure.detail))
 }
 
+/// Waits until the Data Plane at `port` has mirrored `ledger`, which has no history: until a round
+/// of its mirrors reads it, the ledger is not served, or not mirrored yet.
+fn mirrored_empty(dir: &Path, port: u16, token: &str, zone: &str, ledger: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let answered =
+            decided(dir, port, token, zone, ledger).expect_err("a ledger with no history");
+        if answered.starts_with("ledger_empty") {
+            return;
+        }
+        assert!(
+            answered.starts_with("ledger_not_served")
+                || answered.starts_with("ledger_not_mirrored"),
+            "{answered}"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no round read the ledger: {answered}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// `req1-iam-community.md` Host (one Host runs several Data Planes), Host Space Capabilities
 /// ("Two Planes never share keys, signatures, streams or audit trails, even two of the same
 /// kind"), SEC-018; D-604, D-WP84-6: one Host runs a Control Plane and two Data Planes,
@@ -1048,20 +1071,16 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
         .expect("the ledger's id")
         .to_owned();
 
-    // Each decides on its own listener, for a token toward itself, from its own mirrors, which
-    // hold no head of a ledger just created: a ledger not served yet, to a token covering the
-    // tenant's native resources. The other refuses that token before any decision.
+    // Each decides on its own listener, for a token toward itself covering the tenant's native
+    // resources, from its own mirrors: a round of its own finds that the ledger has no history.
+    // The other refuses that token before any decision.
     let for_billing = developer_toward(&dir, ports, BILLING_DP);
-    let answered = decided(&dir, ports.billing_dp, &for_billing, &zone, &ledger)
-        .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("ledger_not_served"), "{answered}");
+    mirrored_empty(&dir, ports.billing_dp, &for_billing, &zone, &ledger);
     let crossed = decided(&dir, ports.payments_dp, &for_billing, &zone, &ledger)
         .expect_err("a token for billing's Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");
     let for_payments = developer_toward(&dir, ports, PAYMENTS_DP);
-    let answered = decided(&dir, ports.payments_dp, &for_payments, &zone, &ledger)
-        .expect_err("no mirror of a ledger with no head");
-    assert!(answered.starts_with("ledger_not_served"), "{answered}");
+    mirrored_empty(&dir, ports.payments_dp, &for_payments, &zone, &ledger);
     let crossed = decided(&dir, ports.billing_dp, &for_payments, &zone, &ledger)
         .expect_err("a token for payments' Data Plane");
     assert!(crossed.starts_with("unauthenticated"), "{crossed}");
