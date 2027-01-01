@@ -787,7 +787,7 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
         "--reason",
         "an incident",
         "--review-at",
-        "2027-01-01T00:00:00Z",
+        "2099-01-01T00:00:00Z",
     ]));
     let id = added["id"].as_str().expect("an id").to_owned();
     snapshot.claim(snapshot.boot().generation + 1);
@@ -815,7 +815,7 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
             "--reason",
             "another",
             "--review-at",
-            "2027-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
         ],
     ] {
         let refused = snapshot.run(&change);
@@ -1670,7 +1670,7 @@ fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
             "--reason",
             "an incident",
             "--review-at",
-            "2027-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
         ],
         &["host", "holds", "list"],
         &["host", "holds", "verify"],
