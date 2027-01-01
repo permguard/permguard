@@ -48,6 +48,11 @@ use permguard_peer_client::grpc::GrpcChannel;
 use permguard_peer_client::http::Client;
 use permguard_peer_client::tls::TlsOptions;
 
+/// The revocations asked in one page: the most the Authority Plane answers, for one CRL denies
+/// thousands of keys and each of them is a line. What the other lists carry may be large, a
+/// source with its certificates and its CRLs: their pages keep the Authority Plane's own size.
+const REVOCATIONS_A_PAGE: u32 = 1_000;
+
 // ---- What a call is asked with -----------------------------------------------------------------
 
 /// How an Identity Source is changed: against which revision of its tenant, and, under
@@ -812,7 +817,10 @@ impl Management for RestManagement {
     fn revocations(&self, page_token: Option<&str>) -> Result<RevocationList, Failure> {
         self.call(
             "GET",
-            &paged(paths::REVOCATIONS.to_owned(), page_token),
+            &paged(
+                format!("{}?page_size={REVOCATIONS_A_PAGE}", paths::REVOCATIONS),
+                page_token,
+            ),
             None,
         )
     }
@@ -1924,7 +1932,7 @@ impl Management for GrpcManagement {
         let answer = self.run(
             "ListRevocations",
             client.list_revocations(proto::ListRevocationsRequest {
-                page_size: 0,
+                page_size: REVOCATIONS_A_PAGE,
                 page_token: page_token.unwrap_or_default().to_owned(),
             }),
         )?;

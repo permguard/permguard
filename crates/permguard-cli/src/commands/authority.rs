@@ -8,6 +8,7 @@
 
 mod revocations;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -484,17 +485,25 @@ pub fn authority_command(
     }
 }
 
-/// Every item of a listing, page after page, until the page that names no next one.
+/// Every item of a listing, page after page, until the page that names no next one. A page that
+/// answers a token answered already is refused, or a server at fault would be asked for ever.
 fn every_page<T>(
     mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, String), permguard_client::Failure>,
 ) -> Result<Vec<T>, Failure> {
     let mut every = Vec::new();
+    let mut answered = BTreeSet::new();
     let mut next: Option<String> = None;
     loop {
         let (items, token) = page(next.as_deref()).map_err(failed)?;
         every.extend(items);
         if token.is_empty() {
             return Ok(every);
+        }
+        if !answered.insert(token.clone()) {
+            return Err(Failure::unavailable(
+                "the Authority Plane named as the next page a page it had answered already: the \
+                 listing has no end",
+            ));
         }
         next = Some(token);
     }
@@ -1775,6 +1784,44 @@ fn refused_text(refusal: &permguard_core::Refusal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listing of pages, each answering the token of the next one; the tokens asked with.
+    fn listed(pages: &[(&[u8], &str)]) -> (Result<Vec<u8>, Failure>, Vec<Option<String>>) {
+        let mut asked = Vec::new();
+        let listed = every_page(|token| {
+            asked.push(token.map(str::to_owned));
+            let (items, next) = pages[(asked.len() - 1) % pages.len()];
+            assert!(asked.len() <= 2 * pages.len(), "it asks for ever");
+            Ok((items.to_vec(), next.to_owned()))
+        });
+        (listed, asked)
+    }
+
+    /// Every page of a listing is read, each with the token of the one before it. A server that
+    /// answers a token it answered already, its own or an earlier page's, is refused: it would be
+    /// asked for ever.
+    #[test]
+    fn a_listing_is_read_page_after_page_and_a_repeated_page_is_refused() {
+        let (every, asked) = listed(&[(&[1, 2], "2"), (&[3], "")]);
+        assert_eq!(every.ok(), Some(vec![1, 2, 3]));
+        assert_eq!(asked, [None, Some("2".to_owned())]);
+
+        for (pages, calls) in [
+            (&[(&[1_u8][..], "1"), (&[2], "1")][..], 2),
+            (&[(&[1], "1"), (&[2], "2"), (&[3], "1")], 3),
+        ] {
+            let (refused, asked) = listed(pages);
+            let Err(refused) = refused else {
+                panic!("read: {pages:?}");
+            };
+            assert!(
+                refused.message.contains("a page it had answered already"),
+                "{}",
+                refused.message
+            );
+            assert_eq!(asked.len(), calls, "{pages:?}");
+        }
+    }
 
     fn globals_in(dir: &Path) -> Globals {
         use clap::Parser as _;

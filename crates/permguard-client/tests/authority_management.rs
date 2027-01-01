@@ -494,7 +494,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
         ),
         (
             "GET",
-            "/authority/v1/revocations?page_token=after".to_owned(),
+            "/authority/v1/revocations?page_size=1000&page_token=after".to_owned(),
         ),
         ("POST", "/authority/v1/revocations/hosts".to_owned()),
     ]
