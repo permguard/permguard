@@ -2435,11 +2435,12 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
 }
 
 /// A stream engine whose subscriptions the coordinator refused, as a test sets them, and whose
-/// streams in the second field are behind them.
+/// streams in the second field are behind them, or one of whose cannot be read, as the third says.
 #[derive(Default)]
 struct Refusing(
     std::sync::Mutex<Vec<crate::composition::RefusedShipping>>,
     Vec<crate::composition::Unshipped>,
+    Option<&'static str>,
 );
 
 impl crate::composition::StreamShipping for Refusing {
@@ -2480,7 +2481,10 @@ impl crate::composition::StreamShipping for Refusing {
     }
 
     fn behind(&self) -> Result<Vec<crate::composition::Unshipped>, String> {
-        Ok(self.1.clone())
+        match self.2 {
+            Some(unread) => Err(unread.to_owned()),
+            None => Ok(self.1.clone()),
+        }
     }
 }
 
@@ -4018,8 +4022,10 @@ fn two_followers_recorded(tag: &str, trail: Arc<crate::api::testing::Recording>)
             ),
             appraisal: crate::membership::appraisal::tests::appraisal(),
             live: Arc::default(),
-            shipping: Some(Arc::new(Refusing(std::sync::Mutex::default(), behind))
-                as Arc<dyn crate::composition::StreamShipping>),
+            shipping: Some(
+                Arc::new(Refusing(std::sync::Mutex::default(), behind, None))
+                    as Arc<dyn crate::composition::StreamShipping>,
+            ),
             importing: None,
         })
     };
@@ -4594,4 +4600,73 @@ async fn a_replace_whose_end_could_not_be_recorded_is_refused_and_joins_nothing(
         1,
         "nothing was joined after it"
     );
+}
+
+/// A stream that cannot be read keeps a replace from leaving its coordinator, whatever it is asked
+/// to abandon, as nobody knows what it would abandon; a release waits for no stream and ends the
+/// membership, which is how the space leaves then.
+#[tokio::test]
+async fn a_stream_that_cannot_be_read_refuses_a_replace_and_not_a_release() {
+    use crate::api::testing::{DATA_PLANE, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let mut held = two_followers("unread");
+    let second = permguard_core::planes::settings::FollowedControl {
+        url: "https://coordinator:7443".to_owned(),
+        identifier: held._coordinators[1].control_space().identifier().clone(),
+    };
+    with_connector(
+        &mut held.api,
+        1,
+        Arc::new(DownConnector::default()),
+        Some(second),
+    );
+    Arc::get_mut(&mut held.api.memberships[1])
+        .expect("the test owns the side")
+        .shipping = Some(Arc::new(Refusing(
+        std::sync::Mutex::default(),
+        Vec::new(),
+        Some("a file shorter than its header"),
+    )));
+    let operator = bearer(
+        "unread-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let status = |held: &TwoFollowers| held.one.store.membership(&[0x71; 16]).expect("held").status;
+    for abandon_unshipped in [false, true] {
+        let refused = held
+            .api
+            .replace_control(
+                &operator,
+                ReplaceControl {
+                    idempotency: permguard_core::idempotency::Idempotency::keyed(format!(
+                        "unread-{abandon_unshipped}"
+                    )),
+                    reason: "moved".to_owned(),
+                    drain_timeout_seconds: Some(1),
+                    abandon_unshipped,
+                    space: Some(DATA_PLANE.to_owned()),
+                },
+            )
+            .await
+            .expect_err("what is unshipped is not known");
+        assert_eq!(code(&refused), codes::common::UNAVAILABLE);
+        assert_eq!(status(&held), Status::Pending, "nothing was ended");
+    }
+    held.api
+        .release_control(
+            &operator,
+            ReleaseControl {
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "unread-release".to_owned(),
+                ),
+                reason: "moved".to_owned(),
+            },
+        )
+        .await
+        .expect("a release waits for no stream");
+    assert_eq!(status(&held), Status::Orphaned);
 }

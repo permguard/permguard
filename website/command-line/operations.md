@@ -810,6 +810,8 @@ Sealed by a key a rotation has just made active, it ships by itself once the spa
 Sealed by a key the space never held, as 0.4.4 left on a Host of several Data Planes, it never does: the Host is `degraded: evidence_shipping`, naming the membership, the batch and its key.
 
 A stream that cannot be read at all, a file of it damaged, is named there too, `cannot be read or carried now`, with why, and as `host.stream.unread` in the log: the others go on shipping, and each pass tries it again.
+It ships again once the file is put back as it was, from a backup; joining again does not mend it.
+Until then `members control replace` is refused, with `--abandon-unshipped` too, and `members control release`, which waits for no stream, is how the space leaves its Control Plane: it joins the one its configuration names by itself, and the other streams go on under the new membership.
 
 For a batch that is never verified the way out is at the Control Plane: that membership is revoked, and the space joins again by itself.
 
