@@ -456,6 +456,10 @@ pub(super) fn acknowledged_by(
 
 /// A carry begun in a stream's directory (BUG-0115): `{1 run, 2 through, 3 done}`.
 const CARRY: &str = "CARRY";
+/// The carries a stream begins once the one under way ends, in the order its runs were written:
+/// `{1 [{1 run, 2 through, 3 done}]}`. Beside [`CARRY`], so a marker an earlier build left is read
+/// as it is, and a build that knows no second file still carries the run named there.
+const CARRY_NEXT: &str = "CARRY_NEXT";
 /// The runs a stream carried into a fenced successor (BUG-0115): `{1 [run]}`.
 const CARRIED: &str = "CARRIED";
 /// The runs a `dr` restore ended (BUG-0410): `{1 [run]}`. A coordinator may hold more of one
@@ -464,21 +468,124 @@ const RESTORE_ENDED: &str = "RESTORE_ENDED";
 /// How many records a carry reads at a time.
 const CARRY_PAGE: usize = 256;
 
-fn encode_carry(run: &[u8; 16], through: u64, done: u64) -> Result<Vec<u8>, StreamError> {
-    encode(vec![
-        (1, Value::Bytes(run.to_vec())),
-        (2, uint(through)?),
-        (3, uint(done)?),
-    ])
+/// A run whose records wait for a live membership's run: those past `done`, up to `through`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Carry {
+    run: [u8; 16],
+    through: u64,
+    done: u64,
 }
 
-fn decode_carry(bytes: &[u8]) -> Result<([u8; 16], u64, u64), StreamError> {
-    let mut map = Map::read(bytes, "a stream's carry")?;
-    let run = map.fixed(1)?;
-    let through = map.uint(2)?;
-    let done = map.uint(3)?;
+impl Carry {
+    fn encode(&self) -> Result<Vec<u8>, StreamError> {
+        encode(vec![
+            (1, Value::Bytes(self.run.to_vec())),
+            (2, uint(self.through)?),
+            (3, uint(self.done)?),
+        ])
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StreamError> {
+        Self::of(Map::read(bytes, CARRY_NAME)?)
+    }
+
+    fn of(mut map: Map) -> Result<Self, StreamError> {
+        let run = map.fixed(1)?;
+        let through = map.uint(2)?;
+        let done = map.uint(3)?;
+        map.finish()?;
+        Ok(Self {
+            run,
+            through,
+            done: done.min(through),
+        })
+    }
+}
+
+/// What an error names a carry.
+const CARRY_NAME: &str = "a stream's carry";
+
+/// The carry under way in `dir`'s stream.
+fn carry_of(dir: &Dir) -> Result<Option<Carry>, StreamError> {
+    read_view(dir, CARRY, format::VIEW)?
+        .map(|bytes| Carry::decode(&bytes))
+        .transpose()
+}
+
+/// The carries `dir`'s stream begins after the one under way, in order.
+fn next_carries(dir: &Dir) -> Result<Vec<Carry>, StreamError> {
+    let Some(bytes) = read_view(dir, CARRY_NEXT, format::VIEW)? else {
+        return Ok(Vec::new());
+    };
+    let mut map = Map::read(&bytes, "a stream's next carries")?;
+    let carries = map
+        .array(1)?
+        .into_iter()
+        .map(|value| Carry::of(Map::of(value, CARRY_NAME)?))
+        .collect::<Result<_, _>>()?;
     map.finish()?;
-    Ok((run, through, done.min(through)))
+    Ok(carries)
+}
+
+fn keep_next_carries(dir: &Dir, carries: &[Carry]) -> Result<(), StreamError> {
+    if carries.is_empty() {
+        dir.unlink(CARRY_NEXT)?;
+        return Ok(());
+    }
+    let carries = carries
+        .iter()
+        .map(|carry| {
+            Ok(Value::Map(vec![
+                (Value::Int(1), Value::Bytes(carry.run.to_vec())),
+                (Value::Int(2), uint(carry.through)?),
+                (Value::Int(3), uint(carry.done)?),
+            ]))
+        })
+        .collect::<Result<_, StreamError>>()?;
+    replace_view(
+        dir,
+        CARRY_NEXT,
+        format::VIEW,
+        &encode(vec![(1, Value::Array(carries))])?,
+    )?;
+    Ok(())
+}
+
+/// Every carry of `dir`'s stream not finished, the one under way first.
+fn pending_carries(dir: &Dir) -> Result<Vec<Carry>, StreamError> {
+    let carried = carried_runs(dir)?;
+    let mut pending: Vec<Carry> = carry_of(dir)?.into_iter().collect();
+    for next in next_carries(dir)? {
+        // Named twice, or carried already: a crash between the two writes of a step.
+        if !carried.contains(&next.run) && !pending.iter().any(|held| held.run == next.run) {
+            pending.push(next);
+        }
+    }
+    Ok(pending)
+}
+
+/// Marks `carries`, in order, after those of `dir`'s stream not finished yet; one marked or
+/// carried already is not marked again. The first is under way at once when nothing was, written
+/// before the ones after it: marking the same again after a crash between the two adds what is
+/// missing, in the same order.
+fn mark_carries(dir: &Dir, carries: &[Carry]) -> Result<(), StreamError> {
+    let carried = carried_runs(dir)?;
+    let mut pending = pending_carries(dir)?;
+    let marked = pending.len();
+    for carry in carries {
+        if !carried.contains(&carry.run) && !pending.iter().any(|held| held.run == carry.run) {
+            pending.push(*carry);
+        }
+    }
+    if pending.len() == marked {
+        return Ok(());
+    }
+    if carry_of(dir)?.is_none()
+        && let Some(first) = pending.first()
+    {
+        replace_view(dir, CARRY, format::VIEW, &first.encode()?)?;
+    }
+    keep_next_carries(dir, &pending[1..])
 }
 
 fn encode_runs(runs: &[[u8; 16]]) -> Result<Vec<u8>, StreamError> {
@@ -666,11 +773,11 @@ impl<C: RecordCodec> Producer<C> {
             // (BUG-0115). A Host running both Planes carries too: its local task reads the
             // original and the copy, and its Control Plane reads the original alone, as each copy
             // names it (BUG-0398). A run the local task rolls over itself, as the first
-            // subscription of the stream, is not carried: no coordinator waits for it. One carry
-            // at a time: one still pending is finished first, below, and this run is stated.
-            let carry = {
+            // subscription of the stream, is not carried: no coordinator waits for it. One whose
+            // turn comes after others still pending is carried after them, below.
+            {
                 let writer = physical.writer();
-                writer
+                let carry = writer
                     .run
                     .as_ref()
                     .filter(|run| {
@@ -683,23 +790,13 @@ impl<C: RecordCodec> Producer<C> {
                                 .as_ref()
                                 .is_none_or(|fence| fence.membership_id == LOCAL_MEMBERSHIP)
                     })
-                    .map(|run| (run.statement.run_id, run.last_seq))
-                    .filter(|_| self.carrier().is_some())
-                    .map(|carry| {
-                        read_view(&writer.dir, CARRY, format::VIEW)
-                            .map(|pending| pending.is_none().then_some(carry))
+                    .map(|run| Carry {
+                        run: run.statement.run_id,
+                        through: run.last_seq,
+                        done: 0,
                     })
-                    .transpose()?
-                    .flatten()
-            };
-            if let Some((run, through)) = carry {
-                let writer = physical.writer();
-                replace_view(
-                    &writer.dir,
-                    CARRY,
-                    format::VIEW,
-                    &encode_carry(&run, through, 0)?,
-                )?;
+                    .filter(|_| self.carrier().is_some());
+                mark_carries(&writer.dir, carry.as_slice())?;
             }
             // The subscription is kept before its run opens, so a restart between the two never
             // finds the run's fence held by nobody.
@@ -725,21 +822,59 @@ impl<C: RecordCodec> Producer<C> {
             .clone()
     }
 
-    /// Appends again, to the current run, the records of the run a `CARRY` names that are not yet
-    /// carried, each rewritten for its new place by the Plane, the marker kept at every step so a
-    /// restart resumes where it stopped; then names the run carried (BUG-0115).
+    /// Carries every run marked, one after the other in the order they were written. The next is
+    /// put under way only once the one before it is named carried, and leaves the list after that:
+    /// a restart between any two writes resumes with the same runs in the same order.
     fn carry_pending(&self, physical: &Physical) -> Result<(), StreamError> {
-        let marker = {
-            let writer = physical.writer();
-            read_view(&writer.dir, CARRY, format::VIEW)?
-        };
-        let Some(marker) = marker else {
-            return Ok(());
-        };
-        let (run, through, mut done) = decode_carry(&marker)?;
         let Some(rebase) = self.carrier() else {
             return Ok(());
         };
+        loop {
+            let under_way = {
+                let writer = physical.writer();
+                match carry_of(&writer.dir)? {
+                    Some(carry) => Some(carry),
+                    // A build that knows one carry finished it, and left the others.
+                    None => pending_carries(&writer.dir)?.first().copied(),
+                }
+            };
+            let Some(carry) = under_way else {
+                return Ok(());
+            };
+            self.carry_run(physical, &rebase, carry)?;
+            let writer = physical.writer();
+            let waiting: Vec<Carry> = pending_carries(&writer.dir)?
+                .into_iter()
+                .filter(|next| next.run != carry.run)
+                .collect();
+            match waiting.split_first() {
+                Some((next, after)) => {
+                    replace_view(&writer.dir, CARRY, format::VIEW, &next.encode()?)?;
+                    keep_next_carries(&writer.dir, after)?;
+                }
+                None => {
+                    keep_next_carries(&writer.dir, &[])?;
+                    writer.dir.unlink(CARRY)?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Appends again, to the current run, the records of the run `carry` names that are not yet
+    /// carried, each rewritten for its new place by the Plane, the marker kept at every step so a
+    /// restart resumes where it stopped; then names the run carried (BUG-0115).
+    fn carry_run(
+        &self,
+        physical: &Physical,
+        rebase: &composition::Rebase,
+        carry: Carry,
+    ) -> Result<(), StreamError> {
+        let Carry {
+            run,
+            through,
+            mut done,
+        } = carry;
         let resource = Resource::parse(&physical.key.resource)
             .map_err(|error| StreamError::Invalid(format!("the stream's resource: {error}")))?;
         // Whatever the run took before it ended, an append racing the rollover included.
@@ -777,7 +912,7 @@ impl<C: RecordCodec> Producer<C> {
                     &writer.dir,
                     CARRY,
                     format::VIEW,
-                    &encode_carry(&run, through, done)?,
+                    &Carry { run, through, done }.encode()?,
                 )?;
             }
         }
@@ -787,7 +922,6 @@ impl<C: RecordCodec> Producer<C> {
             carried.push(run);
             replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
         }
-        writer.dir.unlink(CARRY)?;
         drop(writer);
         tracing::info!(
             event.name = "host.stream.run_carried",
@@ -838,14 +972,12 @@ impl<C: RecordCodec> Producer<C> {
         }
         let carried = carried_runs(&physical.writer().dir)?;
         // A run whose carry is pending is on its way to a coordinator, not lost.
-        let carrying = read_view(&physical.writer().dir, CARRY, format::VIEW)?
-            .map(|marker| decode_carry(&marker).map(|(run, _, _)| run))
-            .transpose()?;
+        let carrying = pending_carries(&physical.writer().dir)?;
         for (run, fence, last, _) in runs {
             if *last == 0
                 || *fence == Some(subscribed.membership_id)
                 || carried.contains(run)
-                || carrying == Some(*run)
+                || carrying.iter().any(|carry| carry.run == *run)
             {
                 continue;
             }
@@ -1527,29 +1659,25 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         // them to its coordinator: not shipped until then, and said so (BUG-0198, BUG-0164).
         for physical in self.every().map_err(wrap)? {
             let writer = physical.writer();
-            let Some(marker) =
-                read_view(&writer.dir, CARRY, format::VIEW).map_err(|error| error.to_string())?
-            else {
-                continue;
-            };
-            let (run, through, done) = decode_carry(&marker).map_err(wrap)?;
-            let fence = writer
-                .run
-                .as_ref()
-                .filter(|held| held.statement.run_id == run)
-                .and_then(|held| held.statement.fence.clone());
-            found.push(composition::RefusedShipping {
-                membership_id: fence.as_ref().map_or([0; 16], |fence| fence.membership_id),
-                stream: self.stream_name(),
-                resource: physical.key.resource.clone(),
-                task_id: fence.map(|fence| fence.task_id).unwrap_or_default(),
-                state: format!(
-                    "{} record(s) of run {} wait for a live membership covering the stream to \
-                     carry them to its coordinator",
-                    through.saturating_sub(done),
-                    hex(&run)
-                ),
-            });
+            for carry in pending_carries(&writer.dir).map_err(wrap)? {
+                let fence = writer
+                    .run
+                    .as_ref()
+                    .filter(|held| held.statement.run_id == carry.run)
+                    .and_then(|held| held.statement.fence.clone());
+                found.push(composition::RefusedShipping {
+                    membership_id: fence.as_ref().map_or([0; 16], |fence| fence.membership_id),
+                    stream: self.stream_name(),
+                    resource: physical.key.resource.clone(),
+                    task_id: fence.map(|fence| fence.task_id).unwrap_or_default(),
+                    state: format!(
+                        "{} record(s) of run {} wait for a live membership covering the stream to \
+                         carry them to its coordinator",
+                        carry.through.saturating_sub(carry.done),
+                        hex(&carry.run)
+                    ),
+                });
+            }
         }
         // A live subscription whose stream another live membership's run holds ships nothing,
         // and says so (BUG-0198, BUG-0229).
@@ -2104,70 +2232,71 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             };
             let writer = physical.writer();
             let dir = subscriptions_dir(&writer.dir).map_err(wrap)?;
-            let mut dropped = false;
             let held = subscriptions_of(&writer.dir).map_err(wrap)?;
-            for subscription in held {
-                if subscription.membership_id == *membership_id
-                    && !task_ids.contains(&subscription.task_id)
-                {
-                    // The open run this subscription fences outlives it: what its coordinator
-                    // never acknowledged is carried into the run a live membership fences next,
-                    // as for a run no membership fenced, so decisions answered while it ended
-                    // still reach a coordinator (BUG-0198, BUG-0164), on a Host running both
-                    // Planes too, whose Control Plane reads the original alone (BUG-0398). Marked
-                    // now, while what it acknowledged is still known.
-                    let open = writer
-                        .run
-                        .as_ref()
-                        .filter(|run| {
-                            !run.ended
-                                && run.last_seq > 0
-                                && run.statement.fence.as_ref().is_some_and(|fence| {
-                                    fence.membership_id == subscription.membership_id
-                                        && fence.task_id == subscription.task_id
-                                })
-                        })
-                        .map(|run| (run.statement.run_id, run.last_seq));
-                    // The latest run the ended membership fenced, open or ended, with records its
-                    // coordinator never acknowledged.
-                    let fenced = open.or_else(|| {
-                        views
-                            .iter()
-                            .rev()
-                            .find(|(run, fence, last, _)| {
-                                *fence == Some(subscription.membership_id)
-                                    && *last > subscription.acked(run)
+            let leaving: Vec<&Subscription> = held
+                .iter()
+                .filter(|held| {
+                    held.membership_id == *membership_id && !task_ids.contains(&held.task_id)
+                })
+                .collect();
+            if leaving.is_empty() {
+                continue;
+            }
+            // What the coordinator holds of `run`, whichever of its tasks shipped it.
+            let acked = |run: &[u8; 16]| {
+                leaving
+                    .iter()
+                    .map(|subscription| subscription.acked(run))
+                    .max()
+                    .unwrap_or(0)
+            };
+            // The open run a subscription that leaves fences outlives it: what its coordinator
+            // never acknowledged is carried into the run a live membership fences next, as for a
+            // run no membership fenced, so decisions answered while it ended still reach a
+            // coordinator (BUG-0198, BUG-0164), on a Host running both Planes too, whose Control
+            // Plane reads the original alone (BUG-0398). Marked now, while what it acknowledged is
+            // still known.
+            let open = writer
+                .run
+                .as_ref()
+                .filter(|run| {
+                    !run.ended
+                        && run.statement.fence.as_ref().is_some_and(|fence| {
+                            leaving.iter().any(|subscription| {
+                                fence.membership_id == subscription.membership_id
+                                    && fence.task_id == subscription.task_id
                             })
-                            .map(|(run, _, last, _)| (*run, *last))
-                    });
-                    if let Some((run_id, last_seq)) = fenced
-                        && carrier
-                        && read_view(&writer.dir, CARRY, format::VIEW)
-                            .map_err(|error| error.to_string())?
-                            .is_none()
-                    {
-                        let acked = subscription.acked(&run_id);
-                        if acked < last_seq {
-                            replace_view(
-                                &writer.dir,
-                                CARRY,
-                                format::VIEW,
-                                &encode_carry(&run_id, last_seq, acked).map_err(wrap)?,
-                            )
-                            .map_err(|error| error.to_string())?;
-                        }
-                    }
-                    dir.unlink(
-                        &file_name(&subscription.membership_id, &subscription.task_id)
-                            .map_err(wrap)?,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    dropped = true;
-                }
+                        })
+                })
+                .map(|run| (run.statement.run_id, run.last_seq));
+            // And every other run the ended membership fenced, open or ended, oldest first: each
+            // of its epochs opened one, and the first its coordinator did not take held back the
+            // ones after it.
+            let mut fenced: Vec<([u8; 16], u64)> = views
+                .iter()
+                .filter(|(run, fence, ..)| {
+                    *fence == Some(*membership_id) && open.is_none_or(|(held, _)| held != *run)
+                })
+                .map(|(run, _, last, _)| (*run, *last))
+                .collect();
+            fenced.extend(open);
+            let waiting: Vec<Carry> = fenced
+                .into_iter()
+                .map(|(run, through)| Carry {
+                    run,
+                    through,
+                    done: acked(&run),
+                })
+                .filter(|carry| carrier && carry.done < carry.through)
+                .collect();
+            mark_carries(&writer.dir, &waiting).map_err(wrap)?;
+            for subscription in leaving {
+                dir.unlink(
+                    &file_name(&subscription.membership_id, &subscription.task_id).map_err(wrap)?,
+                )
+                .map_err(|error| error.to_string())?;
             }
-            if dropped {
-                dir.sync().map_err(|error| error.to_string())?;
-            }
+            dir.sync().map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -2175,7 +2304,100 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff_ceiling, hold_off_ms, jitter};
+    #![allow(clippy::expect_used)]
+
+    use super::{
+        CARRIED, CARRY, CARRY_NEXT, Carry, Dir, Value, backoff_ceiling, encode, encode_runs,
+        format, hold_off_ms, jitter, keep_next_carries, mark_carries, next_carries,
+        pending_carries, read_view, replace_view,
+    };
+
+    fn carry(run: u8, through: u64, done: u64) -> Carry {
+        Carry {
+            run: [run; 16],
+            through,
+            done,
+        }
+    }
+
+    fn stream_dir(tag: &str) -> Dir {
+        let root = std::env::temp_dir().join(format!("pg-carries-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("created");
+        Dir::open(&root).expect("opened")
+    }
+
+    /// The carries of a stream are marked once, in order, whatever a crash left between two writes:
+    /// the first alone, the next still listed beside the one under way, or one carried already.
+    #[test]
+    fn carries_are_marked_once_and_in_order_after_a_crash_between_two_writes() {
+        let dir = stream_dir("marked");
+        let all = [carry(1, 3, 0), carry(2, 5, 1), carry(3, 2, 0)];
+        mark_carries(&dir, &all).expect("marked");
+        assert_eq!(pending_carries(&dir).expect("read"), all);
+        mark_carries(&dir, &all).expect("marked again");
+        assert_eq!(pending_carries(&dir).expect("read"), all);
+
+        // Only the first was written: marking again adds the others after it.
+        dir.unlink(CARRY_NEXT).expect("removed");
+        mark_carries(&dir, &all).expect("marked again");
+        assert_eq!(pending_carries(&dir).expect("read"), all);
+
+        // The second put under way, and not yet off the list.
+        replace_view(
+            &dir,
+            CARRIED,
+            format::VIEW,
+            &encode_runs(&[[1; 16]]).expect("encodes"),
+        )
+        .expect("written");
+        replace_view(
+            &dir,
+            CARRY,
+            format::VIEW,
+            &all[1].encode().expect("encodes"),
+        )
+        .expect("written");
+        assert_eq!(pending_carries(&dir).expect("read"), all[1..]);
+        mark_carries(&dir, &all).expect("marked again");
+        assert_eq!(pending_carries(&dir).expect("read"), all[1..]);
+
+        // A run marked later goes after them.
+        mark_carries(&dir, &[carry(4, 1, 0)]).expect("marked");
+        assert_eq!(
+            pending_carries(&dir).expect("read"),
+            [all[1], all[2], carry(4, 1, 0)]
+        );
+    }
+
+    /// The marker of 0.4.4, one carry in one file, `{1 run, 2 through, 3 done}`: read as it is, and
+    /// written in the same bytes when one run alone is carried, with no second file.
+    #[test]
+    fn the_marker_an_earlier_build_left_is_read_as_it_is() {
+        let earlier = encode(vec![
+            (1, Value::Bytes(vec![7; 16])),
+            (2, Value::Int(9)),
+            (3, Value::Int(4)),
+        ])
+        .expect("encodes");
+        let dir = stream_dir("earlier");
+        replace_view(&dir, CARRY, format::VIEW, &earlier).expect("written");
+        assert_eq!(pending_carries(&dir).expect("read"), [carry(7, 9, 4)]);
+
+        let fresh = stream_dir("alone");
+        mark_carries(&fresh, &[carry(7, 9, 4)]).expect("marked");
+        assert_eq!(
+            read_view(&fresh, CARRY, format::VIEW).expect("read"),
+            Some(earlier)
+        );
+        assert!(
+            read_view(&fresh, CARRY_NEXT, format::VIEW)
+                .expect("read")
+                .is_none()
+        );
+        keep_next_carries(&fresh, &[carry(8, 1, 0)]).expect("kept");
+        assert_eq!(next_carries(&fresh).expect("read"), [carry(8, 1, 0)]);
+    }
 
     /// `4-data-plane-decision-log.md` (Shipping): a deferral backs off with full-jitter
     /// exponential backoff, 100 ms doubled per deferral up to 30 s, and never beyond it however

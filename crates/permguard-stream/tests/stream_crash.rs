@@ -15,6 +15,8 @@
 //!
 //! A hundred rounds by default; `PERMGUARD_CRASH_ROUNDS` changes it. Built with the
 //! `crash-points` feature only.
+//!
+//! Beside it, a carry of several runs is stopped at each of its writes, one after the other.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -118,13 +120,19 @@ impl Seeded {
 /// Runs the child told to abort at the `hit`-th pass through `point`; answers whether it died of
 /// that abort, a panic or an exit not being one.
 fn crash(root: &Path, at: i64, point: &str, hit: u64) -> bool {
-    let status = Command::new(std::env::current_exe().expect("the test binary is known"))
-        .args([
-            "--ignored",
-            "--exact",
-            "child_appends_and_seals_until_it_crashes",
-            "--nocapture",
-        ])
+    aborted(child(
+        "child_appends_and_seals_until_it_crashes",
+        root,
+        at,
+        point,
+        hit,
+    ))
+}
+
+/// Runs the ignored test `named`, told to abort at the `hit`-th pass through `point`.
+fn child(named: &str, root: &Path, at: i64, point: &str, hit: u64) -> std::process::ExitStatus {
+    Command::new(std::env::current_exe().expect("the test binary is known"))
+        .args(["--ignored", "--exact", named, "--nocapture"])
         .env(CHILD_DIRECTORY, root)
         .env(CHILD_CLOCK, at.to_string())
         .env(permguard_host_core::storage::crash::CRASH_AT, point)
@@ -135,8 +143,7 @@ fn crash(root: &Path, at: i64, point: &str, hit: u64) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .expect("the child runs");
-    aborted(status)
+        .expect("the child runs")
 }
 
 #[cfg(unix)]
@@ -233,6 +240,140 @@ fn a_hundred_crashes_under_load_leave_no_fork_gap_or_unverifiable_span() {
         "{} keys signed: the ring rotated",
         kids.len()
     );
+}
+
+/// The membership whose coordinator never took what it was shipped, and the one after it.
+const ENDED: [u8; 16] = [0x06; 16];
+/// The writes a carry makes: the views it keeps its place in, and the journal it appends to.
+const CARRY_POINTS: &[&str] = &[
+    "view.temp_flushed",
+    "view.renamed",
+    "journal.frame_written",
+    "journal.frame_flushed",
+];
+
+/// A ship task of `membership_id` at `epoch`, covering `selector`.
+fn shipping<'a>(
+    membership_id: [u8; 16],
+    epoch: u64,
+    selector: &'a permguard_core::authz::Selector,
+) -> permguard_host::composition::Subscribed<'a> {
+    permguard_host::composition::Subscribed {
+        membership_id,
+        task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+        task_id: "decisions",
+        required: true,
+        epoch,
+        selector,
+        coordinator_boot_id: None,
+    }
+}
+
+/// A producer whose Plane carries a record as it is.
+fn carrying(host: &Host) -> Producer<support::Text> {
+    use permguard_host::composition::StreamAppender as _;
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer
+}
+
+/// The membership of two stuck runs ended, and the next one takes the stream: what the child does,
+/// and the parent again after it.
+fn take_over(producer: &Producer<support::Text>) {
+    use permguard_host::composition::StreamShipping as _;
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    producer.retain(&ENDED, &[]).expect("retained");
+    producer
+        .due(&shipping(MEMBERSHIP, 1, &covering))
+        .expect("due");
+}
+
+/// Two runs stuck under one membership, one for each of its epochs, then carried into the next
+/// one's: wherever the process dies, the restart carries every record of both, in order. The record
+/// being carried when it died may be there twice, its place in the first run named by both.
+#[test]
+fn a_carry_of_two_stuck_runs_goes_on_wherever_it_stopped() {
+    use permguard_host::composition::StreamShipping as _;
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let clock = i64::try_from(permguard_core::time::unix_now()).expect("in range");
+    let expected: Vec<&[u8]> = vec![b"one-1", b"one-2", b"two-1", b"two-2"];
+    let mut stopped = 0;
+    for point in CARRY_POINTS {
+        for hit in 1.. {
+            let root = support::scratch("carry-crash");
+            let stuck: Vec<[u8; 16]> = {
+                let (host, ..) = open(&root, clock);
+                let producer = host.sealer();
+                [(1, ["one-1", "one-2"]), (2, ["two-1", "two-2"])]
+                    .into_iter()
+                    .map(|(epoch, records)| {
+                        producer
+                            .due(&shipping(ENDED, epoch, &covering))
+                            .expect("due");
+                        let taken: Vec<[u8; 16]> = records
+                            .into_iter()
+                            .map(|record| {
+                                producer
+                                    .append(&ledger(1), &record.to_owned())
+                                    .expect("appended")
+                                    .run_id
+                            })
+                            .collect();
+                        taken[0]
+                    })
+                    .collect()
+            };
+            assert_ne!(stuck[0], stuck[1]);
+            let status = child("child_carries_two_stuck_runs", &root, clock, point, hit);
+            let died = aborted(status);
+            assert!(died || status.success(), "{point} {hit}: {status}");
+
+            let (host, ..) = open(&root, clock);
+            let producer = carrying(&host);
+            take_over(&producer);
+            let mut carried: Vec<Vec<u8>> = producer
+                .produced_runs(&ledger(1))
+                .expect("read")
+                .into_iter()
+                .filter(|run| !stuck.contains(&run.run) && run.last_seq > 0)
+                .flat_map(|run| {
+                    producer
+                        .produced_records(&ledger(1), &run.run, 1, 10)
+                        .expect("read")
+                        .records
+                })
+                .map(|(_, bytes)| bytes)
+                .collect();
+            let taken = carried.len();
+            carried.dedup();
+            assert_eq!(carried, expected, "{point} {hit}");
+            assert!(
+                taken - carried.len() <= usize::from(died),
+                "{point} {hit}: {taken} records"
+            );
+            assert!(producer.refused().expect("read").is_empty());
+            let _ = std::fs::remove_dir_all(&root);
+            if !died {
+                break;
+            }
+            stopped += 1;
+        }
+    }
+    assert!(stopped > 20, "{stopped} deaths");
+}
+
+/// The child: ends the membership of the two stuck runs and lets the next one take the stream.
+#[test]
+#[ignore = "started by its parent, with a crash point"]
+fn child_carries_two_stuck_runs() {
+    let root =
+        PathBuf::from(std::env::var(CHILD_DIRECTORY).expect("the parent names the directory"));
+    let at: i64 = std::env::var(CHILD_CLOCK)
+        .expect("the parent names the clock")
+        .parse()
+        .expect("seconds");
+    let (host, ..) = open(&root, at);
+    take_over(&carrying(&host));
 }
 
 /// The child: appends, seals at every third sequence, cutting over to each new key, and rolls over

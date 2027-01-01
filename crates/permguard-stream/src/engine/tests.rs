@@ -10696,6 +10696,144 @@ fn an_ended_run_of_an_ended_membership_is_carried_too() {
     );
 }
 
+/// A stream stuck since before its membership ended, each of its epochs having opened a run: every
+/// run with records its coordinator never acknowledged is carried, in the order they were written,
+/// a part of one where only a part was; the one acknowledged whole is not. A Plane that refuses a
+/// record leaves the rest marked, and the next pass goes on from it.
+#[test]
+fn every_stuck_run_of_an_ended_membership_is_carried_in_order() {
+    use permguard_host::composition::StreamAppender as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const ENDED: [u8; 16] = [6; 16];
+    let host = Host::new("ended-runs-carry");
+    let coordinator = Host::new("ended-runs-carry-c");
+    let consumer = consumer_on(&coordinator);
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let open = |refusing: Arc<AtomicBool>| {
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(move |bytes: &[u8], _, _| {
+            if refusing.load(Ordering::SeqCst) && bytes == b"third-1" {
+                return Err("not now".to_owned());
+            }
+            Ok(bytes.to_vec())
+        }));
+        producer
+    };
+    let refusing = Arc::new(AtomicBool::new(true));
+    let producer = open(Arc::clone(&refusing));
+    // Under each epoch of the membership, a run: the first acknowledged whole, the second in part,
+    // the third and the fourth not at all.
+    let mut runs = Vec::new();
+    for (epoch, records, shipped) in [
+        (1, &["first-1"][..], 1),
+        (2, &["second-1", "second-2", "second-3"][..], 1),
+        (3, &["third-1", "third-2"][..], 0),
+        (4, &["fourth-1"][..], 0),
+    ] {
+        let old = subscribed_by(ENDED, &covering, epoch);
+        producer.due(&old).expect("due");
+        for (at, record) in records.iter().enumerate() {
+            let receipt = producer
+                .append(&ledger(1), &(*record).to_owned())
+                .expect("appended");
+            if at == 0 {
+                runs.push(receipt.run_id);
+            }
+            if at + 1 == shipped {
+                assert_eq!(
+                    pump_as(&producer, &consumer, &host, &old),
+                    vec![Outcome::Ok]
+                );
+            }
+        }
+    }
+    assert_eq!(
+        runs.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        4
+    );
+
+    producer.retain(&ENDED, &[]).expect("dropped");
+    let waiting = |producer: &Producer<Text>| -> Vec<String> {
+        producer
+            .refused()
+            .expect("read")
+            .into_iter()
+            .filter(|refusal| refusal.state.contains("wait for a live membership"))
+            .map(|refusal| refusal.state)
+            .collect()
+    };
+    let named = waiting(&producer);
+    assert_eq!(named.len(), 3, "{named:?}");
+    for ((run, records), state) in runs[1..].iter().zip([2, 2, 1]).zip(&named) {
+        assert!(
+            state.starts_with(&format!("{records} record(s) of run {} ", hex(run))),
+            "{state}"
+        );
+    }
+
+    // The next membership takes them; stopped at the third run, then opened again.
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    producer.due(&new).expect_err("the Plane refuses one");
+    assert_eq!(waiting(&producer).len(), 2, "the second run is carried");
+    drop(producer);
+    refusing.store(false, Ordering::SeqCst);
+    let producer = open(refusing);
+    while producer.due(&new).expect("due").is_empty() {}
+    assert!(
+        pump_as(&producer, &consumer, &host, &new)
+            .iter()
+            .all(|outcome| *outcome == Outcome::Ok)
+    );
+    assert_eq!(waiting(&producer), Vec::<String>::new());
+
+    let carried: Vec<([u8; 16], Vec<Vec<u8>>)> = producer
+        .produced_runs(&ledger(1))
+        .expect("read")
+        .into_iter()
+        .filter(|run| !runs.contains(&run.run) && run.last_seq > 0)
+        .map(|run| {
+            let records = producer
+                .produced_records(&ledger(1), &run.run, 1, 10)
+                .expect("read")
+                .records;
+            (
+                run.run,
+                records.into_iter().map(|(_, bytes)| bytes).collect(),
+            )
+        })
+        .collect();
+    let texts: Vec<&[u8]> = carried
+        .iter()
+        .flat_map(|(_, records)| records.iter().map(Vec::as_slice))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            &b"second-2"[..],
+            b"second-3",
+            b"third-1",
+            b"third-2",
+            b"fourth-1"
+        ],
+        "each once, in order, and nothing acknowledged before"
+    );
+    for (run, records) in &carried {
+        assert_eq!(
+            consumer
+                .acked(&ledger(1), host.identity.host_id(), *run)
+                .expect("acked"),
+            records.len() as u64,
+            "at the coordinator"
+        );
+    }
+    let stated = producer.stated.lock().expect("lock");
+    assert!(
+        runs[1..].iter().all(|run| !stated.contains_key(run)),
+        "a carried run is not stated as unshipped"
+    );
+}
+
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with
 /// its runs opened for each hold, the path the consumer takes on a backend any instance may
 /// write: what it keeps between holds is never what decides.
@@ -10749,6 +10887,7 @@ fn the_consumer_tests_pass_with_runs_opened_for_each_hold() {
     records_before_the_first_membership_are_carried_into_its_run_and_ship();
     what_an_ended_membership_never_acknowledged_is_carried_to_the_next_one();
     an_ended_run_of_an_ended_membership_is_carried_too();
+    every_stuck_run_of_an_ended_membership_is_carried_in_order();
 }
 
 /// Iteration 04, WP-31.1 and WP-33.1/33.2: an append wakes the shippers; an ingest that

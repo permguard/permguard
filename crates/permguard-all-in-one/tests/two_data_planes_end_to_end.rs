@@ -18,6 +18,8 @@
 //! mirror alone, recording each decision in its own space's decision log. Every Host, the one with
 //! Data Planes only and of both clusters among them, is ready and ships and reports to the one
 //! Audit and Inventory Plane the Platform Plane names, each of its spaces in its report.
+//! Last, the membership one of them ships under is revoked at its Control Plane: the space joins
+//! again by itself, and what it had recorded and not shipped reaches the Control Plane.
 
 #![allow(clippy::expect_used)]
 
@@ -662,6 +664,120 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             },
         );
     }
+
+    // The way out of a stream that ships nothing more: its membership is revoked at its Control
+    // Plane, and the space joins again by itself. What was recorded and never shipped is carried
+    // into the new membership's run and reaches the Control Plane. The membership that ships gives
+    // the zone keys too, so no decision is answered from when this Host learns of the revocation
+    // until the space has joined again, and decisions go on by themselves then.
+    let cluster = &clusters[1];
+    let token = developer_toward(&first, authority, cluster.data_plane);
+    let decide = || {
+        decided(
+            &first,
+            cluster.data_port,
+            &token,
+            &cluster.zone,
+            &cluster.ledger,
+        )
+        .map(|answer| answer["context"]["id"].as_str().expect("its id").to_owned())
+    };
+    let shipped_under = || {
+        let answered = cli.host(
+            member_operations,
+            &[
+                "host",
+                "--space",
+                cluster.data_plane,
+                "streams",
+                "subscriptions",
+                "data",
+                "decisions",
+                "--resource",
+                &format!(
+                    "plane/data/tenant/platform/profile/native/zone/{}/ledger/{}",
+                    cluster.zone, cluster.ledger
+                ),
+            ],
+        );
+        assert_eq!(answered.status, 0, "{}", answered.said);
+        answered.report["subscriptions"][0]["membership"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let members = |args: &[&str]| {
+        let mut line = vec!["host", "members", "--space", cluster.control];
+        line.extend_from_slice(args);
+        let answered = cli.host(cluster.operations, &line);
+        assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+        answered.report
+    };
+    let arrived = |id: &str| {
+        cli.toward(
+            cluster.control,
+            cluster.port,
+            &[
+                "decisions",
+                "get",
+                id,
+                "--zone",
+                "main",
+                "--ledger",
+                "policies",
+            ],
+        )
+        .status
+            == 0
+    };
+    let left = shipped_under().expect("the membership it ships under");
+    let plan = scratch.0.join("revoke.json");
+    let plan = plan.to_str().expect("UTF-8");
+    members(&[
+        "revoke",
+        "plan",
+        &left,
+        "--reason",
+        "ships nothing more",
+        "--out",
+        plan,
+    ]);
+    // Deciding all along: the last decisions before the first refusal are recorded under a
+    // membership that ships nothing more.
+    let (answered, refused_at, why) = std::thread::scope(|scope| {
+        let deciding = scope.spawn(|| {
+            let started = std::time::Instant::now();
+            let mut answered = Vec::new();
+            loop {
+                match decide() {
+                    Ok(id) => answered.push(id),
+                    Err(why) => return (answered, std::time::Instant::now(), why),
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(120),
+                    "the revocation is never learned"
+                );
+            }
+        });
+        members(&["revoke", "run", &left, "--confirm-file", plan]);
+        deciding.join().expect("decided")
+    });
+    assert!(why.contains("pseudonym key is not held"), "{why}");
+    let last = answered.last().expect("decided before the revocation");
+    assert!(!arrived(last), "recorded, and never shipped");
+    let mut resumed = None;
+    hosts::wait_until(&logs, "a decision once the space joined again", || {
+        resumed = decide().ok();
+        resumed.is_some()
+    });
+    eprintln!(
+        "decisions refused for {:.1} s: {why}",
+        refused_at.elapsed().as_secs_f64()
+    );
+    for id in answered.iter().rev().take(5).chain(&resumed) {
+        hosts::wait_until(&logs, "each decision at its Control Plane", || arrived(id));
+    }
+    let joined = shipped_under().expect("the membership joined again");
+    assert_ne!(joined, left, "a membership of its own");
     running.stop();
 
     // Each Data Plane's space holds its own mirror, its own zone keys and its own decision log,

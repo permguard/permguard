@@ -94,7 +94,7 @@ is cut.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.
   Upgrading seals what is recorded from then on, and does not free a stream already stuck: its first batch stays sealed by the other key set, the ones after it wait behind it, and a decision log that must record refuses decisions once its spool is full.
   For each Data Plane named under `degraded: evidence_shipping` after the upgrade, revoke its membership that ships the evidence at its Control Plane, `permguard host members revoke plan` and `run` with `--space` that Control Plane; it joins again by itself, within the grant that admitted it, or waits for its approval.
-  What waited is then sealed again under the Plane's own keys and reaches the Control Plane, nothing of that run lost; the batches as they were sealed first stay on the Host.
+  What waited is then sealed again under the Plane's own keys and reaches the Control Plane, nothing of it lost; the batches as they were sealed first stay on the Host.
 - **A stream whose next batch the Control Plane cannot verify is shown.**
   `permguard host streams subscriptions` answers `state: paused` with `reason: unverifiable`, before `active` with none, until another answer comes.
   When the key is one the space never held, so that no registration will carry it, the Host is `degraded: evidence_shipping` too, naming the batch, its key and what to do.
@@ -176,6 +176,11 @@ is cut.
   `replace` takes `--space` beside `--host`, and needs it when several spaces of the Host follow a Control Plane: without it, or with one that follows none, it is refused `invalid_argument`, naming those that do.
   It waits for the streams of that space alone; before, another space's unshipped records held it.
   `ReplaceControl` has a field more, `space`, optional, over REST and gRPC.
+- **Every run an ended membership left behind is carried to the Control Plane, not the latest alone.**
+  A stream that ships nothing more begins a run at each revision of its membership, and only the last of them was carried once the membership was revoked: the records of the ones before stayed on the Host.
+  Now each run with records its Control Plane never acknowledged is carried, the oldest first, into the run of the membership the space joins next; one wholly acknowledged is not.
+  A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.
+  A membership revoked under an earlier version has left the acknowledgements of its earlier runs behind, so the one run it had marked is carried, as before.
 
 ## [0.4.4] - 2026-12-30
 
