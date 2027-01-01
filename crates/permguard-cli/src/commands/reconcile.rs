@@ -348,9 +348,8 @@ pub fn reconcile_shared(
     settling: Option<Settling>,
     trace: &Trace,
 ) -> Result<(), Failure> {
-    let backend = super::shared::SharedBackend::connect(server_config, trace)?;
     // Before the fence, whose taking raises the lease's generation.
-    backend.serves_every_space()?;
+    let backend = super::shared::SharedBackend::connect_to_every_space(server_config, trace)?;
     let holder = format!("reconcile/{}", Uuid::from_bytes(rand16()?));
     let fence = permguard_host_postgres_s3::restore::Fence::take(
         &backend.connected,

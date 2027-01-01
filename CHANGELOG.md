@@ -135,6 +135,8 @@ is cut.
   The commands work on the tables of those Planes, and `permguard database` names the others in `not_served`.
   A name in `runtime.planes` that the command line does not know is another product's Plane or one misspelt: each of these commands names it in a warning on the standard error and in `planes_not_known` of its JSON answer, and refuses nothing for it; `restore reconcile`, whose answer is a list, has the warning alone.
   `restore plan`, `restore run` and `restore reconcile` are refused, as usage, while the database keeps a space of a Plane the configuration does not serve; before, every Plane's stores were open to them.
+  They are refused before any table is made, unless the Host's own tables are not at this build's yet: under `storage.postgresql.migrations: auto` those, and the ones of the Planes served, are then brought to it first.
+  `restore reconcile` is refused so, with exit status `64`, also when no space awaits it: before, it answered that every one is settled.
   `migrate import` is refused in the same way a volume that holds a space of such a Plane, before it connects; it makes and asks for the tables of what the configuration serves alone, so the tables `database migrate` made are enough for it.
   `authority bootstrap` with a configuration that does not serve the Authority Plane, and `evidence rotate-cursor-root` with one that does not serve the Control Plane, say so and exit with status `64`.
 - **`permguard migrate import` says what it leaves on the volume.**

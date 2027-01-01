@@ -1635,9 +1635,8 @@ fn plan_shared(
     use permguard_host::operations::plan::LIFETIME;
 
     reason_checked(&reason)?;
-    let backend = SharedBackend::connect(server_config, trace)?;
     // Before the fence: taking it raises the lease's generation, whatever the plan then meets.
-    backend.serves_every_space()?;
+    let backend = SharedBackend::connect_to_every_space(server_config, trace)?;
     no_clone_under_way(backend.shared.restore.as_ref())?;
     // The fence first: the identity's open below records a start.
     let holder = restore_holder()?;
@@ -1801,9 +1800,8 @@ fn run_shared(
     use permguard_host::operations::plan::{LIFETIME, RESTORE};
 
     let now = permguard_core::time::unix_now();
-    let backend = SharedBackend::connect(server_config, trace)?;
     // Before the fence, so the plan is unspent: the configuration may have changed since it.
-    backend.serves_every_space()?;
+    let backend = SharedBackend::connect_to_every_space(server_config, trace)?;
     let receipt = crate::confirm::read_bytes(
         confirm_file,
         "restore receipt",

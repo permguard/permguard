@@ -57,6 +57,11 @@ struct Snapshot {
 impl Snapshot {
     /// The snapshot of the test `test`, or `None` when the run names no servers.
     fn new(test: &str) -> Option<Self> {
+        Self::serving(test, "authority, control, audit, inventory")
+    }
+
+    /// The same, of a server that runs `planes`: the database holds their tables alone.
+    fn serving(test: &str, planes: &str) -> Option<Self> {
         let (Some(server), Some(bucket)) = (
             permguard_host_postgres::testing::server(test),
             permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
@@ -111,7 +116,7 @@ impl Snapshot {
             &config,
             format!(
                 "development_mode: true\nassurance:\n  profile: development\npublic:\n  http: 0.0.0.0:5556\n\
-                 runtime:\n  planes: [authority, control, audit, inventory]\n\
+                 runtime:\n  planes: [{planes}]\n\
                  authorityPlane:\n  public:\n    http:\n      addr: 127.0.0.1:8443\n\
                  auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:9443\n\
                  inventoryPlane:\n  public:\n    http:\n      addr: 127.0.0.1:10443\n\
@@ -660,7 +665,9 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(64), "{said}");
         assert!(
-            said.contains(AUTHORITY) && said.contains("`authority` in `runtime.planes`"),
+            said.contains(AUTHORITY)
+                && said.contains("`authority` in `runtime.planes`")
+                && said.contains("`permguard host spaces remove --server-config <file> --space "),
             "{said}"
         );
         assert_eq!(snapshot.lease_generation(), generation, "{args:?}");
@@ -702,6 +709,63 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
     assert_eq!(snapshot.marker(), Some(marker), "nothing is settled");
     assert_eq!(snapshot.last_start(), started);
     assert_eq!(snapshot.registry(), spaces);
+}
+
+/// Under `auto`, which brings the tables of what the configuration serves to this build's as it
+/// connects, the refusal comes first: the registry is read before any table is made, so the
+/// database gains none of a Plane it kept nothing of.
+#[test]
+fn a_restore_refused_a_space_makes_no_table_first_on_postgresql_and_s3() {
+    let test = "a_restore_refused_a_space_makes_no_table_first_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::serving(test, "authority") else {
+        return;
+    };
+    let scopes = || {
+        snapshot
+            .schema
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query(
+                        "SELECT DISTINCT scope FROM schema_migrations ORDER BY 1",
+                        &[],
+                    )?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect::<Vec<String>>())
+            })
+            .expect("read")
+    };
+    snapshot.start(&[AUTHORITY]);
+    let made = scopes();
+    assert!(!made.contains(&"control".to_owned()), "{made:?}");
+
+    let authority = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let control = authority.replace("planes: [authority]", "planes: [control]");
+    assert_ne!(authority, control);
+    std::fs::write(&snapshot.config, control).expect("the configuration writes");
+    let (plan, unread) = (
+        snapshot.dir.join("restore.plan"),
+        snapshot.dir.join("unread"),
+    );
+    std::fs::write(&unread, "unread").expect("a file");
+    let (plan, unread) = (
+        plan.to_str().expect("utf-8"),
+        unread.to_str().expect("utf-8"),
+    );
+    for args in [
+        &[
+            "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", plan,
+        ][..],
+        &["restore", "run", "--mode", "dr", "--confirm-file", unread][..],
+        &["restore", "reconcile"][..],
+    ] {
+        let refused = snapshot.run(args);
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(64), "{args:?}: {said}");
+        assert!(said.contains(AUTHORITY), "{args:?}: {said}");
+        assert_eq!(scopes(), made, "{args:?}");
+    }
 }
 
 /// A name of `runtime.planes` this command line does not know is in the answer of every offline

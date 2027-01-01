@@ -1795,7 +1795,12 @@ fn an_import_is_refused_a_space_of_a_plane_not_served() {
             AUTHORITY,
             "`authority` in `runtime.planes`",
             "with a listener",
-            &format!("`permguard host spaces remove --space {space}`"),
+            &format!(
+                "`permguard host spaces remove --volume {} --space {space}`",
+                snapshot.volume.display()
+            ),
+            // Beside one that names a backend, it would act on the database.
+            "without `--server-config`",
         ] {
             assert!(said.contains(told), "{planes}: `{told}` in {said}");
         }

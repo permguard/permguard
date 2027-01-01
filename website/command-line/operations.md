@@ -328,6 +328,7 @@ The configuration names the Planes its server runs in `runtime.planes`, as every
 It works on the tables of those Planes alone.
 A name in `runtime.planes` that the command line does not know, a Plane of another product or one misspelt, is in a warning and in `planes_not_known` of the JSON answer, and refuses nothing.
 A restore and a reconcile cover every space of the Host, so they are refused while the database keeps a space of a Plane the configuration does not serve.
+They are refused before any table is made; only where the Host's own tables are not at this build's yet, and `storage.postgresql.migrations` is `auto`, are those and the tables of the Planes served brought to it first.
 
 Given with `--volume` too, they still act on the database: the server reads no volume.
 `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.

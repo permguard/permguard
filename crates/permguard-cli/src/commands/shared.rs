@@ -378,21 +378,36 @@ fn serves_every_space_of(
         .map(Option::unwrap_or_default)
         .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))?;
     match crate::backend::unserved(served, &spaces) {
-        Some((space, scope)) => Err(space_not_served("the volume", space, scope)),
+        // The volume's alone: beside the configuration of a backend, the command would act on the
+        // space of the backend.
+        Some((space, scope)) => Err(space_not_served(
+            "the volume",
+            &format!("--volume {}", volume.root().display()),
+            ", without `--server-config`, which would name the backend's space",
+            space,
+            scope,
+        )),
         None => Ok(()),
     }
 }
 
 /// The refusal of a command on every space of a Host, `held_by` what keeps them, for `space`, whose
-/// Plane `scope` the configuration does not serve: what to do for each reason it may be so.
+/// Plane `scope` the configuration does not serve: what to do for each reason it may be so. A space
+/// gone for good is removed from what `target` names, as `beside` says.
 #[cfg(feature = "shared-backend")]
-fn space_not_served(held_by: &str, space: &permguard_host::spaces::Space, scope: &str) -> Failure {
+fn space_not_served(
+    held_by: &str,
+    target: &str,
+    beside: &str,
+    space: &permguard_host::spaces::Space,
+    scope: &str,
+) -> Failure {
     Failure::usage(format!(
         "{held_by} keeps the space {}, and the configuration does not serve its Plane: nothing is \
          done to some of a Host's spaces alone. Name the configuration its server starts with, \
          `{scope}` in `runtime.planes` and the Plane's section beside it, with a listener: without \
          one the Plane is dormant, and not served. When the Plane is gone for good, remove its \
-         space first, `permguard host spaces remove --space {}`",
+         space first, `permguard host spaces remove {target} --space {}`{beside}",
         space.identifier(),
         space.plane_id()
     ))
@@ -874,6 +889,36 @@ pub(crate) fn remove_space(
     Err(unsupported(&config_of(server_config)?))
 }
 
+/// The registry of spaces the backend of `config` keeps, its tables neither made nor changed:
+/// `None` when the Host's own are not at this build's.
+#[cfg(feature = "shared-backend")]
+fn registry_as_it_is(
+    config: &permguard_core::Config,
+) -> Result<Option<permguard_host::spaces::Spaces>, Failure> {
+    let secrets = permguard_offline::factories::secret_store_for(config)
+        .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
+    let opening = |error: String| {
+        Failure::unavailable(format!(
+            "opening the `{}` storage backend: {error}",
+            config.storage_backend().as_str()
+        ))
+    };
+    let database = permguard_host_postgres_s3::database(config, secrets.as_deref())
+        .map_err(|error| opening(format!("{error:#}")))?;
+    let host = permguard_host_postgres_s3::schemas(&[]);
+    let host = permguard_host_postgres_s3::tables::statuses(&database, &host)
+        .map_err(|error| opening(format!("{error:#}")))?;
+    if !host
+        .iter()
+        .all(permguard_database::schema::Status::current_with_build)
+    {
+        return Ok(None);
+    }
+    permguard_host_postgres_s3::SharedSpaces::read(&database)
+        .map(Some)
+        .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))
+}
+
 /// The backend of a Host on `postgresql-s3`, connected from the server's configuration, the schema
 /// brought to this build's, nothing of the Host opened yet: what an offline command holds the
 /// Host's lease over before it opens the Host ([`SharedBackend::open`]), as a restore proves its
@@ -921,6 +966,29 @@ impl SharedBackend {
         )
     }
 
+    /// [`Self::connect`], for a command on every space the Host keeps, refused while the
+    /// configuration does not serve the Plane of one: the stores of that one would not be open.
+    ///
+    /// Under `auto`, connecting makes the tables of what the configuration serves, so the registry
+    /// is read before it does, whenever the Host's own tables are at this build's. Where they are
+    /// not, they are brought to it first, with those of the Planes served: no older registry is
+    /// read.
+    pub(crate) fn connect_to_every_space(
+        server_config: Option<&Path>,
+        trace: &crate::trace::Trace,
+    ) -> Result<Self, Failure> {
+        let config = shared_config(server_config, "name the volume with --volume <dir>")?;
+        let served = served(&config)?;
+        if let Some(spaces) = registry_as_it_is(&config)?
+            && let Some((space, scope)) = crate::backend::unserved(&served, &spaces)
+        {
+            return Err(Self::space_not_served(&config, space, scope));
+        }
+        let backend = Self::of(config, trace)?;
+        backend.serves_every_space()?;
+        Ok(backend)
+    }
+
     /// The backend `config` names, for a command that connects again with what it read already.
     pub(crate) fn of(
         config: permguard_core::Config,
@@ -940,7 +1008,7 @@ impl SharedBackend {
 
     /// Refuses a backend that keeps a space of a Plane the configuration does not serve: a restore
     /// covers every space the Host keeps, and the stores of that one are not open.
-    pub(crate) fn serves_every_space(&self) -> Result<(), Failure> {
+    fn serves_every_space(&self) -> Result<(), Failure> {
         let spaces = (self.shared.spaces)()
             .load()
             .map(Option::unwrap_or_default)
@@ -948,13 +1016,23 @@ impl SharedBackend {
                 Failure::unavailable(format!("reading the space registry: {error}"))
             })?;
         match crate::backend::unserved(&served(&self.config)?, &spaces) {
-            Some((space, scope)) => Err(space_not_served(
-                &format!("the `{}` backend", self.shared.backend),
-                space,
-                scope,
-            )),
+            Some((space, scope)) => Err(Self::space_not_served(&self.config, space, scope)),
             None => Ok(()),
         }
+    }
+
+    fn space_not_served(
+        config: &permguard_core::Config,
+        space: &permguard_host::spaces::Space,
+        scope: &str,
+    ) -> Failure {
+        space_not_served(
+            &format!("the `{}` backend", config.storage_backend().as_str()),
+            "--server-config <file>",
+            "",
+            space,
+            scope,
+        )
     }
 
     /// Opens the Host the backend keeps. The identity's open records a start, as a volume's
