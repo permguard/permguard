@@ -5408,6 +5408,15 @@ fn the_authority_plane_has_its_own_identity_volume_service_and_policy() {
             "{kind}"
         );
     }
+    // Whole: a port more is one the policy opens to everybody, and a rule less one nobody reaches.
+    let open: Vec<Value> = [8443, 5443, 5444]
+        .iter()
+        .map(|port| json!({ "ports": [{ "port": port, "protocol": "TCP" }] }))
+        .collect();
+    assert_eq!(
+        rendered.get("NetworkPolicy", name)["spec"]["ingress"],
+        Value::Array(open)
+    );
     assert_eq!(
         service["spec"]["selector"]["app.kubernetes.io/component"],
         "authority-plane"
@@ -5686,8 +5695,9 @@ fn two_hosts_on_one_schema_or_one_prefix_are_refused() {
 
 /// D-029: each workload's server takes the sections of its own Plane, so a section of another
 /// Plane, and another Plane named in `runtime.planes`, are refused at render, where it is stated,
-/// with the workloads that take it. The chart's list is held to the configurations the servers
-/// ship, so a section added to one and not to the other fails here.
+/// with the workloads that take it. The sections are those the servers know: the ones the core
+/// types (`KNOWN_SECTIONS`) and the ones a Plane ships in its configuration, so a section one of
+/// them gains is judged here, as a Plane's or as every Host's, before the chart takes it in silence.
 #[test]
 fn a_section_its_server_refuses_is_refused_at_render() {
     const OWNED: [&str; 10] = [
@@ -5701,6 +5711,30 @@ fn a_section_its_server_refuses_is_refused_at_render() {
         "membership",
         "notp",
         "tenants",
+    ];
+    // What every Host's server reads, whichever Plane it runs.
+    const EVERY_HOSTS: [&str; 21] = [
+        "admin",
+        "assurance",
+        "audit",
+        "credential",
+        "dpop",
+        "host",
+        "inventory",
+        "limits",
+        "log",
+        "objectives",
+        "operations",
+        "peer",
+        "platform",
+        "public",
+        "revocation",
+        "runtime",
+        "shutdown",
+        "storage",
+        "telemetry",
+        "time",
+        "tls",
     ];
     // What a server's shipped configuration still names of another Plane, to go with the sections
     // its server stops reading (WP-07, and the Control Plane's offer of an Authority Plane).
@@ -5740,8 +5774,8 @@ fn a_section_its_server_refuses_is_refused_at_render() {
             beside(workload, &extra)
         }
     };
-    for (workload, takes) in &taken {
-        let label = if *workload == "dataPlane" {
+    let judge = |workload: &str, takes: &[&str]| {
+        let label = if workload == "dataPlane" {
             "dataPlane.groups[default]"
         } else {
             workload
@@ -5752,7 +5786,7 @@ fn a_section_its_server_refuses_is_refused_at_render() {
                 continue;
             }
             // The old place of the Authority Plane's settings has a message of its own.
-            if (*workload, section) == ("controlPlane", "authorityPlane") {
+            if (workload, section) == ("controlPlane", "authorityPlane") {
                 continue;
             }
             refused(
@@ -5760,7 +5794,12 @@ fn a_section_its_server_refuses_is_refused_at_render() {
                 &format!("{label}.extraConfig states `{section}`, which its server does not take"),
             );
         }
-    }
+    };
+    std::thread::scope(|scope| {
+        for (workload, takes) in &taken {
+            scope.spawn(|| judge(workload, takes));
+        }
+    });
     let refusal = render_with(&stated("auditPlane", "membership"), &[])
         .err()
         .expect("refused");
@@ -5770,39 +5809,90 @@ fn a_section_its_server_refuses_is_refused_at_render() {
         "{refusal}"
     );
 
-    // What each server ships in its configuration, written or offered in a comment.
+    // What each server ships in its configuration, written or offered in a comment: a line that
+    // opens a section and nothing more.
+    let source = |path: &str| {
+        let path = chart().join("../..").join(path);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let mut known: BTreeSet<String> = BTreeSet::new();
     for (workload, takes) in &taken {
         let component = workload.trim_end_matches("Plane");
-        let path = chart().join(format!(
-            "../../crates/permguard-{component}-plane/config.template.yml"
-        ));
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let shipped: BTreeSet<&str> = text
+        let path = format!("crates/permguard-{component}-plane/config.template.yml");
+        let shipped: BTreeSet<String> = source(&path)
             .lines()
-            .filter_map(|line| {
-                let line = line.strip_prefix("# ").unwrap_or(line);
-                OWNED
-                    .into_iter()
-                    .find(|section| line.strip_prefix(section) == Some(":"))
+            .filter_map(|line| line.strip_prefix("# ").unwrap_or(line).strip_suffix(':'))
+            .filter(|section| {
+                section.starts_with(|first: char| first.is_ascii_lowercase())
+                    && section.chars().all(|of| of.is_ascii_alphanumeric())
             })
+            .map(str::to_owned)
             .collect();
         assert!(
-            shipped.contains(workload),
-            "{}: its own section: {shipped:?}",
-            path.display()
+            shipped.contains(*workload),
+            "{path}: its own section: {shipped:?}"
         );
-        for section in shipped {
+        for section in shipped
+            .iter()
+            .filter(|section| OWNED.contains(&section.as_str()))
+        {
             // Still written there, and read by no Plane but the Control and the Data Plane.
             if STILL_SHIPPED.contains(&(workload, section)) {
                 continue;
             }
             assert!(
-                takes.contains(&section),
-                "{} ships `{section}` and the chart refuses it of {workload}",
-                path.display()
+                takes.contains(&section.as_str()),
+                "{path} ships `{section}` and the chart refuses it of {workload}"
             );
         }
+        for (_, section) in STILL_SHIPPED.iter().filter(|(of, _)| of == workload) {
+            assert!(
+                shipped.contains(*section) && !takes.contains(section),
+                "{path} no longer ships `{section}`, or its server takes it: STILL_SHIPPED is stale"
+            );
+        }
+        known.extend(shipped);
+    }
+    let core = source("crates/permguard-core/src/config_file.rs");
+    let (_, core) = core
+        .split_once("const KNOWN_SECTIONS: [&str; ")
+        .expect("the core names the sections it types");
+    let (core, _) = core.split_once("];").expect("the list ends");
+    let core: BTreeSet<String> = core
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect();
+    assert!(core.len() > 15 && core.contains("experimental"), "{core:?}");
+    known.extend(core);
+    let judged: BTreeSet<String> = OWNED
+        .into_iter()
+        .chain(EVERY_HOSTS)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        judged.len(),
+        OWNED.len() + EVERY_HOSTS.len(),
+        "no section is both a Plane's and every Host's"
+    );
+    assert_eq!(
+        known, judged,
+        "the sections the servers know, and those judged here: a new one is a Plane's, in the chart's list too (`checks.yaml`), or every Host's"
+    );
+    // Every Host's, in every workload; `telemetry`, the older spelling of `host`, is refused by name.
+    let every: Vec<String> = EVERY_HOSTS
+        .iter()
+        .filter(|section| **section != "telemetry")
+        .map(|section| format!("{section}: {{}}"))
+        .collect();
+    let every = format!("extraConfig: {{ {} }}", every.join(", "));
+    for workload in taken.keys() {
+        render(&if *workload == "dataPlane" {
+            format!("{SHARED_PLANES}dataPlane: {{ {every} }}\n")
+        } else {
+            beside(workload, &every)
+        });
     }
 
     // `runtime.planes` of a workload that is not the all-in-one: its own Plane, or nothing.
@@ -6109,29 +6199,34 @@ fn a_control_plane_may_take_an_svid_and_the_trust_root_may_not() {
 /// beside another product's, keeps none, and its custody is asked for of the Authority Plane alone.
 #[test]
 fn a_regulated_control_plane_keeps_no_tokens_ring() {
-    let regulated = "\
-controlPlane:
-  assurance:
-    profile: regulated
-    custody:
-      provider: pkcs11
-      pkcs11: { module: /m.so, tokenLabel: t, pinRef: p }
-";
-    for beside in [
-        String::new(),
+    let regulated = |plane: &str, custody: &str| {
         format!(
-            "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ url: \"https://ap.example:8443\" }}\n"
-        ),
-    ] {
-        let refusal = render_with(&format!("{regulated}{beside}"), &[]).err();
-        // Whatever else `regulated` asks for, it is never the tokens' ring of this workload.
-        if let Some(refusal) = &refusal {
-            assert!(!refusal.contains("authority.tokens"), "{refusal}");
-        }
+            "{plane}:\n  assurance:\n    profile: regulated\n    custody:\n      {custody}\n      pkcs11: {{ module: /m.so, tokenLabel: t, pinRef: p }}\n"
+        )
+    };
+    // The Host's custody in a file, and each ring the Control Plane keeps in the token: of the
+    // tokens' ring nothing is stated, so a workload that kept one would be refused for it first.
+    const BUT_THE_TOKENS: &str = "provider: file\n      identity: pkcs11\n      operations: pkcs11";
+    let external = format!(
+        "authorityPlane: {{ enabled: false }}\n{PLATFORM_PLANE}  authority: {{ url: \"https://ap.example:8443\" }}\n"
+    );
+    for beside in ["", &external] {
+        refused(
+            &format!("{}{beside}", regulated("controlPlane", BUT_THE_TOKENS)),
+            "controlPlane: the `regulated` profile keeps `control.attest` and `data.attest`, which take the Host's custody, in HSM or KMS custody",
+        );
+        let rendered = render_verified(&format!(
+            "{}{beside}dataPlane: {{ enabled: false }}\n",
+            regulated("controlPlane", "provider: pkcs11")
+        ));
+        let control = rendered.config("permguard-control-plane").to_string();
+        assert!(!control.contains("tokens"), "{control}");
     }
-    let rendered = render_verified(&format!("{regulated}dataPlane: {{ enabled: false }}\n"));
-    let control = rendered.config("permguard-control-plane").to_string();
-    assert!(!control.contains("tokens"), "{control}");
+    // The Authority Plane is asked for it, in the same words.
+    refused(
+        &regulated("authorityPlane", BUT_THE_TOKENS),
+        "authorityPlane: the `regulated` profile keeps `authority.tokens` in HSM or KMS custody (pkcs11 or kms), and its custody is `file`",
+    );
 }
 
 /// The chart renders an autoscaler for the Control Plane and for the groups alone: turned on for
