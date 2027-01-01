@@ -158,6 +158,9 @@ impl Shipped {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_core::config::SETTING_AUDIT_RETENTION_SECURITY;
+    use permguard_host::audit::ship::{Acked, Shipped as Acknowledged, Shipper};
+    use permguard_host::audit::{Class, HOST};
     use permguard_host::composition::Opened;
 
     use super::super::testing::TestHost;
@@ -255,5 +258,82 @@ mod tests {
         composition
             .open_capabilities(&declared, &storage, &identified)
             .expect("the next start");
+    }
+
+    /// A day of a trail past its retention is kept until the Audit Plane acknowledged the seal that
+    /// closes it, and goes then (Audit Plane, Retention).
+    #[test]
+    fn a_day_is_kept_until_the_audit_plane_acknowledged_it() {
+        let host = TestHost::new("capabilities-unshipped");
+        let composition = composition(&host);
+        let (wall, storage, identified) =
+            host.identified_at_will(&composition, &[(SETTING_AUDIT_RETENTION_SECURITY, "24h")]);
+        let declared = [Declaration::new("data")];
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+        let trails = &identified.trails;
+        // `None` once retention deleted a part of the trail.
+        let kept = || {
+            trails
+                .holds(Class::Security, HOST, &[])
+                .expect("the trail reads")
+                .is_some()
+        };
+
+        // What seals the days signs from its first pass on, which the run makes.
+        let ring = capabilities.rings.operations.as_ref().expect("the ring");
+        ring.maintain_now().expect("its first key signs");
+        wall.jump(4 * 86_400);
+        let sealed = trails.sweep().expect("swept");
+        assert!(kept(), "nothing is acknowledged");
+        let acknowledged = Acked {
+            audit_plane:
+                "permguard://cluster.local/global/local-region/platform/audit-plane/default"
+                    .parse()
+                    .expect("an identifier"),
+            through: None,
+            seal: Some((sealed[0].clone(), [0; 32])),
+        };
+        let trail = format!("{}:{HOST}", Class::Security.as_str());
+        capabilities
+            .shipped
+            .store
+            .store(&Acknowledged(BTreeMap::from([(
+                (Shipper::Host, trail),
+                acknowledged,
+            )])))
+            .expect("kept");
+        trails.sweep().expect("swept");
+        assert!(!kept(), "its seal is acknowledged");
+    }
+
+    /// What a Plane's streams are kept by reads the memberships this Host opened after them.
+    #[test]
+    fn a_planes_retention_is_handed_the_memberships() {
+        let host = TestHost::new("capabilities-retention");
+        let composition = host
+            .with_data_plane(Declaration::receives_imports)
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
+            .with_plane_open(
+                "data",
+                Arc::new(|opening| {
+                    let streams = opening.streams.as_ref().expect("the Host's ring");
+                    Ok(Opened::with_state(Arc::clone(streams.retention)))
+                }),
+            );
+        let (storage, identified) = host.identified(&composition);
+        let capabilities = composition
+            .open_capabilities(&[Declaration::new("data")], &storage, &identified)
+            .expect("the capabilities");
+
+        let side = capabilities.memberships.sides.iter().next().expect("one");
+        let side = Arc::downgrade(&side.store);
+        let retention = capabilities.planes.states["data"].clone().expect("held");
+        drop(capabilities);
+
+        assert!(side.upgrade().is_some(), "the retention reads them");
+        drop(retention);
+        assert!(side.upgrade().is_none(), "and nothing else does");
     }
 }
