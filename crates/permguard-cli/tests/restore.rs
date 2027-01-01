@@ -1690,6 +1690,44 @@ fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
 }
 
+/// An import carries a Host whole: with a configuration that does not serve the Plane of a space the
+/// volume holds, whether `runtime.planes` leaves it out or it has no listener, it is a usage error,
+/// exit 64, before the database is asked for anything and with the volume as it was. The refusal
+/// names the space and each way out.
+#[test]
+fn an_import_is_refused_a_space_of_a_plane_not_served() {
+    let snapshot = Snapshot::new("import-not-served", "");
+    let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let space = spaces_of(&snapshot.volume, &[AUTHORITY])
+        .iter()
+        .next()
+        .expect("its space")
+        .plane_id();
+    let before = tree(&snapshot.volume);
+    for planes in ["[control]", "[control, authority]"] {
+        std::fs::write(
+            &snapshot.config,
+            format!(
+                "{text}{UNREACHABLE_BACKEND}working_dir: {}\nruntime:\n  planes: {planes}\n",
+                snapshot.volume.display()
+            ),
+        )
+        .expect("the configuration writes");
+        let refused = snapshot.run(&["migrate", "import"]);
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(64), "{planes}: {said}");
+        for told in [
+            AUTHORITY,
+            "`authority` in `runtime.planes`",
+            "with a listener",
+            &format!("`permguard host spaces remove --space {space}`"),
+        ] {
+            assert!(said.contains(told), "{planes}: `{told}` in {said}");
+        }
+        assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
+    }
+}
+
 /// A Host runs several Control Planes and several Data Planes, each kind's section then a list, one
 /// entry per space. Every offline command that reads the server's configuration reads that one as
 /// it reads the configuration of a Host that runs one of each, over a volume and over a shared

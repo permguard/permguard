@@ -1214,7 +1214,9 @@ permguard migrate import --volume /var/lib/permguard --server-config /etc/permgu
 ```
 
 The server that imported starts on the backend as the same Host: its identity, keys, memberships, catalog and ledgers come with it.
-What an Audit Plane or an Inventory Plane keeps is not carried: the import warns `storage.import_left` for each, and it starts empty on the backend.
+The import works on the tables of the Planes the configuration serves, which it names in `runtime.planes`: where an operator makes them, run `database migrate` first.
+A volume that holds a space of a Plane the configuration does not serve is refused with status `64`, before anything is written, except a Data Plane's.
+What a Data Plane keeps stays on its volume, and what an Audit Plane or an Inventory Plane keeps is not carried, so each of the last two starts empty on the backend: the import warns of each, and lists them in `left` of its JSON answer.
 
 ## database
 

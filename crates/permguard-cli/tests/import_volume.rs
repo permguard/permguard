@@ -685,3 +685,172 @@ fn an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Writes the secrets and the configuration of the server of the volume `root` below `dir`, one on
+/// files and one on the backend, whose tables an operator migrates and which serves `planes`.
+fn configurations(
+    dir: &std::path::Path,
+    root: &std::path::Path,
+    database: &permguard_postgres::Config,
+    bucket: &permguard_s3::Config,
+    planes: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let secrets = dir.join("secrets");
+    std::fs::create_dir_all(&secrets).expect("the secrets directory");
+    for (name, value) in [
+        (
+            "postgres-password",
+            database.password.clone().unwrap_or_default(),
+        ),
+        ("s3-secret", bucket.secret.to_string()),
+        ("kek", "0123456789abcdef0123456789abcdef".to_owned()),
+    ] {
+        let path = secrets.join(name);
+        std::fs::write(&path, value).expect("a secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("owner-only");
+        }
+    }
+    let (scheme, ca) = match std::env::var("PERMGUARD_TEST_S3_CA") {
+        Ok(ca) => ("https", format!("    ca: {ca}\n")),
+        Err(_) => ("http", String::new()),
+    };
+    let host = format!(
+        "development_mode: true\nassurance:\n  profile: development\npublic:\n  \
+         http: 0.0.0.0:5556\nworking_dir: {}\nruntime:\n  planes: {planes}\n\
+         operations:\n  secrets:\n    provider: directory\n    directory: {}\n  \
+         keys:\n    custody: file\n    kek_ref: kek\n",
+        root.display(),
+        secrets.display(),
+    );
+    let backend = format!(
+        "storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {}\n    port: {}\n    \
+         database: {}\n    user: {}\n    password_ref: postgres-password\n    schema: {}\n    \
+         tls: disabled\n    migrations: manual\n  s3:\n    endpoint: {scheme}://{}:{}\n    \
+         region: {}\n    bucket: {}\n    prefix: {}\n    access_key: {}\n    \
+         secret_ref: s3-secret\n    encryption: none\n{ca}",
+        database.host,
+        database.port,
+        database.database,
+        database.user,
+        database.schema.as_deref().expect("a schema"),
+        bucket.host,
+        bucket.port,
+        bucket.region,
+        bucket.bucket,
+        bucket.prefix,
+        bucket.access_key,
+    );
+    let (on_files, on_the_backend) = (dir.join("files.yml"), dir.join("server.yml"));
+    std::fs::write(&on_files, &host).expect("the configuration writes");
+    std::fs::write(&on_the_backend, format!("{host}{backend}")).expect("the configuration writes");
+    (on_files, on_the_backend)
+}
+
+/// From `production` up an operator makes the tables and then imports: `database migrate` makes
+/// those of what the configuration serves, and the import asks for those alone. A space of the Data
+/// Plane, which keeps its state on its own volume, is left there and said, in a warning and in the
+/// answer; every other of the volume's is served, and carried.
+#[test]
+fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() {
+    const CONTROL: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/billing";
+    const DATA: &str = "permguard://cluster.local/global/local-region/platform/data-plane/billing";
+
+    let test = "a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (
+        server(test),
+        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
+    ) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("permguard-import-manual-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("volume");
+    let schema = permguard_postgres::testing::scratch_with(&server, 2);
+    let database =
+        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let bucket = permguard_s3::Config {
+        prefix: format!("import-{}/", schema.schema),
+        ..bucket
+    };
+    let (on_files, on_the_backend) =
+        configurations(&dir, &root, &database, &bucket, "[control, data]");
+    let run = |config: &std::path::Path, args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let ran = command
+            .arg("-w")
+            .arg(&dir)
+            .args(["-o", "json"])
+            .args(args)
+            .arg("--server-config")
+            .arg(config)
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("the binary runs");
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "{args:?}: {said}");
+        let answer: serde_json::Value =
+            serde_json::from_slice(&ran.stdout).expect("the JSON output parses");
+        (answer, said)
+    };
+    let volume = root.to_str().expect("a path");
+    run(
+        &on_files,
+        &["host", "identity", "provision", "--volume", volume],
+    );
+    let data = {
+        let held = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let named = [CONTROL, DATA].map(|plane| {
+            permguard_core::identifier::PermguardId::parse(plane).expect("an identifier")
+        });
+        let spaces = permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&held),
+            &named,
+            NOW * 1_000,
+        )
+        .expect("the registry")
+        .spaces;
+        let data = spaces.of(&named[1]).expect("its space").plane_id();
+        for space in spaces.iter() {
+            permguard_host::spaces::state_dir(&root, space).expect("its data");
+        }
+        data
+    };
+
+    let (migrated, _) = run(
+        &on_the_backend,
+        &["database", "migrate", "--backup", "snap-1"],
+    );
+    assert_eq!(migrated["mode"], "manual");
+    let (imported, said) = run(&on_the_backend, &["migrate", "import", "--volume", volume]);
+    let left = imported["left"].as_array().expect("what is left");
+    assert_eq!(left.len(), 1, "{imported}");
+    assert_eq!(left[0]["space"], data.to_string());
+    let what = left[0]["what"].as_str().expect("said");
+    assert!(what.contains(DATA), "{what}");
+    assert!(said.contains(&format!("warning: {what}")), "{said}");
+
+    let held: Vec<String> = schema
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT DISTINCT scope FROM schema_migrations ORDER BY scope",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("read");
+    assert_eq!(held, ["control", "host"], "the tables of what is served");
+    let spaces = permguard_host_postgres::host_state::SharedSpaces::read(&schema.database)
+        .expect("the registry");
+    assert_eq!(spaces.iter().count(), 2, "the registry is the volume's");
+    let _ = std::fs::remove_dir_all(dir);
+}

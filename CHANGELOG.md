@@ -131,7 +131,12 @@ is cut.
   The Control Plane's shipped configurations now name `control` there, as those of the other Planes name theirs; to run the Authority Plane beside it, add `authority` to that list.
   The commands work on the tables of those Planes, and `permguard database` names the others in `not_served`.
   `restore plan`, `restore run` and `restore reconcile` are refused, as usage, while the database keeps a space of a Plane the configuration does not serve; before, every Plane's stores were open to them.
+  `migrate import` is refused in the same way a volume that holds a space of such a Plane, before it connects; it makes and asks for the tables of what the configuration serves alone, so the tables `database migrate` made are enough for it.
   `authority bootstrap` with a configuration that does not serve the Authority Plane, and `evidence rotate-cursor-root` with one that does not serve the Control Plane, say so and exit with status `64`.
+- **`permguard migrate import` says what it leaves on the volume.**
+  Each space of an Audit Plane, an Inventory Plane or a Data Plane, whose state it does not carry, and the held status lists that do not verify, are named in a warning on the standard error and in `left` of the JSON answer.
+  Before, the command said nothing: `storage.import_left` was an event no output of it showed, and a space of a Data Plane was not among them.
+  For Rust callers, `permguard_host_postgres_s3::import::Imported` has the field `left`.
 - **A database another release set up is told as one.**
   Its first migration is compared before any other, so it is no longer refused as one a newer release migrated, and the refusal says what to do: `the database was set up by Permguard 0.4.4 or earlier, and this release does not read it`.
   `permguard database status` says `set up by another release`, and answers `set_up_otherwise: true` in JSON, where `missing`, `changed` and `newer` are then absent; its exit status is `2`, as for any tables that are not the build's.

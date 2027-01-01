@@ -186,12 +186,23 @@ pub(crate) struct Imported {
     /// The volume's id, which the deployment keeps and the Host identity names.
     deployment: String,
     stores: Vec<ImportedStore>,
+    /// What stays on the volume, each warned of.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left: Vec<StateLeft>,
 }
 
 #[derive(Debug, serde::Serialize)]
 struct ImportedStore {
     store: &'static str,
     records: usize,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct StateLeft {
+    /// The space it is of, by its plane id; absent for the Host's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<String>,
+    what: String,
 }
 
 impl crate::output::Report for Imported {
@@ -235,7 +246,7 @@ fn imported(
     volume: &Path,
     trace: &crate::trace::Trace,
 ) -> Result<Imported, Failure> {
-    served(config)?;
+    let served = served(config)?;
     let held = super::host::claim(volume, trace)?;
     let host_id = permguard_host::identity::host_id_of(&held)
         .map_err(|error| Failure::unavailable(format!("reading the Host identity: {error}")))?
@@ -250,15 +261,19 @@ fn imported(
     let sealer = custodian
         .sealer(host_id)
         .map_err(|error| Failure::usage(format!("the custody of the secrets: {error}")))?;
-    let connected = connected(config, PLANES)?;
+    serves_every_space_of(&held, &served)?;
+    let connected = connected(config, &served)?;
     let import = permguard_host_postgres_s3::import::Import {
         config,
         volume: &held,
         connected: &connected,
         sealer: &std::sync::Arc::new(sealer),
     };
-    let imported = permguard_host_postgres_s3::import::volume(&import, PLANES)
+    let imported = permguard_host_postgres_s3::import::volume(&import, &served)
         .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
+    for left in &imported.left {
+        crate::trace::warn(&left.what);
+    }
     trace.say(format!(
         "imported {} store(s) of the volume",
         imported.stores.len()
@@ -270,7 +285,50 @@ fn imported(
             .into_iter()
             .map(|(store, records)| ImportedStore { store, records })
             .collect(),
+        left: imported
+            .left
+            .into_iter()
+            .map(|left| StateLeft {
+                space: left.space.map(|space| space.to_string()),
+                what: left.what,
+            })
+            .collect(),
     })
+}
+
+/// Refuses a stopped volume that holds a space of a Plane that keeps its state on the backend and
+/// is not among `served`: the import makes and reads the tables of what the server runs alone, and
+/// leaves no space of a Host behind without being told.
+#[cfg(feature = "shared-backend")]
+fn serves_every_space_of(
+    volume: &permguard_host_core::storage::volume::Volume,
+    served: &[Owner],
+) -> Result<(), Failure> {
+    use permguard_host::spaces::SpaceStore as _;
+
+    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+        .load()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))?;
+    match crate::backend::unserved(served, &spaces) {
+        Some((space, scope)) => Err(space_not_served("the volume", space, scope)),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of a command on every space of a Host, `held_by` what keeps them, for `space`, whose
+/// Plane `scope` the configuration does not serve: what to do for each reason it may be so.
+#[cfg(feature = "shared-backend")]
+fn space_not_served(held_by: &str, space: &permguard_host::spaces::Space, scope: &str) -> Failure {
+    Failure::usage(format!(
+        "{held_by} keeps the space {}, and the configuration does not serve its Plane: nothing is \
+         done to some of a Host's spaces alone. Name the configuration its server starts with, \
+         `{scope}` in `runtime.planes` and the Plane's section beside it, with a listener: without \
+         one the Plane is dormant, and not served. When the Plane is gone for good, remove its \
+         space first, `permguard host spaces remove --space {}`",
+        space.identifier(),
+        space.plane_id()
+    ))
 }
 
 #[cfg(not(feature = "shared-backend"))]
@@ -817,16 +875,14 @@ impl SharedBackend {
             .map_err(|error| {
                 Failure::unavailable(format!("reading the space registry: {error}"))
             })?;
-        let Some((space, scope)) = crate::backend::unserved(&served(&self.config)?, &spaces) else {
-            return Ok(());
-        };
-        Err(Failure::usage(format!(
-            "the `{}` backend keeps the space {}, and the configuration does not serve its Plane: \
-             nothing is done to some of a Host's spaces alone; name the configuration its server \
-             starts with, `{scope}` in `runtime.planes` and the Plane's section beside it",
-            self.shared.backend,
-            space.identifier()
-        )))
+        match crate::backend::unserved(&served(&self.config)?, &spaces) {
+            Some((space, scope)) => Err(space_not_served(
+                &format!("the `{}` backend", self.shared.backend),
+                space,
+                scope,
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Opens the Host the backend keeps. The identity's open records a start, as a volume's

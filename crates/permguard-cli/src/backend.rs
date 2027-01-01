@@ -11,8 +11,7 @@ use permguard_host_postgres_s3::{Owner, OwnerOf};
 
 /// Every Plane that keeps its state on the backend, in the order their tables are migrated, the
 /// Host's before them (`1-architecture/8` The schema, by owner). A command reads and migrates the
-/// tables of those the configuration serves ([`permguard_host_postgres_s3::served`]); an import
-/// carries, and a backup is verified over, them all.
+/// tables of those the configuration serves ([`permguard_host_postgres_s3::served`]) alone.
 pub const PLANES: &[Owner] = &[
     permguard_authority_plane_postgres_s3::PLANE,
     permguard_control_plane_postgres_s3::PLANE,

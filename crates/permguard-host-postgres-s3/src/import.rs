@@ -13,8 +13,9 @@
 //! | completed   | the deployment cleared last: a start refuses a database an import did not complete   |
 //!
 //! What is not carried is what the backend's own rules leave behind (decision X117): what a deleted
-//! zone or ledger left, temporaries, a frame's claim, and the Data Plane's state. A Plane whose adapter
-//! carries nothing is said, with its space, for a volume that keeps one.
+//! zone or ledger left, temporaries, a frame's claim. What a space holds stays on the volume when its
+//! Plane's adapter carries nothing, or when none of the Planes given keeps a space of its kind, as the
+//! Data Plane's: the import answers each ([`Left`]).
 
 use std::sync::Arc;
 
@@ -38,6 +39,17 @@ pub struct Imported {
     pub deployment: [u8; 16],
     /// Each store carried, in the order it was, and how many of its records.
     pub stores: Vec<(&'static str, usize)>,
+    /// What it did not carry, and why.
+    pub left: Vec<Left>,
+}
+
+/// State of a volume an import does not carry: it stays there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    /// The space it is of; `None` for the Host's own.
+    pub space: Option<PlaneId>,
+    /// What it is and what becomes of it, in an operator's words.
+    pub what: String,
 }
 
 impl Imported {
@@ -51,6 +63,18 @@ impl Imported {
             "a store of the volume was imported"
         );
         self.stores.push((store, records));
+    }
+
+    /// Says `what` stays on the volume, state of `space`, or the Host's own.
+    fn leaves(&mut self, space: Option<PlaneId>, what: String) {
+        tracing::warn!(
+            event.name = "storage.import_left",
+            component = "host",
+            space = ?space,
+            what,
+            "the import leaves state on the volume"
+        );
+        self.left.push(Left { space, what });
     }
 }
 
@@ -70,8 +94,9 @@ pub struct Import<'a> {
     pub sealer: &'a Arc<Sealer>,
 }
 
-/// Carries what `import` names, every store of the Host and those each of `planes` carries, as the
-/// volume kept it.
+/// Carries what `import` names, every store of the Host and those each of `planes`, the ones the
+/// configuration serves, carries, as the volume kept it. A space of no kind of theirs is left and
+/// said: whether the volume may hold one is asked before.
 pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
     let Import {
         volume,
@@ -95,15 +120,16 @@ pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
     let mut imported = Imported {
         deployment: id,
         stores: Vec::new(),
+        left: Vec::new(),
     };
     host(volume, connected, sealer, &mut imported)?;
     host_state(volume, database, &mut imported)?;
     for plane in planes {
-        match plane.import {
-            Some(carry) => carry(import, &mut imported)?,
-            None => say_left(volume, plane)?,
+        if let Some(carry) = plane.import {
+            carry(import, &mut imported)?;
         }
     }
+    left(volume, planes, &mut imported)?;
     streams(volume, connected, &mut imported)?;
     if !permguard_host_postgres::deployment::complete_import(database, &id)
         .context("completing the deployment")?
@@ -113,42 +139,53 @@ pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
     Ok(imported)
 }
 
-/// The spaces of `volume` that hold state of `plane`: those of its kind, or the Host's for a Plane
-/// that runs in none and keeps something there.
-fn left(volume: &Volume, plane: &Owner) -> Result<Vec<PlaneId>> {
+/// Says the state of `volume` that none of `planes` carries: what each space of a Plane that carries
+/// nothing holds, the Host's for one that runs in none and keeps something there, and each space
+/// whose Plane is none of them.
+fn left(volume: &Volume, planes: &[Owner], imported: &mut Imported) -> Result<()> {
     use permguard_host::spaces::SpaceStore as _;
 
-    let OwnerOf::Plane { kind, .. } = plane.of else {
-        return Ok(Vec::new());
-    };
-    let Some(kind) = kind else {
-        let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
-        return Ok(kept.exists().then_some(PlaneId::HOST).into_iter().collect());
-    };
     let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
         .load()
         .map_err(anyhow::Error::msg)
         .context("reading the space registry")?
         .unwrap_or_default();
-
-    Ok(spaces
-        .iter()
-        .filter(|space| space.kind() == kind)
-        .map(|space| space.plane_id())
-        .collect())
-}
-
-/// Says the state of `plane` that stays on `volume`, for each space that holds some.
-fn say_left(volume: &Volume, plane: &Owner) -> Result<()> {
-    for space in left(volume, plane)? {
-        tracing::warn!(
-            event.name = "storage.import_left",
-            component = "host",
-            store = plane.schema.scope,
-            %space,
-            "the import carries nothing of this Plane: what its space holds stays on the volume, \
-             and it starts empty on the backend"
+    let kinds = planes.iter().filter_map(|plane| match plane.of {
+        OwnerOf::Plane { kind, .. } => Some((kind?, plane)),
+        OwnerOf::Capability => None,
+    });
+    let of_kinds: Vec<_> = kinds.collect();
+    for space in spaces.iter() {
+        let owner = of_kinds.iter().find(|(kind, _)| *kind == space.kind());
+        let becomes = match owner {
+            Some((_, plane)) if plane.import.is_some() => continue,
+            Some(_) => "it starts empty on the backend",
+            None => "the backend keeps nothing of its Plane",
+        };
+        imported.leaves(
+            Some(space.plane_id()),
+            format!(
+                "what the space {} ({}) holds is not carried: {becomes}",
+                space.identifier(),
+                space.plane_id()
+            ),
         );
+    }
+    for plane in planes {
+        let OwnerOf::Plane { kind: None, .. } = plane.of else {
+            continue;
+        };
+        let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
+        if plane.import.is_none() && kept.exists() {
+            imported.leaves(
+                None,
+                format!(
+                    "what the `{}` Plane keeps in the Host's space is not carried: it starts empty \
+                     on the backend",
+                    plane.schema.scope
+                ),
+            );
+        }
     }
     Ok(())
 }
@@ -427,13 +464,12 @@ fn host(
     .map_err(said)
     .context("importing what the Host held of the Authority Plane")?;
     if left > 0 {
-        tracing::warn!(
-            event.name = "storage.import_left",
-            component = "host",
-            store = "held status lists",
-            left,
-            "status lists that do not verify under the held key set were not carried, as a \
-             start does not restore them"
+        imported.leaves(
+            None,
+            format!(
+                "{left} held status list(s) that do not verify under the held key set are not \
+                 carried, as a start does not restore them"
+            ),
         );
     }
     imported.carried("held status lists", carried);
@@ -676,20 +712,19 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::assurance::AssuranceProfile;
+    use permguard_core::identifier::Kind;
 
     use super::*;
     use crate::Unpaused;
 
-    /// A Plane that runs in no space leaves what it keeps in the Host's, below its own name: an
-    /// import says so for a volume that holds some, and says nothing for one that holds none.
-    #[test]
-    fn what_a_plane_of_no_space_leaves_on_the_volume_is_in_the_hosts() {
-        let root = std::env::temp_dir().join(format!("permguard-left-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let plane = |scope| Owner {
+    fn plane(
+        scope: &'static str,
+        kind: Option<Kind>,
+        import: Option<fn(&Import<'_>, &mut Imported) -> Result<()>>,
+    ) -> Owner {
+        Owner {
             of: OwnerOf::Plane {
-                kind: None,
+                kind,
                 dormant: crate::never_dormant,
                 needs: &[],
             },
@@ -699,17 +734,86 @@ mod tests {
                 migrations: &[],
             },
             stores: |_, _| Vec::new(),
-            import: None,
+            import,
             unpaused: Unpaused::NONE,
-        };
-        assert_eq!(left(&volume, &plane("reme")).expect("read"), []);
+        }
+    }
+
+    /// A volume of its own, claimed, and its root.
+    fn claimed(name: &str) -> (std::path::PathBuf, Volume) {
+        let root =
+            std::env::temp_dir().join(format!("permguard-left-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        (root, volume)
+    }
+
+    fn left_by(volume: &Volume, planes: &[Owner]) -> Vec<Left> {
+        let mut imported = Imported::default();
+        left(volume, planes, &mut imported).expect("read");
+        imported.left
+    }
+
+    /// A Plane that runs in no space leaves what it keeps in the Host's, below its own name: an
+    /// import says so for a volume that holds some, and says nothing for one that holds none.
+    #[test]
+    fn what_a_plane_of_no_space_leaves_on_the_volume_is_in_the_hosts() {
+        let (root, volume) = claimed("spaceless");
+        let reme = [plane("reme", None, None)];
+        assert_eq!(left_by(&volume, &reme), []);
         std::fs::create_dir_all(root.join(format!("spaces/{}/data/reme", PlaneId::HOST)))
             .expect("what it keeps");
-        assert_eq!(
-            left(&volume, &plane("reme")).expect("read"),
-            [PlaneId::HOST]
-        );
-        assert_eq!(left(&volume, &plane("other")).expect("read"), []);
+        let [left] = &left_by(&volume, &reme)[..] else {
+            panic!("one thing left");
+        };
+        assert_eq!(left.space, None);
+        assert!(left.what.contains("`reme`"), "{}", left.what);
+        assert_eq!(left_by(&volume, &[plane("other", None, None)]), []);
+        drop(volume);
+        std::fs::remove_dir_all(root).expect("removed");
+    }
+
+    /// Of the spaces a volume holds, the import says it leaves the one whose Plane carries nothing
+    /// and the one whose kind none of its Planes keeps, and nothing of the one it carries.
+    #[test]
+    fn each_space_an_import_does_not_carry_is_said() {
+        let (root, volume) = claimed("spaces");
+        let named = [
+            "control-plane/billing",
+            "audit-plane/default",
+            "data-plane/edge",
+        ]
+        .map(|plane| {
+            permguard_core::identifier::PermguardId::parse(&format!(
+                "permguard://acme.com/global/eu-west-1/platform/{plane}"
+            ))
+            .expect("an identifier")
+        });
+        permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&volume),
+            &named,
+            1_800_000_000_000,
+        )
+        .expect("the registry");
+        let planes = [
+            plane("control", Some(Kind::ControlPlane), Some(|_, _| Ok(()))),
+            plane("audit", Some(Kind::AuditPlane), None),
+        ];
+        let said: Vec<String> = left_by(&volume, &planes)
+            .into_iter()
+            .map(|left| left.what)
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        for (plane, becomes) in [
+            ("audit-plane/default", "it starts empty on the backend"),
+            ("data-plane/edge", "the backend keeps nothing of its Plane"),
+        ] {
+            assert!(
+                said.iter()
+                    .any(|what| what.contains(plane) && what.ends_with(becomes)),
+                "{plane}: {said:?}"
+            );
+        }
         drop(volume);
         std::fs::remove_dir_all(root).expect("removed");
     }
