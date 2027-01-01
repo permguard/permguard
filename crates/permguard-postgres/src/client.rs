@@ -29,10 +29,10 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::runtime::{Builder, Runtime};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::Severity;
 use tokio_postgres::tls::MakeTlsConnect;
@@ -237,47 +237,59 @@ impl Drop for Client {
     }
 }
 
-/// The connection `config` names, opened within its wait: the name resolved, then each of its
-/// addresses tried in turn, each given an equal share of the time left, so one that does not
-/// answer leaves the next its own.
+/// The connection `config` names, opened within its wait.
 async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Wire), DbError> {
-    let refused = |why: String| DbError::Unavailable(format!("connecting: {why}"));
-    let (wait, until) = (config.wait, Instant::now() + config.wait);
-    let addresses = match timeout(wait, addresses(config)).await {
-        Ok(addresses) => addresses.map_err(refused)?,
-        Err(_) => {
-            return Err(refused(format!(
-                "the name `{}` was not resolved in {wait:?}",
-                config.host
-            )));
-        }
-    };
     let settings = settings(config);
     let tls = match &config.tls {
         Tls::Disabled => None,
         Tls::Verified(roots) => Some(verified(roots)?),
     };
+    in_turn(
+        &config.host,
+        config.wait,
+        addresses(config),
+        async |address, share| {
+            let mut settings = settings.clone();
+            // The name too, which TLS checks the server by.
+            settings
+                .host(&config.host)
+                .hostaddr(address.ip())
+                .port(address.port());
+            match &tls {
+                None => attempt(&settings, NoTls, share).await,
+                Some(tls) => attempt(&settings, tls.clone(), share).await,
+            }
+        },
+    )
+    .await
+    .map_err(|why| DbError::Unavailable(format!("connecting: {why}")))
+}
+
+/// What `attempt` opens at an address of `host`, within `wait`: the name resolved, then each of its
+/// addresses tried in turn, each given an equal share of the time left, so one that does not answer
+/// leaves the next its own; or why none was opened.
+async fn in_turn<T>(
+    host: &str,
+    wait: Duration,
+    resolved: impl Future<Output = Result<Vec<SocketAddr>, String>>,
+    attempt: impl AsyncFn(SocketAddr, Duration) -> Result<T, Unopened>,
+) -> Result<T, String> {
+    let until = Instant::now() + wait;
+    let addresses = match timeout(wait, resolved).await {
+        Ok(addresses) => addresses?,
+        Err(_) => return Err(format!("the name `{host}` was not resolved in {wait:?}")),
+    };
     let mut tried = Vec::with_capacity(addresses.len());
     for (at, address) in addresses.iter().enumerate() {
         let others = u32::try_from(addresses.len() - at).unwrap_or(u32::MAX);
         let share = until.saturating_duration_since(Instant::now()) / others;
-        let mut settings = settings.clone();
-        // The name too, which TLS checks the server by.
-        settings
-            .host(&config.host)
-            .hostaddr(address.ip())
-            .port(address.port());
-        let attempted = match &tls {
-            None => attempt(&settings, NoTls, share).await,
-            Some(tls) => attempt(&settings, tls.clone(), share).await,
-        };
-        match attempted {
+        match attempt(*address, share).await {
             Ok(opened) => return Ok(opened),
             Err(why) => tried.push((address, why)),
         }
     }
-    Err(refused(match tried.as_slice() {
-        [] => format!("the name `{}` has no address", config.host),
+    Err(match tried.as_slice() {
+        [] => format!("the name `{host}` has no address"),
         [(_, Unopened::Refused(why))] => why.clone(),
         [(_, why)] => format!("the database {why} in {wait:?}"),
         several => {
@@ -286,12 +298,11 @@ async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Wire), DbErr
                 .map(|(address, why)| format!("{address} {why}"))
                 .collect();
             format!(
-                "no address of `{}` gave a session within {wait:?}: {}",
-                config.host,
+                "no address of `{host}` gave a session within {wait:?}: {}",
                 several.join("; ")
             )
         }
-    }))
+    })
 }
 
 /// The addresses of the host, asked of the system on a thread the opening does not wait for past
@@ -411,5 +422,75 @@ impl<T: MakeTlsConnect<Socket>> MakeTlsConnect<Socket> for Accepted<'_, T> {
     fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
         self.accepted.set(true);
         self.tls.make_tls_connect(domain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(12);
+
+    fn address(last: u8) -> SocketAddr {
+        SocketAddr::from(([192, 0, 2, last], 5432))
+    }
+
+    /// The opening over `said`, what each address says at once or `None` for one that never does,
+    /// its name resolved in `resolving`: its end, the share each address was given, and how long it
+    /// all took.
+    async fn opening(
+        resolving: Duration,
+        said: &[Option<Result<(), &str>>],
+    ) -> (Result<(), String>, Vec<Duration>, Duration) {
+        let started = Instant::now();
+        let shares = RefCell::new(Vec::new());
+        let addresses: Vec<SocketAddr> = (1..).take(said.len()).map(address).collect();
+        let resolved = async {
+            tokio::time::sleep(resolving).await;
+            Ok(addresses.clone())
+        };
+        let ended = in_turn("db.test", WAIT, resolved, async |address, share| {
+            shares.borrow_mut().push(share);
+            let at = addresses.iter().position(|one| *one == address);
+            match said[at.expect("an address of the name")] {
+                Some(said) => said.map_err(|why| Unopened::Refused(why.to_owned())),
+                None => {
+                    tokio::time::sleep(share).await;
+                    Err(Unopened::Silent)
+                }
+            }
+        })
+        .await;
+        (ended, shares.into_inner(), started.elapsed())
+    }
+
+    /// The wait is the whole opening's, whatever the addresses are and do: on a clock that only
+    /// these waits move, so a full machine changes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn every_address_of_the_host_shares_the_one_wait() {
+        let secs = Duration::from_secs;
+        let at_once = Duration::ZERO;
+
+        // None answers: a third each, and the wait in all.
+        let (ended, shares, took) = opening(at_once, &[None, None, None]).await;
+        ended.expect_err("none answers");
+        assert_eq!((shares, took), (vec![secs(4); 3], WAIT));
+
+        // One that refuses at once leaves its time to the others.
+        let (ended, shares, took) = opening(at_once, &[Some(Err("no")), None, None]).await;
+        ended.expect_err("none answers");
+        assert_eq!((shares, took), (vec![secs(4), secs(6), secs(6)], WAIT));
+
+        // One that does not answer leaves the next its own.
+        let (ended, shares, took) = opening(at_once, &[None, Some(Ok(()))]).await;
+        ended.expect("the next answers");
+        assert_eq!((shares, took), (vec![secs(6); 2], secs(6)));
+
+        // The time the name took is no longer the addresses'.
+        let (ended, shares, took) = opening(secs(4), &[None, None]).await;
+        ended.expect_err("none answers");
+        assert_eq!((shares, took), (vec![secs(4); 2], WAIT));
     }
 }

@@ -52,10 +52,11 @@ fn a_connection_accepted_and_not_answered_is_told_within_its_wait() {
     }
 }
 
-/// The wait is the whole opening's: an address that accepts and does not answer leaves the next
-/// one its share, and all of them together end within it.
+/// An address that accepts and does not answer leaves the next one its share, and each is told.
+/// That all of them together end within the one wait is measured without the machine's clock,
+/// beside the code that shares it.
 #[test]
-fn the_wait_is_of_every_address_of_the_host_together() {
+fn an_address_that_does_not_answer_leaves_the_next_its_share() {
     let (silent, answering) = (
         Server::new(&[Answers::Nothing]),
         Server::new(&[Answers::Statements(1)]),
@@ -73,7 +74,10 @@ fn the_wait_is_of_every_address_of_the_host_together() {
     let config = named("one-answers.test");
     let (connected, took) = within(LATE, move || Database::connect(config).map(|_| ()));
     connected.expect("the next address answers");
-    assert!(took >= WAIT && took < 2 * WAIT, "{took:?}");
+    assert!(
+        took >= WAIT,
+        "{took:?}: the first was given less than its share"
+    );
 
     let config = named("none-answers.test");
     let (refused, took) = within(LATE, move || Database::connect(config));
@@ -87,7 +91,7 @@ fn the_wait_is_of_every_address_of_the_host_together() {
             "connecting: no address of `none-answers.test` gave a session within 2s: {each}; {each}"
         )
     );
-    assert!(took >= 2 * WAIT && took < 3 * WAIT, "{took:?}");
+    assert!(took >= 2 * WAIT, "{took:?}: given up before the wait");
 }
 
 /// What this crate asks of its own before, between and after a caller's statements is bounded

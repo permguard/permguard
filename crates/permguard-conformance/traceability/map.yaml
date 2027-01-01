@@ -1474,7 +1474,8 @@ sections:
       - crates/permguard-host-postgres/tests/foundations.rs::a_verified_connection_is_encrypted_and_an_unknown_authority_is_refused
       - crates/permguard-host-postgres/tests/foundations.rs::a_database_that_does_not_answer_is_unavailable
       - crates/permguard-postgres/tests/silence.rs::a_connection_accepted_and_not_answered_is_told_within_its_wait
-      - crates/permguard-postgres/tests/silence.rs::the_wait_is_of_every_address_of_the_host_together
+      - crates/permguard-postgres/src/client.rs::every_address_of_the_host_shares_the_one_wait
+      - crates/permguard-postgres/tests/silence.rs::an_address_that_does_not_answer_leaves_the_next_its_share
       - crates/permguard-postgres/tests/silence.rs::a_statement_of_this_crate_s_own_is_answered_within_the_wait
       - crates/permguard-postgres/tests/silence.rs::a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent
       - crates/permguard-postgres/tests/silence.rs::a_unit_rolled_back_on_a_silent_connection_gives_its_place_back
