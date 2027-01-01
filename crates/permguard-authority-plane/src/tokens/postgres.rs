@@ -259,7 +259,10 @@ fn spending_in(
     })
 }
 
-/// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends.
+/// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends. A
+/// `SERIALIZABLE` unit, as an issue's is, has chosen what it reads before it waits here: the lock
+/// has it wait for the unit that does the same work, and serializability alone keeps the rule the
+/// rows do not state.
 fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -271,9 +274,10 @@ fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failur
     Ok(())
 }
 
-/// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's, held
-/// until the unit ends: refused when it is spent and unexpired or its source full, so that two
-/// replicas never admit one `jti`, whichever source admits it, nor a source past its bound. An
+/// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's:
+/// refused when it is spent and unexpired or its source full. Two replicas never admit one `jti`,
+/// whichever source admits it, nor take a source past its bound: of two units that read and write
+/// the same of them, one commits and the other runs again ([`Database::transaction`]). An
 /// expired row of the same `jti` takes its new end and source; the others are forgotten with the
 /// lists that expire ([`TokenStore::retire_expired`]).
 fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
@@ -302,8 +306,9 @@ fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failu
 }
 
 /// Records `seen` at `now` in `unit`, unless its source holds it, which one read by its key says
-/// and writes nothing. A new one is counted and written under a lock of its source's, held until
-/// the unit ends, so that two replicas never take a source past its bound.
+/// and writes nothing. Two replicas never take a source past its bound: of two units that count
+/// its certificates and add one, one commits and the other runs again, and counts what the first
+/// added ([`Database::transaction`]). The lock of the source has the second wait for the first.
 fn record(
     unit: &Unit,
     plane: &[u8],
@@ -973,6 +978,100 @@ mod tests {
             Arc::new(PostgresTokens::new(database, plane))
         };
         crate::tokens::suite::run(&fresh, &|work| cases.operate(crate::tokens::DOMAIN, work));
+    }
+
+    /// SEC-008 between replicas: two first tokens given at once on one certificate record it once,
+    /// and of two new certificates at once, a source with room for one records one and refuses the
+    /// other. Both issues wait for the source's lock with what they read chosen already, as the two
+    /// of a race do: what they find is not what they see.
+    #[test]
+    fn sec_008_two_replicas_never_take_a_source_past_its_bound_on_postgresql() {
+        use permguard_host_postgres::testing::{config, scratch_for};
+
+        let test = "sec_008_two_replicas_never_take_a_source_past_its_bound_on_postgresql";
+        let Some(server) = server(test) else {
+            return;
+        };
+        let case = scratch_for(&server, 8, &[crate::database::SCHEMA]);
+        let replica = || {
+            let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
+                .expect("a replica connects");
+            PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
+        };
+        const NOW: u64 = 1_800_000_000;
+        const SOURCE: &str = "platform/acme-ca";
+        let seen = |at: usize| SeenCertificate {
+            source: SOURCE.to_owned(),
+            certificate: format!("x5t-{at}"),
+            issuer_key: "a1".repeat(32),
+            serial: format!("{at:08x}"),
+            key: Some(format!("jkt-{at}")),
+            until: NOW + 90 * 86_400,
+        };
+        let draft = |at: usize| TokenDraft {
+            subject: crate::tokens::test_id("billing"),
+            audience: crate::tokens::test_id(
+                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+            ),
+            details: vec![AuthorizationDetail {
+                actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+            }],
+            expires_at: NOW + 600,
+            seen: Some(seen(at)),
+            ..TokenDraft::default()
+        };
+        let stores = [replica(), replica()];
+        let most = MAX_CERTIFICATES_PER_SOURCE;
+        stores[0].seed((2..most).map(seen).collect());
+        let count = || stores[1].certificates_recorded(NOW).expect("read")[SOURCE] as usize;
+        assert_eq!(count(), most - 2, "room for two");
+
+        // Issues `first` on one replica and `second` on the other, both past the moment that
+        // chooses what they read before either goes on.
+        let race = |first: usize, second: usize| -> Vec<Result<IssuedToken, TokenError>> {
+            let held = stores[0].database.begin().expect("a unit of work");
+            lock(
+                &held,
+                "permguard_authority_certificates",
+                stores[0].plane(),
+                &format!("source {SOURCE}"),
+            )
+            .unwrap_or_else(|_| panic!("the source's lock"));
+            std::thread::scope(|scope| {
+                let issues: Vec<_> = stores
+                    .iter()
+                    .zip([first, second])
+                    .map(|(store, at)| {
+                        let draft = draft(at);
+                        scope.spawn(move || store.issue(draft, NOW))
+                    })
+                    .collect();
+                crate::instances::waiting_for(&stores[0].database, &held, 2);
+                drop(held);
+                issues
+                    .into_iter()
+                    .map(|issue| issue.join().expect("an issue ends"))
+                    .collect()
+            })
+        };
+        let outcomes = race(most, most);
+        assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+        assert_eq!(count(), most - 1, "one certificate, one record");
+
+        let outcomes = race(most + 1, most + 2);
+        assert_eq!(
+            outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+            1,
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, Err(TokenError::CertificatesSaturated))),
+            "{outcomes:?}"
+        );
+        assert_eq!(count(), most, "the bound");
     }
 
     /// SEC-064 between replicas: one JWT presented to two instances over one database at once is

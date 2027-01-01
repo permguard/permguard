@@ -32,6 +32,40 @@ use crate::state::postgres::PostgresTable;
 use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
+mod certificates;
+
+/// Waits until `many` sessions of the server wait for what the unit `held` holds.
+pub(crate) fn waiting_for(
+    database: &permguard_postgres::Database,
+    held: &permguard_postgres::Unit,
+    many: i64,
+) {
+    let holder: i32 = held
+        .query_one("SELECT pg_backend_pid()", &[])
+        .expect("the session's id")
+        .get(0);
+    let started = std::time::Instant::now();
+    loop {
+        let waiting = database
+            .write(|unit| {
+                unit.query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    &[&holder],
+                )
+                .map(|row| row.get::<_, i64>(0))
+            })
+            .expect("the sessions read");
+        if waiting >= many {
+            return;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "{waiting} of {many} sessions wait"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Seeds `identity` in the identities `authority` reads, as bootstrap does: an identity of its
 /// identifier held already keeps its name and its sources, and takes its assignments.
 fn seed(authority: &Authority, identity: crate::identities::Identity) {

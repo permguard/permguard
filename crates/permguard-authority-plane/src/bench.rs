@@ -1065,7 +1065,7 @@ fn claims(token: &str) -> serde_json::Value {
     permguard_host_core::token::claims_of(token).expect("the claims read")
 }
 
-fn operator() -> Actor {
+pub(crate) fn operator() -> Actor {
     Actor::Authenticated(ActorContext::new(
         Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
         Authentication::Certificate,
@@ -1607,7 +1607,11 @@ fn account_body(name: &str, kind: &str, settings: serde_json::Value) -> manageme
 
 /// A body of the source `name` of `platform`, of type `administration`, of `kind`, with
 /// `settings`.
-fn source_body(name: &str, kind: &str, settings: serde_json::Value) -> management::IdentitySource {
+pub(crate) fn source_body(
+    name: &str,
+    kind: &str,
+    settings: serde_json::Value,
+) -> management::IdentitySource {
     management::IdentitySource {
         name: name.to_owned(),
         kind: kind.to_owned(),
