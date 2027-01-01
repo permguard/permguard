@@ -121,6 +121,7 @@ is cut.
   `permguard_host_postgres_s3::Plane` is `Owner`, what keeps tables there beside the Host, and `owners` is `schemas`; its `of` is `OwnerOf::Plane`, whose `kind` is `None` for such a Plane and `Some` of the kind it was before.
   Its `dormant` says when the Plane, though selected, has nothing to serve, `never_dormant` for one that always has, and its `needs` names the capabilities it keeps state with; `served` answers the owners a configuration serves, which `open_with` opens.
   An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
+  `PlaneStreams::open` no longer needs the store of received streams, `ConsumerRuns`, of a Plane that receives none: `consumer` asks the backend for it, and is refused without it.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
   Before, it did those of every Plane its binary carries: an all-in-one server that runs the Control Plane made the tables of the Authority, Audit and Inventory Planes too.
   A Plane that `runtime.planes` leaves out, or that has no listener and is dormant, has no tables made; tables an earlier start made for it stay as they are, and are not read.

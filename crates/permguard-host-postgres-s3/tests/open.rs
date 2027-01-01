@@ -10,14 +10,23 @@
 #![allow(clippy::expect_used)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use permguard_core::SecretError;
 use permguard_core::config::{self, BuildSettings, Config, Layers};
+use permguard_core::domains::{digest, protected};
 use permguard_core::secrets::{Secret, SecretRef, SecretStore};
 use permguard_database::{Migration, Schema};
+use permguard_host::composition::{Backend, Opening, StreamOpening};
+use permguard_host::identity::{Identity, Suite, directories};
+use permguard_host::keys::FileKeyProvider;
+use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host_postgres::testing::server;
 use permguard_host_postgres_s3::{Handle, Owner, OwnerOf, Unpaused, never_dormant};
 use permguard_postgres::testing::Scratch;
+use permguard_stream::engine::consumer::store::ConsumerRuns;
+use permguard_stream::engine::open::PlaneStreams;
+use permguard_stream::engine::{Descriptor, RecordCodec, ResourceShape, Retention};
 
 /// The database's password and the bucket's key, by name.
 struct Named(Vec<(&'static str, Vec<u8>)>);
@@ -285,4 +294,154 @@ fn a_start_keeps_the_tables_of_what_it_serves_alone_on_postgresql_and_s3() {
         .map(|brought| brought.0)
         .collect();
     assert_eq!(brought, ["shared", "awake"]);
+}
+
+/// The records of the stream below: text.
+struct Text;
+
+impl RecordCodec for Text {
+    type Record = String;
+
+    fn encode(&self, record: &String) -> Result<Vec<u8>, String> {
+        Ok(record.as_bytes().to_vec())
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<String, String> {
+        String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())
+    }
+}
+
+/// Memberships that say nothing of any stream.
+struct Silent;
+
+impl permguard_host::streams::Retention for Silent {
+    fn seconds(
+        &self,
+        _: permguard_host_core::manifest::TaskType,
+        _: &str,
+        _: &permguard_core::identifier::HostId,
+    ) -> Option<u64> {
+        None
+    }
+
+    fn receives(&self, _: permguard_host_core::manifest::TaskType, _: &str) -> bool {
+        false
+    }
+}
+
+/// A Plane asks the backend for the runs of the streams it receives when it opens one, not before:
+/// on a backend that keeps none, a Plane that receives nothing opens, and its producers are none,
+/// as on any shared backend; one that opens a consumer is refused, saying what is missing.
+#[test]
+fn a_plane_asks_for_the_runs_of_a_stream_when_it_receives_it_on_postgresql_and_s3() {
+    let Some(deployment) = deployment(
+        "a_plane_asks_for_the_runs_of_a_stream_when_it_receives_it_on_postgresql_and_s3",
+        None,
+    ) else {
+        return;
+    };
+    let opened = || {
+        permguard_host_postgres_s3::open(&deployment.config, Some(&deployment.secrets))
+            .expect("opened")
+    };
+    let (keeps, mut keeps_none) = (opened(), opened());
+    keeps_none
+        .handles
+        .retain(|handle| !handle.is::<ConsumerRuns>());
+
+    let root = std::env::temp_dir().join(format!("permguard-open-runs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let volume = permguard_host_core::storage::volume::Volume::claim(
+        &root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the keys' directory");
+    let now = permguard_core::time::unix_now();
+    let identity = Arc::new(
+        Identity::provision(
+            &volume,
+            Arc::new(FileKeyProvider::new(
+                directories(&volume).expect("the identity directory").1,
+            )),
+            Suite::Ed25519Sha256V1,
+            now,
+            now * 1000,
+        )
+        .expect("provisioned"),
+    );
+    let time = Arc::new(permguard_host::time::TimeGuard::system(
+        Duration::from_secs(30),
+    ));
+    let operations = Arc::new(
+        Ring::open(
+            &volume,
+            permguard_host_core::rings::HOST_OPERATIONS,
+            Suite::Ed25519Sha256V1,
+            Policy {
+                publish_ahead: Duration::from_secs(600),
+                rotate_every: Duration::from_secs(3600),
+                retain: Duration::from_secs(7200),
+            },
+            Arc::clone(&time),
+        )
+        .expect("the ring opens")
+        .with_binder(identity.clone()),
+    );
+    let retention: Arc<dyn permguard_host::streams::Retention> = Arc::new(Silent);
+    let descriptor = || Descriptor {
+        plane: "data".to_owned(),
+        stream_type: "decisions".to_owned(),
+        version: 1,
+        batch_typ: protected::DECISION_BATCH,
+        record_domain: digest::DECISION_RECORD,
+        codec_version: 1,
+        event_types: Vec::new(),
+        resource_shape: ResourceShape::Ledger,
+        max_record_bytes: 4096,
+        max_batch_records: 100,
+        retention: Retention::Evidence,
+        subscription_required: true,
+        ring: permguard_host_core::rings::DATA_ATTEST,
+        task: None,
+    };
+    let opening = |shared| Opening {
+        plane: "control",
+        config: &deployment.config,
+        space: None,
+        backend: Backend::Shared(shared),
+        streams: Some(StreamOpening {
+            identity: &identity,
+            operations: &operations,
+            time: &time,
+            retention: &retention,
+            rings: &[],
+            planes: &["control"],
+        }),
+    };
+
+    let keeps = opening(&keeps);
+    PlaneStreams::open(&keeps)
+        .expect("opened")
+        .expect("a Host with its operations ring")
+        .consumer(descriptor(), Text)
+        .expect("the backend keeps its runs");
+
+    let keeps_none = opening(&keeps_none);
+    let streams = PlaneStreams::open(&keeps_none)
+        .expect("a Plane that receives nothing opens")
+        .expect("a Host with its operations ring");
+    assert!(
+        streams
+            .producer(descriptor(), Text)
+            .expect("asked for nothing")
+            .is_none()
+    );
+    let refused = streams
+        .consumer(descriptor(), Text)
+        .expect_err("no store for what it receives");
+    assert!(
+        format!("{refused:#}").contains("the shared backend keeps no stream consumer's runs"),
+        "{refused:#}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

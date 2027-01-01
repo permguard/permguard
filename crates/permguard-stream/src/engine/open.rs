@@ -12,18 +12,20 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use permguard_host::backend::Shared;
 use permguard_host::composition::{Backend, Opening, StreamOpening};
 
 use super::consumer::store::ConsumerRuns;
 use super::{Consumer, Descriptor, Place, Producer, RecordCodec, Streams};
 
 /// Where the streams of one Plane live.
-enum Kept {
+enum Kept<'a> {
     /// The volume, through an engine of this Plane's.
     Volume(Box<Streams>),
     /// The shared backend, which keeps a consumer's runs and no producer: a Plane that writes a
-    /// stream keeps its state on files.
-    Shared(Arc<ConsumerRuns>),
+    /// stream keeps its state on files. The runs are asked of it when a consumer is opened, so a
+    /// Plane that receives nothing needs none.
+    Shared(&'a Shared),
 }
 
 /// The streams of one Plane, as it opens them.
@@ -31,7 +33,7 @@ pub struct PlaneStreams<'a> {
     opening: &'a Opening<'a>,
     host: &'a StreamOpening<'a>,
     place: Place<'a>,
-    kept: Kept,
+    kept: Kept<'a>,
 }
 
 impl<'a> PlaneStreams<'a> {
@@ -51,11 +53,7 @@ impl<'a> PlaneStreams<'a> {
                 )
                 .context("opening the stream engine")?,
             )),
-            Backend::Shared(shared) => Kept::Shared(
-                shared
-                    .handle::<ConsumerRuns>()
-                    .context("the shared backend keeps no stream consumer's runs")?,
-            ),
+            Backend::Shared(shared) => Kept::Shared(shared),
         };
         Ok(Some(Self {
             opening,
@@ -110,13 +108,18 @@ impl<'a> PlaneStreams<'a> {
             Kept::Volume(engine) => engine
                 .register_consumer(self.place, descriptor, codec)
                 .context("opening the stream engine")?,
-            Kept::Shared(runs) => Consumer::over(
-                (runs.0)(self.place, &descriptor),
-                descriptor,
-                codec,
-                Arc::clone(self.host.time),
-            )
-            .context("opening the stream consumers")?,
+            Kept::Shared(shared) => {
+                let runs = shared
+                    .handle::<ConsumerRuns>()
+                    .context("the shared backend keeps no stream consumer's runs")?;
+                Consumer::over(
+                    (runs.0)(self.place, &descriptor),
+                    descriptor,
+                    codec,
+                    Arc::clone(self.host.time),
+                )
+                .context("opening the stream consumers")?
+            }
         };
         Ok(consumer.with_retention(Arc::clone(self.host.retention)))
     }
