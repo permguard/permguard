@@ -145,6 +145,9 @@ is cut.
   A membership that ended, and one of a Host with itself, refuse nothing.
   A part says that it reads them with `HostPart::reads_sides`; on a backend of your own, `permguard_host::standing::SharedEntries` among `backend::Shared::host_handles` hands over what its spaces keep.
   Every server of this release reads them, so nothing changes for it.
+- **An application whose Data Plane follows a Control Plane needs the feature `membership` of `permguard-embedded`.**
+  Without it a configuration with `dataPlane.control` is refused as it is read, naming the feature: that build holds no memberships, and would never join that Control Plane.
+  It was refused once the Host was open, over a certificate it does not have.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

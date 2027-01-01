@@ -161,6 +161,8 @@ impl Builder {
         .with_structured_section(SECTION, permguard_data_plane::plane::section)
         // The Data Plane's own credential, as every layer states it, refused before it starts.
         .with_startup_check(|config| check_plane_settings(config, PlaneSettingKeys::DATA))
+        // A Control Plane to follow, asked of a build that holds no memberships.
+        .with_startup_check(check_followed)
         // The Plane declares itself to the Host before any service starts, and is required.
         .with_plane_declaration(|config| {
             Some((
@@ -204,6 +206,23 @@ impl Builder {
             started,
         ))
     }
+}
+
+/// Refuses a Data Plane that follows a Control Plane in a build with no memberships, which would
+/// never join it: it would serve what its mirror holds, and nobody would say that nothing fills it.
+fn check_followed(config: &Config) -> Result<()> {
+    let followed = permguard_core::planes::settings::followed_control(config)?;
+    if cfg!(not(feature = "membership"))
+        && let Some(control) = followed
+    {
+        anyhow::bail!(
+            "dataPlane.control: the Data Plane follows `{}`, and this build holds no memberships: \
+             build it with the feature `membership` of `permguard-embedded`, or name no Control \
+             Plane",
+            control.identifier
+        );
+    }
+    Ok(())
 }
 
 /// Publishes, once the Host is composed, the Control Plane its Data Plane follows
