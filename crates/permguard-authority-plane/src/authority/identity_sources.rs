@@ -1448,7 +1448,7 @@ impl Authority {
         approval: Option<&plans::Approval>,
         now: u64,
     ) -> Result<(u64, RevokedTokens), Failure<ChangeError>> {
-        let denied = self.crl_denials(after, now)?;
+        let (standing, denied) = self.denials(after, now)?;
         self.record_sources(applying, principal, recorded, approval, &denied)?;
         self.deny_keys(applying, &denied, principal, now)?;
         let revision = self
@@ -1463,22 +1463,20 @@ impl Authority {
                 now,
             )
             .map_err(backend_failure)?;
-        let revoked = self.revoke_standing(after, principal, now)?;
+        let revoked = self.revoke_standing(&standing, principal, now)?;
         Ok((revision, revoked))
     }
 
-    /// Revokes every live token the state now revokes, `after` the sources a change leaves: its
+    /// Revokes every live token `standing`, what a change leaves, revokes: its
     /// source no longer `active`, or gone, its anchor or bundle root out, its subject mapped
     /// elsewhere, its certificate revoked by a CRL, its key denied, or its Host revoked
     /// (Revocation).
     pub(super) fn revoke_standing(
         &self,
-        after: &[IdentitySource],
+        standing: &Standing,
         by: &str,
         now: u64,
     ) -> Result<RevokedTokens, Failure<ChangeError>> {
-        let revoked = self.revocations.all().map_err(state_failure)?;
-        let standing = Standing::of(after, &revoked, &self.kinds);
         self.revoke(
             None,
             &|token: &IssuedToken| standing.revokes(token),
@@ -1487,16 +1485,20 @@ impl Authority {
         )
     }
 
-    /// The keys a change leaving `after` denies: those of the live tokens whose certificate a CRL
-    /// of `after` revokes (Revocation, Certificate revoked), not denied already.
-    pub(super) fn crl_denials(
+    /// What a change leaving the sources `after` says of the tokens, and the keys it denies: those
+    /// of the certificates given a token that a CRL of `after` revokes (Revocation, Certificate
+    /// revoked), not denied already.
+    pub(super) fn denials(
         &self,
         after: &[IdentitySource],
         now: u64,
-    ) -> Result<Vec<Revoked>, Failure<ChangeError>> {
+    ) -> Result<(Standing, Vec<Revoked>), Failure<ChangeError>> {
         let revoked = self.revocations.all().map_err(state_failure)?;
-        let live = self.registry.live_tokens(now).map_err(token_failure)?;
-        Ok(Standing::of(after, &revoked, &self.kinds).crl_denials(&live, now))
+        let mut standing = Standing::read(after, &revoked, &self.kinds, &*self.registry, now)
+            .map_err(token_failure)?;
+        let denied = standing.crl_denials(now);
+        standing.add(&denied);
+        Ok((standing, denied))
     }
 
     /// Writes the keys `denied`, inside the change `applying` names, before the sources it

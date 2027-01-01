@@ -15,7 +15,7 @@
 //! The Identity Sources' changes and the revocations end their tokens in their own change, and a
 //! start completes what a crash between the change and its tokens left, from the state alone
 //! ([`complete_revocations`]): every token whose Host is revoked, whose key is denied, whose
-//! certificate a CRL of its source revokes, or whose source no longer proves it as it did,
+//! certificate a CRL revokes, or whose source no longer proves it as it did,
 //! `INVALID` (`req1-iam-community.md` When the Authority Plane is unreachable).
 //!
 //! Each row is what the change itself writes, so on tokens that are as their identities say the
@@ -122,11 +122,14 @@ pub fn complete_revocations(
     kinds: &[Arc<dyn IdentitySourceKind>],
     now: u64,
 ) -> Result<usize, String> {
-    let standing = Standing::of(
+    let standing = Standing::read(
         &sources.all().map_err(|error| error.to_string())?,
         &revocations.all().map_err(|error| error.to_string())?,
         kinds,
-    );
+        tokens,
+        now,
+    )
+    .map_err(|error| error.to_string())?;
     tokens
         .invalidate(
             None,

@@ -290,6 +290,9 @@ is cut.
 - **The Authority Plane's store is laid out at version 3, and one of version 2 is refused at start.**
   A store of version 2 records no certificate, so it would deny none of their keys, in silence.
   The refusal says to recreate the store; recreate it empty, its first start lays it out.
+- **A CRL denies the key of a certificate that got a token, though every token of it has ended.**
+  Before, only a live token's key was denied, so a key revoked an hour after its last token got a new one with a new certificate.
+  A CA that revokes the old certificate at each renewal, and renews with the same key, now locks its workload out: renew with a new key.
 
 ### Fixed
 
@@ -525,6 +528,10 @@ is cut.
   Each is now marked in the trail that has the gap, with the component and the Plane of the records it stands for, and a reader of the trail is told of it.
 - **What the Peer API refuses is recorded under `peer-api`.**
   Before, its records carried `component="operations-api"`, the name of the other listener, for a refusal over REST and over gRPC, and for a REST call shed by a full store pool.
+- **A CRL revokes by its CA and its serial number, not by the serial number alone.**
+  Of two CAs of one `x509` source, each with a certificate of one number, the CRL of the first ended the tokens of the second's certificate and denied its key for good.
+- **A CRL of the second of two anchors of one name revokes what it lists.**
+  A CA that renews its key under its own name is two anchors of one name while it rotates: a CRL signed by the one listed second refused its certificates at `/token`, but ended no token and denied no key.
 
 ## [0.4.4] - 2026-12-30
 

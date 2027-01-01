@@ -98,7 +98,7 @@ impl Crl {
         let signed = anchors
             .iter()
             .chain(issuer.as_ref())
-            .any(|ca| x509::crl_names_issuer(der, ca) && x509::revoked_serials(der, ca).is_some());
+            .any(|ca| x509::signed_crl(ca, der));
         if !signed {
             return Err(
                 "the CRL is signed by no anchor of its source, nor by the intermediate its \

@@ -500,7 +500,7 @@ impl Authority {
                     })?;
                     self.fits_published((&held, &identities), (&all, &identities))
                         .map_err(checked)?;
-                    let denied = self.crl_denials(&all, now)?;
+                    let (standing, denied) = self.denials(&all, now)?;
                     self.record_sources(
                         applying,
                         &principal,
@@ -521,7 +521,7 @@ impl Authority {
                             now,
                         )
                         .map_err(backend_failure)?;
-                    let revoked = self.revoke_standing(&all, &principal, now)?;
+                    let revoked = self.revoke_standing(&standing, &principal, now)?;
                     Ok(Applied {
                         revision,
                         target: Some(key.clone()),

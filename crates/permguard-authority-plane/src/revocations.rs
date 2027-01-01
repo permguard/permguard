@@ -13,9 +13,12 @@
 //! (`keys.report`), a registration the Host's identity key and the key itself signed proving it
 //! the Host's: [`Revoked::Reported`].
 //!
-//! A key is denied when a CRL of its source revokes a certificate of it (Certificate revoked): the
-//! certificate is refused at `/token` by the CRL itself, its key by this table, so a new
-//! certificate for a denied key gets no token. The table holds what bars a token; a revoked token
+//! A key is denied when a CRL revokes a certificate of it that got a token (Certificate revoked):
+//! the certificate is refused at `/token` by the CRL itself, its key by this table, so a new
+//! certificate for a denied key gets no token. A CRL names its CA and a serial number, never a key,
+//! so the key is the one the tokens' store kept with the certificate, whatever became of its
+//! tokens. A CRL counts for the certificates of its own source, and for those another source of its
+//! tenant proved under an anchor it holds. The table holds what bars a token; a revoked token
 //! is the tokens' own state, and only its record carries it.
 //!
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
@@ -32,9 +35,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::identities::identifier_text;
 use crate::identity_sources::settings::{self, Material, X509Settings};
-use crate::identity_sources::{IdentitySource, IdentitySourceKind, SourceState, X509, check};
+use crate::identity_sources::{
+    IdentitySource, IdentitySourceKind, SourceRef, SourceState, X509, check,
+};
 use crate::state::Item;
-use crate::tokens::IssuedToken;
+use crate::tokens::{IssuedToken, Listed, SeenCertificate, TokenError, TokenStore};
 use permguard_host_core::x509;
 
 /// The table's name among the Authority Plane's state.
@@ -175,9 +180,20 @@ impl Revocation {
     }
 }
 
-/// What the state says of the tokens issued: the Identity Sources, the CRLs they hold, the Hosts
-/// revoked and the keys denied. A token it revokes is one a change of that state ends: read in the
-/// change's own transaction, and again at a start, which completes what a crash left undone.
+/// A certificate given a token that a CRL revokes.
+#[derive(Debug, Clone)]
+struct RevokedCertificate {
+    /// The source that holds the CRL.
+    listed_by: String,
+    serial: String,
+    /// Its key's thumbprint, when its type has one.
+    key: Option<String>,
+}
+
+/// What the state says of the tokens issued: the Identity Sources, the certificates their CRLs
+/// revoke, the Hosts revoked and the keys denied. A token it revokes is one a change of that state
+/// ends: read in the change's own transaction, and again at a start, which completes what a crash
+/// left undone.
 #[derive(Debug, Clone)]
 pub struct Standing {
     /// Each source, by its key.
@@ -186,25 +202,24 @@ pub struct Standing {
     /// ([`IdentitySourceKind::roots`]): none for a kind whose credentials chain to no root; a
     /// source of a kind not served holds no entry, and proves nothing.
     roots: BTreeMap<String, Option<BTreeSet<String>>>,
-    /// The serials each source's CRLs revoke, by the source's key: a CRL signed by one of its
-    /// anchors is verified by it; one of an intermediate, which the source does not hold, is
-    /// taken as the fetcher read it from the source's own address, so it only ever revokes.
-    crls: BTreeMap<String, BTreeSet<String>>,
+    /// The certificates given a token that a CRL revokes, by the source that proved each and its
+    /// `x5t#S256`.
+    certificates: BTreeMap<String, BTreeMap<String, RevokedCertificate>>,
     hosts: BTreeSet<PermguardId>,
     keys: BTreeSet<String>,
 }
 
-/// The serials the CRLs of `source` in force revoke.
-fn revoked_by(source: &IdentitySource) -> BTreeSet<String> {
-    let mut serials = BTreeSet::new();
+/// What the CRLs of `source` in force revoke.
+fn listed_by(source: &IdentitySource) -> Listed {
+    let mut listed = Listed::new();
     if source.kind != X509 {
-        return serials;
+        return listed;
     }
     let (Ok(held), Ok(material)) = (
         settings::read::<X509Settings>(&source.settings),
         Material::of(source),
     ) else {
-        return serials;
+        return listed;
     };
     let anchors = held.anchor.der().unwrap_or_default();
     for crl in &held.crl {
@@ -215,75 +230,147 @@ fn revoked_by(source: &IdentitySource) -> BTreeSet<String> {
         let Some(der) = pem.and_then(|pem| x509::pem_crl(pem).ok()) else {
             continue;
         };
-        let signed_by_anchor = anchors
-            .iter()
-            .find(|anchor| x509::crl_names_issuer(&der, anchor));
-        let listed = match signed_by_anchor {
-            Some(anchor) => x509::revoked_serials(&der, anchor),
-            None => x509::listed_serials(&der),
-        };
-        serials.extend(listed.unwrap_or_default());
+        let intermediate = crl
+            .issuer
+            .as_ref()
+            .and_then(|issuer| x509::pem_certificates(&issuer.pem).ok())
+            .and_then(|chain| chain.into_iter().next());
+        if let Some(listing) = x509::listing(&der, &anchors, intermediate.as_deref()) {
+            listed
+                .entry(listing.issuer)
+                .or_default()
+                .extend(listing.serials);
+        }
     }
-    serials
+    listed
+}
+
+/// A source's CRLs in force, and the certificates they count for.
+struct Lists<'a> {
+    source: SourceRef,
+    roots: Option<&'a BTreeSet<String>>,
+    listed: Listed,
+}
+
+impl Lists<'_> {
+    /// Whether they revoke `certificate`: listed by its CA and its serial, and proved by this
+    /// source, or by another of its tenant under an anchor this one holds.
+    fn revoke(&self, certificate: &SeenCertificate) -> bool {
+        let proved_here = certificate.source == self.source.key();
+        let same_anchor = certificate
+            .source
+            .rsplit_once('/')
+            .is_some_and(|(tenant, _)| tenant == self.source.tenant.to_string())
+            && self
+                .roots
+                .is_some_and(|roots| roots.contains(&certificate.anchor));
+        (proved_here || same_anchor)
+            && self
+                .listed
+                .get(&certificate.issuer)
+                .is_some_and(|serials| serials.contains(&certificate.serial))
+    }
 }
 
 impl Standing {
-    /// The standing `sources` and `revoked` give, each source's roots as its kind among `kinds`
-    /// answers them.
-    pub fn of(
+    /// The standing `sources` and `revoked` give at `now`, each source's roots as its kind among
+    /// `kinds` answers them, and the certificates `tokens` keeps that a CRL of theirs revokes.
+    pub fn read(
         sources: &[IdentitySource],
         revoked: &[Revoked],
         kinds: &[Arc<dyn IdentitySourceKind>],
-    ) -> Self {
-        let mut crls = BTreeMap::new();
-        for source in sources {
-            let serials = revoked_by(source);
-            if !serials.is_empty() {
-                crls.insert(source.reference().key(), serials);
+        tokens: &dyn TokenStore,
+        now: u64,
+    ) -> Result<Self, TokenError> {
+        let roots: BTreeMap<String, Option<BTreeSet<String>>> = sources
+            .iter()
+            .filter_map(|source| {
+                let kind = kinds.iter().find(|kind| kind.kind() == source.kind)?;
+                Some((source.reference().key(), kind.roots(source)))
+            })
+            .collect();
+        let lists: Vec<Lists<'_>> = sources
+            .iter()
+            .map(|source| Lists {
+                source: source.reference(),
+                roots: roots
+                    .get(&source.reference().key())
+                    .and_then(Option::as_ref),
+                listed: listed_by(source),
+            })
+            .filter(|lists| !lists.listed.is_empty())
+            .collect();
+        let mut listed = Listed::new();
+        for (issuer, serials) in lists.iter().flat_map(|lists| &lists.listed) {
+            listed
+                .entry(issuer.clone())
+                .or_default()
+                .extend(serials.iter().cloned());
+        }
+        // The source that proved a certificate names its denial before another that revokes it.
+        let revoking = |certificate: &SeenCertificate| {
+            lists
+                .iter()
+                .filter(|lists| lists.revoke(certificate))
+                .map(|lists| lists.source.key())
+                .min_by_key(|source| *source != certificate.source)
+        };
+        let mut certificates: BTreeMap<String, BTreeMap<String, RevokedCertificate>> =
+            BTreeMap::new();
+        if !listed.is_empty() {
+            for certificate in tokens.certificates(&listed, now)? {
+                if let Some(listed_by) = revoking(&certificate) {
+                    certificates.entry(certificate.source).or_default().insert(
+                        certificate.certificate,
+                        RevokedCertificate {
+                            listed_by,
+                            serial: certificate.serial,
+                            key: certificate.key,
+                        },
+                    );
+                }
             }
         }
-        let mut hosts = BTreeSet::new();
-        let mut keys = BTreeSet::new();
-        for item in revoked {
-            match item {
-                Revoked::Host { identifier, .. } => {
-                    hosts.insert(identifier.clone());
-                }
-                Revoked::Key { thumbprint, .. } | Revoked::Reported { thumbprint, .. } => {
-                    keys.insert(thumbprint.clone());
-                }
-            }
-        }
-        Self {
+        let mut standing = Self {
             sources: sources
                 .iter()
                 .map(|source| (source.reference().key(), source.clone()))
                 .collect(),
-            roots: sources
-                .iter()
-                .filter_map(|source| {
-                    let kind = kinds.iter().find(|kind| kind.kind() == source.kind)?;
-                    Some((source.reference().key(), kind.roots(source)))
-                })
-                .collect(),
-            crls,
-            hosts,
-            keys,
+            roots,
+            certificates,
+            hosts: BTreeSet::new(),
+            keys: BTreeSet::new(),
+        };
+        standing.add(revoked);
+        Ok(standing)
+    }
+
+    /// Adds `revoked`, what a change writes beside the sources it was read from.
+    pub fn add(&mut self, revoked: &[Revoked]) {
+        for item in revoked {
+            match item {
+                Revoked::Host { identifier, .. } => {
+                    self.hosts.insert(identifier.clone());
+                }
+                Revoked::Key { thumbprint, .. } | Revoked::Reported { thumbprint, .. } => {
+                    self.keys.insert(thumbprint.clone());
+                }
+            }
         }
     }
 
-    /// Whether a CRL of the source that proved `token` revokes its certificate.
+    /// Whether a CRL revokes the certificate `token` was obtained with.
     fn certificate_revoked(&self, token: &IssuedToken) -> bool {
-        let (Some(source), Some(serial)) = (&token.identity_source, &token.serial) else {
+        let (Some(source), Some(certificate)) = (&token.identity_source, &token.certificate) else {
             return false;
         };
-        self.crls
+        self.certificates
             .get(source)
-            .is_some_and(|serials| serials.contains(serial))
+            .is_some_and(|revoked| revoked.contains_key(certificate))
     }
 
     /// Whether `token` is revoked: its `sub` a Host revoked, its key denied, its certificate
-    /// revoked by a CRL of its source, or the source that proved it gone or no longer `active`,
+    /// revoked by a CRL, or the source that proved it gone or no longer `active`,
     /// the root it chained to no longer among the roots in force, its anchor, the bundle the
     /// fetcher read or, for a JWT, the key of the JWKS that signed it, or the subject it was
     /// issued for no longer mapped to its `sub` by that source's rules (Revocation: "a rule that
@@ -317,26 +404,21 @@ impl Standing {
         !anchored || !still_mapped(&source, token)
     }
 
-    /// The keys to deny at `now`: the key of every token in `tokens` whose certificate a CRL of its
-    /// source revokes, each once, none denied already (Certificate revoked).
-    pub fn crl_denials(&self, tokens: &[IssuedToken], now: u64) -> Vec<Revoked> {
-        let mut denied: BTreeMap<String, Revoked> = BTreeMap::new();
-        for token in tokens
-            .iter()
-            .filter(|token| self.certificate_revoked(token))
-        {
-            let (Some(key), Some(source), Some(serial)) =
-                (&token.key, &token.identity_source, &token.serial)
-            else {
+    /// The keys to deny at `now`: the key of every certificate given a token that a CRL revokes,
+    /// whether or not a token of it is live, each once, none denied already (Certificate revoked).
+    pub fn crl_denials(&self, now: u64) -> Vec<Revoked> {
+        let mut denied: BTreeMap<&str, Revoked> = BTreeMap::new();
+        for certificate in self.certificates.values().flat_map(BTreeMap::values) {
+            let Some(key) = &certificate.key else {
                 continue;
             };
             if self.keys.contains(key) {
                 continue;
             }
-            denied.entry(key.clone()).or_insert_with(|| Revoked::Key {
+            denied.entry(key).or_insert_with(|| Revoked::Key {
                 thumbprint: key.clone(),
-                identity_source: source.clone(),
-                serial: serial.clone(),
+                identity_source: certificate.listed_by.clone(),
+                serial: certificate.serial.clone(),
                 at: now,
             });
         }

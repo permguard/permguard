@@ -236,18 +236,57 @@ pub fn key_of(der: &[u8]) -> Option<String> {
     key_thumbprint(&certificate)
 }
 
-/// The serials `crl` revokes, lower-case hex, when it is signed by `anchor`: what marks the tokens
-/// of a certificate the CRL revokes, and denies its key (`req1-iam-community.md` Revocation). `None`
-/// for a CRL another anchor signed, or one that does not read.
-pub fn revoked_serials(crl: &[u8], anchor: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+/// The certificates a CRL revokes, as it names them: by the CA that signed them and by their serial
+/// numbers (RFC 5280, 5.1.2.3 and 5.1.2.6), which each CA counts by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The SHA-256 of the DER of the CA's name, lower-case hex, as [`Proof::issuer`].
+    pub issuer: String,
+    /// The serials, lower-case hex, as [`Proof::serial`].
+    pub serials: std::collections::BTreeSet<String>,
+}
+
+/// What the CRL `crl` revokes, in the hands of a source that holds `anchors`, and `intermediate`
+/// when it says which CA below them signs it: what marks the tokens of a certificate it revokes,
+/// and denies its key (`req1-iam-community.md` Revocation). One that names an anchor counts only
+/// when an anchor of that name signed it, or `intermediate`, which bears its anchor's name when a
+/// CA renews its key. One that names none is taken as it was stored, checked then. `None` for any
+/// other, and for one that does not read.
+pub fn listing(crl: &[u8], anchors: &[Vec<u8>], intermediate: Option<&[u8]>) -> Option<Listing> {
     let (_, list) = CertificateRevocationList::from_der(crl).ok()?;
-    let (_, anchor) = X509Certificate::from_der(anchor).ok()?;
-    list.verify_signature(anchor.public_key()).ok()?;
-    Some(
-        list.iter_revoked_certificates()
+    let names = |ca: &[u8]| {
+        X509Certificate::from_der(ca)
+            .is_ok_and(|(_, ca)| ca.subject().as_raw() == list.issuer().as_raw())
+    };
+    let signed = || {
+        anchors
+            .iter()
+            .map(Vec::as_slice)
+            .chain(intermediate)
+            .any(|ca| signed_crl(ca, crl))
+    };
+    if anchors.iter().any(|anchor| names(anchor)) && !signed() {
+        return None;
+    }
+    Some(Listing {
+        issuer: sha256_hex(list.issuer().as_raw()),
+        serials: list
+            .iter_revoked_certificates()
             .map(|revoked| permguard_core::encoding::hex(revoked.raw_serial()))
             .collect(),
-    )
+    })
+}
+
+/// Whether the CA certificate `ca` signed the CRL `crl`, which names it.
+pub fn signed_crl(ca: &[u8], crl: &[u8]) -> bool {
+    let (Ok((_, list)), Ok((_, ca))) = (
+        CertificateRevocationList::from_der(crl),
+        X509Certificate::from_der(ca),
+    ) else {
+        return false;
+    };
+    list.issuer().as_raw() == ca.subject().as_raw()
+        && list.verify_signature(ca.public_key()).is_ok()
 }
 
 /// The URI SAN a certificate names, when it names exactly one: what the Authority Plane's own
@@ -963,29 +1002,6 @@ pub fn chained(one: &[Vec<u8>], other: &[Vec<u8>]) -> bool {
     })
 }
 
-/// Whether the CRL `crl` names the certificate `ca` as its issuer.
-pub fn crl_names_issuer(crl: &[u8], ca: &[u8]) -> bool {
-    let (Ok((_, list)), Ok((_, ca))) = (
-        CertificateRevocationList::from_der(crl),
-        X509Certificate::from_der(ca),
-    ) else {
-        return false;
-    };
-    list.issuer().as_raw() == ca.subject().as_raw()
-}
-
-/// The serials the CRL `crl` revokes, lower-case hex, whatever signed it: what a source's CRL of
-/// an intermediate it does not hold revokes of the tokens issued under it, read as the fetcher
-/// read it from the source's own address; `None` for one that does not read.
-pub fn listed_serials(crl: &[u8]) -> Option<std::collections::BTreeSet<String>> {
-    let (_, list) = CertificateRevocationList::from_der(crl).ok()?;
-    Some(
-        list.iter_revoked_certificates()
-            .map(|revoked| permguard_core::encoding::hex(revoked.raw_serial()))
-            .collect(),
-    )
-}
-
 /// Checks `subject`, a certificate of a chain, against the CRL of `issuer`, the CA that signed it,
 /// among `crls`: the one whose issuer is that CA and whose signature its key verifies, a full and
 /// direct CRL, its `nextUpdate` not passed, the serial not in it.
@@ -1545,6 +1561,37 @@ mod tests {
                 .0
                 .contains("nextUpdate"),
         );
+    }
+
+    /// A CRL counts for the source that holds its CA: a CRL under an anchor's name that no CA of
+    /// that name the source holds signed is none, and it names certificates by its CA and their
+    /// serials.
+    #[test]
+    fn a_crl_lists_what_the_ca_it_names_revokes() {
+        let (held, renewed) = (Ca::new("acme CA", None), Ca::new("acme CA", None));
+        let other = Ca::new("another CA", None);
+        let (certificate, _) = renewed.issue_serial("permguard://acme.com/x", &[5]);
+        let crl = pem_crl(&renewed.crl_pem(&[&certificate])).expect("a CRL");
+        let listed = Some(Listing {
+            issuer: verify_named(&[certificate], &[renewed.der()], None, now())
+                .expect("chained")
+                .proof()
+                .issuer,
+            serials: ["05".to_owned()].into(),
+        });
+        for (anchors, intermediate, found) in [
+            (vec![held.der()], None, None),
+            (vec![held.der()], Some(other.der()), None),
+            (vec![held.der()], Some(renewed.der()), listed.clone()),
+            (vec![held.der(), renewed.der()], None, listed.clone()),
+            (vec![other.der()], None, listed),
+        ] {
+            assert_eq!(listing(&crl, &anchors, intermediate.as_deref()), found);
+        }
+        assert!(signed_crl(&renewed.der(), &crl));
+        assert!(!signed_crl(&held.der(), &crl), "another key");
+        assert!(!signed_crl(&other.der(), &crl), "another name");
+        assert_eq!(listing(b"none", &[held.der()], None), None);
     }
 
     #[test]
