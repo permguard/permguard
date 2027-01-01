@@ -72,6 +72,22 @@ A record ends when its certificate does, so a source holds one for each certific
   The new source starts from no record, and the identities get tokens again once they admit it.
   The retired one keeps its records until they end, and a CRL of the CA still denies their keys.
 
+## A change past what a Host reads
+
+The Authority Plane publishes, in one signed document, every Identity Source that an identity of Hosts or of Planes admits, with its CA certificates and its CRLs, and every Host verifies its peers by it.
+A Host reads at most 4096 sources and 1 MiB of it, 1048576 bytes.
+One source may hold 16 CRLs of 256 KiB, so one that proves the infrastructure meets this limit before its own.
+The document carries a CRL in base64 twice: a revoked certificate takes some 70 bytes of it, or 95 with a reason, when its serial number has 20 octets, so some eleven to fifteen thousand of them fill it.
+
+A change that would pass the limit is refused `invalid_argument`, `400`, and nothing of it is written: a source, or an identity that admits one.
+The refusal says how large the document would be, the limit and the way out.
+A CRL the Authority Plane fetches and that would pass it is not kept: the one held stays in force until its bound, and `permguard authority identity-sources get` shows why in `fetch_failed`.
+A change that makes the document smaller is never refused for it.
+
+- **Give the Hosts and the Planes a CA of their own**, in a source of its own: its CRL lists their certificates alone.
+  A source that no identity of theirs admits is not published, and may hold 16 full CRLs.
+- **Publish shorter CRLs**, or fewer: a certificate that has ended leaves the next CRL, so certificates that end sooner make it shorter.
+
 ## On every Plane
 
 The management and Plane APIs answer a refusal with its `class`, `code` and `message`, the same codes over HTTP and gRPC, as `contracts/codes.json` registers them.

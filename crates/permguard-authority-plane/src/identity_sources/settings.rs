@@ -513,7 +513,8 @@ mod tests {
     }
 
     /// WP-16 security, finding 1: a CRL is at most [`MAX_CRL_BYTES`], and a source at most
-    /// [`MAX_CRLS`] of them, so one source never fills the document every Host reads.
+    /// [`MAX_CRLS`] of them. What they weigh together in the document every Host reads is judged
+    /// at each write, by `Authority::fits_published`.
     #[test]
     fn a_crl_and_a_source_s_crls_are_bounded() {
         let ca = Ca::new("acme CA", None);

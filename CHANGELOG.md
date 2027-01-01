@@ -315,6 +315,8 @@ is cut.
 - **`restore reconcile` says which certificates a restored Authority Plane does not know again.**
   A certificate that got its first token after the snapshot is not known until it gets another one: a CRL that lists it refuses it as before, and its key is not denied under another certificate.
   The Authority Plane's space says so in `not_known_again`, with what to do: give a new key to whoever had a certificate revoked since the snapshot, and revoke a Host with `permguard authority revocations revoke-host`.
+- **A change refused because every Host would read too much says the way out.**
+  Sixteen full CRLs on a source that proves Hosts or Planes pass the 1 MiB a Host reads: the refusal names what counts towards it, and to give the Hosts and the Planes a CA of their own.
 
 ### Fixed
 

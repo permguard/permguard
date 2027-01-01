@@ -240,8 +240,10 @@ impl Authority {
         }
         Err(format!(
             "the change would publish {count} Identity Sources in a document of about {bytes} \
-             bytes, past what a Host reads, {} sources and {} bytes: publish fewer CRLs, anchors \
-             or sources to the infrastructure's identities",
+             bytes, past what a Host reads, {} sources and {} bytes: it carries every source that \
+             an identity of Hosts or of Planes admits, with its anchors and its CRLs; give the \
+             Hosts and the Planes a CA of their own, in a source whose CRLs are short, or publish \
+             fewer CRLs or shorter ones",
             published::MAX_IDENTITY_SOURCES,
             published::MAX_DOCUMENT_BYTES
         ))

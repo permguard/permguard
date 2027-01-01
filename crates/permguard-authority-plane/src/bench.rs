@@ -1736,24 +1736,33 @@ fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
         .identity_sources_document()
         .expect("published");
     // Five CRLs of about 220 KB each: each within its bound, together past 1 MiB.
-    let crls: Vec<serde_json::Value> = (0..5)
-        .map(|_| serde_json::json!({ "pem": bench.ca.crl_pem_listing(11_000) }))
-        .collect();
-    let heavy = |name: &str| {
+    let heavy = |name: &str, ca: &Ca| {
+        let crl = serde_json::json!({ "pem": ca.crl_pem_listing(11_000) });
         write(source_body(
             name,
             "x509",
-            serde_json::json!({ "anchor": { "pem": bench.ca.pem() }, "crl": crls }),
+            serde_json::json!({ "anchor": { "pem": ca.pem() }, "crl": vec![crl; 5] }),
         ))
     };
     let refused = bench
         .authority
-        .update_identity_source(&operator(), "platform", "acme-ca", heavy("acme-ca"))
+        .update_identity_source(
+            &operator(),
+            "platform",
+            "acme-ca",
+            heavy("acme-ca", &bench.ca),
+        )
         .expect_err("past the published document's limit");
-    assert!(
-        format!("{refused:?}").contains("past what a Host reads"),
-        "{refused:?}"
-    );
+    let refused = format!("{refused:?}");
+    // It names the limit, what counts towards it, and what to do.
+    for told in [
+        "past what a Host reads",
+        "1048576 bytes",
+        "every source that an identity of Hosts or of Planes admits",
+        "give the Hosts and the Planes a CA of their own",
+    ] {
+        assert!(refused.contains(told), "{told}: {refused}");
+    }
     assert_eq!(
         bench
             .authority
@@ -1762,6 +1771,13 @@ fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
         before,
         "nothing moved"
     );
+
+    // What the refusal says to do: the same CRLs on a CA no Host and no Plane proves itself with.
+    let workloads = Ca::new("workloads CA", None);
+    bench
+        .authority
+        .create_identity_source(&operator(), "platform", heavy("workloads", &workloads))
+        .expect("no identity of a Host or a Plane admits it");
 }
 
 /// WP-16 merge, `req1-iam-community.md` Register the CA as an Identity Source (Audit), Restore and
