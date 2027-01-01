@@ -949,7 +949,7 @@ impl Member<'_> {
                     super::record::TaskType::DECISIONS_SHIP | super::record::TaskType::EVENTS_SHIP
                 )
             }) {
-                engine.due(&crate::composition::Subscribed {
+                let subscription = crate::composition::Subscribed {
                     membership_id: id,
                     task_type: task.task_type,
                     task_id: &task.task_id,
@@ -957,7 +957,12 @@ impl Member<'_> {
                     epoch: manifest.epoch,
                     selector: &task.selector,
                     coordinator_boot_id: None,
-                })?;
+                };
+                engine.due(&subscription)?;
+                // A stream not read is not one owed nothing.
+                if let Some(unread) = engine.unread(&subscription).into_iter().next() {
+                    return Err(unread);
+                }
             }
         }
         Ok(())
@@ -1067,6 +1072,9 @@ impl Member<'_> {
                         continue;
                     }
                 };
+                // A stream that could not be read is the engine's to say: the others ship, and the
+                // round goes again for it.
+                round.behind |= !engine.unread(&subscription).is_empty();
                 // An idle task still learns of a coordinator restored from a snapshot
                 // (BUG-0186): one session's lease names its incarnation, and every stream
                 // acknowledged under another is shipped, probed with its last retained batch.

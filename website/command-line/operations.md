@@ -806,7 +806,9 @@ A subscription `paused` with `reason: unverifiable` has a next batch its Control
 Sealed by a key a rotation has just made active, it ships by itself once the space's registration carries the key.
 Sealed by a key the space never held, as 0.4.4 left on a Host of several Data Planes, it never does: the Host is `degraded: evidence_shipping`, naming the membership, the batch and its key.
 
-The way out is at the Control Plane: that membership is revoked, and the space joins again by itself.
+A stream that cannot be read at all, a file of it damaged, is named there too, `cannot be read or carried now`, with why, and as `host.stream.unread` in the log: the others go on shipping, and each pass tries it again.
+
+For a batch that is never verified the way out is at the Control Plane: that membership is revoked, and the space joins again by itself.
 
 ```sh
 permguard host --space <CONTROL_PLANE> members revoke plan <MEMBERSHIP> --reason "ships nothing more" --out revoke.json

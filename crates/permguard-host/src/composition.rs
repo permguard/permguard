@@ -3956,7 +3956,16 @@ pub trait StreamShipping: Send + Sync {
 
     /// The resources of the streams `subscription` ships now: a paused subscription whose epoch
     /// moved resumes; one backing off or stopped is not due.
+    /// One stream that cannot be read keeps no other from being answered: [`Self::unread`] says it.
     fn due(&self, subscription: &Subscribed<'_>) -> Result<Vec<String>, String>;
+
+    /// The streams the last [`Self::due`] of `subscription` could not read, or carry into its run,
+    /// each with why: nothing of them is shipped, they are named by [`Self::refused`], and the next
+    /// pass tries them again. Empty for an engine whose streams fail together.
+    fn unread(&self, subscription: &Subscribed<'_>) -> Vec<String> {
+        let _ = subscription;
+        Vec::new()
+    }
 
     /// The resources of the streams `subscription`'s task holds a subscription on, active or not:
     /// where an idle pass opens the one session that tells it the coordinator's incarnation

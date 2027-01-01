@@ -2403,6 +2403,8 @@ async fn a_synced_manifest_registers_its_ship_tasks_before_the_next_pass() {
 /// the test, and the answers they were given.
 #[derive(Default)]
 struct Queue {
+    /// What `due` could not read of the task's streams.
+    unread: std::sync::Mutex<Vec<String>>,
     due: std::sync::Mutex<u64>,
     sent: std::sync::Mutex<u64>,
     answers: std::sync::Mutex<Vec<Vec<u8>>>,
@@ -2421,6 +2423,10 @@ impl crate::composition::StreamShipping for Queue {
         } else {
             Vec::new()
         })
+    }
+
+    fn unread(&self, _: &crate::composition::Subscribed<'_>) -> Vec<String> {
+        self.unread.lock().expect("lock").clone()
     }
 
     fn next(
@@ -2505,6 +2511,34 @@ async fn a_tasks_kept_sessions_are_forgotten_for_a_new_incarnation() {
     engine.add(1);
     assert_eq!(acting.ship_round(who(), &kept, false).await.shipped, 1);
     assert_eq!(leases_issued(&c) - before, 1, "a new session is opened");
+}
+
+/// A stream of a task that cannot be read keeps no other of it from shipping; the round is behind,
+/// so it goes again for it, and a drain is refused rather than told nothing is owed.
+#[tokio::test]
+async fn a_round_ships_what_it_can_read_and_goes_again_for_the_rest() {
+    let (c, m) = (Side::new("unread-c", true), Side::new("unread-m", false));
+    active(&c, &m, None).await;
+    let connector = loopback(&m, &c);
+    let engine = Queue::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    let kept = crate::membership::shipping::ShipSessions::default();
+    *engine.unread.lock().expect("lock") = vec!["damaged".to_owned()];
+    engine.add(1);
+    let round = acting.ship_round(who(), &kept, false).await;
+    assert_eq!((round.shipped, round.behind), (1, true));
+    assert_eq!(
+        acting.register_subscriptions(),
+        Err("damaged".to_owned()),
+        "not read is not owed nothing"
+    );
+    engine.unread.lock().expect("lock").clear();
+    let round = acting.ship_round(who(), &kept, false).await;
+    assert_eq!((round.shipped, round.behind), (0, false));
+    assert_eq!(acting.register_subscriptions(), Ok(()));
 }
 
 /// Iteration 04, `1-architecture/6` Sessions: a ship session is kept across rounds, so batches

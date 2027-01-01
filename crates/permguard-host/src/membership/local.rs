@@ -393,7 +393,12 @@ impl LocalShipping {
         self.engine
             .retain(&LOCAL_MEMBERSHIP, &[LOCAL_TASK.to_owned()])?;
         for ((task_type, _), _) in &self.tasks {
-            self.engine.due(&subscribed(*task_type, epoch, &selector))?;
+            let subscription = subscribed(*task_type, epoch, &selector);
+            self.engine.due(&subscription)?;
+            // A stream not read is not one owed nothing.
+            if let Some(unread) = self.engine.unread(&subscription).into_iter().next() {
+                return Err(unread);
+            }
         }
         Ok(())
     }
@@ -807,6 +812,7 @@ mod tests {
     /// An engine holding one stream of two batches, recording what the pass does with them.
     #[derive(Default)]
     struct Batches {
+        unread: Vec<String>,
         sent: Mutex<u64>,
         log: Mutex<Vec<String>>,
     }
@@ -825,6 +831,10 @@ mod tests {
                 }
                 _ => Vec::new(),
             })
+        }
+
+        fn unread(&self, _subscription: &Subscribed<'_>) -> Vec<String> {
+            self.unread.clone()
         }
 
         fn next(
@@ -943,6 +953,19 @@ mod tests {
         }
         assert_ne!(seen[0].request_id, seen[1].request_id);
         assert!(events.seen.lock().expect("the log").is_empty());
+
+        // What a drain judges against: a stream not read is not one owed nothing.
+        assert_eq!(local.register(), Ok(()));
+        let damaged = LocalShipping::new(
+            Arc::new(Batches {
+                unread: vec!["damaged".to_owned()],
+                ..Batches::default()
+            }),
+            vec![((TaskType::DECISIONS_SHIP, 1), Arc::new(Unavailable))],
+            identity.host_id(),
+            Arc::clone(&ring),
+        );
+        assert_eq!(damaged.register(), Err("damaged".to_owned()));
 
         let engine = Arc::new(Batches::default());
         let deferring = LocalShipping::new(

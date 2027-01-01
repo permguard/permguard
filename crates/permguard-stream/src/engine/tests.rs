@@ -10828,7 +10828,12 @@ fn every_stuck_run_of_an_ended_membership_is_carried_in_order() {
 
     // The next membership takes them; stopped at the third run, then opened again.
     let new = subscribed_by(MEMBERSHIP, &covering, 1);
-    producer.due(&new).expect_err("the Plane refuses one");
+    assert_eq!(producer.due(&new).expect("due"), Vec::<String>::new());
+    let failed = producer.unread(&new);
+    assert!(
+        failed.len() == 1 && failed[0].contains(&ledger(1).to_string()),
+        "the Plane refuses one: {failed:?}"
+    );
     assert_eq!(waiting(&producer).len(), 2, "the second run is carried");
     drop(producer);
     refusing.store(false, Ordering::SeqCst);
@@ -11372,7 +11377,8 @@ fn what_the_local_task_had_deleted_before_a_membership_is_said() {
         .collect();
     // The first append of the carry fails: the one after it, and a restart, say the same.
     producer.carry_with(Arc::new(|_, _, _| Err("no space left".to_owned())));
-    producer.due(&new).expect_err("nothing was carried");
+    assert_eq!(producer.due(&new).expect("due"), Vec::<String>::new());
+    assert!(producer.unread(&new)[0].ends_with("no space left"));
     producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
     let said = |producer: &Producer<Text>| {
         let lost = lost_on_health(producer);
@@ -12028,9 +12034,9 @@ fn a_second_revocation_in_the_middle_of_a_carry_loses_nothing() {
         texts.into_iter().for_each(append);
     }
     producer.retain(&FIRST, &[]).expect("revoked");
-    producer
-        .due(&subscribed_by(SECOND, &covering, 1))
-        .expect_err("stopped in the middle");
+    let second = subscribed_by(SECOND, &covering, 1);
+    assert_eq!(producer.due(&second).expect("due"), Vec::<String>::new());
+    assert_eq!(producer.unread(&second).len(), 1, "stopped in the middle");
     append("b0");
     producer.retain(&SECOND, &[]).expect("revoked");
     append("b1");
@@ -12053,6 +12059,94 @@ fn a_second_revocation_in_the_middle_of_a_carry_loses_nothing() {
     );
     assert_eq!(waiting_for_a_membership(&producer), Vec::<String>::new());
     assert_eq!(lost_on_health(&producer), Vec::<String>::new());
+}
+
+/// One stream that cannot be read, its subscriptions damaged or its journal itself, keeps no other
+/// from being carried and shipped, whichever comes first on the disk: it is named alone, on health
+/// and to whoever asks what the pass left, until it reads again.
+#[test]
+fn a_stream_that_cannot_be_read_stops_no_other() {
+    use permguard_host::composition::StreamAppender as _;
+
+    const ENDED: [u8; 16] = [6; 16];
+    let covering = permguard_core::authz::Selector::parse("plane/data/*").expect("a selector");
+    let old = subscribed_by(ENDED, &covering, 1);
+    let new = subscribed_by(MEMBERSHIP, &covering, 1);
+    for bad in [1u8, 2] {
+        for unopened in [false, true] {
+            let what = format!("unreadable {bad}, unopened {unopened}");
+            let host = Host::new(&format!("one-unreadable-{bad}-{unopened}"));
+            let open = || {
+                let producer = host.sealer();
+                producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+                producer
+            };
+            let mut producer = open();
+            producer.due(&old).expect("due");
+            for stream in [1, 2] {
+                producer
+                    .append(&ledger(stream), &"left".to_owned())
+                    .expect("appended");
+            }
+            producer.due(&old).expect("due");
+            let (good, bad) = (ledger(3 - bad).to_string(), ledger(bad));
+            let dir = host.producer_dir(&bad);
+            let damaged = if unopened {
+                dir.join("STATE")
+            } else {
+                dir.join("subscriptions").join("unreadable.cbor")
+            };
+            let whole = std::fs::read(&damaged).ok();
+            if unopened {
+                drop(producer);
+                std::fs::write(&damaged, b"?").expect("damaged");
+                producer = open();
+            } else {
+                std::fs::write(&damaged, b"?").expect("damaged");
+            }
+            producer
+                .retain(&ENDED, &[])
+                .expect_err("one is not left yet");
+
+            assert_eq!(
+                producer.due(&new).expect("due"),
+                std::slice::from_ref(&good),
+                "{what}"
+            );
+            let shipment = producer
+                .next(&new, &good, 448 * 1024, u64::MAX)
+                .expect("next")
+                .expect("a batch");
+            assert_eq!((shipment.first_seq, shipment.last_seq), (1, 1), "{what}");
+            let named: Vec<String> = producer
+                .refused()
+                .expect("the others are read")
+                .into_iter()
+                .filter(|refused| refused.state.contains("cannot be read"))
+                .map(|refused| refused.resource)
+                .collect();
+            assert_eq!(named, [bad.to_string()], "{what}");
+            let unread = producer.unread(&new);
+            assert!(
+                unread.len() == 1 && unread[0].contains(&bad.to_string()),
+                "{what}: {unread:?}"
+            );
+
+            // Read again, it is left, carried and shipped as the other was, and named no more.
+            match whole {
+                Some(bytes) => std::fs::write(&damaged, bytes).expect("restored"),
+                None => std::fs::remove_file(&damaged).expect("restored"),
+            }
+            producer.retain(&ENDED, &[]).expect("left");
+            let mut due = producer.due(&new).expect("due");
+            due.sort();
+            let mut both = [good, bad.to_string()];
+            both.sort();
+            assert_eq!(due, both, "{what}");
+            assert_eq!(producer.unread(&new), Vec::<String>::new());
+            assert_eq!(producer.refused().expect("read"), [], "{what}");
+        }
+    }
 }
 
 /// Iteration 03, WP-27.4: every test of the consumer built by `consumer_on` passes again with

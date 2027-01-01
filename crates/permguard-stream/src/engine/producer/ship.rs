@@ -1676,6 +1676,138 @@ impl<C: RecordCodec> Producer<C> {
         );
     }
 
+    /// Whether `subscribed` ships `physical` now: its run fenced, what waited for it carried, its
+    /// subscription kept.
+    fn due_on(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+        signer: &permguard_host::keys::ring::Ring,
+        now: u64,
+    ) -> Result<bool, StreamError> {
+        self.fence_for(physical, subscribed)?;
+        self.note_holder(physical, subscribed);
+        // A forked stream ships nothing until its operator approves a successor, and keeps no
+        // other stream from shipping (WP-6.1, found by its test).
+        let runs = match physical.runs(signer, &self.descriptor) {
+            Err(StreamError::Forked { .. }) => return Ok(false),
+            runs => runs?,
+        };
+        if Resource::parse(&physical.key.resource)
+            .is_ok_and(|resource| subscribed.selector.contains(&resource))
+        {
+            self.state_unshipped(physical, subscribed, &runs)?;
+        }
+        let fenced: Vec<&super::seal::RunView> = runs
+            .iter()
+            .filter(|(_, fence, ..)| reads_run(subscribed.membership_id, *fence))
+            .collect();
+        if fenced.is_empty() {
+            return Ok(false);
+        }
+        let writer = physical.writer();
+        let mut subscription =
+            subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)?
+                .unwrap_or_else(|| Subscription::new(subscribed));
+        let changed = subscription.required != subscribed.required;
+        subscription.required = subscribed.required;
+        if changed
+            || subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)?
+                .is_none()
+        {
+            keep_subscription(&writer.dir, &subscription)?;
+        }
+        drop(writer);
+        if subscription.state != SubscriptionState::Active {
+            return Ok(false);
+        }
+        let backing_off = self
+            .backoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&Self::backoff_key(&physical.key.resource, subscribed))
+            .is_some_and(|(_, until)| *until > now);
+        if backing_off {
+            return Ok(false);
+        }
+        Ok(fenced
+            .iter()
+            .any(|(run, _, last, _)| subscription.acked(run) < *last))
+    }
+
+    /// Keeps what the last pass of `subscribed` could not read, in place of what the one before it
+    /// could not: each said at WARN when it starts or its reason changes, and on health until a
+    /// pass reads it.
+    fn note_failing(
+        &self,
+        subscribed: &Subscribed<'_>,
+        failing: std::collections::BTreeMap<String, String>,
+    ) {
+        let mut held = self.failing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut before = std::mem::take(&mut *held);
+        for (stream, why) in failing {
+            let key = Self::held_key(&stream, subscribed);
+            if before.get(&key) != Some(&why) {
+                tracing::warn!(
+                    event.name = "host.stream.unread",
+                    component = "stream",
+                    stream = %self.stream_name(),
+                    resource = %stream,
+                    membership_id = %Uuid::from_bytes(subscribed.membership_id),
+                    task = %subscribed.task_id,
+                    error = %why,
+                    "a stream cannot be read or carried now: nothing of it is shipped under this \
+                     task, the others go on, and the next pass tries it again"
+                );
+            }
+            held.insert(key, why);
+        }
+        before.retain(|(_, membership_id, task_id), _| {
+            *membership_id != subscribed.membership_id || task_id != subscribed.task_id
+        });
+        held.extend(before);
+    }
+
+    /// Whether a coordinator incarnation other than `boot` acknowledged `physical` whole for
+    /// `subscribed`, with a batch of it left to probe the present one with.
+    fn acked_elsewhere_on(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+        signer: &permguard_host::keys::ring::Ring,
+        boot: [u8; 16],
+    ) -> Result<bool, StreamError> {
+        let runs = match physical.runs(signer, &self.descriptor) {
+            Err(StreamError::Forked { .. }) => return Ok(false),
+            runs => runs?,
+        };
+        let Some(subscription) = subscription_of(
+            &physical.writer().dir,
+            &subscribed.membership_id,
+            subscribed.task_id,
+        )?
+        else {
+            return Ok(false);
+        };
+        if subscription.state != SubscriptionState::Active {
+            return Ok(false);
+        }
+        // Only a run `next` can probe, with a batch it still retains: one whose batches are
+        // gone is never probed, its incarnation never updated, and it would be named at
+        // every pass (BUG-0476).
+        for (run, _, last, _) in runs.iter().filter(|(run, fence, last, _)| {
+            reads_run(subscribed.membership_id, *fence)
+                && subscription.acked(run) >= *last
+                && *last > 0
+                && subscription.boot(run).is_some_and(|before| before != boot)
+        }) {
+            if retained_holding(physical, run, subscription.acked(run).min(*last))?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The live membership other than `subscribed`'s whose fence holds the open run of a stream
     /// `subscribed` covers, after [`Self::fence_for`]: named on health, as the stream cannot
     /// ship to `subscribed` (BUG-0198, BUG-0229).
@@ -2161,15 +2293,13 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         // A stream holds the task's subscription only once the task shipped on it: that is the
         // coverage, as `due` reads it.
         let mut held = Vec::new();
-        for physical in self.every().map_err(wrap)? {
-            if subscription_of(
+        // One that cannot be read is said by `due`, and keeps no other from being probed.
+        for physical in &self.readable().map_err(wrap)?.0 {
+            if let Ok(Some(_)) = subscription_of(
                 &physical.writer().dir,
                 &subscribed.membership_id,
                 subscribed.task_id,
-            )
-            .map_err(wrap)?
-            .is_some()
-            {
+            ) {
                 held.push(physical.key.resource.clone());
             }
         }
@@ -2185,43 +2315,16 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             return Ok(Vec::new());
         }
         let signer = self.signer_ring().map_err(wrap)?;
-        let mut found = Vec::new();
-        for physical in self.every().map_err(wrap)? {
-            let runs = match physical.runs(signer, &self.descriptor) {
-                Err(StreamError::Forked { .. }) => continue,
-                runs => runs.map_err(wrap)?,
-            };
-            let Some(subscription) = subscription_of(
-                &physical.writer().dir,
-                &subscribed.membership_id,
-                subscribed.task_id,
-            )
-            .map_err(wrap)?
-            else {
-                continue;
-            };
-            if subscription.state != SubscriptionState::Active {
-                continue;
-            }
-            // Only a run `next` can probe, with a batch it still retains: one whose batches are
-            // gone is never probed, its incarnation never updated, and it would be named at
-            // every pass (BUG-0476).
-            for (run, _, last, _) in runs.iter().filter(|(run, fence, last, _)| {
-                reads_run(subscribed.membership_id, *fence)
-                    && subscription.acked(run) >= *last
-                    && *last > 0
-                    && subscription.boot(run).is_some_and(|before| before != boot)
-            }) {
-                if retained_holding(&physical, run, subscription.acked(run).min(*last))
-                    .map_err(wrap)?
-                    .is_some()
-                {
-                    found.push(physical.key.resource.clone());
-                    break;
-                }
-            }
-        }
-        Ok(found)
+        // One that cannot be read is said by `due`, and keeps no other from being probed.
+        let (streams, _) = self.readable().map_err(wrap)?;
+        Ok(streams
+            .iter()
+            .filter(|physical| {
+                self.acked_elsewhere_on(physical, subscribed, signer, boot)
+                    .unwrap_or(false)
+            })
+            .map(|physical| physical.key.resource.clone())
+            .collect())
     }
 
     fn retired(&self) -> Result<Vec<composition::Retired>, String> {
@@ -2254,9 +2357,21 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
     fn refused(&self) -> Result<Vec<composition::RefusedShipping>, String> {
         let wrap = |error: StreamError| error.to_string();
         let mut found = Vec::new();
-        for physical in self.every().map_err(wrap)? {
+        let (streams, unopened) = self.readable().map_err(wrap)?;
+        // One that cannot be read is named, and keeps what the others say.
+        let mut unread: std::collections::BTreeMap<String, String> = unopened
+            .into_iter()
+            .map(|(stream, error)| (stream, wrap(error)))
+            .collect();
+        for physical in &streams {
             // A read: a stream nobody subscribed to yet gains no directory for being asked.
-            let subscriptions = subscriptions_held(&physical.writer().dir).map_err(wrap)?;
+            let subscriptions = match subscriptions_held(&physical.writer().dir) {
+                Ok(subscriptions) => subscriptions,
+                Err(error) => {
+                    unread.insert(physical.key.resource.clone(), wrap(error));
+                    continue;
+                }
+            };
             for subscription in subscriptions {
                 let state = match &subscription.state {
                     SubscriptionState::Active => continue,
@@ -2307,8 +2422,15 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         );
         // Records a membership that ended never had acknowledged, waiting for a live one to carry
         // them to its coordinator: not shipped until then, and said so (BUG-0198, BUG-0164).
-        for physical in self.every().map_err(wrap)? {
-            for (carry, waiting) in self.waiting(&physical).map_err(wrap)? {
+        for physical in &streams {
+            let waiting = match self.waiting(physical) {
+                Ok(waiting) => waiting,
+                Err(error) => {
+                    unread.insert(physical.key.resource.clone(), wrap(error));
+                    continue;
+                }
+            };
+            for (carry, waiting) in waiting {
                 let writer = physical.writer();
                 let fence = writer
                     .run
@@ -2328,6 +2450,26 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     ),
                 });
             }
+        }
+        // What a pass could not read, by the subscription it ships nothing under; then what this
+        // one cannot, where no pass said it.
+        let failing = self
+            .failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        unread.retain(|stream, _| !failing.keys().any(|(resource, ..)| resource == stream));
+        let unread = unread
+            .into_iter()
+            .map(|(stream, why)| ((stream, [0; 16], String::new()), why));
+        for ((resource, membership_id, task_id), why) in failing.into_iter().chain(unread) {
+            found.push(composition::RefusedShipping {
+                membership_id,
+                stream: self.stream_name(),
+                resource,
+                task_id,
+                state: format!("cannot be read or carried now, tried again at every pass: {why}"),
+            });
         }
         // A live subscription whose stream another live membership's run holds ships nothing,
         // and says so (BUG-0198, BUG-0229).
@@ -2433,64 +2575,37 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         let now = self.monotonic_ms();
         self.remember_fence(subscribed.selector, fence_of(subscribed));
         let mut due = Vec::new();
-        for physical in self.every().map_err(wrap)? {
-            self.fence_for(&physical, subscribed).map_err(wrap)?;
-            self.note_holder(&physical, subscribed);
-            // A forked stream ships nothing until its operator approves a successor, and keeps no
-            // other stream from shipping (WP-6.1, found by its test).
-            let runs = match physical.runs(signer, &self.descriptor) {
-                Err(StreamError::Forked { .. }) => continue,
-                runs => runs.map_err(wrap)?,
-            };
-            if Resource::parse(&physical.key.resource)
-                .is_ok_and(|resource| subscribed.selector.contains(&resource))
-            {
-                self.state_unshipped(&physical, subscribed, &runs)
-                    .map_err(wrap)?;
-            }
-            let fenced: Vec<&super::seal::RunView> = runs
-                .iter()
-                .filter(|(_, fence, ..)| reads_run(subscribed.membership_id, *fence))
-                .collect();
-            if fenced.is_empty() {
-                continue;
-            }
+        // One stream that cannot be read, or carried into, keeps no other from shipping: it is
+        // said of that stream alone, and read again at the next pass.
+        let (streams, unopened) = self.readable().map_err(wrap)?;
+        let mut failing: std::collections::BTreeMap<String, String> = unopened
+            .into_iter()
+            .map(|(stream, error)| (stream, wrap(error)))
+            .collect();
+        for physical in &streams {
             let resource = physical.key.resource.clone();
-            let writer = physical.writer();
-            let mut subscription =
-                subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
-                    .map_err(wrap)?
-                    .unwrap_or_else(|| Subscription::new(subscribed));
-            let changed = subscription.required != subscribed.required;
-            subscription.required = subscribed.required;
-            if changed
-                || subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
-                    .map_err(wrap)?
-                    .is_none()
-            {
-                keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
-            }
-            drop(writer);
-            if subscription.state != SubscriptionState::Active {
-                continue;
-            }
-            let backing_off = self
-                .backoff
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&Self::backoff_key(&resource, subscribed))
-                .is_some_and(|(_, until)| *until > now);
-            if backing_off {
-                continue;
-            }
-            if fenced
-                .iter()
-                .any(|(run, _, last, _)| subscription.acked(run) < *last)
-            {
-                due.push(resource);
+            match self.due_on(physical, subscribed, signer, now) {
+                Ok(true) => due.push(resource),
+                Ok(false) => {}
+                Err(error) => {
+                    failing.insert(resource, wrap(error));
+                }
             }
         }
+        self.note_failing(subscribed, failing);
         Ok(due)
+    }
+
+    fn unread(&self, subscribed: &Subscribed<'_>) -> Vec<String> {
+        self.failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|((_, membership_id, task_id), _)| {
+                *membership_id == subscribed.membership_id && task_id == subscribed.task_id
+            })
+            .map(|((resource, ..), why)| format!("{} {resource}: {why}", self.stream_name()))
+            .collect()
     }
 
     fn next(
@@ -2888,11 +3003,16 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(_, held, task), _| held != membership_id || task_ids.contains(task));
+        self.failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, held, task), _| held != membership_id || task_ids.contains(task));
         // One stream that fails keeps no other from being left: a forked one, its operator's until a
         // successor is approved, is left then, as every round asks again.
-        let mut failed = None;
-        for physical in self.every().map_err(wrap)? {
-            match self.leave(&physical, membership_id, task_ids) {
+        let (streams, unopened) = self.readable().map_err(wrap)?;
+        let mut failed = unopened.into_iter().map(|(_, error)| error).next();
+        for physical in &streams {
+            match self.leave(physical, membership_id, task_ids) {
                 Ok(()) | Err(StreamError::Forked { .. }) => {}
                 Err(error) => {
                     failed.get_or_insert(error);

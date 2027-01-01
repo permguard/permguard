@@ -202,6 +202,13 @@ impl StreamShipping for Served {
         Ok(due)
     }
 
+    fn unread(&self, subscription: &Subscribed<'_>) -> Vec<String> {
+        self.producers
+            .iter()
+            .flat_map(|(_, producer)| producer.unread(subscription))
+            .collect()
+    }
+
     fn held(&self, subscription: &Subscribed<'_>) -> Result<Vec<String>, String> {
         let mut held = Vec::new();
         for (_, producer) in &self.producers {

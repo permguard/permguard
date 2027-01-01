@@ -192,6 +192,8 @@ is cut.
   A run its Control Plane acknowledged whole is no longer named at WARN, or under `degraded`, as one that ships nothing.
   One with records its Control Plane refused, as it did not hold their ledger, still is, with how many it refused.
   A stream forked, or one that cannot be read, no longer keeps the others of an ended membership from being carried: what of each waits is marked at once, and a forked one's once its successor is approved.
+  Nor does it keep the others from shipping, or from a collection: before, no stream shipped until that one could be read.
+  It is named alone, with why, by `host.stream.unread` at WARN and under `degraded: evidence_shipping`, every pass tries it again, and a drain or a `control replace` is refused while there is one.
   A manifest that drops the ship task leaves its runs as the end of the membership does, each marked with what its Control Plane had: before, only the open one was, and the others were named as never shipped once the membership ended.
   Where the manifest gives that task another id, the new one ships those runs from there, each record once: before, it asked for their first batch again, and the stream shipped nothing more once a collection had deleted it.
   A restart at any point goes on where it stopped, and a carry an earlier version left half done is finished as it is.

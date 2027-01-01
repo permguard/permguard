@@ -104,6 +104,8 @@ pub struct Restored {
 
 /// A subscription a stream's open run is held from: `(resource, membership, task)`.
 pub(crate) type HeldKey = (String, [u8; 16], String);
+/// The streams that do not open, each by the name it is said under, with why.
+type Unopened = Vec<(String, StreamError)>;
 
 /// The batch a subscription waits with: its coordinator cannot verify it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +147,9 @@ pub struct Producer<C> {
     /// read with the subscriptions, and named on health when no registration will carry its key
     /// (iteration 6, WP-04). In memory: a restart learns it at the next answer.
     pub(crate) unverified: Mutex<BTreeMap<HeldKey, Unverified>>,
+    /// The streams the last pass of each subscription could not read, or carry into its run, with
+    /// why, by `(resource, membership, task)`: named on health until a pass reads them.
+    pub(crate) failing: Mutex<BTreeMap<HeldKey, String>>,
     /// The runs whose records no live membership ships, stated at WARN by this process
     /// (BUG-0105): each said once, and named on health while the process runs (BUG-0115).
     pub(crate) stated: Mutex<BTreeMap<[u8; 16], permguard_host::composition::RefusedShipping>>,
@@ -187,6 +192,7 @@ impl<C: RecordCodec> Producer<C> {
             fences: Mutex::new(Vec::new()),
             held_by: Mutex::new(BTreeMap::new()),
             unverified: Mutex::new(BTreeMap::new()),
+            failing: Mutex::new(BTreeMap::new()),
             stated: Mutex::new(BTreeMap::new()),
             corrupt: Mutex::new(BTreeMap::new()),
             closed: std::sync::atomic::AtomicBool::new(false),
@@ -328,9 +334,19 @@ impl<C: RecordCodec> Producer<C> {
     /// stream is opened under the map's lock, as `physical` opens one, so no journal is ever held
     /// twice; once open it stays in the map, and a later call only lists the directory.
     fn every(&self) -> Result<Vec<Arc<Physical>>, StreamError> {
+        let (found, unopened) = self.readable()?;
+        match unopened.into_iter().next() {
+            Some((_, error)) => Err(error),
+            None => Ok(found),
+        }
+    }
+
+    /// [`Self::every`] for work one stream must not hold back from the others: those that open, and
+    /// each that does not with why, named by its resource, or by its directory when what it is of
+    /// cannot be read.
+    fn readable(&self) -> Result<(Vec<Arc<Physical>>, Unopened), StreamError> {
         let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-        let host = self.context.host_id.hex();
-        let mut found = Vec::new();
+        let (mut found, mut unopened) = (Vec::new(), Vec::new());
         for component in self.context.dir.subdirs()? {
             if let Some(open) = streams
                 .values()
@@ -339,32 +355,51 @@ impl<C: RecordCodec> Producer<C> {
                 found.push(Arc::clone(open));
                 continue;
             }
-            let dir = self.context.dir.subdir(&component, false)?;
-            if !dir.subdirs()?.contains(&host) {
-                continue;
+            let opened = self
+                .key_at(&component)
+                .map_err(|error| (format!("the stream at `{component}`"), error))
+                .and_then(|key| {
+                    key.map(|key| {
+                        Physical::open(&self.context, &self.descriptor, key.clone())
+                            .map_err(|error| (key.resource, error))
+                    })
+                    .transpose()
+                });
+            match opened {
+                Ok(Some(physical)) => {
+                    let physical = Arc::new(physical);
+                    streams.insert(physical.key.resource.clone(), Arc::clone(&physical));
+                    found.push(physical);
+                }
+                Ok(None) => {}
+                Err(failed) => unopened.push(failed),
             }
-            let Some(key) = Physical::key_of(&self.context, &dir.subdir(&host, false)?)? else {
-                continue;
-            };
-            let ours = key.plane == self.descriptor.plane
-                && key.stream_type == self.descriptor.stream_type
-                && key.version == self.descriptor.version
-                && key.producer_host_id == self.context.host_id
-                && key.resource_component() == component;
-            if !ours {
-                return Err(StreamError::Corruption(format!(
-                    "the stream at `{component}` opens a run of another stream"
-                )));
-            }
-            let physical = Arc::new(Physical::open(
-                &self.context,
-                &self.descriptor,
-                key.clone(),
-            )?);
-            streams.insert(key.resource, Arc::clone(&physical));
-            found.push(physical);
         }
-        Ok(found)
+        Ok((found, unopened))
+    }
+
+    /// The key of this producer's stream in the directory `component`, read from the run its
+    /// journal starts with; `None` when it holds none of this producer.
+    fn key_at(&self, component: &str) -> Result<Option<StreamKey>, StreamError> {
+        let host = self.context.host_id.hex();
+        let dir = self.context.dir.subdir(component, false)?;
+        if !dir.subdirs()?.contains(&host) {
+            return Ok(None);
+        }
+        let Some(key) = Physical::key_of(&self.context, &dir.subdir(&host, false)?)? else {
+            return Ok(None);
+        };
+        let ours = key.plane == self.descriptor.plane
+            && key.stream_type == self.descriptor.stream_type
+            && key.version == self.descriptor.version
+            && key.producer_host_id == self.context.host_id
+            && key.resource_component() == component;
+        if !ours {
+            return Err(StreamError::Corruption(format!(
+                "the stream at `{component}` opens a run of another stream"
+            )));
+        }
+        Ok(Some(key))
     }
 
     /// The physical stream of `resource`, opened and recovered on first use.
@@ -1970,7 +2005,17 @@ impl<C: RecordCodec> permguard_host::streams::Pass for Producer<C> {
         };
         // One stream that fails does not stop the others, nor their records (after the review).
         let mut pruned = Vec::new();
-        for physical in self.every().map_err(|error| error.to_string())? {
+        let (streams, unopened) = self.readable().map_err(|error| error.to_string())?;
+        for (stream, error) in unopened {
+            tracing::error!(
+                event.name = "host.stream.prune_failed",
+                component = "host",
+                stream = %stream,
+                error = %error,
+                "a stream's garbage collection pass failed; the others go on"
+            );
+        }
+        for physical in streams {
             // Step after bounded step, each under the stream's lock alone and audited, until one
             // deletes less than the bound: a pass keeps up with what the stream made since the
             // last, however many batches that was (BUG-0412).
