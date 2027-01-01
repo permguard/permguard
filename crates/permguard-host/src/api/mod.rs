@@ -40,6 +40,7 @@ pub mod registrations;
 pub mod replay;
 pub mod reset;
 pub mod sessions;
+pub mod shipping;
 pub mod status;
 pub mod streams;
 
