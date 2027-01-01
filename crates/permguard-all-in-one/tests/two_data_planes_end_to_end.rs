@@ -19,7 +19,8 @@
 //! Data Planes only and of both clusters among them, is ready and ships and reports to the one
 //! Audit and Inventory Plane the Platform Plane names, each of its spaces in its report.
 //! Last, the membership one of them ships under is revoked at its Control Plane: the space joins
-//! again by itself, and what it had recorded and not shipped reaches the Control Plane.
+//! again by itself, and what it had recorded and not shipped reaches the Control Plane. The new one
+//! is then ended on the member, with a token for its Host.
 
 #![allow(clippy::expect_used)]
 
@@ -778,6 +779,54 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     }
     let joined = shipped_under().expect("the membership joined again");
     assert_ne!(joined, left, "a membership of its own");
+
+    // The same membership, held on two Hosts, is ended on each by what that Host asks: on the
+    // member under `membership.admin` on the Host, with its token, never under `members.revoke` of
+    // one of its spaces; at the coordinator under that on its space, never with the Host's token.
+    cli.attach(
+        ADMINISTRATOR,
+        cluster.data_plane,
+        &["membership-manager@plane/data/tenant/platform/*"],
+    );
+    let (member_host, _) = hosts::host_of(&member);
+    let (control_host, _) = hosts::host_of(&cluster.volume);
+    for host in [&member_host, &control_host] {
+        cli.attach(
+            ADMINISTRATOR,
+            host,
+            &["membership.admin@host", "membership.read@host"],
+        );
+    }
+    let planned = scratch.0.join("revoke-on-member.json");
+    let planned = planned.to_str().expect("UTF-8");
+    let revoke = |operations: u16, about: [&str; 2], step: &[&str]| {
+        let mut line = vec!["host", "members", about[0], about[1], "revoke"];
+        line.extend_from_slice(step);
+        cli.host(operations, &line)
+    };
+    let plan = ["plan", &joined, "--reason", "left", "--out", planned];
+    for (operations, about) in [
+        (member_operations, ["--space", cluster.data_plane]),
+        (cluster.operations, ["--host", &control_host]),
+    ] {
+        let refused = revoke(operations, about, &plan);
+        assert_eq!(refused.code, "forbidden", "{about:?}: {}", refused.said);
+    }
+    let on_member = ["--host", member_host.as_str()];
+    let answered = revoke(member_operations, on_member, &plan);
+    assert_eq!(answered.status, 0, "{}", answered.said);
+    let run = ["run", &joined, "--confirm-file", planned];
+    let refused = revoke(member_operations, ["--space", cluster.data_plane], &run);
+    assert_eq!(refused.code, "forbidden", "{}", refused.said);
+    assert_eq!(members(&["get", &joined])["status"], "active");
+    let ended = revoke(member_operations, on_member, &run);
+    assert_eq!(ended.status, 0, "{}", ended.said);
+    assert_eq!(ended.report["status"], "revoked", "{}", ended.report);
+    assert_eq!(
+        members(&["get", &joined])["status"],
+        "revoked",
+        "its coordinator was asked"
+    );
     running.stop();
 
     // Each Data Plane's space holds its own mirror, its own zone keys and its own decision log,

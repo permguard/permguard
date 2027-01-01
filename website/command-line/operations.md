@@ -566,8 +566,8 @@ permguard host --space <IDENTIFIER> members sync [OPTIONS] <ID>
 permguard host --space <IDENTIFIER> members suspend [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host --space <IDENTIFIER> members resume [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host --space <IDENTIFIER> members fence [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
-permguard host --space <IDENTIFIER> members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
-permguard host --space <IDENTIFIER> members revoke run [OPTIONS] --confirm-file <FILE> <ID>
+permguard host (--space|--host) <IDENTIFIER> members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
+permguard host (--space|--host) <IDENTIFIER> members revoke run [OPTIONS] --confirm-file <FILE> <ID>
 permguard host --space <IDENTIFIER> members sessions [OPTIONS] [ID]
 permguard host --space <IDENTIFIER> members verify [OPTIONS] <ID>
 permguard host --host <IDENTIFIER> members control replace [OPTIONS] [--space <IDENTIFIER>] --reason <REASON>
@@ -585,19 +585,21 @@ permguard host --host <IDENTIFIER> members control release [OPTIONS] --reason <R
 | `list`, `get`                        | lists memberships, each with the grant it was made under; gets one                              | `membership.read`  |
 | `sync`                               | on the member: fetches the coordinator's manifests, activating an approved membership           | `membership.admin` |
 | `suspend`, `resume`, `fence`         | suspends or resumes a membership; fences it and all its sessions                                | `members.revoke`   |
-| `revoke plan`, `revoke run`          | revokes a membership in two steps                                                               | `members.revoke`   |
+| `revoke plan`, `revoke run`          | revokes a membership in two steps, at its coordinator                                           | `members.revoke`   |
+| `revoke plan`, `revoke run`          | on the member: ends one membership of its Host in two steps, its coordinator asked              | `membership.admin` |
 | `sessions`                           | lists live task sessions, for one member or for all                                             | `membership.read`  |
 | `verify`                             | proves a member now, or schedules its next inbound proof                                        | `membership.read`  |
 | `control replace`                    | on the member: moves to the Control Plane its configuration names now, once its streams shipped | `membership.admin` |
 | `control release`                    | on the member: ends every `control` membership of its Host, each coordinator asked              | `membership.admin` |
 
-Each operation is asked on the space's selector, `control replace` and `control release` on the Host, and the permission `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
+Each operation is asked on the space's selector, and what runs on the member on the Host; the permission `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
 
 | Flag                               | Meaning                                                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `--space <IDENTIFIER>`             | the space whose side answers, its token asked for it; required by `grants`                                |
 | `--space <IDENTIFIER>`             | `control replace`: the space whose Control Plane is left, wanted when several spaces follow one           |
 | `--host <IDENTIFIER>`              | `control replace`, `control release`: the Host, its token asked for it                                    |
+| `--host <IDENTIFIER>`              | `revoke plan`, `revoke run`: the Host of the member, to end its own side                                  |
 | `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                               |
 | `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form, with the tenant                          |
 | `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                  |
@@ -632,6 +634,8 @@ permguard host --space $SPACE members approve 0198f2aa-0000-7000-8000-0000000000
 permguard host --space $SPACE members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host --space $SPACE members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 HOST=permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+permguard host --host $HOST members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
+permguard host --host $HOST members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 permguard host --host $HOST members control replace --reason "move to us-east"
 permguard host --host $HOST members control replace --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --reason "move to us-east"
 ```
@@ -645,6 +649,8 @@ What a grant allows is the intersection of its whole lineage, read again at ever
 `--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync`; its token is asked for it.
 Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
 `control release` ends the `control` memberships of every space of the Host.
+So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
+At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission ends the other side.
 `control replace` moves one space: on a Host where several follow a Control Plane, `--space` beside `--host` names it, refused `invalid_argument` with their identifiers without it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.
 

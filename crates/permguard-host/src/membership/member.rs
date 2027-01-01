@@ -827,8 +827,8 @@ impl Member<'_> {
                         membership_id = %Uuid::from_bytes(id),
                         error = %error,
                         "the coordinator at the pinned address answers as another Host: if its \
-                         identity was reset, end this membership here with `host members revoke \
-                         plan` and `revoke run`"
+                         identity was reset, end this membership here with `host --host \
+                         <identifier> members revoke plan` and `revoke run`"
                     );
                 }
                 Err(error) => tracing::debug!(

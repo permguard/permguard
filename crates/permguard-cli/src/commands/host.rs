@@ -62,7 +62,7 @@ pub(crate) enum Takes {
     Host,
     /// A space's: `--space`.
     Space,
-    /// A key set, the Host's or a space's: either.
+    /// A key set, or a membership as either of its sides holds it, the Host's or a space's: either.
     Either,
     /// The Host's own, of one of its spaces: `--host`, what the token is for, and `--space`, which
     /// of them, sent with the request.
@@ -182,6 +182,11 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
                     action: MemberControlAction::Release { .. },
                 },
         } => ("host members control release", Takes::Host),
+        // A membership is ended at its coordinator, whose space it is, or on its member, whose
+        // Host it is.
+        HostAction::Members {
+            action: MembersAction::Revoke { .. },
+        } => ("host members revoke", Takes::Either),
         HostAction::Members { .. } => ("host members", Takes::Space),
         // Every stream the Host keeps, its own listing: `GET /host/v1/streams` is the Host's.
         HostAction::Streams {

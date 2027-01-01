@@ -3560,10 +3560,14 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
             importing: None,
         })
     };
-    // The coordinator's side first: what holds the membership of any role finds it.
+    // The coordinator's side first, which holds the membership too.
     api.memberships = vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)];
     assert_eq!(
-        api.holding(&id).expect("held").space.plane_id(),
+        api.sides()
+            .find(|side| side.store.membership(&id).is_some())
+            .expect("held")
+            .space
+            .plane_id(),
         permguard_host_core::ids::PlaneId::from_bytes([0x61; 16])
     );
     assert_eq!(
@@ -3681,6 +3685,187 @@ async fn a_coordinators_changes_are_answered_on_a_host_of_several_spaces() {
         .expect("revoked");
     assert_eq!(revoked.status, "revoked");
     assert_eq!(revoked.answer.revision, revision(&id));
+}
+
+/// A revocation asks what the side it ends asks: `members.revoke` on the membership's selector
+/// where this Host coordinates it, `membership.admin` on the Host where it is its member, as
+/// `control release` does. Neither is taken for the other, by a token or by the recovery
+/// principal's certificate, in the plan and in the run; and on a Host that holds both sides of one
+/// membership each caller ends the side it may, whatever order they are composed in.
+#[tokio::test]
+async fn a_revocation_asks_each_side_its_own_operation() {
+    use crate::api::testing::{DATA_PLANE, bearer, bearer_toward};
+    use permguard_core::authz::{ActorContext, Authentication, AuthorizationDetail, Resource};
+    const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
+
+    let root = scratch("members-revoke-sides");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let recovery = permguard_core::authz::Principal::bootstrap(&"ab".repeat(32)).expect("one");
+    api.authorization =
+        Arc::new(crate::authz::Authorization::closed().with_bootstrap(Some(recovery.clone())));
+    let certificate = Actor::Authenticated(ActorContext::new(
+        recovery,
+        Authentication::Certificate,
+        None,
+    ));
+    let operator = bearer(
+        "revoke-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    // What the permission `membership-manager` gives toward one space.
+    let manager = |space: &str| {
+        bearer_toward(
+            "revoke-manager",
+            vec![AuthorizationDetail {
+                actions: [operations::MEMBERS_REVOKE.to_owned()].into(),
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+            }],
+            space,
+        )
+    };
+
+    let coordinating = Arc::clone(&api.memberships[0]);
+    let following = |member: &Host| {
+        Arc::new(MembershipService {
+            space: crate::spaces::Space::new(
+                permguard_host_core::ids::PlaneId::from_bytes([0x62; 16]),
+                permguard_core::identifier::PermguardId::parse(SHOP).expect("an identifier"),
+            )
+            .expect("a space"),
+            store: Arc::clone(&member.store),
+            contracts: Arc::clone(&coordinating.contracts),
+            connector: None,
+            control: None,
+            appraisal: crate::membership::appraisal::tests::appraisal(),
+            live: Arc::default(),
+            shipping: None,
+            importing: None,
+        })
+    };
+    let plan = || PlanMemberRevoke {
+        idempotency: permguard_core::idempotency::Idempotency::default(),
+        reason: "retired".to_owned(),
+        expected_revision: None,
+    };
+    let run = |receipt: &str| RunMemberRevoke {
+        idempotency: permguard_core::idempotency::Idempotency::default(),
+        receipt: receipt.to_owned(),
+    };
+    let denied = |refused: Refusal| assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+
+    // Whether the Host holds both sides, the member's first, and who ends the member's.
+    for (at, both, member_side_first, ends_the_member_side) in [
+        (0u8, false, false, &operator),
+        (1, false, false, &certificate),
+        (2, true, false, &operator),
+        (3, true, false, &certificate),
+        (4, true, true, &operator),
+    ] {
+        let member = Host::new(&format!("api-revoke-sides-{at}"));
+        api.memberships = vec![Arc::clone(&coordinating)];
+        let (id, pending) = enrolled(&api, &member, &format!("sides-{at}")).await;
+        approved(&api, &id, &format!("sides-approve-{at}")).await;
+        member
+            .store
+            .join(
+                &Applying::for_tests(0x80 + at),
+                &pending,
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+        let followed = following(&member);
+        let on_coordinator = || {
+            coordinating
+                .store
+                .membership(&pending.membership_id)
+                .expect("held")
+                .status
+        };
+        let on_member = || {
+            member
+                .store
+                .membership(&pending.membership_id)
+                .expect("held")
+                .status
+        };
+
+        if !both {
+            // Where this Host coordinates it, what reaches the Host alone ends nothing.
+            for refused in [&operator, &certificate] {
+                denied(
+                    api.plan_member_revoke(refused, &id, plan())
+                        .await
+                        .expect_err("the Host's own operation"),
+                );
+                denied(
+                    api.run_member_revoke(
+                        refused,
+                        &id,
+                        run(&crate::api::testing::unknown_receipt()),
+                    )
+                    .await
+                    .expect_err("the Host's own operation"),
+                );
+            }
+            // Where it is its member, what a space's token carries ends nothing.
+            api.memberships = vec![Arc::clone(&followed)];
+            denied(
+                api.plan_member_revoke(&manager(SHOP), &id, plan())
+                    .await
+                    .expect_err("a space's operation"),
+            );
+            denied(
+                api.run_member_revoke(
+                    &manager(SHOP),
+                    &id,
+                    run(&crate::api::testing::unknown_receipt()),
+                )
+                .await
+                .expect_err("a space's operation"),
+            );
+        } else if member_side_first {
+            api.memberships = vec![Arc::clone(&followed), Arc::clone(&coordinating)];
+        } else {
+            api.memberships = vec![Arc::clone(&coordinating), Arc::clone(&followed)];
+        }
+        assert_eq!(
+            (on_coordinator(), on_member()),
+            (Status::Active, Status::Pending)
+        );
+
+        // The member's side: the coordinator, not reachable from here, acknowledges nothing.
+        let planned = api
+            .plan_member_revoke(ends_the_member_side, &id, plan())
+            .await
+            .expect("planned on the member's side");
+        let ended = api
+            .run_member_revoke(ends_the_member_side, &id, run(&planned.receipt))
+            .await
+            .expect("ended on the member's side");
+        assert_eq!(ended.status, "orphaned");
+        assert_eq!(
+            (on_coordinator(), on_member()),
+            (Status::Active, Status::Orphaned)
+        );
+
+        // The coordinator's side.
+        if !both {
+            api.memberships = vec![Arc::clone(&coordinating)];
+        }
+        let planned = api
+            .plan_member_revoke(&manager(DATA_PLANE), &id, plan())
+            .await
+            .expect("planned at its coordinator");
+        let ended = api
+            .run_member_revoke(&manager(DATA_PLANE), &id, run(&planned.receipt))
+            .await
+            .expect("revoked at its coordinator");
+        assert_eq!(ended.status, "revoked");
+        assert_eq!(on_coordinator(), Status::Revoked);
+    }
 }
 
 /// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two

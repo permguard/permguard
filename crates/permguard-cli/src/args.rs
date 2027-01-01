@@ -2612,7 +2612,7 @@ pub struct GrantChangeArgs {
 pub enum MemberRevokeAction {
     /// Plan a membership revocation and write its private confirmation file.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --reason moved --out revoke.json -o json"
+        after_help = "At its coordinator, --space names the coordinating space and `members.revoke` is asked on the membership's selector; on its member, --host names the Host and `membership.admin` is asked there.\n\nExamples:\n  permguard --host-endpoint https://member.example:5444 host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --reason moved --out revoke.json -o json"
     )]
     Plan {
         /// The membership UUID.
@@ -2629,7 +2629,7 @@ pub enum MemberRevokeAction {
     },
     /// Run a planned membership revocation.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --confirm-file revoke.json -o json"
+        after_help = "With the --space or the --host the plan was made with.\n\nExamples:\n  permguard --host-endpoint https://member.example:5444 host members revoke run 0198f2aa-0000-7000-8000-000000000002 --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing --confirm-file revoke.json -o json"
     )]
     Run {
         /// The membership UUID.

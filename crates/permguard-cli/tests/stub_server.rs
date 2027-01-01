@@ -2748,6 +2748,42 @@ fn host_members_name_the_space_their_call_is_about() {
     );
 }
 
+/// `host members revoke`: a membership ends at its coordinator, named by `--space`, or on its
+/// member, named by `--host`: either reaches the Operations API, and the two together do not.
+#[test]
+fn host_members_revoke_names_the_side_it_ends() {
+    const SPACE: &str =
+        "permguard://cluster.local/global/local-region/platform/control-plane/default";
+    const ID: &str = "0198f2aa-0000-7000-8000-000000000002";
+    let host =
+        format!("permguard://cluster.local/global/local-region/platform/host/{TRUST_HOST_ID}");
+    for (at, (named, sent)) in [
+        (&["--space", SPACE][..], true),
+        (&["--host", &host][..], true),
+        (&[][..], true),
+        (&["--host", &host, "--space", SPACE][..], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let stub = serve_owned(HashMap::new());
+        let endpoint = format!("http://{}", stub.address);
+        let dir = scratch(&format!("members-revoke-{at}"));
+        let mut line = vec!["--host-endpoint", &endpoint, "host", "members", "revoke"];
+        line.extend_from_slice(&["plan", ID, "--reason", "retired", "--out", "revoke.json"]);
+        line.extend_from_slice(named);
+        let answered = run(&dir, &line);
+        let reached =
+            stub.requests.lock().unwrap().iter().any(|request| {
+                request.starts_with(&format!("POST /host/v1/members/{ID}/revoke/plan"))
+            });
+        assert_eq!(reached, sent, "{named:?}: {}", stderr(&answered));
+        if !sent {
+            assert_eq!(answered.status.code(), Some(64), "{}", stderr(&answered));
+        }
+    }
+}
+
 /// `host members control`: a member's coordinator is its Host's own to leave, so both commands
 /// take `--host`; a replace sends the space it is about with the request, and a release, which
 /// ends every one, refuses a space before anything is sent.

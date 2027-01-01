@@ -192,6 +192,13 @@ is cut.
 - **On a Host of several spaces, a change to a membership is answered as done once it is.**
   Where one server runs a Control Plane and a Data Plane, or several of either, `host members approve`, `reject`, `record`, `suspend`, `resume`, `fence` and `revoke run` changed the membership and then answered `invalid_argument`, asking for the space that `--space` had named.
   They now answer the membership's new state and revision.
+- **Ending a membership on its member asks `membership.admin` on the Host, and works with a token.**
+  `host members revoke plan` and `revoke run`, `POST /host/v1/members/{id}/revoke/plan` and `/run`, asked `members.revoke` on the Host where the Host holds the membership as a member: a permission no token carries there, so no token could end one, and the health message that names these commands led nowhere.
+  They now ask there what `host members control release`, which ends the same memberships, asks: `membership.admin` on the Host, with `--host`.
+  At the coordinator nothing changes: `members.revoke` on the membership's selector, with `--space`.
+  Who gains: a token for the Host with `membership.admin`, and the Host's recovery certificate, end one membership their Host holds as a member, of any kind; neither ends one the Host coordinates.
+  Who loses: a caller without a credential, where `host.authz.public[]` grants `members.revoke` on `host`. Only the `development` profile accepts such a grant; it let anybody end the memberships this Host follows and allows nothing now, so a server configured with it, or with `members.revoke` on any selector outside `plane/control` and `plane/data`, is refused at start with a message that says why: remove it.
+  On a Host that holds both sides of one membership, the side a call is about is the one its caller may act on, whatever order its spaces are in.
 
 ## [0.4.4] - 2026-12-30
 

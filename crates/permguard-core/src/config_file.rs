@@ -1794,7 +1794,7 @@ impl ConfigFile {
         known: &crate::authz::operations::Known,
     ) -> Result<crate::authz::HostAuth> {
         use crate::authz::{PublicGrantRule, Selector};
-        use crate::authz::{operations, resource_types};
+        use crate::authz::{operation_fits, operations, resource_types};
 
         let mut public = Vec::new();
         for (position, grant) in self.host.authz.public.iter().enumerate() {
@@ -1849,6 +1849,23 @@ impl ConfigFile {
             }
             let selector = Selector::parse(grant.selector.trim())
                 .map_err(|error| anyhow::anyhow!("{at}.selector: {error}"))?;
+            // `members.revoke` on the Host once ended the memberships it follows, which asks
+            // `membership.admin` now: refused, rather than kept as a grant that allows nothing.
+            if grant
+                .operations
+                .iter()
+                .any(|operation| operation == operations::MEMBERS_REVOKE)
+                && !operation_fits(operations::MEMBERS_REVOKE, &selector)
+            {
+                bail!(
+                    "{at} grants `{}` on `{selector}`, where it allows nothing: it is asked on a \
+                     membership's selector, under `plane/control` or `plane/data`, at its \
+                     coordinator, and ending a membership this Host follows asks `{}` on the \
+                     Host, which is never public",
+                    operations::MEMBERS_REVOKE,
+                    operations::MEMBERSHIP_ADMIN
+                );
+            }
             public.push(PublicGrantRule {
                 operations: grant.operations.clone(),
                 selector,
@@ -2521,6 +2538,25 @@ mod tests {
                 error.contains("host.authz.public[0]") && error.contains(administrative),
                 "{error}"
             );
+        }
+
+        // Ending a membership this Host follows asks `membership.admin`: `members.revoke` on the
+        // Host is asked of nothing, and is refused rather than kept.
+        let revoking = |selector: &str| {
+            ConfigFile::parse(&format!(
+                "host:\n  authz:\n    public:\n      - operations: [members.revoke]\n        selector: {selector}\n"
+            ))
+            .expect("the file parses")
+            .host_auth()
+        };
+        for nothing in ["host", "host/*", "plane/authority"] {
+            let error = revoking(nothing).expect_err(nothing).to_string();
+            for part in ["host.authz.public[0]", "members.revoke", "membership.admin"] {
+                assert!(error.contains(part), "{error}");
+            }
+        }
+        for coordinated in ["plane/control/*", "plane/data/*"] {
+            assert!(revoking(coordinated).is_ok(), "{coordinated}");
         }
 
         // The credential rules, the sign-in and the setup are gone with the IAM Host: the

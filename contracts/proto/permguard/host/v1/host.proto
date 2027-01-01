@@ -880,7 +880,8 @@ message AppraiseMemberResponse {
   uint64 epoch = 3;
   bytes manifest = 4;
 }
-// `POST /host/v1/members/{id}/revoke/plan` (WP-4.1), under `membership.admin`.
+// `POST /host/v1/members/{id}/revoke/plan` (WP-4.1), under `members.revoke` on the membership's
+// selector at its coordinator, `membership.admin` on the Host at its member.
 message PlanMemberRevokeRequest {
   string membership_id = 1;
   string idempotency_key = 2;
@@ -897,7 +898,8 @@ message PlanMemberRevokeResponse {
   // How many principals other than the planner must approve it before it runs.
   uint64 approvals_required = 6;
 }
-// `POST /host/v1/members/{id}/revoke/run` (WP-4.1), under `membership.admin`.
+// `POST /host/v1/members/{id}/revoke/run` (WP-4.1), under `members.revoke` on the membership's
+// selector at its coordinator, `membership.admin` on the Host at its member.
 message RunMemberRevokeRequest {
   reserved 3, 4;
   string membership_id = 1;

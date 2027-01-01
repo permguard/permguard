@@ -9,15 +9,18 @@
 //! | `GET /host/v1/members/grants`, `…/{id}`        | `membership.read`  | the grants, paginated                    |
 //! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant and what the change reached    |
 //! | `GET /host/v1/members`, `…/{id}`               | `membership.read`  | status, selector, tasks, epoch, lease    |
-//! | `POST …/{id}/approve`, `reject`                | `membership.admin` | a receipt and the manifest               |
-//! | `POST …/{id}/suspend`, `resume`, `fence`       | `membership.admin` | a receipt and the manifest, a new epoch  |
-//! | `POST …/{id}/appraise`                         | `membership.admin` | a receipt and the manifest, a new epoch  |
+//! | `POST …/{id}/approve`, `reject`                | `members.approve`  | a receipt and the manifest               |
+//! | `POST …/{id}/suspend`, `resume`, `fence`       | `members.revoke`   | a receipt and the manifest, a new epoch  |
+//! | `POST …/{id}/appraise`                         | `members.approve`  | a receipt and the manifest, a new epoch  |
 //! | `GET …/{id}/sessions`                          | `membership.read`  | the open task sessions, with boot ids    |
-//! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
-//! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
+//! | `POST …/{id}/verify`                           | `membership.read`  | proof now, or a durable scheduled proof  |
+//! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | each side's, below | a plan; a receipt and the manifest       |
 //! | `POST /host/v1/memberships/{id}/sync`          | `membership.admin` | the member's view of the membership      |
 //! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | one space's memberships ended and joined |
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended, of every side     |
+//!
+//! A revocation asks `members.revoke` on the membership's selector at its coordinator, and
+//! `membership.admin` on the Host at its member, as `control release` does.
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
 //! proven peer session (the `PeerChannel`); a listing never carries a token, a proof, a key or a
@@ -1250,8 +1253,9 @@ pub fn coordinator_changed(reason: &str) -> bool {
 /// What a member is told when its coordinator answers as another Host (BUG-0164).
 const COORDINATOR_CHANGED: &str = "the Control Plane the membership names is proved by another \
      Host than the one it names: if its identity was reset, its memberships ended there; end \
-     this one on this Host with `permguard host members revoke plan <id>` and `revoke run`, which \
-     records it `orphaned`; the space joins the coordinator's new identity at its next start";
+     this one on this Host with `permguard host --host <identifier> members revoke plan <id>` and \
+     `revoke run`, which records it `orphaned`; the space joins the coordinator's new identity at \
+     its next start";
 
 pub fn refusal_of(error: MembershipError) -> Refusal {
     // What the coordinator refused keeps its code where the caller can act on it; a transport
@@ -1457,12 +1461,6 @@ impl HostApi {
         self.sides().inspect(|side| side.store.catch_up()).collect()
     }
 
-    /// The side that holds the membership `id`, of whatever role.
-    pub(super) fn holding(&self, id: &[u8; 16]) -> Option<&MembershipService> {
-        self.sides()
-            .find(|side| side.store.membership(id).is_some())
-    }
-
     /// The side that follows the membership `id` as its member: on a Host that runs both sides of
     /// a membership, a Control Plane and the Data Plane that follows it, the coordinator's side
     /// holds the same membership and never acts as its member.
@@ -1474,52 +1472,102 @@ impl HostApi {
         })
     }
 
-    /// The side a call naming the membership `id` is about: the space its token is for, else the
-    /// side that holds it, so a Host token names one membership on a Host of several sides.
-    fn side_of_member(&self, actor: &Actor, id: &[u8; 16]) -> Result<&MembershipService, Refusal> {
+    /// The sides a call naming the membership `id` may be about: the one whose space its token is
+    /// for, else every side that holds it, so a Host token names one membership on a Host of
+    /// several sides.
+    fn sides_of_member(
+        &self,
+        actor: &Actor,
+        id: &[u8; 16],
+    ) -> Result<Vec<&MembershipService>, Refusal> {
         let names_a_space = matches!(actor, Actor::Authenticated(context)
         if context.audience().is_some_and(|audience| {
             permguard_core::identifier::PermguardId::parse(audience)
                 .is_ok_and(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
         }));
-        let side = match self.holding(id) {
-            Some(side) if !names_a_space => side,
-            _ => self.memberships_of(actor)?,
-        };
-        side.store.catch_up();
-        Ok(side)
+        let mut sides: Vec<&MembershipService> = self
+            .sides()
+            .filter(|side| !names_a_space && side.store.membership(id).is_some())
+            .collect();
+        if sides.is_empty() {
+            sides.push(self.memberships_of(actor)?);
+        }
+        for side in &sides {
+            side.store.catch_up();
+        }
+        Ok(sides)
     }
 
     /// Admits `operation` on the membership `id` (`req1-iam-community.md` Grants and delegation:
     /// the operation each `host members` command asks, on the space's selector): one this Host
     /// coordinates under `operation` on its selector, as a token for its space carries it; one it
-    /// follows as a member under `operation` on the Host, whose own it is. The caller holds the
-    /// operation somewhere before anything of the membership is read.
+    /// follows as a member under `operation` on the Host, whose own it is.
     pub(super) fn admit_member(
         &self,
         actor: &Actor,
         operation: &str,
         id: &str,
     ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
+        self.admit_either_side(actor, operation, operation, id)
+    }
+
+    /// Admits the revocation of the membership `id`: one this Host coordinates under
+    /// `members.revoke` on its selector, as every other change of it; one it follows as a member
+    /// under `membership.admin` on the Host, as `control release`, which ends the same.
+    fn admit_revoke(
+        &self,
+        actor: &Actor,
+        id: &str,
+    ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
+        self.admit_either_side(
+            actor,
+            operations::MEMBERS_REVOKE,
+            operations::MEMBERSHIP_ADMIN,
+            id,
+        )
+    }
+
+    /// Admits `coordinating` on the selector of the membership `id` where this Host coordinates
+    /// it, `following` on the Host where it is its member. The caller holds one of them somewhere
+    /// before anything of the membership is read. On a Host that holds both sides of it the side
+    /// is the one the caller may act on, whatever order they are composed in.
+    fn admit_either_side(
+        &self,
+        actor: &Actor,
+        coordinating: &str,
+        following: &str,
+        id: &str,
+    ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
         let on_host = self.authorization.authorize(
             actor,
-            operation,
+            following,
             &permguard_core::authz::Resource::host(),
         );
         if on_host.is_err() {
-            self.holds_anywhere(actor, operation)?;
+            self.holds_anywhere(actor, coordinating)?;
         }
         let membership_id = id_of(id)?;
-        let side = self.side_of_member(actor, &membership_id)?;
-        let held = side
-            .store
-            .membership(&membership_id)
-            .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
-        let admitted = match held.role {
-            Role::Coordinator => self.admit_selector(actor, operation, &held.request.selector)?,
-            Role::Member => self.admit(actor, operation)?,
-        };
-        Ok((admitted, side))
+        let mut refused = None;
+        for side in self.sides_of_member(actor, &membership_id)? {
+            let Some(held) = side.store.membership(&membership_id) else {
+                continue;
+            };
+            let admitted = match held.role {
+                Role::Coordinator => {
+                    self.admit_selector(actor, coordinating, &held.request.selector)
+                }
+                Role::Member => self.admit(actor, following),
+            };
+            match admitted {
+                Ok(admitted) => return Ok((admitted, side)),
+                Err(refusal) => {
+                    refused.get_or_insert(refusal);
+                }
+            }
+        }
+        Err(refused.unwrap_or_else(|| {
+            refusal_of(MembershipError::Unknown(format!("no membership `{id}`")))
+        }))
     }
 
     /// The assurance profile this Host declares to a coordinator: the one its volume runs under.
@@ -2490,14 +2538,15 @@ impl HostApi {
         )
     }
 
-    /// `POST …/{id}/revoke/plan`.
+    /// `POST …/{id}/revoke/plan`: where this Host coordinates it under `members.revoke` on its
+    /// selector, where it is its member under `membership.admin` on the Host.
     pub async fn plan_member_revoke(
         &self,
         actor: &Actor,
         id: &str,
         plan: PlanMemberRevoke,
     ) -> Result<Planned, Refusal> {
-        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let (admitted, memberships) = self.admit_revoke(actor, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if plan.reason.is_empty()
@@ -2619,7 +2668,7 @@ impl HostApi {
         id: &str,
         run: RunMemberRevoke,
     ) -> Result<MemberChanged, Refusal> {
-        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let (admitted, memberships) = self.admit_revoke(actor, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         let now = self.time.now_secs();
@@ -2956,7 +3005,7 @@ impl HostApi {
             let more = ignored.len().saturating_sub(UNSHIPPED_NAMED);
             said.push(format!(
                 "`control` memberships ignored, a Host having one `control` coordinator: {}{}; \
-                 end each with `permguard host members revoke`",
+                 end each with `permguard host --host <identifier> members revoke`",
                 named.join("; "),
                 if more > 0 {
                     format!("; and {more} more")
@@ -3233,8 +3282,8 @@ impl HostApi {
             let more = changed.len().saturating_sub(UNSHIPPED_NAMED);
             said.push(format!(
                 "memberships whose coordinator answers as another Host, so nothing is shipped to \
-                 it: {}{}; if its identity was reset, end each with `permguard host members \
-                 revoke plan <id>` and `revoke run`, and join its new identity",
+                 it: {}{}; if its identity was reset, end each with `permguard host --host \
+                 <identifier> members revoke plan <id>` and `revoke run`, and join its new identity",
                 named.join("; "),
                 if more > 0 {
                     format!("; and {more} more")

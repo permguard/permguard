@@ -3670,7 +3670,7 @@
       "post": {
         "operationId": "planMemberRevoke",
         "summary": "Plan the revocation of a membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The first step of a revocation: the plan is held by the server and consumed once by the run.",
+        "description": "Under `members.revoke` on the membership's selector where this Host coordinates it, `membership.admin` on the Host where it is its member (WP-4.1): a token toward the coordinating space (`--space`) for the first, toward the Host (`--host`) for the second. The first step of a revocation: the plan is held by the server and consumed once by the run.",
         "parameters": [
           {
             "name": "id",
@@ -3800,7 +3800,7 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "members.revoke",
+          "operation": "members.revoke | membership.admin",
           "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
@@ -3809,7 +3809,7 @@
       "post": {
         "operationId": "runMemberRevoke",
         "summary": "Revoke a membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The successor manifest in status `revoked`: terminal.",
+        "description": "Under `members.revoke` on the membership's selector where this Host coordinates it, `membership.admin` on the Host where it is its member (WP-4.1): a token toward the coordinating space (`--space`) for the first, toward the Host (`--host`) for the second. The successor manifest in status `revoked`: terminal.",
         "parameters": [
           {
             "name": "id",
@@ -3939,7 +3939,7 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "members.revoke",
+          "operation": "members.revoke | membership.admin",
           "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
