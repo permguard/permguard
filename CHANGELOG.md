@@ -202,6 +202,11 @@ is cut.
 - **A server of several spaces names on its health each membership whose Control Plane changed identity.**
   `host status` and `/health` name, under `degraded: evidence_shipping`, the memberships that ship nothing because their Control Plane answers as another Host; on a server with more than one space that keeps memberships they named none.
   They now name those of every space.
+- **`host members list`, `pending`, `get`, `sync`, `sessions` and `verify` take `--host` on a member.**
+  The Operations API answers them on the member's side under a token for its Host, and the command refused `--host`: with a credential that obtains its tokens none of them could be run on a member.
+  They now take `--space` at the coordinator or `--host` on the member, as `host members revoke`.
+  `grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence`, the coordinator's alone, still refuse `--host`, naming the command and `--space`.
+  On a server of several spaces the API refuses a list under a token for the Host, naming the spaces: a membership is then read by its id.
 
 ## [0.4.4] - 2026-12-30
 

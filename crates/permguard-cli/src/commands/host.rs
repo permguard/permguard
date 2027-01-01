@@ -168,26 +168,7 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
             action: IdentityAction::Provision { .. } | IdentityAction::Reset { .. },
         } => ("host identity", Takes::Neither),
         HostAction::Identity { .. } => ("host identity", Takes::Host),
-        // A member's coordinator is its Host's to leave: `membership.admin` on the Host, whose
-        // token names no space.
-        HostAction::Members {
-            action:
-                MembersAction::Control {
-                    action: MemberControlAction::Replace { .. },
-                },
-        } => ("host members control replace", Takes::HostNamingSpace),
-        HostAction::Members {
-            action:
-                MembersAction::Control {
-                    action: MemberControlAction::Release { .. },
-                },
-        } => ("host members control release", Takes::Host),
-        // A membership is ended at its coordinator, whose space it is, or on its member, whose
-        // Host it is.
-        HostAction::Members {
-            action: MembersAction::Revoke { .. },
-        } => ("host members revoke", Takes::Either),
-        HostAction::Members { .. } => ("host members", Takes::Space),
+        HostAction::Members { action } => members_take(action),
         // Every stream the Host keeps, its own listing: `GET /host/v1/streams` is the Host's.
         HostAction::Streams {
             action: crate::args::StreamsAction::List,
@@ -210,6 +191,36 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
         HostAction::Authority { .. } => ("host authority", Takes::Host),
         HostAction::Credential { .. } => ("host credential", Takes::Host),
         HostAction::Spaces { .. } => ("host spaces", Takes::Neither),
+    }
+}
+
+/// Which of `--host` and `--space` a `host members` command takes. A membership is held by its
+/// coordinator's space and by its member's Host: what the member's side answers takes either, what
+/// only the coordinator does, its grants among it, takes the space.
+fn members_take(action: &MembersAction) -> (&'static str, Takes) {
+    match action {
+        MembersAction::List { .. } => ("host members list", Takes::Either),
+        MembersAction::Pending => ("host members pending", Takes::Either),
+        MembersAction::Get { .. } => ("host members get", Takes::Either),
+        MembersAction::Sync { .. } => ("host members sync", Takes::Either),
+        MembersAction::Verify { .. } => ("host members verify", Takes::Either),
+        MembersAction::Sessions { .. } => ("host members sessions", Takes::Either),
+        MembersAction::Revoke { .. } => ("host members revoke", Takes::Either),
+        MembersAction::Grants { .. } => ("host members grants", Takes::Space),
+        MembersAction::Approve { .. } => ("host members approve", Takes::Space),
+        MembersAction::Reject(_) => ("host members reject", Takes::Space),
+        MembersAction::Record { .. } => ("host members record", Takes::Space),
+        MembersAction::Suspend(_) => ("host members suspend", Takes::Space),
+        MembersAction::Resume(_) => ("host members resume", Takes::Space),
+        MembersAction::Fence(_) => ("host members fence", Takes::Space),
+        // A member's coordinator is its Host's to leave: `membership.admin` on the Host, whose
+        // token names no space.
+        MembersAction::Control {
+            action: MemberControlAction::Replace { .. },
+        } => ("host members control replace", Takes::HostNamingSpace),
+        MembersAction::Control {
+            action: MemberControlAction::Release { .. },
+        } => ("host members control release", Takes::Host),
     }
 }
 
@@ -2742,8 +2753,8 @@ mod about_tests {
     fn each_command_takes_what_it_is_about() {
         let host = about(Some(HOST), None);
         let space = about(None, Some(SPACE));
-        assert!(space.only("host members", Takes::Space).is_ok());
-        assert!(host.only("host members", Takes::Space).is_err());
+        assert!(space.only("host members approve", Takes::Space).is_ok());
+        assert!(host.only("host members approve", Takes::Space).is_err());
         assert!(host.only("host status", Takes::Host).is_ok());
         assert!(space.only("host status", Takes::Host).is_err());
         assert!(host.only("host keys", Takes::Either).is_ok());

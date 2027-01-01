@@ -2209,7 +2209,7 @@
       "get": {
         "operationId": "listMembers",
         "summary": "The memberships",
-        "description": "Under `membership.read` on the Host (WP-4.1). Both roles: the ones this Host coordinates and the ones it is a member of. Paginated by membership id, as every management list (Management APIs): `page_size` 100 when absent or 0, at most 1 000, and `page_token`.",
+        "description": "Under `membership.read` (WP-4.1). Both roles: the ones this Host coordinates, each listed where the caller holds it on the membership's whole selector, a token toward the coordinating space (`--space`), and the ones it is a member of, listed where it is held on the Host, a token toward the Host (`--host`). On a Host that keeps the memberships of several spaces a call that names none of them is refused `invalid_argument` naming them. Paginated by membership id, as every management list (Management APIs): `page_size` 100 when absent or 0, at most 1 000, and `page_token`.",
         "parameters": [
           {
             "name": "status",
@@ -2384,7 +2384,7 @@
       "get": {
         "operationId": "getMember",
         "summary": "One membership",
-        "description": "Under `membership.read` on the Host (WP-4.1).",
+        "description": "Under `membership.read` on the membership's selector where this Host coordinates it, a token toward the coordinating space (`--space`), and on the Host where it is its member, a token toward the Host (`--host`) (WP-4.1).",
         "parameters": [
           {
             "name": "id",
@@ -2480,7 +2480,7 @@
       "post": {
         "operationId": "verifyMember",
         "summary": "Prove or schedule proof of a membership",
-        "description": "Under `membership.admin`. A member opens a live proven session immediately; a coordinator durably schedules the exact member's next inbound proof. The mutation receipt and exact answer replay by idempotency key.",
+        "description": "Under `membership.read` on the membership's selector where this Host coordinates it, a token toward the coordinating space (`--space`), and on the Host where it is its member, a token toward the Host (`--host`). A member opens a live proven session immediately; a coordinator durably schedules the exact member's next inbound proof. The mutation receipt and exact answer replay by idempotency key.",
         "parameters": [
           {
             "name": "id",
@@ -2601,7 +2601,7 @@
       "post": {
         "operationId": "approveMember",
         "summary": "Approve a pending membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The coordinator signs the genesis manifest under `host.operations`, the request narrowed when asked, never widened.",
+        "description": "Under `members.approve` on the membership's selector (WP-4.1), a token toward the coordinating space (`--space`). The coordinator signs the genesis manifest under `host.operations`, the request narrowed when asked, never widened.",
         "parameters": [
           {
             "name": "id",
@@ -2740,7 +2740,7 @@
       "post": {
         "operationId": "rejectMember",
         "summary": "Reject a pending membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The rejection is a genesis manifest in status `rejected`: the member learns it on its next sync.",
+        "description": "Under `members.approve` on the membership's selector (WP-4.1), a token toward the coordinating space (`--space`). The rejection is a genesis manifest in status `rejected`: the member learns it on its next sync.",
         "parameters": [
           {
             "name": "id",
@@ -2879,7 +2879,7 @@
       "post": {
         "operationId": "suspendMember",
         "summary": "Suspend an active membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The successor manifest, a new epoch.",
+        "description": "Under `members.revoke` on the membership's selector (WP-4.1), a token toward the coordinating space (`--space`). The successor manifest, a new epoch.",
         "parameters": [
           {
             "name": "id",
@@ -3018,7 +3018,7 @@
       "post": {
         "operationId": "resumeMember",
         "summary": "Resume a suspended membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The successor manifest, active, a new epoch: a pending membership is approved, never resumed.",
+        "description": "Under `members.revoke` on the membership's selector (WP-4.1), a token toward the coordinating space (`--space`). The successor manifest, active, a new epoch: a pending membership is approved, never resumed.",
         "parameters": [
           {
             "name": "id",
@@ -3157,7 +3157,7 @@
       "post": {
         "operationId": "fenceMember",
         "summary": "Fence an active membership",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The membership stays active at a new epoch, which ends every session of the old one.",
+        "description": "Under `members.revoke` on the membership's selector (WP-4.1), a token toward the coordinating space (`--space`). The membership stays active at a new epoch, which ends every session of the old one.",
         "parameters": [
           {
             "name": "id",
@@ -3296,7 +3296,7 @@
       "post": {
         "operationId": "changeMemberRecord",
         "summary": "Rename a member or change its groups",
-        "description": "Under `membership.admin` on the Host (iteration 02, WP-10.3). Every live membership of the member Host is revised in place: an active one stays active, a suspended one suspended, each at a new epoch. The answer is the revision of the membership named.",
+        "description": "Under `membership.admin` on the membership's selector (iteration 02, WP-10.3), a token toward the coordinating space (`--space`). Every live membership of the member Host is revised in place: an active one stays active, a suspended one suspended, each at a new epoch. The answer is the revision of the membership named.",
         "parameters": [
           {
             "name": "id",
@@ -3435,7 +3435,7 @@
       "post": {
         "operationId": "appraiseMember",
         "summary": "Renew or revoke an active membership's assurance binding",
-        "description": "Under `membership.admin` on the Host (WP-4.2). The binding is appraised again from the operator's approvals and the evidence given, or revoked; the membership stays active at a new epoch, which ends every session of the old one. The operator's approvals are audited whole; evidence is kept by digest.",
+        "description": "Under `members.approve` on the membership's selector (WP-4.2), a token toward the coordinating space (`--space`). The binding is appraised again from the operator's approvals and the evidence given, or revoked; the membership stays active at a new epoch, which ends every session of the old one. The operator's approvals are audited whole; evidence is kept by digest.",
         "parameters": [
           {
             "name": "id",
@@ -3574,7 +3574,7 @@
       "get": {
         "operationId": "listMemberSessions",
         "summary": "The open task sessions of a membership",
-        "description": "Under `membership.read` on the Host (WP-4.3). The task sessions of a membership this Host coordinates that are open now, with the boot ids of both incarnations; empty on the member side.",
+        "description": "Under `membership.read` on the membership's selector where this Host coordinates it, a token toward the coordinating space (`--space`), and on the Host where it is its member, a token toward the Host (`--host`) (WP-4.3). The task sessions of a membership this Host coordinates that are open now, with the boot ids of both incarnations; empty on the member side.",
         "parameters": [
           {
             "name": "id",
@@ -3948,7 +3948,7 @@
       "post": {
         "operationId": "syncMembership",
         "summary": "Fetch a membership's manifests",
-        "description": "Under `membership.admin` on the Host (WP-4.1). This Host, as a member, fetches the coordinator's manifests since the one it holds and records each, the exact successor of the last.",
+        "description": "Under `membership.admin` on the Host (WP-4.1), a token toward the Host (`--host`). This Host, as a member, fetches the coordinator's manifests since the one it holds and records each, the exact successor of the last.",
         "parameters": [
           {
             "name": "id",

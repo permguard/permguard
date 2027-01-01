@@ -2710,20 +2710,6 @@ fn host_members_name_the_space_their_call_is_about() {
     );
     assert_eq!(unnamed.status.code(), Some(64), "{}", stderr(&unnamed));
     assert!(stderr(&unnamed).contains("--space"), "{}", stderr(&unnamed));
-    let host = run(
-        &dir,
-        &[
-            "--host-endpoint",
-            &endpoint,
-            "host",
-            "members",
-            "list",
-            "--host",
-            &format!("permguard://cluster.local/global/local-region/platform/host/{TRUST_HOST_ID}"),
-        ],
-    );
-    assert_eq!(host.status.code(), Some(64), "{}", stderr(&host));
-    assert!(stderr(&host).contains("--space"), "{}", stderr(&host));
     assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
     // `--space` after the subcommand reaches the Operations API, whose side of that space answers.
     let listed = run(
@@ -2746,6 +2732,68 @@ fn host_members_name_the_space_their_call_is_about() {
             .any(|request| request.starts_with("GET /host/v1/members")),
         "{requests:?}"
     );
+}
+
+/// What the member of a membership does takes `--host`, as the Operations API takes a token for the
+/// Host there; what only its coordinator does takes `--space`, and refuses `--host` naming it
+/// before anything is sent.
+#[test]
+fn host_members_take_the_host_where_its_member_side_answers() {
+    const ID: &str = "0198f2aa-0000-7000-8000-000000000002";
+    let host =
+        format!("permguard://cluster.local/global/local-region/platform/host/{TRUST_HOST_ID}");
+    let one = format!("/host/v1/members/{ID}");
+    let change = ["--expected-revision", "1", "--reason", "moved"];
+    let reached = [
+        (vec!["list"], "GET /host/v1/members".to_owned()),
+        (
+            vec!["pending"],
+            "GET /host/v1/members?status=pending".to_owned(),
+        ),
+        (vec!["get", ID], format!("GET {one}")),
+        (
+            vec!["sync", ID],
+            format!("POST /host/v1/memberships/{ID}/sync"),
+        ),
+        (vec!["verify", ID], format!("POST {one}/verify")),
+        (vec!["sessions"], "GET /host/v1/members".to_owned()),
+        (vec!["sessions", ID], format!("GET {one}/sessions")),
+    ];
+    let mut refused = vec![
+        vec!["grants", "list"],
+        vec!["approve", ID, "--expected-revision", "1"],
+        vec!["record", ID, "--expected-revision", "1", "--name", "eu"],
+    ];
+    for command in ["reject", "suspend", "resume", "fence"] {
+        refused.push([&[command, ID][..], &change].concat());
+    }
+    let calls = reached
+        .into_iter()
+        .map(|(command, request)| (command, Some(request)))
+        .chain(refused.into_iter().map(|command| (command, None)));
+    for (at, (command, request)) in calls.enumerate() {
+        let stub = serve_owned(HashMap::new());
+        let endpoint = format!("http://{}", stub.address);
+        let dir = scratch(&format!("members-host-{at}"));
+        let mut line = vec!["--host-endpoint", &endpoint, "host", "members"];
+        line.extend_from_slice(&command);
+        line.extend_from_slice(&["--host", &host]);
+        let answered = run(&dir, &line);
+        let sent = stub.requests.lock().unwrap().clone();
+        let Some(request) = request else {
+            assert_eq!(answered.status.code(), Some(64), "{command:?}");
+            let said = stderr(&answered);
+            assert!(said.contains("named by --space"), "{command:?}: {said}");
+            assert!(said.contains(command[0]), "{command:?}: {said}");
+            assert!(sent.is_empty(), "{command:?}: {sent:?}");
+            continue;
+        };
+        assert!(
+            sent.iter().any(|sent| sent.starts_with(&request)),
+            "{command:?}: {sent:?} {}",
+            stderr(&answered)
+        );
+    }
 }
 
 /// `host members revoke`: a membership ends at its coordinator, named by `--space`, or on its

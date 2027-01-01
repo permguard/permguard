@@ -249,11 +249,12 @@ A call through the Operations API carries a token for what it is about, named by
 | ---------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/platform/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential`, `members control` |
 | `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members` but `control`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                          |
+| either                 | the space that coordinates a membership, or the Host of its member                | `members list`, `pending`, `get`, `sync`, `sessions`, `verify`, `revoke`                                                      |
 
 The token is asked for that destination, and the operation is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
 A credential that obtains its tokens, an SVID or a JWT, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
 `keys list` and `streams list` list everything the Host keeps, its own: `--host`.
-A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `members control replace` takes the two, its token the Host's; `host spaces remove` alone takes `--space` as a plane id.
+Any other command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `members control replace` takes the two, its token the Host's; `host spaces remove` alone takes `--space` as a plane id.
 
 ## Plan, then run
 
@@ -556,20 +557,20 @@ permguard host --space <IDENTIFIER> members grants get [OPTIONS] <ID>
 permguard host --space <IDENTIFIER> members grants suspend [OPTIONS] <ID>
 permguard host --space <IDENTIFIER> members grants resume [OPTIONS] <ID>
 permguard host --space <IDENTIFIER> members grants revoke [OPTIONS] <ID>
-permguard host --space <IDENTIFIER> members pending [OPTIONS]
+permguard host (--space|--host) <IDENTIFIER> members pending [OPTIONS]
 permguard host --space <IDENTIFIER> members approve [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
 permguard host --space <IDENTIFIER> members reject [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host --space <IDENTIFIER> members record [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
-permguard host --space <IDENTIFIER> members list [OPTIONS]
-permguard host --space <IDENTIFIER> members get [OPTIONS] <ID>
-permguard host --space <IDENTIFIER> members sync [OPTIONS] <ID>
+permguard host (--space|--host) <IDENTIFIER> members list [OPTIONS]
+permguard host (--space|--host) <IDENTIFIER> members get [OPTIONS] <ID>
+permguard host --host <IDENTIFIER> members sync [OPTIONS] <ID>
 permguard host --space <IDENTIFIER> members suspend [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host --space <IDENTIFIER> members resume [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host --space <IDENTIFIER> members fence [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
 permguard host (--space|--host) <IDENTIFIER> members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
 permguard host (--space|--host) <IDENTIFIER> members revoke run [OPTIONS] --confirm-file <FILE> <ID>
-permguard host --space <IDENTIFIER> members sessions [OPTIONS] [ID]
-permguard host --space <IDENTIFIER> members verify [OPTIONS] <ID>
+permguard host (--space|--host) <IDENTIFIER> members sessions [OPTIONS] [ID]
+permguard host (--space|--host) <IDENTIFIER> members verify [OPTIONS] <ID>
 permguard host --host <IDENTIFIER> members control replace [OPTIONS] [--space <IDENTIFIER>] --reason <REASON>
 permguard host --host <IDENTIFIER> members control release [OPTIONS] --reason <REASON>
 ```
@@ -596,10 +597,10 @@ Each operation is asked on the space's selector, and what runs on the member on 
 
 | Flag                               | Meaning                                                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `--space <IDENTIFIER>`             | the space whose side answers, its token asked for it; required by `grants`                                |
+| `--space <IDENTIFIER>`             | the coordinating space, its token asked for it; required by `grants`                                      |
 | `--space <IDENTIFIER>`             | `control replace`: the space whose Control Plane is left, wanted when several spaces follow one           |
 | `--host <IDENTIFIER>`              | `control replace`, `control release`: the Host, its token asked for it                                    |
-| `--host <IDENTIFIER>`              | `revoke plan`, `revoke run`: the Host of the member, to end its own side                                  |
+| `--host <IDENTIFIER>`              | `list`, `pending`, `get`, `sync`, `sessions`, `verify`, `revoke`: the member's Host                       |
 | `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                               |
 | `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form, with the tenant                          |
 | `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                  |
@@ -634,6 +635,8 @@ permguard host --space $SPACE members approve 0198f2aa-0000-7000-8000-0000000000
 permguard host --space $SPACE members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host --space $SPACE members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 HOST=permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+permguard host --host $HOST members get 0198f2aa-0000-7000-8000-000000000002
+permguard host --host $HOST members sync 0198f2aa-0000-7000-8000-000000000002
 permguard host --host $HOST members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host --host $HOST members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 permguard host --host $HOST members control replace --reason "move to us-east"
@@ -646,7 +649,10 @@ Every selector names the tenant and the profile, `plane/<plane>/tenant/<tenant>/
 A grant with no parent lies inside the selector of its maker's own `members.grant`; one made under a parent keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth, refused `grant_outside_lineage` otherwise.
 What a grant allows is the intersection of its whole lineage, read again at every join, lease and session: a grant suspended, revoked or expired stops every grant and membership under it at its next check.
 
-`--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync`; its token is asked for it.
+A membership is held on two sides, and each answers a token of its own: its coordinator's one for the space, `--space`, its member's one for the Host, `--host`.
+On the member, `list`, `pending`, `get`, `sessions` and `verify` ask `membership.read` on the Host, and `sync`, which only a member runs, `membership.admin`; at the coordinator the first five ask `membership.read` on the membership's selector.
+A Host that holds the memberships of several spaces refuses `list`, `pending` and `sessions` without an id under `--host`, `invalid_argument` naming the spaces: a membership is then named by its id.
+`grants`, `approve`, `reject`, `record`, `suspend`, `resume` and `fence` are the coordinator's alone: they take `--space`, and refuse `--host`.
 Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
 `control release` ends the `control` memberships of every space of the Host.
 So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.

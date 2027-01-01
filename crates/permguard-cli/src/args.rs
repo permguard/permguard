@@ -537,7 +537,9 @@ pub enum Command {
         /// The Host a call through the Operations API is about, by its identifier,
         /// `…/host/<host_id>`: its token's resource, for what is the Host's own (its identity,
         /// keys, configuration, status, plans, backups, credentials, its trust of the Authority
-        /// Plane, and the coordinators it follows, `members control`).
+        /// Plane, the coordinators it follows, `members control`, and the memberships it holds as
+        /// their member, `members list`, `pending`, `get`, `sync`, `sessions`, `verify` and
+        /// `revoke`).
         #[arg(long, global = true, value_name = "IDENTIFIER")]
         host: Option<String>,
         /// The space a call through the Operations API is about, by its Plane's identifier: its
@@ -2378,7 +2380,7 @@ pub enum MembersAction {
     },
     /// List pending enrollment requests.
     #[command(
-        after_help = "Examples:\n  permguard host members pending --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard host members pending -o json"
+        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds.\n\nExamples:\n  permguard host members pending --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members pending --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
     )]
     Pending,
     /// Approve and optionally narrow a pending membership.
@@ -2431,7 +2433,7 @@ pub enum MembersAction {
     Reject(MemberChangeArgs),
     /// List memberships — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "Examples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
+        after_help = "--space lists what that space coordinates; --host, on a member, what its Host holds, refused on a Host of several spaces.\n\nExamples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing\n  permguard --host-endpoint https://member.example:5444 host members list --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
     )]
     List {
         /// One page of at most this many memberships, 1 to 1000. Absent, with no --page-token:
@@ -2444,7 +2446,7 @@ pub enum MembersAction {
     },
     /// Get one membership.
     #[command(
-        after_help = "Examples:\n  permguard host members get --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002 -o json"
+        after_help = "--space names the space that coordinates it; --host, on a member, its Host.\n\nExamples:\n  permguard host members get --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard --host-endpoint https://member.example:5444 host members get --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf 0198f2aa-0000-7000-8000-000000000002 -o json"
     )]
     Get {
         /// The membership UUID.
@@ -2455,7 +2457,7 @@ pub enum MembersAction {
     /// The manifests since the one held are fetched and recorded; this is how an approved
     /// membership becomes active on its member.
     #[command(
-        after_help = "Examples:\n  permguard --host-endpoint https://member.example:5444 host members sync 0198f2aa-0000-7000-8000-000000000002\n  permguard --host-endpoint https://member.example:5444 host members sync 0198f2aa-0000-7000-8000-000000000002 -o json"
+        after_help = "--host names the member's Host: `membership.admin` is asked there.\n\nExamples:\n  permguard --host-endpoint https://member.example:5444 host members sync --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf 0198f2aa-0000-7000-8000-000000000002\n  permguard --host-endpoint https://member.example:5444 host members sync 0198f2aa-0000-7000-8000-000000000002 -o json"
     )]
     Sync {
         /// The membership UUID.
@@ -2488,7 +2490,7 @@ pub enum MembersAction {
     },
     /// List live task sessions for one member, or for all members.
     #[command(
-        after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002\n  permguard host members sessions --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
+        after_help = "The sessions are the coordinator's, --space; on a member, --host, there are none.\n\nExamples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002\n  permguard host members sessions --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
     )]
     Sessions {
         /// An optional membership UUID; absent means every membership.
@@ -2496,7 +2498,7 @@ pub enum MembersAction {
     },
     /// Prove a member now or schedule its next inbound proof.
     #[command(
-        after_help = "Examples:\n  permguard host members verify --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard host members verify 0198f2aa-0000-7000-8000-000000000002 -o json"
+        after_help = "--space names the space that coordinates it, which schedules the proof; --host, on a member, its Host, which proves now.\n\nExamples:\n  permguard host members verify --space permguard://acme.com/global/eu-west-1/platform/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard --host-endpoint https://member.example:5444 host members verify --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf 0198f2aa-0000-7000-8000-000000000002 -o json"
     )]
     Verify {
         /// The membership UUID.

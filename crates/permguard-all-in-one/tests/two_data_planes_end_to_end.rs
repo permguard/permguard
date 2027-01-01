@@ -813,6 +813,34 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
         assert_eq!(refused.code, "forbidden", "{about:?}: {}", refused.said);
     }
     let on_member = ["--host", member_host.as_str()];
+    // What the member does of its membership takes its Host's token too; a list does not say which
+    // of its two spaces it is about, and what its coordinator alone does is refused by the command.
+    let of_member = |args: &[&str]| {
+        let mut line = vec!["host", "members", on_member[0], on_member[1]];
+        line.extend_from_slice(args);
+        cli.host(member_operations, &line)
+    };
+    for command in ["get", "sync", "verify", "sessions"] {
+        let answered = of_member(&[command, &joined]);
+        assert_eq!(answered.status, 0, "{command}: {}", answered.said);
+    }
+    let held = of_member(&["get", &joined]).report;
+    assert_eq!(held["role"], "member", "{held}");
+    assert_eq!(held["status"], "active", "{held}");
+    let listed = of_member(&["list"]);
+    assert_eq!(listed.code, "invalid_argument", "{}", listed.said);
+    for space in [BILLING_DP, PAYMENTS_DP] {
+        assert!(listed.said.contains(space), "{space}: {}", listed.said);
+    }
+    let fenced = of_member(&[
+        "fence",
+        &joined,
+        "--expected-revision",
+        "1",
+        "--reason",
+        "left",
+    ]);
+    assert_eq!(fenced.status, 64, "{}", fenced.said);
     let answered = revoke(member_operations, on_member, &plan);
     assert_eq!(answered.status, 0, "{}", answered.said);
     let run = ["run", &joined, "--confirm-file", planned];
