@@ -116,6 +116,12 @@ impl App {
             .config_from(Some(config_file), Vec::<(String, String)>::new())
     }
 
+    /// The Planes a start under `config` runs, in the order they were registered: the ones it
+    /// selects and that have something to serve.
+    pub fn planes_run(&self, config: &Config) -> Vec<&'static str> {
+        self.composition.planes_run(config)
+    }
+
     /// Opens the Host on its volume, starts every service and listener, and serves until `shutdown`
     /// resolves; then drains and stops everything in order and releases the volume.
     ///

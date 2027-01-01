@@ -516,12 +516,19 @@ impl Composition {
             .with_context(|| format!("no module of this build declares {}", served.space.what))
     }
 
-    /// Whether `config` selects the Plane `id` among the ones this build declares.
-    fn runs_plane(&self, config: &Config, id: &str) -> bool {
+    /// The Planes this build runs under `config`, in the order they were declared: the ones it
+    /// selects and that have something to serve.
+    pub fn planes_run(&self, config: &Config) -> Vec<&'static str> {
         self.plane_declarations
             .iter()
             .filter_map(|declare| declare(config))
-            .any(|(plane, _, _)| plane == id)
+            .map(|(plane, _, _)| plane)
+            .collect()
+    }
+
+    /// Whether `config` selects the Plane `id` among the ones this build declares.
+    fn runs_plane(&self, config: &Config, id: &str) -> bool {
+        self.planes_run(config).contains(&id)
     }
 
     /// Supplies what a Plane declares to the Host, registered before any service starts: its

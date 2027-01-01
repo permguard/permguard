@@ -38,12 +38,7 @@ impl Composition {
         retention: &Arc<dyn Retention>,
     ) -> Result<OpenedPlanes> {
         let (backend, time, config) = (storage.backend.open(), &storage.time, &identified.config);
-        let running: Vec<&'static str> = self
-            .plane_declarations
-            .iter()
-            .filter_map(|declare| declare(config))
-            .map(|(plane, _, _)| plane)
-            .collect();
+        let running = self.planes_run(config);
         let mut states = BTreeMap::new();
         // The streams each Plane opens, kept apart by the space it runs in or, in none, by its name
         // (Host Space Capabilities, Streams): the Host runs them all, and hands each Plane its own.

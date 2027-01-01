@@ -10,8 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use permguard_core::planes::discovery::plane_enabled;
-use permguard_core::{Config, ProductIdentity};
+use permguard_core::ProductIdentity;
 use permguard_server::plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};
 
 #[path = "../../permguard-cli/tests/support/credential.rs"]
@@ -39,14 +38,13 @@ fn of_the_server(file: &Path) -> Result<Vec<&'static str>, String> {
         let addresses = addresses_for_plane(module.id()).expect("the Plane's addresses");
         server = server.with_plane(module, addresses);
     }
-    let config: Config = server
-        .compose()
-        .config(file)
-        .map_err(|error| format!("{error:#}"))?;
-    let mut served: Vec<&str> = modules()
-        .iter()
-        .filter(|module| plane_enabled(&config, module.id()) && !module.dormant(&config))
-        .map(|module| module.id())
+    // The start's own checks and its own selection: one that stopped leaving a dormant Plane out
+    // of either answers otherwise here.
+    let app = server.compose();
+    let config = app.config(file).map_err(|error| format!("{error:#}"))?;
+    let mut served: Vec<&str> = app
+        .planes_run(&config)
+        .into_iter()
         .filter(|plane| {
             let mut owners = permguard_cli::backend::PLANES.iter();
             owners.any(|owner| owner.schema.scope == *plane)
