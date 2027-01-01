@@ -5,14 +5,12 @@
 
 #![allow(clippy::expect_used)]
 
-mod support;
-
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use permguard_postgres::testing::unanswering::{Answers, Server};
 use permguard_postgres::{Database, Tls};
-use support::{Answers, Server};
 
 /// The lines logged.
 #[derive(Clone, Default)]

@@ -7,13 +7,11 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use permguard_postgres::testing::unanswering::{Answers, PASSWORD, Server, within};
 use permguard_postgres::{Database, DbError, Tls};
-use support::{Answers, PASSWORD, Server, within};
 
 const WAIT: Duration = Duration::from_secs(1);
 /// Past it, a wait of [`WAIT`] had no bound. Wide: the machine may be at other work.

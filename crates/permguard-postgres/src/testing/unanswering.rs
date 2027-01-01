@@ -5,8 +5,6 @@
 //! much of the protocol, and then reads on and writes nothing, as one whose process is stopped or
 //! whose proxy is up before it does, or ends the connection there.
 
-#![allow(clippy::expect_used, clippy::panic, dead_code)]
-
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -15,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use permguard_postgres::{Config, Tls};
+use crate::{Config, Tls};
 
 /// What one connection is answered before it is answered nothing more.
 #[derive(Debug, Clone, Copy)]

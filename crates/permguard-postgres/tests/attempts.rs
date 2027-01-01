@@ -7,12 +7,10 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::time::Duration;
 
+use permguard_postgres::testing::unanswering::{Answers, Server, within};
 use permguard_postgres::{Database, Tls};
-use support::{Answers, Server, within};
 
 const ATTEMPTS: usize = 60;
 const WAIT: Duration = Duration::from_millis(50);

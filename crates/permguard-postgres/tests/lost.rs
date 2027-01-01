@@ -6,16 +6,14 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
+use permguard_postgres::testing::unanswering::{Answers, Server};
 use permguard_postgres::{Database, DbError, SqlError, Tls, Unit};
-use support::{Answers, Server};
 
 const WAIT: Duration = Duration::from_secs(1);
 /// Past it, what was asked is never answered. Wide: the machine may be at other work.

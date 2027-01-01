@@ -34,6 +34,8 @@ rustls = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The server that stops answering, which the crates built on this one test with too.
+permguard-postgres = { path = ".", features = ["test-support"] }
 # `resolve::testing`, a name that stands for the addresses a test gives it.
 permguard-core = { workspace = true, features = ["test-support"] }
 tracing-subscriber = { workspace = true }
