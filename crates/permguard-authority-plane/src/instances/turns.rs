@@ -12,7 +12,7 @@ use permguard_authority_contract::management;
 use permguard_core::authz::operations;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
-use permguard_core::{Label, Metric, Metrics, Recorder, Sample};
+use permguard_core::{Label, Metric, Metrics, Recorder, Sample, codes};
 use permguard_host_core::x509::testing::Ca;
 use permguard_postgres::Database;
 
@@ -285,7 +285,7 @@ const CHANGES: [Change; 6] = [
     (crate::authority::PLANS_DOMAIN, |replicas| {
         // Held for an approval, the change is planned: the plan is what is written.
         match replicas.give_a_crl(1).map_err(said) {
-            Err(why) if why.contains("plan_approvals_missing") => Ok(()),
+            Err(why) if why.contains(codes::host::PLAN_APPROVALS_MISSING) => Ok(()),
             other => Err(format!("{other:?}")),
         }
     }),
