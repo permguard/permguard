@@ -1756,16 +1756,13 @@ impl HostApi {
         // `membership.read` on the space's selector: each membership it coordinates listed only
         // where its reader reads its whole selector; those it follows as a member, the Host's own,
         // under `membership.read` on the Host.
+        let read = operations::MEMBERSHIP_READ;
         let on_host = self
             .authorization
-            .authorize(
-                actor,
-                operations::MEMBERSHIP_READ,
-                &permguard_core::authz::Resource::host(),
-            )
+            .authorize(actor, read, &permguard_core::authz::Resource::host())
             .is_ok();
         if !on_host {
-            self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
+            self.holds_anywhere(actor, read)?;
         }
         let _permit = self.bounds.admit(&actor.principal()?)?;
         let status = status
@@ -1790,7 +1787,7 @@ impl HostApi {
             .filter(|(_, held)| match held.role {
                 Role::Coordinator => self
                     .authorization
-                    .authorize_selector(actor, operations::MEMBERSHIP_READ, &held.request.selector)
+                    .authorize_selector(actor, read, &held.request.selector)
                     .is_ok(),
                 Role::Member => on_host,
             })

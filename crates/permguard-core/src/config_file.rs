@@ -1859,11 +1859,9 @@ impl ConfigFile {
             {
                 bail!(
                     "{at} grants `{}` on `{selector}`, where it allows nothing: it is asked on a \
-                     membership's selector, under `plane/control` or `plane/data`, at its \
-                     coordinator, and ending a membership this Host follows asks `{}` on the \
-                     Host, which is never public",
-                    operations::MEMBERS_REVOKE,
-                    operations::MEMBERSHIP_ADMIN
+                     membership's selector, at its coordinator, and ending a membership this Host \
+                     follows asks an administrative operation on the Host, which is never public",
+                    operations::MEMBERS_REVOKE
                 );
             }
             public.push(PublicGrantRule {
@@ -2551,7 +2549,7 @@ mod tests {
         };
         for nothing in ["host", "host/*", "plane/authority"] {
             let error = revoking(nothing).expect_err(nothing).to_string();
-            for part in ["host.authz.public[0]", "members.revoke", "membership.admin"] {
+            for part in ["host.authz.public[0]", "members.revoke", "administrative"] {
                 assert!(error.contains(part), "{error}");
             }
         }
