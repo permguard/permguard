@@ -34,6 +34,7 @@
 //! | `capabilities` | opens the rings, what each Plane keeps, the memberships and the backups      |
 //! | `context`      | makes what the Planes read, serves the memberships, runs the Host's watches  |
 //! | `planes`       | registers each Plane with the Host, which hands it its handles in its space  |
+//! | `run`          | runs the server host until it stops, and ends what runs beside it            |
 
 use std::env;
 use std::io::Write;
@@ -59,6 +60,7 @@ mod context;
 mod identity;
 mod memberships;
 mod planes;
+mod run;
 mod storage;
 #[cfg(test)]
 mod testing;
@@ -1242,90 +1244,10 @@ impl Composition {
         let prepared = self
             .prepare(config_file, &declared, &storage, &identified, &capabilities)
             .await?;
-        let mut registered =
-            self.register_planes(&storage, &identified, &capabilities, prepared)?;
-        let prepared = &mut registered.prepared;
-        let config = &identified.config;
+        let registered = self.register_planes(&storage, &identified, &capabilities, prepared)?;
 
-        // A graceful stop ships what its Audit Plane has not acknowledged and ends this boot's
-        // `audit.ship` sessions first, while the Planes still serve, an Audit Plane of this process
-        // among them, so the next boot registers at once and the Host is behind on nothing; a crash
-        // says nothing and keeps the clone window (D-941).
-        // A Host stops, too, when the first document it reads names no source of a credential it
-        // holds (SEC-054): it refuses to start, saying why.
-        let mut infrastructure_refused = prepared.context.authority.refused.clone();
-        let asked = std::sync::OnceLock::new();
-        // The stop signal alone: the host marks itself not ready the moment it resolves, before
-        // the close below waits on any other process, and bounds that close (req5 P2).
-        let shutdown = Box::pin(async {
-            let refused = async {
-                // No credential is checked on this Host when nothing can send: it never stops so.
-                if infrastructure_refused
-                    .wait_for(|refused| *refused)
-                    .await
-                    .is_err()
-                {
-                    std::future::pending::<()>().await;
-                }
-            };
-            tokio::select! {
-                () = shutdown => {}
-                () = refused => {}
-            }
-            let _ = asked.set(tokio::time::Instant::now());
-        }) as permguard_core::BoxFuture<'_, ()>;
-        let registering = prepared.registering.take();
-        let closing = Box::pin(async move {
-            if let Some(registering) = registering {
-                registering.close(config.shutdown_closing_timeout()).await;
-            }
-        }) as permguard_core::BoxFuture<'_, ()>;
-        let outcome = self
-            .server
-            .run_closing(&prepared.context.server, shutdown, closing)
-            .await;
-        // A stop asked has one budget for all of it. A start that failed has used its own to
-        // release what it started: what is left of it here is the least a release is given.
-        let deadline = match asked.get() {
-            Some(asked) => *asked + config.shutdown_timeout(),
-            None => tokio::time::Instant::now() + permguard_core::config::MIN_SHUTDOWN_RELEASE,
-        };
-        let outcome = ended(outcome, registered.prepared.tasks.finish(deadline).await);
-        if let Some(reason) = registered
-            .prepared
-            .context
-            .authority
-            .platform
-            .as_ref()
-            .and_then(|platform| platform.stop_reason())
-        {
-            outcome?;
-            bail!("{reason}");
-        }
-
-        outcome
+        self.run(shutdown, &identified.config, registered).await
     }
-}
-
-/// How a run that answered `outcome` ended, once `left`, the tasks still running at the end of its
-/// budget, are told: a stop that left one is incomplete, and a failure stays the failure it was.
-fn ended(outcome: Result<()>, left: Vec<&'static str>) -> Result<()> {
-    if left.is_empty() {
-        return outcome;
-    }
-    tracing::warn!(
-        event.name = "server.tasks_left",
-        component = "server",
-        tasks = %left.join("; "),
-        "what runs beside the server did not end within the shutdown budget"
-    );
-    outcome?;
-    Err(anyhow::Error::new(permguard_core::IncompleteDrain {
-        unfinished: left
-            .into_iter()
-            .map(|task| format!("{task}: still running when the shutdown budget ran out"))
-            .collect(),
-    }))
 }
 
 /// Whether the Plane of `declaration` is of a kind the workspace does not know, which runs in no
@@ -1403,29 +1325,4 @@ fn whole_name_at(text: &str, name: &str) -> Option<usize> {
         from = at + name.len();
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    /// A task left running makes a clean stop incomplete, which exits 75, and names it; a failure
-    /// stays the one it was.
-    #[test]
-    fn iso_014_a_task_left_running_is_an_incomplete_stop() {
-        ended(Ok(()), Vec::new()).expect("nothing left");
-        let left = ended(Ok(()), vec!["the audit sweep"]).expect_err("one is left");
-        assert_eq!(
-            left.downcast_ref::<permguard_core::IncompleteDrain>(),
-            Some(&permguard_core::IncompleteDrain {
-                unfinished: vec![
-                    "the audit sweep: still running when the shutdown budget ran out".to_owned()
-                ],
-            })
-        );
-        let failed = ended(Err(anyhow::anyhow!("no port")), vec!["the audit sweep"]);
-        assert_eq!(failed.expect_err("it failed").to_string(), "no port");
-    }
 }
