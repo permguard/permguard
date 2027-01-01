@@ -6132,6 +6132,98 @@ fn the_operations_api_names_its_secret_in_every_workload() {
     ));
 }
 
+/// The Authority Plane a release runs names one issuer in every token, and the partition's record
+/// names the same to every Host: another `platformPlane.authority.url` beside it, or another
+/// `public_url` of its listener, is refused with both ways out, and an equal one passes.
+#[test]
+fn a_release_that_runs_the_authority_plane_publishes_no_other_issuer() {
+    let workload = format!("{PLATFORM_PLANE}  authority: {{ url: URL }}\n");
+    let all_in_one = format!(
+        "{}platformPlane: {{ authority: {{ url: URL }} }}\n",
+        ALL_IN_ONE
+            .replace("PERSISTS", "true")
+            .replace("PROFILE", "production")
+    );
+    // A release that runs no Platform Plane publishes no record, and is told the same.
+    let no_platform = "platformPlane: { authority: { url: URL } }\n".to_owned();
+    for (values, own) in [
+        (&workload, "https://permguard-authority-plane:8443"),
+        (&all_in_one, "https://permguard-all-in-one:8443"),
+        (&no_platform, "https://permguard-authority-plane:8443"),
+    ] {
+        let stated = |url: &str| values.replace("URL", &format!("\"{url}\""));
+        refused(
+            &stated("https://other.example:8443"),
+            &format!(
+                "platformPlane.authority.url is \"https://other.example:8443\", and this release runs the partition's Authority Plane, whose every token names \"{own}\" as its issuer: no Host would accept one. State the address in authorityPlane.publicUrl, which both take, or, where another release or product runs the Authority Plane, set authorityPlane.enabled=false."
+            ),
+        );
+        // Equal to the Service's, and to `authorityPlane.publicUrl`; a last `/` says nothing.
+        render(&stated(own));
+        render(&format!(
+            "{}authorityPlane: {{ publicUrl: \"https://other.example:8443\" }}\n",
+            stated("https://other.example:8443/")
+        ));
+        refused(
+            &format!(
+                "{}authorityPlane: {{ publicUrl: \"https://other.example:8443\" }}\n",
+                stated(own)
+            ),
+            "whose every token names \"https://other.example:8443\" as its issuer",
+        );
+    }
+
+    let published = render(
+        &(workload.replace("URL", "\"https://other.example:8443/\"")
+            + "authorityPlane: { publicUrl: \"https://other.example:8443/\" }\n"),
+    );
+    assert_eq!(
+        published.config("permguard-platform-plane")["platformPlane"]["authority"]["url"],
+        "https://other.example:8443"
+    );
+    assert_eq!(
+        published.config("permguard-authority-plane")["authorityPlane"]["public"]["http"]["public_url"],
+        "https://other.example:8443"
+    );
+
+    // The listener's own `public_url`, over the value.
+    let workload = workload.replace("URL", "\"\"");
+    let all_in_one = all_in_one.replace("URL", "\"\"");
+    let listener = "extraConfig: { authorityPlane: { public: { http: { public_url: \"https://other.example:8443\" } } } }";
+    let environment = "extraEnv: [{ name: PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL, value: \"https://other.example:8443\" }]";
+    let within = |stated: &str| {
+        all_in_one.replace(
+            "allInOne: { enabled: true,",
+            &format!("allInOne: {{ {stated}, enabled: true,"),
+        )
+    };
+    for (values, why) in [
+        (
+            format!("{workload}authorityPlane: {{ {listener} }}\n"),
+            "authorityPlane.extraConfig.authorityPlane.public.http.public_url is \"https://other.example:8443\", the issuer of every token, and the Platform Plane this release runs names \"https://permguard-authority-plane:8443\" to every Host",
+        ),
+        (
+            format!("{workload}authorityPlane: {{ {environment} }}\n"),
+            "authorityPlane.extraEnv PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL is \"https://other.example:8443\"",
+        ),
+        (
+            within(listener),
+            "allInOne.extraConfig.authorityPlane.public.http.public_url is \"https://other.example:8443\"",
+        ),
+        (
+            within(environment),
+            "allInOne.extraEnv PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL is \"https://other.example:8443\"",
+        ),
+    ] {
+        refused(&values, why);
+    }
+    // The same one twice, or a record another release publishes.
+    render(&format!(
+        "{workload}authorityPlane: {{ publicUrl: \"https://other.example:8443\", {listener} }}\n"
+    ));
+    render(&format!("authorityPlane: {{ {listener} }}\n"));
+}
+
 /// The leaves of `value`, each by its path.
 fn leaves(path: &str, value: &Value, into: &mut Vec<(String, Value)>) {
     match value {

@@ -57,6 +57,7 @@ is cut.
   `authorityPlane` has its own credentials, `authorityPlane.credentials.host` and `.authority`, its own TLS, storage, volume, Service, `<fullname>-authority-plane`, NetworkPolicy and disruption budget, and the image `authority-plane`.
   `authorityPlane.enabled`, true by default, now runs a workload, so a release of Data Planes alone that read nothing of it gains one: where the partition's Authority Plane runs elsewhere, set it false.
   The address every token names as its issuer moves with it: `authorityPlane.publicUrl` states it, for an issuer that outlives a Service's name.
+  A release that runs the Authority Plane publishes no other: a different `platformPlane.authority.url`, which made every Host refuse every token, is refused.
   What the values said in the Control Plane's place is refused by its name, with where it goes: `controlPlane.credentials.authority`, `controlPlane.ports.authority`, `controlPlane.assurance.custody.tokens`, `controlPlane.extraConfig.authorityPlane`, the ring `authority.tokens` of `controlPlane.extraConfig.operations.keys.rings`, and `PERMGUARD_AUTHORITY_*` and `PERMGUARD_KEYS_TOKENS_CUSTODY` in `controlPlane.extraEnv`.
   `helm upgrade --reuse-values` holds none of the new defaults and is refused: upgrade with `--reset-then-reuse-values`, or with the release's own values file.
   The Authority Plane signs under its own Host's keys: outside development state them in `authorityPlane.extraConfig.operations.keys`, as `values-production.yaml` does, or it signs no token.

@@ -109,6 +109,7 @@ anything else at start; said here, at render.
 {{- fail (printf "authorityPlane.publicUrl is %q: every token names it as its issuer, and the Authority Plane is reached over https only." .) }}
 {{- end }}
 {{- end }}
+{{- include "permguard.checkIssuer" . }}
 {{- /*
 The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required):
 one or more, each with a name and a kind, `x509` or `spiffe` (the schema's), no name twice, never

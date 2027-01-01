@@ -368,3 +368,35 @@ deployment states the digests of a release as one list, every image's.
 {{- fail (printf "allInOne.enabled=true, and its one workload reads none of %s: the all-in-one is described by `allInOne`, its credentials, ports, TLS, resources and volume there, and a Plane's settings in allInOne.extraConfig. Move them there, or remove them." (join ", " .)) }}
 {{- end }}
 {{- end -}}
+
+{{/*
+One issuer. The Authority Plane this release runs names `permguard.authorityUrl` in every token, and
+the partition's record names it to every Host: two addresses, and every Host refuses every token. So
+`platformPlane.authority.url` is the other release's or product's, or that same one, and the
+listener's own `public_url`, where this release publishes the record, is never another.
+*/}}
+{{- define "permguard.checkIssuer" -}}
+{{- if include "permguard.runsAuthority" . }}
+{{- $url := include "permguard.authorityUrl" . }}
+{{- with .Values.platformPlane.authority.url }}
+{{- if ne (trimSuffix "/" (toString .)) $url }}
+{{- fail (printf "platformPlane.authority.url is %q, and this release runs the partition's Authority Plane, whose every token names %q as its issuer: no Host would accept one. State the address in authorityPlane.publicUrl, which both take, or, where another release or product runs the Authority Plane, set authorityPlane.enabled=false." . $url) }}
+{{- end }}
+{{- end }}
+{{- if include "permguard.runsPlatform" . }}
+{{- $label := ternary "allInOne" "authorityPlane" .Values.allInOne.enabled }}
+{{- $unit := get .Values $label }}
+{{- $stated := dict (printf "%s.extraConfig.authorityPlane.public.http.public_url" $label) (dig "authorityPlane" "public" "http" "public_url" "" ($unit.extraConfig | default dict)) }}
+{{- range $e := ($unit.extraEnv | default list) }}
+{{- if eq (toString $e.name) "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL" }}
+{{- $_ := set $stated (printf "%s.extraEnv PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL" $label) (ternary "a value of elsewhere (valueFrom)" $e.value (hasKey $e "valueFrom")) }}
+{{- end }}
+{{- end }}
+{{- range $where, $at := $stated }}
+{{- if and $at (ne (trimSuffix "/" (toString $at)) $url) }}
+{{- fail (printf "%s is %q, the issuer of every token, and the Platform Plane this release runs names %q to every Host: no Host would accept one. State the address in authorityPlane.publicUrl, which both take." $where (toString $at) $url) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}

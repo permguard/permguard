@@ -854,8 +854,8 @@ platformPlane:
   publicUrl: ""
   # The Identity Sources of `platform`, of type `administration`, that prove the partition's Hosts
   # and Planes (`req1-iam-community.md` The infrastructure's sources), stated alike in every
-  # release of the partition, the all-in-one's included. The Platform Plane publishes each by `name` and `kind`,
-  # `x509` (a private CA or an external PKI) or `spiffe` (a trust domain), and every Host whose
+  # release of the partition, the all-in-one's included. The Platform Plane publishes each by
+  # `name` and `kind`, `x509` (a private CA or an external PKI) or `spiffe` (a trust domain), and every Host whose
   # credential, its own or a space's, is of a kind none of them has refuses to start. The bootstrap
   # bundle's infrastructure identities admit them, and the bundle carries a source whole when it
   # states more than its name and kind, in the form `identity-sources apply` reads (`anchor`,
@@ -880,8 +880,9 @@ platformPlane:
   # `platform.identifier`, the kind and, for an instance, its name: `…/platform/authority-plane`,
   # `…/platform/audit-plane/<auditPlane.name>`, `…/platform/inventory-plane/<inventoryPlane.name>`;
   # each address empty is this release's Service of that Plane (`authorityPlane.publicUrl` when
-  # stated), else required. `peer` is where Hosts ship and report, the Plane's Peer API; `url` where readers
-  # read; `history` the Audit or Inventory Planes before the current one, newest first,
+  # stated), else required. Where this release runs the Authority Plane, `authority.url` is the
+  # issuer its tokens name, and another is refused. `peer` is where Hosts ship and report, the
+  # Plane's Peer API; `url` where readers read; `history` the Audit or Inventory Planes before the current one, newest first,
   # `{ identifier, url }` each, read only: a change of Audit or Inventory Plane moves the one
   # before, unchanged, to its head (Changing the Audit Plane).
   authority:

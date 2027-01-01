@@ -949,7 +949,9 @@ The Platform Plane every Host reads: `platform.url`, or this release's own at it
 {{/*
 What this release's Platform Plane names (`req1-iam-community.md` Platform Plane): the Authority,
 Audit and Inventory Plane, each identifier `<org>/<partition>/<region>` of `platform.identifier`,
-its kind and, for the Audit and Inventory Plane, its name (`permguard.planeNames`) unless stated, each address this release's Service of that Plane unless stated.
+its kind and, for the Audit and Inventory Plane, its name (`permguard.planeNames`) unless stated,
+each address this release's Service of that Plane unless stated; the Authority Plane's, where this
+release runs it, `permguard.authorityUrl`, which `permguard.checkIssuer` lets nothing contradict.
 Answers `{"authority": {…}, "audit": {…}, "inventory": {…}}` as JSON, an address empty when this
 release runs no such Plane and none is stated (`checks.yaml` refuses it).
 */}}
@@ -957,14 +959,10 @@ release runs no such Plane and none is stated (`checks.yaml` refuses it).
 {{- $base := include "permguard.partitionBase" . -}}
 {{- $pp := .Values.platformPlane -}}
 {{- $inProcess := ternary (include "permguard.allInOnePlanes" . | fromJson).planes list .Values.allInOne.enabled -}}
-{{- $authorityUrl := "" -}}
-{{- if include "permguard.runsAuthority" . -}}
-{{- $authorityUrl = include "permguard.authorityUrl" . -}}
-{{- end -}}
 {{- $names := dict -}}
 {{- $_ := set $names "authority" (dict
       "identifier" ($pp.authority.identifier | default (printf "%s/authority-plane" $base))
-      "url" ($pp.authority.url | default $authorityUrl)) -}}
+      "url" (ternary (include "permguard.authorityUrl" .) $pp.authority.url (eq (include "permguard.runsAuthority" .) "true"))) -}}
 {{- range $kind, $values := dict "audit" .Values.auditPlane "inventory" .Values.inventoryPlane -}}
 {{- $named := get $pp $kind -}}
 {{- $url := "" -}}
