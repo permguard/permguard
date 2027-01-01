@@ -22,6 +22,7 @@
 //! A key's `kid` is `<ring>:<thumbprint>`; its files and its provider slot are named by the
 //! thumbprint alone, the directory naming the ring.
 
+use permguard_host_core::statement::RingStatement;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2006,6 +2007,29 @@ pub fn entries_of(store: &dyn RingStore) -> Result<Vec<Entry>, RingError> {
         .into_iter()
         .map(|item| Entry::decode(item).map_err(RingError::Record))
         .collect()
+}
+
+/// The statement of `ring` as this Host presents it: its published keys and the identity-signed
+/// binding of their set. Refused while the ring holds no binding of its epoch.
+pub fn statement_of(ring: &Ring) -> Result<RingStatement, String> {
+    let statement = ring.statement().map_err(|error| error.to_string())?;
+    let binding = statement.binding.ok_or_else(|| {
+        format!(
+            "the ring `{}` holds no identity-signed binding of its epoch yet",
+            statement.ring
+        )
+    })?;
+    Ok(RingStatement {
+        ring: statement.ring,
+        epoch: statement.epoch,
+        suite: statement.suite,
+        keys: statement
+            .keys
+            .iter()
+            .map(|jwk| serde_json::to_string(jwk).map_err(|error| error.to_string()))
+            .collect::<Result<_, _>>()?,
+        binding,
+    })
 }
 
 #[cfg(test)]

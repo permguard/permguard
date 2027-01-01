@@ -10,6 +10,8 @@
 #[path = "members.rs"]
 pub mod members;
 
+use permguard_host::tasks::contracts::Contracts;
+use permguard_host::tasks::handler::{TaskContext, TaskHandler};
 use permguard_host_core::manifest::TaskType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -175,10 +177,10 @@ pub type DecisionProducer = permguard_stream::engine::Producer<permguard_decisio
 /// A task handler that answers each body with `echo:` before it.
 pub struct Echo;
 
-impl permguard_host::membership::task::TaskHandler for Echo {
+impl TaskHandler for Echo {
     fn handle(
         &self,
-        _context: &permguard_host::membership::task::TaskContext,
+        _context: &TaskContext,
         body: &[u8],
     ) -> Result<Vec<u8>, permguard_host::refusal::Refusal> {
         Ok([b"echo:".as_slice(), body].concat())
@@ -233,7 +235,7 @@ pub async fn side(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    contracts: permguard_host::membership::contracts::Contracts,
+    contracts: Contracts,
     follows: Option<&Side>,
 ) -> Side {
     side_with(
@@ -257,7 +259,7 @@ pub async fn streaming_side(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    contracts: permguard_host::membership::contracts::Contracts,
+    contracts: Contracts,
     follows: Option<&Side>,
 ) -> Side {
     side_with(
@@ -280,7 +282,7 @@ pub async fn streaming_side_at(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    contracts: permguard_host::membership::contracts::Contracts,
+    contracts: Contracts,
     address: &str,
 ) -> Side {
     side_with(root, trusted, stem, ring, contracts, true, address, None).await
@@ -294,7 +296,7 @@ pub async fn side_with(
     trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
-    contracts: permguard_host::membership::contracts::Contracts,
+    contracts: Contracts,
     streaming: bool,
     address: &str,
     follows: Option<&Side>,
@@ -429,7 +431,7 @@ pub async fn side_with(
     // The keys the members registered here: filled once the coordinating space's registrations
     // are open, below.
     let registered = Arc::new(permguard_host::composition::RegistrationSlot::default());
-    let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
+    let ship: Arc<dyn TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
             receipt: None,
             consumer: Arc::clone(consumer),

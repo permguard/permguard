@@ -387,8 +387,8 @@ fn child_carries_two_stuck_runs() {
 #[test]
 fn what_was_deleted_before_a_membership_is_said_wherever_its_carry_stopped() {
     use permguard_host::composition::StreamShipping as _;
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
     use permguard_host::streams::Inspect as _;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
     use permguard_stream::engine::ingest::{Answer, Outcome};
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let clock = i64::try_from(permguard_core::time::unix_now()).expect("in range");

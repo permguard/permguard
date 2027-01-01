@@ -24,7 +24,6 @@
 //! another digest is equivocation.
 
 pub mod appraisal;
-pub mod contracts;
 pub mod dormancy;
 pub mod files;
 pub mod grants;
@@ -47,6 +46,9 @@ pub mod task;
 pub mod watch;
 pub mod zone;
 
+use crate::keys::ring::statement_of;
+use crate::tasks::contracts::{Capability, ContractRole, MembershipKind};
+use crate::tasks::member::VerifiedRing;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, Uuid};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,7 +76,7 @@ use permguard_host_core::statement::{RingStatement, StatementError, verify_state
 
 use store::{Doc, MemberStore};
 
-use contracts::Contracts;
+use crate::tasks::contracts::Contracts;
 use permguard_host_core::manifest::{
     LeasePolicy, MAX_TASKS, Manifest, MemberRecord, REANCHOR_EPOCHS, RestoreAnchor, Role, SpaceRef,
     Status, Task, TaskType, Verdict, manifest_digest, member_groups, member_name,
@@ -378,7 +380,7 @@ impl Held {
     fn live_control(&self, contracts: &Contracts) -> bool {
         self.role == Role::Member
             && !self.status.is_terminal()
-            && contracts.kind_of(self.granted()) == Some(record::MembershipKind::Control)
+            && contracts.kind_of(self.granted()) == Some(MembershipKind::Control)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -450,7 +452,7 @@ fn control_conflict(
     tasks: &[Task],
     ending: &std::collections::BTreeSet<[u8; 16]>,
 ) -> Option<String> {
-    if contracts.kind_of(tasks) != Some(record::MembershipKind::Control) {
+    if contracts.kind_of(tasks) != Some(MembershipKind::Control) {
         return None;
     }
     let overlap = |left: &Selector, right: &Selector| left.overlaps(right);
@@ -644,31 +646,18 @@ impl Coordinator<'_> {
     }
 }
 
-/// The statement of `ring` as this Host presents it: its published keys and the identity-signed
-/// binding of their set. Refused while the ring holds no binding of its epoch.
-pub fn statement_of(ring: &Ring) -> Result<RingStatement, MembershipError> {
-    let statement = ring
-        .statement()
-        .map_err(|error| MembershipError::Ring(error.to_string()))?;
-    let binding = statement.binding.ok_or_else(|| {
-        MembershipError::Ring(format!(
-            "the ring `{}` holds no identity-signed binding of its epoch yet",
-            statement.ring
-        ))
-    })?;
-    Ok(RingStatement {
-        ring: statement.ring,
-        epoch: statement.epoch,
-        suite: statement.suite,
-        keys: statement
-            .keys
-            .iter()
-            .map(|jwk| {
-                serde_json::to_string(jwk).map_err(|error| MembershipError::Ring(error.to_string()))
-            })
-            .collect::<Result<_, _>>()?,
-        binding,
-    })
+/// Whether a membership in `role` and `status` makes its Host joined.
+pub fn joins(role: Role, status: Status) -> bool {
+    role == Role::Member && matches!(status, Status::Active | Status::Suspended)
+}
+
+impl crate::authz::bootstrap::Joined for Store {
+    fn memberships(&self) -> usize {
+        Store::memberships(self)
+            .into_iter()
+            .filter(|(_, held)| joins(held.role, held.status))
+            .count()
+    }
 }
 
 /// Whether `inner` covers nothing `outer` does not, segment by segment.
@@ -784,7 +773,7 @@ pub fn verified_ring(
     statement: &RingStatement,
     coordinator: &permguard_host_core::published::Verified,
     kind: &str,
-) -> Result<crate::composition::VerifiedRing, MembershipError> {
+) -> Result<VerifiedRing, MembershipError> {
     if !permguard_host_core::rings::of_kind(&statement.ring, kind) {
         return Err(MembershipError::Unverified(format!(
             "`{}` is not the coordinator's `{kind}`",
@@ -792,7 +781,7 @@ pub fn verified_ring(
         )));
     }
     let binding = verify_statement(statement, coordinator, None)?;
-    Ok(crate::composition::VerifiedRing {
+    Ok(VerifiedRing {
         epoch: binding.epoch,
         key_set_digest: binding.key_set_digest,
         binding: statement.binding.clone(),
@@ -1382,7 +1371,7 @@ impl Store {
     /// compared.
     pub(crate) fn note_authority(&self, id: &[u8; 16], theirs: Option<&record::Authority>) {
         let control = self.read().memberships.get(id).is_some_and(|held| {
-            self.contracts.kind_of(held.granted()) == Some(record::MembershipKind::Control)
+            self.contracts.kind_of(held.granted()) == Some(MembershipKind::Control)
         });
         let theirs = theirs.filter(|_| control);
         let mut drift = self
@@ -2484,7 +2473,7 @@ impl Store {
         self.tenants_take(&selector, &tasks, "approval")?;
         // Checked again at approval, against the pair this Host trusts now, for the tasks
         // approved (iteration 05, decision C7).
-        if self.contracts.kind_of(&tasks) == Some(record::MembershipKind::Control)
+        if self.contracts.kind_of(&tasks) == Some(MembershipKind::Control)
             && let Some(why) = held
                 .request
                 .authority
@@ -2497,7 +2486,7 @@ impl Store {
         // in its request, both at the task's exact version. A task no contract here states is one
         // whose side nothing takes.
         for task in &tasks {
-            let ours = record::ContractRole::of(task.provider, Role::Coordinator);
+            let ours = ContractRole::of(task.provider, Role::Coordinator);
             if !contracts.acts(task, Role::Coordinator) {
                 return Err(MembershipError::TaskUnserved(format!(
                     "no Plane of this Host registered the {} of `{}` version {}",
@@ -2506,10 +2495,10 @@ impl Store {
                     task.version
                 )));
             }
-            let theirs = record::Capability {
+            let theirs = Capability {
                 task_type: task.task_type,
                 version: task.version,
-                role: record::ContractRole::of(task.provider, Role::Member),
+                role: ContractRole::of(task.provider, Role::Member),
             };
             if !held.request.capabilities.contains(&theirs) {
                 return Err(MembershipError::TaskUnserved(format!(
@@ -2579,7 +2568,7 @@ impl Store {
         // journaled with the manifest: a member verifies the manifest under it, whatever the
         // ring does after, its binding under the identity its session proves.
         let operations = coordinator.ring(HOST_OPERATIONS)?;
-        let statements = vec![statement_of(operations)?];
+        let statements = vec![statement_of(operations).map_err(MembershipError::Ring)?];
         let envelope = sign_manifest(operations, manifest)?;
         let digest = manifest_digest(&envelope);
         self.commit_with(

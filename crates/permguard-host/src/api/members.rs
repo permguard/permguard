@@ -30,6 +30,15 @@
 //! (WP-4.2): `approve` and `appraise` take the operator's approvals and the evidence; the member
 //! view shows the binding and, while one is wanted, the appraisal state and its nonce.
 
+use crate::tasks::import::{Origin, OriginSet};
+use crate::tasks::local::LOCAL_MEMBERSHIP;
+use crate::tasks::member::MemberTasks;
+use crate::tasks::member::{
+    LapsedTask, MemberRefusal, MemberSession, MemberTask, MemberWatch, VerifiedRing,
+};
+use crate::tasks::serving::MemberName;
+use crate::tasks::serving::ServingMembers;
+use permguard_core::BoxFuture;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{HostId, Uuid, ZoneId, host_id};
 use std::sync::Arc;
@@ -46,7 +55,6 @@ use super::replay::Plan;
 use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
-use crate::membership::contracts::Contracts;
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::OperatorApproval;
 use crate::membership::service::code_of;
@@ -59,6 +67,7 @@ use crate::membership::{
 };
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
+use crate::tasks::contracts::{Contracts, unserved};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_host_core::manifest::{
     AssuranceBinding, LeasePolicy, Limits, Manifest, Role, SpaceRef, Status, Task, TaskType,
@@ -212,7 +221,7 @@ impl TaskView {
                 Refusal::new(
                     ErrorClass::Validation,
                     codes::host::TASK_UNSERVED,
-                    crate::membership::contracts::unserved(task_type, version),
+                    unserved(task_type, version),
                 )
             })?
             .provider;
@@ -260,7 +269,7 @@ impl TaskView {
 /// healthy and ship nothing. Asked of a grant and an approval, never of a manifest already
 /// signed.
 fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
-    let Some(floor) = crate::membership::shipping::ship_floor(task.task_type) else {
+    let Some(floor) = crate::tasks::shipping::ship_floor(task.task_type) else {
         return Ok(());
     };
     if task.limits.max_body_bytes >= floor {
@@ -770,7 +779,7 @@ impl AssuranceView {
 
 impl MemberView {
     fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
-        use crate::membership::record::MembershipKind;
+        use crate::tasks::contracts::MembershipKind;
         let (selector, tasks) = match &held.manifest {
             Some((manifest, ..)) => (&manifest.selector, &manifest.tasks),
             None => (&held.request.selector, &held.request.tasks),
@@ -1826,21 +1835,21 @@ impl HostApi {
     pub fn import_origins(
         &self,
         resource: &permguard_core::authz::Resource,
-    ) -> Result<crate::membership::import::OriginSet, String> {
+    ) -> Result<OriginSet, String> {
         for memberships in self.sides() {
             let origins = self.import_origins_in(memberships, resource)?;
             if !origins.origins.is_empty() {
                 return Ok(origins);
             }
         }
-        Ok(crate::membership::import::OriginSet::default())
+        Ok(OriginSet::default())
     }
 
     pub(crate) fn import_origins_in(
         &self,
         memberships: &MembershipService,
         resource: &permguard_core::authz::Resource,
-    ) -> Result<crate::membership::import::OriginSet, String> {
+    ) -> Result<OriginSet, String> {
         let mut origins = Vec::new();
         let mut named = Vec::new();
         let mut spaces = Vec::new();
@@ -1860,7 +1869,7 @@ impl HostApi {
             let host_id = held.request.member.host_id;
             named.push((host_id, id));
             spaces.push((host_id, held.request.member.plane_id));
-            origins.push(crate::membership::import::Origin {
+            origins.push(Origin {
                 host_id,
                 membership_id: id,
                 manifest: envelope.clone(),
@@ -1874,7 +1883,7 @@ impl HostApi {
             // Two active memberships of one Host: its one stream cannot be named twice.
             return Err("a member holds two active memberships covering the resource".to_owned());
         }
-        Ok(crate::membership::import::OriginSet {
+        Ok(OriginSet {
             revision: crate::membership::import::revision(&named)
                 .map_err(|error| error.to_string())?,
             origins,
@@ -1887,11 +1896,11 @@ impl HostApi {
     /// beside a ledger, authorized there. Empty without a membership store.
     /// The member whose Host id is `host_id`, active or suspended, as its record names it (owner
     /// decision of 2026-11-15); `None` without memberships or for a Host id none of them names.
-    pub fn member_named(&self, host_id: &HostId) -> Option<crate::composition::MemberName> {
+    pub fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
         let record = self
             .sides()
             .find_map(|memberships| memberships.store.live_member(host_id))?;
-        Some(crate::composition::MemberName {
+        Some(MemberName {
             member_id: record.member_id,
             name: record.name,
         })
@@ -3147,7 +3156,7 @@ impl HostApi {
                 if let Ok(mutations) = self.mutations() {
                     crate::membership::member::record_dropped(
                         mutations,
-                        &crate::membership::local::LOCAL_MEMBERSHIP,
+                        &LOCAL_MEMBERSHIP,
                         &dropped.task_id,
                         &dropped.resource,
                         &dropped.run,
@@ -3324,16 +3333,13 @@ impl HostApi {
             .collect()
     }
 
-    pub fn mirror_tasks(&self) -> Vec<crate::composition::MirrorTask> {
+    pub fn mirror_tasks(&self) -> Vec<MemberTask> {
         self.sides()
             .flat_map(|memberships| self.mirror_tasks_in(memberships))
             .collect()
     }
 
-    pub(crate) fn mirror_tasks_in(
-        &self,
-        memberships: &MembershipService,
-    ) -> Vec<crate::composition::MirrorTask> {
+    pub(crate) fn mirror_tasks_in(&self, memberships: &MembershipService) -> Vec<MemberTask> {
         let mut tasks = Vec::new();
         // An ignored `control` membership follows no mirror (iteration 05, decision C6).
         for (membership_id, held) in memberships.store.memberships_in_force() {
@@ -3342,7 +3348,7 @@ impl HostApi {
             }
             // The nil id is the local task's (WP-7.7): a membership minted with it is never
             // mirrored, so no coordinator can pass a task of its own off as this Host's.
-            if membership_id == crate::membership::local::LOCAL_MEMBERSHIP {
+            if membership_id == LOCAL_MEMBERSHIP {
                 tracing::warn!(
                     event.name = "host.membership.nil_id",
                     component = "host",
@@ -3362,7 +3368,7 @@ impl HostApi {
                 let Some(resource) = task.selector.resource() else {
                     continue;
                 };
-                tasks.push(crate::composition::MirrorTask {
+                tasks.push(MemberTask {
                     membership_id,
                     task_id: task.task_id.clone(),
                     coordinator: held.request.coordinator.host_id,
@@ -3381,16 +3387,13 @@ impl HostApi {
     /// The `policy.mirror` tasks of [`HostApi::mirror_tasks`] past their offline grace: the
     /// last lease this Host kept for each has expired, and the grace its signed lease policy
     /// gives has run out (BUG-0437). What they mirror is no longer served.
-    pub fn lapsed_tasks(&self) -> Vec<crate::composition::LapsedTask> {
+    pub fn lapsed_tasks(&self) -> Vec<LapsedTask> {
         self.sides()
             .flat_map(|memberships| self.lapsed_tasks_in(memberships))
             .collect()
     }
 
-    pub(crate) fn lapsed_tasks_in(
-        &self,
-        memberships: &MembershipService,
-    ) -> Vec<crate::composition::LapsedTask> {
+    pub(crate) fn lapsed_tasks_in(&self, memberships: &MembershipService) -> Vec<LapsedTask> {
         let Ok(identity) = self.host_identity() else {
             return Vec::new();
         };
@@ -3407,7 +3410,7 @@ impl HostApi {
                     now,
                 );
                 match ended {
-                    Ok(Some(since)) => Some(crate::composition::LapsedTask {
+                    Ok(Some(since)) => Some(LapsedTask {
                         membership_id: task.membership_id,
                         task_id: task.task_id,
                         since,
@@ -3482,9 +3485,9 @@ impl HostApi {
     /// of refs that move past them, and heartbeats.
     pub async fn watch_mirror(
         &self,
-        task: &crate::composition::MirrorTask,
+        task: &MemberTask,
         positions: Vec<(String, u64)>,
-    ) -> Result<Box<dyn crate::composition::MirrorWatch>, crate::composition::MirrorRefusal> {
+    ) -> Result<Box<dyn MemberWatch>, MemberRefusal> {
         let mut held = self.member_task(task).await?;
         held.watch(positions).await.map_err(mirror_refusal)?;
         Ok(Box::new(MirrorWatching { task: held }))
@@ -3493,27 +3496,25 @@ impl HostApi {
     /// A member task session over `task`'s resource, its lease verified and kept.
     async fn member_task(
         &self,
-        task: &crate::composition::MirrorTask,
-    ) -> Result<crate::membership::member::MemberTask, crate::composition::MirrorRefusal> {
+        task: &MemberTask,
+    ) -> Result<crate::membership::member::OpenTask, MemberRefusal> {
         let refused = |refusal: Refusal| match refusal {
-            Refusal::Api(error) | Refusal::Conflict { error, .. } => {
-                crate::composition::MirrorRefusal {
-                    code: error.code().to_owned(),
-                    reason: error.to_string(),
-                }
-            }
-            Refusal::Denied(denial) => crate::composition::MirrorRefusal {
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => MemberRefusal {
+                code: error.code().to_owned(),
+                reason: error.to_string(),
+            },
+            Refusal::Denied(denial) => MemberRefusal {
                 code: denial.code().to_owned(),
                 reason: denial.message().to_owned(),
             },
         };
         // The side that follows the task's membership: the space whose mirrors it feeds.
-        let memberships = self.holding_as_member(&task.membership_id).ok_or_else(|| {
-            crate::composition::MirrorRefusal {
-                code: codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
-                reason: "no side of this Host holds the task's membership".to_owned(),
-            }
-        })?;
+        let memberships =
+            self.holding_as_member(&task.membership_id)
+                .ok_or_else(|| MemberRefusal {
+                    code: codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
+                    reason: "no side of this Host holds the task's membership".to_owned(),
+                })?;
         let connector = Self::connector_of(memberships).map_err(refused)?;
         let member = self
             .acting_member(memberships, connector)
@@ -3535,8 +3536,8 @@ impl HostApi {
     /// and kept; the session carries the mirror round's reads.
     pub async fn open_mirror(
         &self,
-        task: &crate::composition::MirrorTask,
-    ) -> Result<Box<dyn crate::composition::MirrorSession>, crate::composition::MirrorRefusal> {
+        task: &MemberTask,
+    ) -> Result<Box<dyn MemberSession>, MemberRefusal> {
         let held = self.member_task(task).await?;
         // The `control.attest` set the session's proof presented, its binding verified under the
         // coordinator's Host identity the session proved (WP-7.2b).
@@ -3980,21 +3981,21 @@ static MIRROR_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 
 /// An open `policy.mirror` session, as the member holds it (WP-7.2a).
 struct MirrorHeld {
-    task: crate::membership::member::MemberTask,
-    ring: Option<crate::composition::VerifiedRing>,
+    task: crate::membership::member::OpenTask,
+    ring: Option<VerifiedRing>,
     /// The Host's guarded clock, what a progress report is dated by (WP-2.12).
     time: Arc<crate::time::TimeGuard>,
 }
 
-impl crate::composition::MirrorSession for MirrorHeld {
-    fn ring(&self) -> Option<crate::composition::VerifiedRing> {
+impl MemberSession for MirrorHeld {
+    fn ring(&self) -> Option<VerifiedRing> {
         self.ring.clone()
     }
 
     fn report(
         &mut self,
-        resources: Vec<crate::membership::record::ProgressResource>,
-    ) -> permguard_core::BoxFuture<'_, Result<(), crate::composition::MirrorRefusal>> {
+        resources: Vec<crate::tasks::progress::ProgressResource>,
+    ) -> permguard_core::BoxFuture<'_, Result<(), MemberRefusal>> {
         Box::pin(async move {
             let lease = &self.task.lease;
             let progress = crate::membership::record::TaskProgress {
@@ -4017,7 +4018,7 @@ impl crate::composition::MirrorSession for MirrorHeld {
     fn call(
         &mut self,
         body: Vec<u8>,
-    ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, crate::composition::MirrorRefusal>> {
+    ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, MemberRefusal>> {
         Box::pin(async move {
             let request_id = format!(
                 "mirror-{}-{}",
@@ -4039,14 +4040,11 @@ impl crate::composition::MirrorSession for MirrorHeld {
 
 /// A `policy.mirror` session turned into a watch (WP-7.2c).
 struct MirrorWatching {
-    task: crate::membership::member::MemberTask,
+    task: crate::membership::member::OpenTask,
 }
 
-impl crate::composition::MirrorWatch for MirrorWatching {
-    fn next(
-        &mut self,
-    ) -> permguard_core::BoxFuture<'_, Result<Vec<(String, u64)>, crate::composition::MirrorRefusal>>
-    {
+impl MemberWatch for MirrorWatching {
+    fn next(&mut self) -> permguard_core::BoxFuture<'_, Result<Vec<(String, u64)>, MemberRefusal>> {
         Box::pin(async move {
             self.task
                 .next_event()
@@ -4064,14 +4062,157 @@ impl crate::composition::MirrorWatch for MirrorWatching {
 }
 
 /// A membership error as a mirror refusal: the coordinator's code when it answered one.
-fn mirror_refusal(error: crate::membership::MembershipError) -> crate::composition::MirrorRefusal {
+fn mirror_refusal(error: crate::membership::MembershipError) -> MemberRefusal {
     match error {
         crate::membership::MembershipError::Remote { code, reason } => {
-            crate::composition::MirrorRefusal { code, reason }
+            MemberRefusal { code, reason }
         }
-        other => crate::composition::MirrorRefusal {
+        other => MemberRefusal {
             code: codes::common::UNAVAILABLE.to_owned(),
             reason: other.to_string(),
         },
+    }
+}
+
+impl MemberTasks for HostApi {
+    fn tasks(&self) -> Vec<MemberTask> {
+        HostApi::mirror_tasks(self)
+    }
+
+    fn ended_memberships(&self) -> Vec<String> {
+        HostApi::ended_memberships(self)
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        HostApi::ignored_memberships(self)
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        HostApi::lapsed_tasks(self)
+    }
+
+    fn open<'a>(
+        &'a self,
+        task: &'a MemberTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+        Box::pin(HostApi::open_mirror(self, task))
+    }
+
+    fn watch<'a>(
+        &'a self,
+        task: &'a MemberTask,
+        positions: Vec<(String, u64)>,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
+        Box::pin(HostApi::watch_mirror(self, task, positions))
+    }
+}
+
+impl ServingMembers for HostApi {
+    fn serving_members(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Vec<ServingMemberView> {
+        HostApi::serving_members(self, resource)
+    }
+
+    fn import_origins(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<OriginSet, String> {
+        HostApi::import_origins(self, resource)
+    }
+
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
+        HostApi::member_named(self, host_id)
+    }
+}
+
+/// One space's side of the Host's memberships, as the Plane of that space is handed it
+/// (`req1-iam-community.md` Host Space Capabilities, Membership sides): what the Operations API
+/// answers of that side alone, so two Data Planes of one Host each mirror from their own Control
+/// Plane and two Control Planes each serve their own members.
+pub struct SpaceSide {
+    pub api: Arc<HostApi>,
+    pub space: permguard_host_core::ids::PlaneId,
+}
+
+impl MemberTasks for SpaceSide {
+    fn tasks(&self) -> Vec<MemberTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.mirror_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ended_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.ended_memberships_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| {
+                side.store
+                    .ignored()
+                    .keys()
+                    .map(|id| Uuid::from_bytes(*id).to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.lapsed_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn open<'a>(
+        &'a self,
+        task: &'a MemberTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+        Box::pin(HostApi::open_mirror(&self.api, task))
+    }
+
+    fn watch<'a>(
+        &'a self,
+        task: &'a MemberTask,
+        positions: Vec<(String, u64)>,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
+        Box::pin(HostApi::watch_mirror(&self.api, task, positions))
+    }
+}
+
+impl ServingMembers for SpaceSide {
+    fn serving_members(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Vec<ServingMemberView> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.serving_members_in(side, resource))
+            .unwrap_or_default()
+    }
+
+    fn import_origins(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<OriginSet, String> {
+        self.api.side(self.space).map_or_else(
+            || Ok(OriginSet::default()),
+            |side| self.api.import_origins_in(side, resource),
+        )
+    }
+
+    fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
+        let record = self.api.side(self.space)?.store.live_member(host_id)?;
+        Some(MemberName {
+            member_id: record.member_id,
+            name: record.name,
+        })
     }
 }

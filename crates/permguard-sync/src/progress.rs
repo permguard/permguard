@@ -22,8 +22,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use permguard_host::composition::MirrorTask;
-use permguard_host::membership::record::{MAX_PROGRESS_RESOURCES, ProgressResource};
+use permguard_host::tasks::member::MemberTask;
+use permguard_host::tasks::progress::{MAX_PROGRESS_RESOURCES, ProgressResource};
 use tracing::warn;
 
 use super::layout;
@@ -52,7 +52,7 @@ fn urgency(state: &str) -> u8 {
 /// and no more than a report carries.
 pub fn resources(
     root: &Path,
-    task: &MirrorTask,
+    task: &MemberTask,
     stale_after: Option<Duration>,
 ) -> Vec<ProgressResource> {
     let label = super::round::task_label(task);
@@ -161,7 +161,7 @@ fn one(
 /// logged, and the next round reports again.
 pub async fn report(
     root: &Path,
-    sessions: &[(MirrorTask, super::task::Shared)],
+    sessions: &[(MemberTask, super::task::Shared)],
     stale_after: Option<Duration>,
     deadline: Duration,
 ) {
@@ -209,8 +209,8 @@ mod tests {
         dir
     }
 
-    fn task() -> MirrorTask {
-        MirrorTask {
+    fn task() -> MemberTask {
+        MemberTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
             coordinator: HostId::from_bytes([0x11; 16]),

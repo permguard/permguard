@@ -10,7 +10,7 @@
 use permguard_core::authz::Resource;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::{ImportOrigin, Imported, StreamImport};
-use permguard_host::membership::import::State;
+use permguard_host::tasks::import::State;
 
 use super::super::ingest::{Outcome, Shipping};
 use super::super::{RecordCodec, StreamError};

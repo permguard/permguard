@@ -68,7 +68,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         &trusted,
         "coordinator",
         "host.operations",
-        permguard_host::membership::contracts::testing::acting([
+        permguard_host::tasks::contracts::testing::acting([
             (TaskType::DECISIONS_SHIP, Role::Coordinator),
             (TaskType::ZONE_SECRETS, Role::Coordinator),
         ]),

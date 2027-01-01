@@ -17,7 +17,7 @@
 
 use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
-use permguard_host::membership::local::LOCAL_MEMBERSHIP;
+use permguard_host::tasks::local::LOCAL_MEMBERSHIP;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 

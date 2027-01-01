@@ -83,7 +83,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
         .volume(&volume)
         .space(permguard_data_plane::PLANE, embedded::space())
         .authorization(Arc::new(Authorization::permissive()))
-        .mirror_tasks(Arc::new(tasks::Held {
+        .member_tasks(Arc::new(tasks::Held {
             tasks: vec![tasks::task(coordinator, 1, "mirror", true)],
             url: control.url.clone(),
             silent: Vec::new(),

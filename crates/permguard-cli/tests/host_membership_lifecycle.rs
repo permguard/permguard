@@ -163,10 +163,10 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
 
 struct Echo;
 
-impl permguard_host::membership::task::TaskHandler for Echo {
+impl permguard_host::tasks::handler::TaskHandler for Echo {
     fn handle(
         &self,
-        _context: &permguard_host::membership::task::TaskContext,
+        _context: &permguard_host::tasks::handler::TaskContext,
         body: &[u8],
     ) -> Result<Vec<u8>, permguard_host::refusal::Refusal> {
         Ok(body.to_vec())
@@ -354,7 +354,7 @@ fn launch_host(
                 Arc::default(),
             )
             .expect("the membership store opens");
-            let contracts = Arc::new(permguard_host::membership::contracts::testing::acting([(
+            let contracts = Arc::new(permguard_host::tasks::contracts::testing::acting([(
                 TaskType::DECISIONS_SHIP,
                 role,
             )]));

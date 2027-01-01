@@ -8,7 +8,7 @@
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, LedgerId};
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
-use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap};
+use permguard_host::tasks::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap, RETENTION};
 use serde_json::json;
 
 use super::*;
@@ -458,7 +458,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
             run: [8; 16],
             from: 1,
             through: Some(4),
-            reason: permguard_host::membership::import::RETENTION.to_owned(),
+            reason: RETENTION.to_owned(),
             detected_at: 1,
             revision: [3; 32],
             accepted_at: None,

@@ -19,8 +19,9 @@
 //! | another boot id holds a session     | `clone_suspected`, the membership suspended, a clone alarm |
 //! | the clock in anomaly                | no new lease (`unavailable`)                              |
 
+use crate::tasks::handler::{Incidents, TaskContext, TaskHandler};
 use permguard_core::encoding::hex;
-use permguard_core::identifier::{HostId, Uuid};
+use permguard_core::identifier::Uuid;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -37,7 +38,7 @@ use super::record::{
     TaskMessage, TaskProgress, WatchRequest, channel_binding,
 };
 use super::replay::{Gate, message_digest};
-use super::watch::{Hub, LeaseFence, Watch};
+use super::watch::{LeaseFence, Watch};
 use super::{
     APPRAISE, AUDIT_APPRAISED, AUDIT_SUSPENDED, DOMAIN, Held, MembershipError, Offered, SUSPEND,
 };
@@ -46,7 +47,8 @@ use crate::operations::mutation::{Applied, Begin, Failure, Outcome};
 use crate::refusal::Refusal;
 use crate::session::record::EXPORTER_BYTES;
 use crate::session::{Session, TaskRefusal, TaskSession, Watching};
-use permguard_host_core::manifest::{Limits, Manifest, Role, Status, TaskType};
+use crate::tasks::watch::Hub;
+use permguard_host_core::manifest::{Manifest, Role, Status, TaskType};
 use permguard_host_core::published::Verified;
 use permguard_host_core::records::subject;
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -351,77 +353,6 @@ enum Lasted {
     Due,
 }
 
-/// What a task's handler is told of the message it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskContext {
-    pub membership_id: [u8; 16],
-    pub task_id: String,
-    pub task_type: TaskType,
-    /// The contract version the task speaks (WP-4.4).
-    pub version: u64,
-    pub epoch: u64,
-    pub resource: String,
-    /// The task's signed selector, as the lease carries it (WP-7.2a): whether the session's
-    /// resource reaches below itself is the task's to say, never the handler's to assume.
-    pub selector: permguard_core::authz::Selector,
-    pub member: HostId,
-    /// The member's space, as its lease names it: whose registered keys verify what it signs.
-    pub member_plane_id: [u8; 16],
-    pub request_id: String,
-    /// The task's signed limits: `max_batch_records` and `retention_seconds` are the handler's
-    /// to apply (WP-4.4, owner decision).
-    pub limits: Limits,
-    /// The channel binding of the session's lease: exporter-bound, one per connection, what a
-    /// handler binds an answer to this session with (WP-4.7).
-    pub channel_binding: [u8; 32],
-}
-
-/// The handler a Plane registers for a task type and version (WP-4.4; none ships before
-/// WP-4.7 and WP-7.x, so a declared contract answers `not_served_yet` until then).
-pub trait TaskHandler: Send + Sync {
-    /// Answers one message's body, or refuses it with a stable code; the session stays open.
-    fn handle(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal>;
-
-    /// Starts the run `start` is the anchor of past its beginning, for the local task: a server
-    /// that comes to run both sides holds runs whose first records it had deleted. Called in this
-    /// process alone, before the batch that follows the anchor; no message of a session reaches
-    /// it, and a consumer takes no other run but from its first record. Refused by a handler that
-    /// keeps no run.
-    fn start(&self, context: &TaskContext, start: &[u8]) -> Result<(), Refusal> {
-        let _ = (context, start);
-        Err(Refusal {
-            code: codes::host::NOT_SERVED_YET,
-            reason: "this task starts no run past its beginning".to_owned(),
-        })
-    }
-
-    /// [`TaskHandler::handle`] for a handler that may report an incident on the membership it
-    /// answers for (WP-5.3); what the session calls.
-    fn handle_with(
-        &self,
-        context: &TaskContext,
-        body: &[u8],
-        incidents: &dyn Incidents,
-    ) -> Result<Vec<u8>, Refusal> {
-        let _ = incidents;
-        self.handle(context, body)
-    }
-
-    /// Whether the replay window may keep its answers on disk. A handler whose answers carry what
-    /// may be kept nowhere, the keys `zone.secrets` delivers, answers a repeat itself (WP-4.7).
-    fn keeps_answers(&self) -> bool {
-        true
-    }
-}
-
-/// What a task handler reports beyond its answer: an incident that suspends the membership it
-/// answers for (WP-5.3, owner decision).
-pub trait Incidents {
-    /// Records the stream at `stream` found forked at `at_seq` in the `security` trail, then
-    /// suspends the membership: a `suspended` manifest, a new epoch.
-    fn stream_forked(&self, stream: &str, at_seq: u64) -> Result<(), String>;
-}
-
 /// The incidents of one task session, against its membership.
 struct SessionIncidents<'a> {
     coordinating: &'a super::service::Coordinating,
@@ -457,59 +388,6 @@ impl Incidents for SessionIncidents<'_> {
         self.coordinating
             .suspend_member(self.peer, &self.membership_id, self.now)
             .map_err(|error| error.to_string())
-    }
-}
-
-/// A handler a Plane provides once it is composed, after the Host built its task sessions
-/// (WP-7.12): until the Plane fills it, it answers `not_served_yet`, as an unregistered contract
-/// does.
-#[derive(Default)]
-pub struct Deferred(std::sync::OnceLock<Arc<dyn TaskHandler>>);
-
-impl std::fmt::Debug for Deferred {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Deferred(filled: {})", self.0.get().is_some())
-    }
-}
-
-impl Deferred {
-    /// Fills it with `handler`; it is filled once, and a second Plane's handler is refused.
-    pub fn fill(&self, handler: Arc<dyn TaskHandler>) -> Result<(), MembershipError> {
-        self.0.set(handler).map_err(|_| {
-            MembershipError::Invalid("a deferred task handler is filled once".to_owned())
-        })
-    }
-
-    fn unserved() -> Refusal {
-        refusal(
-            codes::host::NOT_SERVED_YET,
-            "the Plane that serves this task is not composed",
-        )
-    }
-}
-
-impl TaskHandler for Deferred {
-    fn handle(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal> {
-        match self.0.get() {
-            Some(handler) => handler.handle(context, body),
-            None => Err(Self::unserved()),
-        }
-    }
-
-    fn handle_with(
-        &self,
-        context: &TaskContext,
-        body: &[u8],
-        incidents: &dyn Incidents,
-    ) -> Result<Vec<u8>, Refusal> {
-        match self.0.get() {
-            Some(handler) => handler.handle_with(context, body, incidents),
-            None => Err(Self::unserved()),
-        }
-    }
-
-    fn keeps_answers(&self) -> bool {
-        self.0.get().is_none_or(|handler| handler.keeps_answers())
     }
 }
 
@@ -1317,12 +1195,15 @@ impl CoordinatorTask {
     fn watch(&mut self, message: &TaskMessage) -> Result<Vec<u8>, TaskRefusal> {
         let request = WatchRequest::decode(&message.body)
             .map_err(|error| kept(codes::common::INVALID_ARGUMENT, error.0))?;
+        let resource = Resource::parse(&self.lease.resource)
+            .map_err(|error| ended(codes::common::INVALID_ARGUMENT, error.to_string()))?;
         let parts = &self.coordinating;
-        let queue = parts
-            .tasks
-            .hub
-            .subscribe(self.task_type, &self.lease, &request)
-            .map_err(|error| ended(codes::common::INVALID_ARGUMENT, error))?;
+        let queue = parts.tasks.hub.subscribe(
+            self.task_type,
+            self.lease.selector.clone(),
+            resource,
+            &request.positions,
+        );
         let mut watch = Watch {
             queue,
             request_id: message.request_id.clone(),
@@ -1421,7 +1302,7 @@ impl CoordinatorTask {
                 end: false,
             })?;
         // An answer the member could not read, nor the window keep, is never sent.
-        if body.len() > super::record::MAX_BODY_BYTES {
+        if body.len() > crate::tasks::MAX_BODY_BYTES {
             tracing::error!(
                 event.name = "host.membership.task_answer_oversized",
                 component = "host",

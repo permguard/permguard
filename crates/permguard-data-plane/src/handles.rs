@@ -16,6 +16,7 @@
 //! The plane never sees a key manager, the audit recorder, the secret store, a root or a key's
 //! bytes: only these (WP-3.3 for the zone keys).
 
+use permguard_host::tasks::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
 use std::sync::Arc;
 
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
@@ -126,8 +127,8 @@ fn decision_spool(declaration: Declaration, config: &Config) -> Declaration {
 fn sync_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "sync")]
     let declaration = declaration.task(
-        &permguard_host::membership::contracts::POLICY_MIRROR,
-        permguard_host::membership::record::ContractRole::Consumer,
+        &POLICY_MIRROR,
+        permguard_host::tasks::contracts::ContractRole::Consumer,
     );
     declaration
 }
@@ -136,8 +137,8 @@ fn sync_contract(declaration: Declaration) -> Declaration {
 fn decision_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "decision-evidence")]
     let declaration = declaration.task(
-        &permguard_host::membership::contracts::DECISIONS_SHIP,
-        permguard_host::membership::record::ContractRole::Provider,
+        &DECISIONS_SHIP,
+        permguard_host::tasks::contracts::ContractRole::Provider,
     );
     declaration
 }
@@ -146,8 +147,8 @@ fn decision_contract(declaration: Declaration) -> Declaration {
 fn event_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "event-evidence")]
     let declaration = declaration.task(
-        &permguard_host::membership::contracts::EVENTS_SHIP,
-        permguard_host::membership::record::ContractRole::Provider,
+        &EVENTS_SHIP,
+        permguard_host::tasks::contracts::ContractRole::Provider,
     );
     declaration
 }
@@ -283,8 +284,8 @@ pub fn authorization(
 /// each, when the Host holds memberships.
 pub(crate) fn mirror_tasks(
     context: &PlaneContext<'_>,
-) -> Option<Arc<dyn permguard_host::composition::MirrorTasks>> {
-    registration(context)?.mirror_tasks()
+) -> Option<Arc<dyn permguard_host::tasks::member::MemberTasks>> {
+    registration(context)?.member_tasks()
 }
 
 /// The audit handle, when an audit recorder is composed.
@@ -463,7 +464,7 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::membership::record::ContractRole;
+    use permguard_host::tasks::contracts::ContractRole;
     use permguard_host_core::manifest::TaskType;
 
     /// The task contracts this plane registers, version 1 (WP-4.4, owner decision).

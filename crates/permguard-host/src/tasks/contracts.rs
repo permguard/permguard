@@ -8,8 +8,8 @@
 //! | `policy.mirror`  | coordinator | member      | WP-7.x            |
 //! | `decisions.ship` | member      | coordinator | WP-5.x            |
 //! | `events.ship`    | member      | coordinator | WP-5.x            |
-//! | `events.import`  | coordinator | member      | [`super::import`] |
-//! | `zone.secrets`   | coordinator | member      | [`super::zone`]   |
+//! | `events.import`  | coordinator | member      | [`crate::membership::import`] |
+//! | `zone.secrets`   | coordinator | member      | [`crate::membership::zone`]   |
 //!
 //! A contract says what a task is: its name and version, the role that provides it, the kind of
 //! membership a grant of it makes, the key set its provider signs under, and where its messages are
@@ -27,11 +27,89 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::str::FromStr;
 
 use crate::composition::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, RingId};
 
-use super::record::{Capability, ContractRole, MembershipKind};
 use permguard_host_core::manifest::{Role, Task, TaskType};
+use permguard_host_core::records::RecordError;
+
+/// What a relationship between two Hosts is for (iteration 05, decisions C1 and C2): a property
+/// of a task's contract, never a field, so a membership's kind follows from the tasks it grants
+/// and no record can state one kind and grant the tasks of another
+/// ([`Contracts::kind_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MembershipKind {
+    /// The coordinator whose policies a member serves, whose zone keys it holds and to which it
+    /// ships its evidence: one coordinator Host per member.
+    Control,
+}
+
+impl MembershipKind {
+    pub const ALL: [Self; 1] = [Self::Control];
+    /// What a grant of any of Permguard's own tasks makes.
+    pub const PERMGUARD: Self = Self::Control;
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+        }
+    }
+
+    /// How many coordinators of the kind a member holds: `unique`, one.
+    pub fn cardinality(self) -> &'static str {
+        match self {
+            Self::Control => "unique",
+        }
+    }
+}
+
+/// Which side of a task a contract serves: the provider's handler or the consumer's client
+/// (WP-4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContractRole {
+    Provider,
+    Consumer,
+}
+
+impl ContractRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Consumer => "consumer",
+        }
+    }
+
+    /// The side `role` takes in a task `provider` provides.
+    pub fn of(provider: Role, role: Role) -> Self {
+        if provider == role {
+            Self::Provider
+        } else {
+            Self::Consumer
+        }
+    }
+}
+
+impl FromStr for ContractRole {
+    type Err = RecordError;
+
+    fn from_str(text: &str) -> Result<Self, RecordError> {
+        match text {
+            "provider" => Ok(Self::Provider),
+            "consumer" => Ok(Self::Consumer),
+            _ => Err(RecordError(format!("`{text}` is not a contract role"))),
+        }
+    }
+}
+
+/// A task contract a Host registered (WP-4.4, owner decision): what the member declares in its
+/// enrollment request and the coordinator holds of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Capability {
+    pub task_type: TaskType,
+    pub version: u64,
+    pub role: ContractRole,
+}
 
 /// One versioned task contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +172,7 @@ pub static EVENTS_SHIP: Contract = Contract {
 
 pub static EVENTS_IMPORT: Contract = Contract {
     task_type: TaskType::EVENTS_IMPORT,
-    version: super::import::VERSION,
+    version: crate::membership::import::VERSION,
     provider: Role::Coordinator,
     kind: Some(MembershipKind::PERMGUARD),
     ring: CONTROL_ATTEST,
@@ -103,7 +181,7 @@ pub static EVENTS_IMPORT: Contract = Contract {
 
 pub static ZONE_SECRETS: Contract = Contract {
     task_type: TaskType::ZONE_SECRETS,
-    version: super::zone::VERSION,
+    version: crate::membership::zone::VERSION,
     provider: Role::Coordinator,
     kind: Some(MembershipKind::PERMGUARD),
     ring: HOST_OPERATIONS,

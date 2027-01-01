@@ -8,7 +8,8 @@ use std::str::FromStr;
 use libfuzzer_sys::fuzz_target;
 
 use permguard_core::assurance::EvidenceClass;
-use permguard_host::membership::record::{Action, Admits, Approval, ContractRole, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind, LastSession, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer, MembershipRequest, Pending, ProgressAnswer, ReplayEntry, TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest};
+use permguard_host::membership::record::{Action, Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind, LastSession, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer, MembershipRequest, Pending, ProgressAnswer, ReplayEntry, TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest};
+use permguard_host::tasks::contracts::ContractRole;
 use permguard_host_core::manifest::{Manifest, Role, Status, TaskType, Verdict};
 use permguard_host_core::statement::RingStatement;
 use permguard_host::membership::import;
@@ -124,10 +125,10 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(record) = import::Origins::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    if let Ok(record) = import::Checkpoint::decode(data) {
+    if let Ok(record) = permguard_host::tasks::import::Checkpoint::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    if let Ok(record) = import::State::decode(data) {
+    if let Ok(record) = permguard_host::tasks::import::State::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
     // The tokens a record or an Operations API request names: whatever reads back spells itself.

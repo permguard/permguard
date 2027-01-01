@@ -15,8 +15,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_host::composition::{Backend, Declaration, FenceGate};
 use permguard_host::membership::Sides;
-use permguard_host::membership::contracts::Contracts;
 use permguard_host::secrets::{Coordinator, SpaceSecrets};
+use permguard_host::tasks::contracts::Contracts;
 use permguard_host_core::ids::PlaneId;
 
 use super::identity::Identified;

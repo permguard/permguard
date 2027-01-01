@@ -20,8 +20,8 @@ use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::MemberKeys;
-use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
 use permguard_host::refusal::Refusal;
+use permguard_host::tasks::handler::{Incidents, TaskContext, TaskHandler};
 use permguard_objects::cbor::Value;
 
 use super::codec::{Map, encode, uint};
@@ -88,7 +88,7 @@ impl Ship {
 
     // conformance: boundary
     pub fn decode(bytes: &[u8]) -> Result<Self, StreamError> {
-        if bytes.len() > permguard_host::membership::record::MAX_BODY_BYTES {
+        if bytes.len() > permguard_host::tasks::MAX_BODY_BYTES {
             return Err(StreamError::Invalid(
                 "a shipped batch is out of the task message's bound".to_owned(),
             ));
@@ -321,7 +321,7 @@ impl<C: RecordCodec> TaskHandler for Ingest<C> {
 
     fn start(&self, context: &TaskContext, start: &[u8]) -> Result<(), Refusal> {
         // A coordinator's consumer takes a member's run from its first record, whoever asks.
-        if context.membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
+        if context.membership_id != permguard_host::tasks::local::LOCAL_MEMBERSHIP {
             return Err(Refusal {
                 code: codes::stream::BATCH_REJECTED,
                 reason: "only the local task starts a run past its beginning".to_owned(),

@@ -20,12 +20,12 @@ use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::{ImportCheckpointV1, Signer, StreamConsumer};
-use permguard_host::membership::import::{
-    Checkpoint, CheckpointOrigin, CheckpointRun, MAX_CHECKPOINT_RUNS, MAX_ORIGINS, OriginSet,
-    Origins, Request,
-};
-use permguard_host::membership::task::{TaskContext, TaskHandler};
+use permguard_host::membership::import::{Origins, Request};
 use permguard_host::refusal::Refusal;
+use permguard_host::tasks::handler::{TaskContext, TaskHandler};
+use permguard_host::tasks::import::{
+    Checkpoint, CheckpointOrigin, CheckpointRun, MAX_CHECKPOINT_RUNS, MAX_ORIGINS, OriginSet,
+};
 use permguard_stream::engine::batch::SealedBatch;
 use permguard_stream::engine::ingest::Ship;
 

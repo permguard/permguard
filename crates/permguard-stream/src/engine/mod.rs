@@ -62,7 +62,7 @@ use std::sync::Arc;
 use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
-use permguard_host::membership::contracts::Contract;
+use permguard_host::tasks::contracts::Contract;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::manifest::TaskType;

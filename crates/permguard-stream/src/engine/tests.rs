@@ -230,7 +230,7 @@ fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
+        task: Some(&permguard_host::tasks::contracts::DECISIONS_SHIP),
     }
 }
 
@@ -285,7 +285,7 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     refused(|d| d.max_record_bytes = MAX_RECORD_BYTES + 1);
     refused(|d| d.ring = "audit.sign");
     refused(|d| d.ring = CONTROL_ATTEST);
-    refused(|d| d.task = Some(&permguard_host::membership::contracts::POLICY_MIRROR));
+    refused(|d| d.task = Some(&permguard_host::tasks::contracts::POLICY_MIRROR));
 
     let host = Host::new("descriptor");
     host.streams()
@@ -316,7 +316,7 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
 #[test]
 fn a_plane_of_another_repository_names_its_streams_under_itself() {
     use permguard_host::composition::RingId;
-    use permguard_host::membership::contracts::{Contract, DECISIONS_SHIP, POLICY_MIRROR};
+    use permguard_host::tasks::contracts::{Contract, DECISIONS_SHIP, POLICY_MIRROR};
 
     static SHIP: Contract = Contract {
         task_type: TaskType::named("fixture.ship"),
@@ -3259,7 +3259,7 @@ fn a_batch_without_its_span_by_a_key_the_ring_never_held_stops_nothing() {
     let consumer = consumer_on(&host);
     let everything = permguard_core::authz::Selector::exactly(ledger(1));
     let local = subscribed_by(
-        permguard_host::membership::local::LOCAL_MEMBERSHIP,
+        permguard_host::tasks::local::LOCAL_MEMBERSHIP,
         &everything,
         1,
     );
@@ -3647,7 +3647,7 @@ fn keys_of(host: &Host) -> Vec<Vec<u8>> {
 
 /// The public keys `ring` states.
 fn keys_in(ring: &Ring) -> Vec<Vec<u8>> {
-    permguard_host::membership::statement_of(ring)
+    permguard_host::keys::ring::statement_of(ring)
         .expect("a statement")
         .keys
         .iter()
@@ -3686,7 +3686,7 @@ impl permguard_host::composition::MemberKeys for Registered {
 fn ship_of(host: &Host, batch: &[u8]) -> Vec<u8> {
     Ship {
         batch: batch.to_vec(),
-        statement: permguard_host::membership::statement_of(&host.attest)
+        statement: permguard_host::keys::ring::statement_of(&host.attest)
             .expect("a statement")
             .encode()
             .expect("encodes"),
@@ -4298,7 +4298,7 @@ fn an_unverifiable_batch_stores_nothing() {
     );
     let foreign = Ship {
         batch: batches[0].clone(),
-        statement: permguard_host::membership::statement_of(&other.attest)
+        statement: permguard_host::keys::ring::statement_of(&other.attest)
             .expect("a statement")
             .encode()
             .expect("encodes"),
@@ -4523,13 +4523,7 @@ fn the_answers_carry_the_stable_codes() {
         Ship::decode(&ship.encode().expect("encodes")).expect("decodes"),
         ship
     );
-    assert!(
-        Ship::decode(&vec![
-            0u8;
-            permguard_host::membership::record::MAX_BODY_BYTES + 1
-        ])
-        .is_err()
-    );
+    assert!(Ship::decode(&vec![0u8; permguard_host::tasks::MAX_BODY_BYTES + 1]).is_err());
 }
 
 /// SEC-024, SEC-038: a batch the receiving Plane refuses on receipt, `ledger_not_held` for a zone
@@ -4538,7 +4532,7 @@ fn the_answers_carry_the_stable_codes() {
 /// volume, Filed on receipt).
 #[test]
 fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere() {
-    use permguard_host::membership::task::{TaskContext, TaskHandler as _};
+    use permguard_host::tasks::handler::{TaskContext, TaskHandler as _};
     struct Answering(Option<&'static str>);
     impl permguard_host::composition::RunReceipt for Answering {
         fn receives(
@@ -4566,7 +4560,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
+        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4615,7 +4609,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
 /// task's signed `max_batch_records`, keeping nothing of it; one within the bound is taken.
 #[test]
 fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
-    use permguard_host::membership::task::{TaskContext, TaskHandler as _};
+    use permguard_host::tasks::handler::{TaskContext, TaskHandler as _};
     let host = Host::new("ingest-record-bound");
     let (_producer, run, batches) = shipped(&host, 2, 2);
     let context = |max_batch_records| TaskContext {
@@ -4623,7 +4617,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
+        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4674,7 +4668,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
 /// refusal `store_unavailable`.
 #[test]
 fn the_handler_reports_a_fork_and_defers_a_store_failure() {
-    use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
+    use permguard_host::tasks::handler::{Incidents, TaskContext, TaskHandler};
     struct Reported(Mutex<Vec<(String, u64)>>);
     impl Incidents for Reported {
         fn stream_forked(&self, stream: &str, at_seq: u64) -> Result<(), String> {
@@ -4697,7 +4691,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
+        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4972,7 +4966,7 @@ fn the_ingest_refuses_what_its_task_is_not_signed_with() {
         |_| {},
     );
     let operations_statement =
-        permguard_host::membership::statement_of(&host.operations).expect("a statement");
+        permguard_host::keys::ring::statement_of(&host.operations).expect("a statement");
     let operations_keys = operations_statement
         .keys
         .iter()
@@ -4982,7 +4976,7 @@ fn the_ingest_refuses_what_its_task_is_not_signed_with() {
         .collect();
     let body = Ship {
         batch: operations,
-        statement: permguard_host::membership::statement_of(&host.operations)
+        statement: permguard_host::keys::ring::statement_of(&host.operations)
             .expect("a statement")
             .encode()
             .expect("encodes"),
@@ -6168,10 +6162,10 @@ fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound()
     producer
         .append(&ledger(1), &"x".repeat(cap))
         .expect("a record at the stream's bound");
-    let floor = permguard_host::membership::shipping::ship_floor(TaskType::DECISIONS_SHIP)
+    let floor = permguard_host::tasks::shipping::ship_floor(TaskType::DECISIONS_SHIP)
         .expect("a ship task has a floor");
     assert!(
-        floor <= permguard_host::membership::record::MAX_BODY_BYTES as u64,
+        floor <= permguard_host::tasks::MAX_BODY_BYTES as u64,
         "{floor}: a frame carries it"
     );
     let resource = ledger(1).to_string();
@@ -8727,7 +8721,7 @@ fn a_floor_registered_through_the_composition_bounds_a_history_stream() {
 #[test]
 fn an_origins_batches_import_into_its_own_run_under_its_registered_keys() {
     use permguard_host::composition::{ImportOrigin, Imported, StreamImport as _};
-    use permguard_host::membership::import::{Gap, RETENTION, State};
+    use permguard_host::tasks::import::{Gap, RETENTION, State};
 
     let origin = Host::new("import-origin");
     let importer = Host::new("import-member");
@@ -9640,7 +9634,8 @@ fn acknowledgement_points_survive_a_clock_stepped_back_and_collapse_when_idle() 
 /// tenant is `open` (Tenants on the volume, Refused, dropped).
 #[test]
 fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fenced_waits() {
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
     use std::sync::Mutex;
 
     struct Fenced(Mutex<Option<&'static str>>);
@@ -9750,7 +9745,8 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
 #[test]
 fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     use permguard_host::composition::MemberKeys as _;
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     let host = Host::new("local-ship");
     let consumer = Arc::new(consumer_on(&host));
@@ -9952,7 +9948,8 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
 /// (decision C6), so no Host composes this second shipment any more.
 #[test]
 fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     let host = Host::new("both-ship");
     let coordinator = Host::new("both-ship-c");
@@ -10043,7 +10040,8 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
 #[test]
 fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     use permguard_host::composition::{CarriedFrom, StreamAppender as _};
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     let host = Host::new("both-carry");
     let coordinator = Host::new("both-carry-c");
@@ -10165,7 +10163,8 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
 #[test]
 fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     use permguard_core::keys::Sign as _;
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     let (host, wall, mono) = manual_host("local-rotation");
     let consumer = Arc::new(consumer_on(&host));
@@ -10477,7 +10476,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
 #[test]
 fn the_local_task_never_carries_a_run_it_reads_itself() {
     use permguard_host::composition::StreamAppender as _;
-    use permguard_host::membership::local::LOCAL_MEMBERSHIP;
+    use permguard_host::tasks::local::LOCAL_MEMBERSHIP;
 
     let host = Host::new("carry-local");
     let consumer = consumer_on(&host);
@@ -11111,7 +11110,7 @@ fn a_run_of_an_ended_membership_without_its_subscription_is_carried() {
 
 /// The local task of a Host running both Planes, covering `selector`.
 fn local_subscribed(selector: &permguard_core::authz::Selector) -> Subscribed<'_> {
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     Subscribed {
         task_id: LOCAL_TASK,
@@ -12437,7 +12436,8 @@ fn a_membership_back_in_force_leaves_a_run_another_one_carried() {
 #[test]
 fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
     use permguard_host::composition::StreamAppender as _;
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use permguard_host::membership::local::LocalShipping;
+    use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
 
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let of = |epoch| subscribed_by(MEMBERSHIP, &covering, epoch);
@@ -12485,8 +12485,7 @@ fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
                         keys: Arc::new(permguard_host::membership::local::LocalKeys {
                             ring: Arc::clone(&host.attest),
                         }),
-                    })
-                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                    }) as Arc<dyn permguard_host::tasks::handler::TaskHandler>,
                 )],
                 host.identity.host_id(),
                 Arc::clone(&host.attest),
@@ -12551,7 +12550,7 @@ fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
                     keys: Arc::new(permguard_host::membership::local::LocalKeys {
                         ring: Arc::clone(&host.attest),
                     }),
-                }) as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                }) as Arc<dyn permguard_host::tasks::handler::TaskHandler>,
             )],
             host.identity.host_id(),
             Arc::clone(&host.attest),
@@ -12572,7 +12571,7 @@ fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
 /// Only the local task starts a run past its beginning, and only with an anchor of the stream.
 #[test]
 fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
-    use permguard_host::membership::task::TaskHandler as _;
+    use permguard_host::tasks::handler::TaskHandler as _;
 
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let host = Host::new("start-alone");
@@ -12607,7 +12606,7 @@ fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
             ring: Arc::clone(&host.attest),
         }),
     };
-    let context = |membership_id, resource: String| permguard_host::membership::task::TaskContext {
+    let context = |membership_id, resource: String| permguard_host::tasks::handler::TaskContext {
         membership_id,
         task_id: "decisions".to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
@@ -12633,7 +12632,7 @@ fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
         own.acked(&ledger(1), host.identity.host_id(), run)
             .expect("acked")
     };
-    let nobody = permguard_host::membership::local::LOCAL_MEMBERSHIP;
+    let nobody = permguard_host::tasks::local::LOCAL_MEMBERSHIP;
     let refused = ingest
         .start(&context(MEMBERSHIP, resource.clone()), &start)
         .expect_err("a member's run is taken from its first record");

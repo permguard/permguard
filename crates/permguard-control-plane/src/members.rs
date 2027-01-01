@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use permguard_core::identifier::HostId;
-pub use permguard_host::composition::MemberName;
 use permguard_host::composition::Registration;
+pub use permguard_host::tasks::serving::MemberName;
 use permguard_host_core::manifest::TaskType;
 use serde_json::Value;
 

@@ -11,7 +11,7 @@ use permguard_core::decisions::IncludeSection;
 use permguard_core::domains::{digest, protected};
 use permguard_core::encoding::hex;
 use permguard_host::composition::CarriedFrom;
-use permguard_host::membership::contracts;
+use permguard_host::tasks::contracts;
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
 use permguard_stream::engine::{

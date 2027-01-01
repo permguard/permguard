@@ -26,6 +26,7 @@
 //!
 //! Every document is a view of the storage library, replaced whole.
 
+use crate::tasks::contracts::Contracts;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::encoding::hex;
@@ -587,7 +588,7 @@ impl Store {
     pub fn open(
         volume: &Volume,
         plane_id: PlaneId,
-        contracts: Arc<super::contracts::Contracts>,
+        contracts: Arc<Contracts>,
     ) -> Result<Arc<Self>, MembershipError> {
         // A coordinator restored for disaster recovery re-anchors each membership's chain at its
         // first revision since (BUG-0199).
@@ -610,7 +611,7 @@ impl Sides {
             .map_err(MembershipError::Storage)?
             .unwrap_or_default();
         // An offline command runs no Plane: it reads Permguard's own tasks, and serves none.
-        let contracts = Arc::new(super::contracts::Contracts::default());
+        let contracts = Arc::new(Contracts::default());
         let mut sides = Vec::new();
         for space in registry.iter().filter(|space| {
             super::keeps_a_side(space.kind()) && FileMembers::held(volume, space.plane_id())

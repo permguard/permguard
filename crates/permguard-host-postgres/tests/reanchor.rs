@@ -266,7 +266,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
     }
     .encode()
     .expect("a presentation");
-    let contracts = permguard_host::membership::contracts::testing::acting([(
+    let contracts = permguard_host::tasks::contracts::testing::acting([(
         TaskType::DECISIONS_SHIP,
         Role::Coordinator,
     )]);
@@ -282,7 +282,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
             },
             &EnrollRequest {
                 endpoints: None,
-                capabilities: permguard_host::membership::contracts::testing::all().taken(),
+                capabilities: permguard_host::tasks::contracts::testing::all().taken(),
                 member: m.space_ref(),
                 authority: None,
             },

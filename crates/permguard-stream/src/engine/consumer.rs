@@ -867,7 +867,7 @@ impl<C: RecordCodec> Consumer<C> {
         // whatever membership fences it (BUG-0229, DEC-0034 option A): in process, under this
         // Host's own pins, and never reachable by a peer, as the nil membership is never minted.
         // Any other batch names the membership it ships under.
-        if shipping.membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
+        if shipping.membership_id != permguard_host::tasks::local::LOCAL_MEMBERSHIP {
             let membership = Uuid::from_bytes(shipping.membership_id).to_string();
             if envelope.membership_id.as_deref() != Some(membership.as_str()) {
                 return unverifiable();
@@ -1260,7 +1260,7 @@ impl<C: RecordCodec> permguard_host::streams::StreamIngest for Consumer<C> {
         self: std::sync::Arc<Self>,
         keys: std::sync::Arc<dyn permguard_host::composition::MemberKeys>,
         receipt: Option<std::sync::Arc<dyn permguard_host::composition::RunReceipt>>,
-    ) -> std::sync::Arc<dyn permguard_host::membership::task::TaskHandler> {
+    ) -> std::sync::Arc<dyn permguard_host::tasks::handler::TaskHandler> {
         std::sync::Arc::new(super::ingest::Ingest {
             consumer: self,
             keys,

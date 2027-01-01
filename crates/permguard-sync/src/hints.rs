@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_host::composition::{MirrorTask, MirrorTasks};
+use permguard_host::tasks::member::{MemberTask, MemberTasks};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -31,7 +31,7 @@ const COMPONENT: &str = "data-plane";
 
 /// What every task's watch reads: the tasks, the narrowing, where the mirrors are, what to wake.
 pub struct Watching {
-    pub tasks: Arc<dyn MirrorTasks>,
+    pub tasks: Arc<dyn MemberTasks>,
     pub selections: TaskSelections,
     pub root: PathBuf,
     pub wake: Arc<Notify>,
@@ -41,7 +41,7 @@ pub struct Watching {
 
 /// The counter each mirror of `task` holds, by `zone_id/ledger_id/ref`: where the task's watch
 /// starts from.
-pub fn positions(root: &std::path::Path, task: &MirrorTask) -> Vec<(String, u64)> {
+pub fn positions(root: &std::path::Path, task: &MemberTask) -> Vec<(String, u64)> {
     let label = super::round::task_label(task);
     permguard_mirror::held::mirrors(root)
         .into_iter()
@@ -65,10 +65,10 @@ pub fn positions(root: &std::path::Path, task: &MirrorTask) -> Vec<(String, u64)
 
 /// Watches one task until aborted: each hint wakes the round; a watch that ends wakes it too, then
 /// opens again after `retry`.
-async fn watch_one(watching: Arc<Watching>, task: MirrorTask) {
+async fn watch_one(watching: Arc<Watching>, task: MemberTask) {
     loop {
         let positions = positions(&watching.root, &task);
-        match watching.tasks.watch_mirror(&task, positions).await {
+        match watching.tasks.watch(&task, positions).await {
             Ok(mut watch) => loop {
                 match watch.next().await {
                     Ok(hints) if hints.is_empty() => {}
@@ -112,7 +112,7 @@ async fn watch_one(watching: Arc<Watching>, task: MirrorTask) {
 
 /// Whether `task` is watched: a watch holds a session for the life of the plane, so a task
 /// signed to one session at a time is not, and its rounds keep that session (BUG-0434).
-pub fn watched(task: &MirrorTask) -> bool {
+pub fn watched(task: &MemberTask) -> bool {
     task.max_concurrency >= 2
 }
 
@@ -123,9 +123,9 @@ pub async fn run(watching: Arc<Watching>, mut stop: tokio::sync::watch::Receiver
     let mut running: BTreeMap<String, JoinHandle<()>> = BTreeMap::new();
     let mut unwatched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     loop {
-        let mut followed: BTreeMap<String, MirrorTask> = watching
+        let mut followed: BTreeMap<String, MemberTask> = watching
             .tasks
-            .mirror_tasks()
+            .tasks()
             .into_iter()
             .filter(|task| {
                 watching
@@ -182,7 +182,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use permguard_core::BoxFuture;
-    use permguard_host::composition::{MirrorRefusal, MirrorSession, MirrorWatch};
+    use permguard_host::tasks::member::{MemberRefusal, MemberSession, MemberWatch};
 
     use super::super::layout;
     use super::*;
@@ -210,8 +210,8 @@ mod tests {
         }
     }
 
-    impl MirrorWatch for Scripted {
-        fn next(&mut self) -> BoxFuture<'_, Result<Vec<(String, u64)>, MirrorRefusal>> {
+    impl MemberWatch for Scripted {
+        fn next(&mut self) -> BoxFuture<'_, Result<Vec<(String, u64)>, MemberRefusal>> {
             let mut step = self.steps.pop_front();
             Box::pin(async move {
                 if let Some(Step::Gate(gate)) = &step {
@@ -221,7 +221,7 @@ mod tests {
                 match step {
                     Some(Step::Hint) => Ok(vec![("zone/ledger/main".to_owned(), 9)]),
                     Some(Step::Heartbeat) => Ok(Vec::new()),
-                    Some(Step::Lost) => Err(MirrorRefusal {
+                    Some(Step::Lost) => Err(MemberRefusal {
                         code: "watch_overflow".to_owned(),
                         reason: "too many keys".to_owned(),
                     }),
@@ -235,14 +235,14 @@ mod tests {
     /// One task whose watches follow `scripts`, one script per opening, the positions each
     /// opening was given kept.
     struct Tasks {
-        task: Mutex<Option<MirrorTask>>,
+        task: Mutex<Option<MemberTask>>,
         scripts: Mutex<VecDeque<Vec<Step>>>,
         opened: Mutex<Vec<Vec<(String, u64)>>>,
         dropped: Arc<AtomicBool>,
     }
 
-    impl MirrorTasks for Tasks {
-        fn mirror_tasks(&self) -> Vec<MirrorTask> {
+    impl MemberTasks for Tasks {
+        fn tasks(&self) -> Vec<MemberTask> {
             self.task
                 .lock()
                 .expect("the task")
@@ -251,33 +251,33 @@ mod tests {
                 .collect()
         }
 
-        fn open_mirror<'a>(
+        fn open<'a>(
             &'a self,
-            _task: &'a MirrorTask,
-        ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
-            Box::pin(std::future::ready(Err(MirrorRefusal {
+            _task: &'a MemberTask,
+        ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+            Box::pin(std::future::ready(Err(MemberRefusal {
                 code: "unavailable".to_owned(),
                 reason: "a watch test opens no session".to_owned(),
             })))
         }
 
-        fn watch_mirror<'a>(
+        fn watch<'a>(
             &'a self,
-            _task: &'a MirrorTask,
+            _task: &'a MemberTask,
             positions: Vec<(String, u64)>,
-        ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+        ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
             self.opened.lock().expect("the log").push(positions);
             let script = self.scripts.lock().expect("the scripts").pop_front();
             Box::pin(std::future::ready(Ok(Box::new(Scripted {
                 steps: script.unwrap_or_default().into(),
                 dropped: Arc::clone(&self.dropped),
             })
-                as Box<dyn MirrorWatch>)))
+                as Box<dyn MemberWatch>)))
         }
     }
 
-    fn task() -> MirrorTask {
-        MirrorTask {
+    fn task() -> MemberTask {
+        MemberTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
             coordinator: HostId::from_bytes([0x11; 16]),
@@ -396,7 +396,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
-                tasks: Arc::clone(&tasks) as Arc<dyn MirrorTasks>,
+                tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root: root.clone(),
                 wake: Arc::clone(&wake),
@@ -457,7 +457,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
-                tasks: Arc::clone(&tasks) as Arc<dyn MirrorTasks>,
+                tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root,
                 wake: Arc::new(Notify::new()),
@@ -499,7 +499,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_task_of_one_session_is_not_watched() {
         let root = scratch("single");
-        let single = MirrorTask {
+        let single = MemberTask {
             max_concurrency: 1,
             ..task()
         };
@@ -514,7 +514,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
-                tasks: Arc::clone(&tasks) as Arc<dyn MirrorTasks>,
+                tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root,
                 wake: Arc::new(Notify::new()),
@@ -528,7 +528,7 @@ mod tests {
             "no watch holds the one session"
         );
         // A revision that signs two sessions is watched from the next reconciliation.
-        *tasks.task.lock().expect("the task") = Some(MirrorTask {
+        *tasks.task.lock().expect("the task") = Some(MemberTask {
             max_concurrency: 2,
             ..task()
         });

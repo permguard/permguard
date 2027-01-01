@@ -23,6 +23,7 @@
 //! doing ends when its socket times out. Objects already fetched stay: they
 //! are immutable and the next round reuses them.
 
+use permguard_host::tasks::member::{LapsedTask, MemberTask, MemberTasks, VerifiedRing};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -159,7 +160,7 @@ impl std::fmt::Debug for Holds {
 pub struct Context {
     /// The member side of `policy.mirror` (WP-7.2a): the tasks this Host holds, snapshot every
     /// round, and a session on each. `None` where the Host holds no memberships.
-    pub tasks: Option<Arc<dyn permguard_host::composition::MirrorTasks>>,
+    pub tasks: Option<Arc<dyn MemberTasks>>,
     /// How the file narrows those tasks: none, every task followed whole.
     pub selections: super::source::TaskSelections,
     pub root: std::path::PathBuf,
@@ -223,7 +224,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // What this Host already knows ends a task mirror, whatever a coordinator lists: the tasks it
     // holds, which the configuration may no longer follow, and the memberships that ended
     // (BUG-0190, BUG-0193).
-    let mut held_tasks: Vec<permguard_host::composition::MirrorTask> = Vec::new();
+    let mut held_tasks: Vec<MemberTask> = Vec::new();
     let mut ended: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // The `control` memberships this Host ignores (iteration 05, decision C6).
     let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -233,7 +234,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // The coordinators of this Host's `policy.mirror` tasks (WP-7.2a): each its own source, its
     // ledgers of its authority.
     if let Some(tasks) = &context.tasks {
-        let held = tasks.mirror_tasks();
+        let held = tasks.tasks();
         held_tasks.clone_from(&held);
         ended.extend(tasks.ended_memberships());
         ignored.extend(tasks.ignored_memberships());
@@ -609,7 +610,7 @@ pub struct Served {
 pub struct Via {
     pub session: super::task::Shared,
     pub max_body_bytes: u64,
-    pub ring: permguard_host::composition::VerifiedRing,
+    pub ring: VerifiedRing,
     pub coordinator: HostId,
     /// The task's revision: the epoch of the manifest it was read from (WP-7.2c).
     pub revision: u64,
@@ -627,7 +628,7 @@ impl std::fmt::Debug for Via {
 /// reach it (F-16).
 pub(super) struct Coordinator {
     pub(super) authority: HostId,
-    pub(super) tasks: Vec<permguard_host::composition::MirrorTask>,
+    pub(super) tasks: Vec<MemberTask>,
     pub(super) required: bool,
 }
 
@@ -644,9 +645,7 @@ pub fn source_key(authority: HostId) -> String {
 }
 
 /// `tasks`, grouped by coordinator, in a stable order.
-pub(super) fn by_coordinator(
-    tasks: Vec<permguard_host::composition::MirrorTask>,
-) -> Vec<Coordinator> {
+pub(super) fn by_coordinator(tasks: Vec<MemberTask>) -> Vec<Coordinator> {
     let mut grouped: std::collections::BTreeMap<HostId, Coordinator> =
         std::collections::BTreeMap::new();
     for task in tasks {
@@ -673,7 +672,7 @@ pub(super) fn by_coordinator(
 /// its ledgers of the coordinator's authority. A task that cannot be opened or listed fails
 /// the coordinator for this round.
 async fn listed(
-    tasks: &dyn permguard_host::composition::MirrorTasks,
+    tasks: &dyn MemberTasks,
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
     mirrored: &std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>>,
@@ -689,7 +688,7 @@ async fn listed(
     let mut sessions = Vec::new();
     for task in &coordinator.tasks {
         let session = tasks
-            .open_mirror(task)
+            .open(task)
             .await
             .map_err(|refusal| super::task::Unlisted {
                 refused: super::task::refused_by_coordinator(&refusal),
@@ -788,7 +787,7 @@ struct Listed {
     found: Vec<Served>,
     complete: bool,
     whole: Vec<(String, u64)>,
-    sessions: Vec<(permguard_host::composition::MirrorTask, super::task::Shared)>,
+    sessions: Vec<(MemberTask, super::task::Shared)>,
     /// The mirrored ledgers the coordinator said it deleted (BUG-0192).
     deleted: Vec<Deleted>,
     /// The fences its tasks' listings carried; `None` when a listing carried none.
@@ -826,16 +825,13 @@ fn mirrored_by_task(
 }
 
 /// How a task names the mirrors it listed: `<membership-id>/<task-id>`.
-pub fn task_label(task: &permguard_host::composition::MirrorTask) -> String {
+pub fn task_label(task: &MemberTask) -> String {
     format!("{}/{}", Uuid::from_bytes(task.membership_id), task.task_id)
 }
 
 /// Marks every mirror a task of `lapsed` listed as lapsed, and clears the mark of every other
 /// (BUG-0437): the coordinator signed how long its policies are served unreached.
-pub(crate) fn mark_lapsed(
-    root: &std::path::Path,
-    lapsed: &[permguard_host::composition::LapsedTask],
-) {
+pub(crate) fn mark_lapsed(root: &std::path::Path, lapsed: &[LapsedTask]) {
     for mirror in permguard_mirror::held::mirrors(root) {
         let lapse = mirror.identity.task.as_deref().and_then(|label| {
             lapsed.iter().find(|task| {
@@ -1322,7 +1318,7 @@ fn is_empty_ledger(error: &str) -> bool {
 /// What this Host knows of its own that ends a task mirror, beside a coordinator's listings.
 struct Known<'a> {
     /// The `policy.mirror` tasks this Host holds.
-    held: &'a [permguard_host::composition::MirrorTask],
+    held: &'a [MemberTask],
     /// The memberships that ended for good, as UUID text.
     ended: &'a std::collections::BTreeSet<String>,
     /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6).

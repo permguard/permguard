@@ -14,6 +14,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use permguard_host::tasks::member::{
+    MemberRefusal, MemberSession, MemberTask, MemberTasks, MemberWatch,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -466,7 +469,7 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
 
 fn held_by(
     url: &str,
-    tasks: Vec<permguard_host::composition::MirrorTask>,
+    tasks: Vec<MemberTask>,
     only: Vec<(&str, Vec<&str>)>,
     incomplete: bool,
 ) -> tasks::Held {
@@ -1015,9 +1018,9 @@ struct Ending {
     ignored: Vec<String>,
 }
 
-impl permguard_host::composition::MirrorTasks for Ending {
-    fn mirror_tasks(&self) -> Vec<permguard_host::composition::MirrorTask> {
-        self.inner.mirror_tasks()
+impl MemberTasks for Ending {
+    fn tasks(&self) -> Vec<MemberTask> {
+        self.inner.tasks()
     }
 
     fn ended_memberships(&self) -> Vec<String> {
@@ -1028,38 +1031,26 @@ impl permguard_host::composition::MirrorTasks for Ending {
         self.ignored.clone()
     }
 
-    fn open_mirror<'a>(
+    fn open<'a>(
         &'a self,
-        task: &'a permguard_host::composition::MirrorTask,
-    ) -> permguard_core::BoxFuture<
-        'a,
-        Result<
-            Box<dyn permguard_host::composition::MirrorSession>,
-            permguard_host::composition::MirrorRefusal,
-        >,
-    > {
-        self.inner.open_mirror(task)
+        task: &'a MemberTask,
+    ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+        self.inner.open(task)
     }
 
-    fn watch_mirror<'a>(
+    fn watch<'a>(
         &'a self,
-        task: &'a permguard_host::composition::MirrorTask,
+        task: &'a MemberTask,
         positions: Vec<(String, u64)>,
-    ) -> permguard_core::BoxFuture<
-        'a,
-        Result<
-            Box<dyn permguard_host::composition::MirrorWatch>,
-            permguard_host::composition::MirrorRefusal,
-        >,
-    > {
-        self.inner.watch_mirror(task, positions)
+    ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
+        self.inner.watch(task, positions)
     }
 }
 
 /// A round over `tasks`, its grace an hour, its selections `selections`.
 fn ending_round(
     root: &std::path::Path,
-    tasks: Arc<dyn permguard_host::composition::MirrorTasks>,
+    tasks: Arc<dyn MemberTasks>,
     selections: source::TaskSelections,
 ) -> Arc<round::Context> {
     Arc::new(round::Context {

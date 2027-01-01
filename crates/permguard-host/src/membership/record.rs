@@ -36,6 +36,10 @@
 //! and the records it is made of, a space, a task and its limits among them, are
 //! [`permguard_host_core::manifest`]'s, which a program that keeps no membership reads as well.
 
+use crate::tasks::MAX_BODY_BYTES;
+use crate::tasks::contracts::Capability;
+use crate::tasks::progress::{MAX_PROGRESS_RESOURCES, ProgressResource};
+use crate::tasks::watch::{MAX_WATCH_KEYS, WatchHint};
 use std::fmt;
 use std::str::FromStr;
 
@@ -48,8 +52,8 @@ use permguard_objects::cbor::Value;
 use permguard_objects::digest::Digest;
 
 use permguard_host_core::manifest::{
-    Limits, MAX_NAME_BYTES, MAX_TASKS, Role, SpaceRef, Status, Task, TaskType, check_name,
-    check_size, check_version, groups_value, member_name, names_value, read_groups, read_profile,
+    Limits, MAX_NAME_BYTES, MAX_TASKS, SpaceRef, Status, Task, check_name, check_size,
+    check_version, groups_value, member_name, names_value, read_groups, read_profile,
     read_selector, read_tasks, sorted_unique, tasks_value,
 };
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
@@ -63,117 +67,37 @@ pub const MAX_RINGS: usize = 16;
 pub const MAX_REASON_BYTES: usize = 512;
 /// The most contracts one Host declares (WP-4.4).
 pub const MAX_CAPABILITIES: usize = 64;
-/// The most resources one progress report carries (WP-4.4, owner decision).
-pub const MAX_PROGRESS_RESOURCES: usize = 256;
 /// The most bytes one progress report takes (WP-4.4, owner decision).
 pub const MAX_PROGRESS_BYTES: usize = 64 * 1024;
-/// The most keys a watch tracks (WP-4.4, owner decision).
-pub const MAX_WATCH_KEYS: usize = 1024;
 /// The longest watch key or head.
 pub const MAX_WATCH_TEXT_BYTES: usize = 256;
 /// The most bytes a progress answer or a last session takes.
 pub const MAX_SMALL_RECORD_BYTES: usize = 128;
 
-/// What a relationship between two Hosts is for (iteration 05, decisions C1 and C2): a property
-/// of a task's contract, never a field, so a membership's kind follows from the tasks it grants
-/// and no record can state one kind and grant the tasks of another
-/// ([`super::contracts::Contracts::kind_of`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MembershipKind {
-    /// The coordinator whose policies a member serves, whose zone keys it holds and to which it
-    /// ships its evidence: one coordinator Host per member.
-    Control,
+fn capability_value(capability: &Capability) -> Result<Value, RecordError> {
+    Ok(Value::Map(vec![
+        (
+            Value::Int(1),
+            Value::Text(capability.task_type.as_str().to_owned()),
+        ),
+        (Value::Int(2), uint(capability.version)?),
+        (
+            Value::Int(3),
+            Value::Text(capability.role.as_str().to_owned()),
+        ),
+    ]))
 }
 
-impl MembershipKind {
-    pub const ALL: [Self; 1] = [Self::Control];
-    /// What a grant of any of Permguard's own tasks makes.
-    pub const PERMGUARD: Self = Self::Control;
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Control => "control",
-        }
-    }
-
-    /// How many coordinators of the kind a member holds: `unique`, one.
-    pub fn cardinality(self) -> &'static str {
-        match self {
-            Self::Control => "unique",
-        }
-    }
-}
-
-/// Which side of a task a contract serves: the provider's handler or the consumer's client
-/// (WP-4.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ContractRole {
-    Provider,
-    Consumer,
-}
-
-impl ContractRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Provider => "provider",
-            Self::Consumer => "consumer",
-        }
-    }
-
-    /// The side `role` takes in a task `provider` provides.
-    pub fn of(provider: Role, role: Role) -> Self {
-        if provider == role {
-            Self::Provider
-        } else {
-            Self::Consumer
-        }
-    }
-}
-
-impl FromStr for ContractRole {
-    type Err = RecordError;
-
-    fn from_str(text: &str) -> Result<Self, RecordError> {
-        match text {
-            "provider" => Ok(Self::Provider),
-            "consumer" => Ok(Self::Consumer),
-            _ => Err(RecordError(format!("`{text}` is not a contract role"))),
-        }
-    }
-}
-
-/// A task contract a Host registered (WP-4.4, owner decision): what the member declares in its
-/// enrollment request and the coordinator holds of itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Capability {
-    pub task_type: TaskType,
-    pub version: u64,
-    pub role: ContractRole,
-}
-
-impl Capability {
-    fn value(&self) -> Result<Value, RecordError> {
-        Ok(Value::Map(vec![
-            (
-                Value::Int(1),
-                Value::Text(self.task_type.as_str().to_owned()),
-            ),
-            (Value::Int(2), uint(self.version)?),
-            (Value::Int(3), Value::Text(self.role.as_str().to_owned())),
-        ]))
-    }
-
-    fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a capability")?;
-        let capability = Self {
-            task_type: map.text(1)?.parse()?,
-            version: map.uint(2)?,
-            role: map.text(3)?.parse()?,
-        };
-        map.finish()?;
-        check_version(capability.version)?;
-        Ok(capability)
-    }
+fn read_capability(value: Value) -> Result<Capability, RecordError> {
+    let mut map = Labelled::from_value(value, "a capability")?;
+    let capability = Capability {
+        task_type: map.text(1)?.parse()?,
+        version: map.uint(2)?,
+        role: map.text(3)?.parse()?,
+    };
+    map.finish()?;
+    check_version(capability.version)?;
+    Ok(capability)
 }
 
 /// Reads a Host's capabilities: at most [`MAX_CAPABILITIES`], in order, each once.
@@ -185,7 +109,7 @@ fn read_capabilities(values: Vec<Value>) -> Result<Vec<Capability>, RecordError>
     }
     let capabilities: Vec<Capability> = values
         .into_iter()
-        .map(Capability::read)
+        .map(read_capability)
         .collect::<Result<_, _>>()?;
     if !sorted_unique(&capabilities) {
         return Err(RecordError(
@@ -202,7 +126,7 @@ fn capabilities_value(capabilities: &[Capability]) -> Result<Value, RecordError>
     Ok(Value::Array(
         sorted
             .iter()
-            .map(Capability::value)
+            .map(capability_value)
             .collect::<Result<_, _>>()?,
     ))
 }
@@ -1118,9 +1042,6 @@ pub fn chain(previous_entry: Option<&[u8]>) -> Digest {
 #[cfg(test)]
 mod tests;
 
-/// The most bytes a task message's body takes: inside one peer frame
-/// (`session::record::MAX_FRAME_BYTES`, 512 KiB) with room for the envelope.
-pub const MAX_BODY_BYTES: usize = 448 * 1024;
 /// The longest request id a task message names.
 pub const MAX_REQUEST_ID_BYTES: usize = 128;
 
@@ -1525,57 +1446,44 @@ fn bounded_text(text: String, most: usize, what: &str) -> Result<String, RecordE
     Ok(text)
 }
 
-/// One resource of a progress report, as the member states it (WP-4.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgressResource {
-    pub resource: String,
-    pub state: String,
-    pub frontier: Option<String>,
-    pub checkpoint_digest: Option<Digest>,
-    pub verified_at: Option<u64>,
-    pub reason: Option<String>,
+fn progress_resource_value(progress: &ProgressResource) -> Result<Value, RecordError> {
+    let mut pairs = vec![
+        (Value::Int(1), Value::Text(progress.resource.clone())),
+        (Value::Int(2), Value::Text(progress.state.clone())),
+    ];
+    if let Some(frontier) = &progress.frontier {
+        pairs.push((Value::Int(3), Value::Text(frontier.clone())));
+    }
+    if let Some(digest) = &progress.checkpoint_digest {
+        pairs.push((Value::Int(4), Value::Text(digest.to_string())));
+    }
+    if let Some(verified_at) = progress.verified_at {
+        pairs.push((Value::Int(5), uint(verified_at)?));
+    }
+    if let Some(reason) = &progress.reason {
+        pairs.push((Value::Int(6), Value::Text(reason.clone())));
+    }
+    Ok(Value::Map(pairs))
 }
 
-impl ProgressResource {
-    fn value(&self) -> Result<Value, RecordError> {
-        let mut pairs = vec![
-            (Value::Int(1), Value::Text(self.resource.clone())),
-            (Value::Int(2), Value::Text(self.state.clone())),
-        ];
-        if let Some(frontier) = &self.frontier {
-            pairs.push((Value::Int(3), Value::Text(frontier.clone())));
-        }
-        if let Some(digest) = &self.checkpoint_digest {
-            pairs.push((Value::Int(4), Value::Text(digest.to_string())));
-        }
-        if let Some(verified_at) = self.verified_at {
-            pairs.push((Value::Int(5), uint(verified_at)?));
-        }
-        if let Some(reason) = &self.reason {
-            pairs.push((Value::Int(6), Value::Text(reason.clone())));
-        }
-        Ok(Value::Map(pairs))
-    }
-
-    fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a progress resource")?;
-        let resource = Self {
-            resource: resource(map.text(1)?)?,
-            state: bounded_text(map.text(2)?, MAX_NAME_BYTES, "a progress state")?,
-            frontier: map
-                .optional_text(3)?
-                .map(|text| bounded_text(text, MAX_REASON_BYTES, "a frontier"))
-                .transpose()?,
-            checkpoint_digest: map.optional_digest(4)?,
-            verified_at: map.optional_uint(5)?,
-            reason: map
-                .optional_text(6)?
-                .map(|text| bounded_text(text, MAX_REASON_BYTES, "a reason"))
-                .transpose()?,
-        };
-        map.finish()?;
-        Ok(resource)
-    }
+fn read_progress_resource(value: Value) -> Result<ProgressResource, RecordError> {
+    let mut map = Labelled::from_value(value, "a progress resource")?;
+    let resource = ProgressResource {
+        resource: resource(map.text(1)?)?,
+        state: bounded_text(map.text(2)?, MAX_NAME_BYTES, "a progress state")?,
+        frontier: map
+            .optional_text(3)?
+            .map(|text| bounded_text(text, MAX_REASON_BYTES, "a frontier"))
+            .transpose()?,
+        checkpoint_digest: map.optional_digest(4)?,
+        verified_at: map.optional_uint(5)?,
+        reason: map
+            .optional_text(6)?
+            .map(|text| bounded_text(text, MAX_REASON_BYTES, "a reason"))
+            .transpose()?,
+    };
+    map.finish()?;
+    Ok(resource)
 }
 
 /// What a member last reported doing for one task (the membership's task progress, WP-4.4):
@@ -1610,7 +1518,7 @@ impl TaskProgress {
                 Value::Array(
                     self.resources
                         .iter()
-                        .map(ProgressResource::value)
+                        .map(progress_resource_value)
                         .collect::<Result<_, _>>()?,
                 ),
             ),
@@ -1651,7 +1559,7 @@ impl TaskProgress {
             reported_at,
             resources: resources
                 .into_iter()
-                .map(ProgressResource::read)
+                .map(read_progress_resource)
                 .collect::<Result<_, _>>()?,
         };
         map.finish()?;
@@ -1800,14 +1708,6 @@ impl WatchRequest {
         }
         Ok(Self { positions })
     }
-}
-
-/// One hint of a watch: a key advanced to `head` at `counter`; it grants nothing (WP-4.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchHint {
-    pub key: String,
-    pub head: String,
-    pub counter: u64,
 }
 
 /// What a watch sends: the hints coalesced since the last event, none for a heartbeat (WP-4.4).

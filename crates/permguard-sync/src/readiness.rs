@@ -343,7 +343,7 @@ mod tests {
         let root = scratch("lapsed");
         mirror(&root, CP, "acme", Some(SystemTime::now()));
         let path = store::mirrors(&root).remove(0).path;
-        let lapsed = permguard_host::composition::LapsedTask {
+        let lapsed = permguard_host::tasks::member::LapsedTask {
             membership_id: [0; 16],
             task_id: "local".to_owned(),
             since: 1_700_000_000,

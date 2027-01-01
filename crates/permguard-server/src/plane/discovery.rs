@@ -339,7 +339,7 @@ pub fn local_memberships(config: &Config) -> Vec<LocalMembership> {
         .collect();
     if selected.contains(&PlaneName::CONTROL) && selected.contains(&PlaneName::DATA) {
         vec![LocalMembership {
-            kind: permguard_host::membership::record::MembershipKind::Control.as_str(),
+            kind: permguard_host::tasks::contracts::MembershipKind::Control.as_str(),
             coordinator: PlaneName::CONTROL.public_name(),
             member: PlaneName::DATA.public_name(),
         }]

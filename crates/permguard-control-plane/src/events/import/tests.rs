@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
-use permguard_host::membership::import::{Checkpoint, Origin};
+use permguard_host::tasks::import::{Checkpoint, Origin};
 use permguard_host_core::manifest::{Limits, TaskType};
 use permguard_objects::cose::Sign1;
 use permguard_stream::engine::batch::{Jws, SealedBatch};

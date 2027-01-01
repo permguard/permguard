@@ -206,11 +206,11 @@ async fn a_message_naming_another_membership_task_or_epoch_is_refused() {
 
 /// Sends raw task messages on a member's open session.
 struct CoordinatorSession {
-    task: crate::membership::member::MemberTask,
+    task: crate::membership::member::OpenTask,
 }
 
 impl CoordinatorSession {
-    fn of(task: crate::membership::member::MemberTask) -> Self {
+    fn of(task: crate::membership::member::OpenTask) -> Self {
         Self { task }
     }
 
@@ -1848,7 +1848,7 @@ fn a_leftover_temporary_or_a_bad_slot_does_not_close_the_task() {
 }
 
 fn progress(
-    task: &crate::membership::member::MemberTask,
+    task: &crate::membership::member::OpenTask,
     seq: u64,
 ) -> crate::membership::record::TaskProgress {
     crate::membership::record::TaskProgress {
@@ -1858,7 +1858,7 @@ fn progress(
         member_boot_id: task.lease.member_boot_id,
         report_seq: seq,
         reported_at: 1_800_000_000 + seq,
-        resources: vec![crate::membership::record::ProgressResource {
+        resources: vec![crate::tasks::progress::ProgressResource {
             resource: RESOURCE.to_owned(),
             state: "serving".to_owned(),
             frontier: None,
@@ -2061,7 +2061,7 @@ async fn a_report_past_its_session_bound_is_stale_and_silence_changes_nothing() 
 /// watch heartbeats.
 #[tokio::test]
 async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
-    use crate::membership::record::WatchHint;
+    use crate::tasks::watch::WatchHint;
     use permguard_core::authz::Resource;
     use permguard_host_core::manifest::TaskType;
 
@@ -2128,7 +2128,7 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
 /// `epoch_stale`.
 #[tokio::test]
 async fn a_watch_ends_on_overflow_and_on_a_fence() {
-    use crate::membership::record::{MAX_WATCH_KEYS, WatchHint};
+    use crate::tasks::watch::{MAX_WATCH_KEYS, WatchHint};
     use permguard_core::authz::Resource;
     use permguard_host_core::manifest::{Status, TaskType};
 

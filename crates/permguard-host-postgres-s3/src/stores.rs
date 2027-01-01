@@ -182,7 +182,7 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
             ),
         ))),
         // The hints this instance publishes reach the watches the others hold (WP-28.4).
-        Arc::new(permguard_host::membership::watch::Relayed(Arc::new(
+        Arc::new(permguard_host::tasks::watch::Relayed(Arc::new(
             PostgresRelay {
                 database: database.clone(),
                 origin: drawn()?,

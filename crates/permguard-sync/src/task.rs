@@ -4,7 +4,7 @@
 //! A mirror's remote over a `policy.mirror` task session (WP-7.2a).
 //!
 //! ```text
-//! round ─▶ MirrorTasks::open_mirror(task)        the member opens; the lease is verified and kept
+//! round ─▶ MemberTasks::open(task)        the member opens; the lease is verified and kept
 //!       ─▶ list_ledgers                          what the task's resource covers, by id
 //!       ─▶ per ledger: TaskRemote                the same pull, verification and checkpoint as
 //!            negotiate_pull, key_ring, fetch      over a URL, its reads carried on the session
@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
-use permguard_host::composition::{MirrorSession, MirrorTask};
+use permguard_host::tasks::member::{MemberSession, MemberTask};
 use permguard_mirror::remote::{RefAnswer, Remote};
 use permguard_notp::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
@@ -28,7 +28,7 @@ use permguard_notp::{
 
 /// One open session, shared by the ledgers a round mirrors over it: one message, one answer, in
 /// order.
-pub type Shared = Arc<tokio::sync::Mutex<Box<dyn MirrorSession>>>;
+pub type Shared = Arc<tokio::sync::Mutex<Box<dyn MemberSession>>>;
 
 /// Why a task's ledgers were not listed this round.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl std::fmt::Display for Unlisted {
 /// The code of `refusal` when the coordinator gave it: a refusal raised on this side, its
 /// connection lost or no session to send on, is `unavailable` and names none.
 pub fn refused_by_coordinator(
-    refusal: &permguard_host::composition::MirrorRefusal,
+    refusal: &permguard_host::tasks::member::MemberRefusal,
 ) -> Option<String> {
     (refusal.code != permguard_core::codes::common::UNAVAILABLE).then(|| refusal.code.clone())
 }
@@ -72,7 +72,7 @@ pub fn refused_by_coordinator(
 /// pages it gave, not complete, and the deletions it named.
 pub async fn list(
     session: &Shared,
-    task: &MirrorTask,
+    task: &MemberTask,
     held: &[LedgerIds],
     round: &permguard_notp::Round,
 ) -> Result<ListLedgersAnswer, Unlisted> {
@@ -201,7 +201,7 @@ fn held_parts(held: &[LedgerIds], max_body_bytes: u64) -> Vec<Vec<LedgerIds>> {
     held.dedup();
     let budget = usize::try_from(max_body_bytes)
         .unwrap_or(usize::MAX)
-        .min(permguard_host::membership::record::MAX_BODY_BYTES)
+        .min(permguard_host::tasks::MAX_BODY_BYTES)
         / 2;
     let mut parts: Vec<Vec<LedgerIds>> = Vec::new();
     let mut taken = 0usize;
@@ -238,7 +238,7 @@ pub fn verified_pull(
     store: &dyn permguard_mirror::store::Store,
     tracked: &permguard_mirror::pull::TrackedRef,
     remote: &TaskRemote,
-    ring: &permguard_host::composition::VerifiedRing,
+    ring: &permguard_host::tasks::member::VerifiedRing,
     coordinator: HostId,
     reanchor: bool,
 ) -> Result<permguard_mirror::pull::VerifiedHead, String> {
@@ -285,7 +285,7 @@ impl TaskRemote {
         zone_id: ZoneId,
         ledger_id: LedgerId,
         max_body_bytes: u64,
-        ring: &permguard_host::composition::VerifiedRing,
+        ring: &permguard_host::tasks::member::VerifiedRing,
     ) -> Self {
         // The set's keys as the JWKS document the statement verification reads; a key that is not
         // JSON is left out, and what it signed does not verify.
@@ -426,7 +426,7 @@ mod tests {
     use std::sync::Mutex;
 
     use base64::Engine as _;
-    use permguard_host::composition::{MirrorRefusal, VerifiedRing};
+    use permguard_host::tasks::member::{MemberRefusal, VerifiedRing};
     use permguard_mirror::pull::TrackedRef;
     use permguard_mirror::store::Store as _;
     use permguard_objects::digest::Digest;
@@ -436,7 +436,7 @@ mod tests {
 
     use super::*;
 
-    type Answer = Box<dyn Fn(&MirrorRequest) -> Result<Vec<u8>, MirrorRefusal> + Send>;
+    type Answer = Box<dyn Fn(&MirrorRequest) -> Result<Vec<u8>, MemberRefusal> + Send>;
 
     /// A session answering from a script, keeping every message it carried.
     struct Scripted {
@@ -444,11 +444,11 @@ mod tests {
         answer: Answer,
     }
 
-    impl MirrorSession for Scripted {
+    impl MemberSession for Scripted {
         fn report(
             &mut self,
-            _resources: Vec<permguard_host::membership::record::ProgressResource>,
-        ) -> permguard_core::BoxFuture<'_, Result<(), MirrorRefusal>> {
+            _resources: Vec<permguard_host::tasks::progress::ProgressResource>,
+        ) -> permguard_core::BoxFuture<'_, Result<(), MemberRefusal>> {
             Box::pin(std::future::ready(Ok(())))
         }
 
@@ -459,7 +459,7 @@ mod tests {
         fn call(
             &mut self,
             body: Vec<u8>,
-        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, MemberRefusal>> {
             let request = MirrorRequest::decode(&body).expect("a mirror message");
             let answered = (self.answer)(&request);
             self.carried.lock().expect("the log").push(request);
@@ -593,12 +593,12 @@ mod tests {
         })
     }
 
-    fn answer_basic(request: &MirrorRequest) -> Result<Vec<u8>, MirrorRefusal> {
+    fn answer_basic(request: &MirrorRequest) -> Result<Vec<u8>, MemberRefusal> {
         let encoded = match request.operation {
             MirrorOperation::GetRef => {
                 let asked = GetRefRequest::decode(&request.body).expect("a ref read");
                 if asked.r#ref != "main" {
-                    return Err(MirrorRefusal {
+                    return Err(MemberRefusal {
                         code: permguard_core::codes::common::NOT_FOUND.to_owned(),
                         reason: "no such ref".to_owned(),
                     });
@@ -1001,13 +1001,13 @@ mod tests {
 
     /// Every progress report the sessions carried (WP-7.2d).
     type Reported =
-        std::sync::Arc<Mutex<Vec<Vec<permguard_host::membership::record::ProgressResource>>>>;
+        std::sync::Arc<Mutex<Vec<Vec<permguard_host::tasks::progress::ProgressResource>>>>;
 
-    impl MirrorSession for Answering {
+    impl MemberSession for Answering {
         fn report(
             &mut self,
-            resources: Vec<permguard_host::membership::record::ProgressResource>,
-        ) -> permguard_core::BoxFuture<'_, Result<(), MirrorRefusal>> {
+            resources: Vec<permguard_host::tasks::progress::ProgressResource>,
+        ) -> permguard_core::BoxFuture<'_, Result<(), MemberRefusal>> {
             self.reported.lock().expect("the log").push(resources);
             Box::pin(std::future::ready(Ok(())))
         }
@@ -1019,7 +1019,7 @@ mod tests {
         fn call(
             &mut self,
             body: Vec<u8>,
-        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, MemberRefusal>> {
             let request = MirrorRequest::decode(&body).expect("a mirror message");
             let answered = if request.operation == MirrorOperation::ListLedgers {
                 Ok(ListLedgersAnswer {
@@ -1043,28 +1043,28 @@ mod tests {
         }
     }
 
-    impl permguard_host::composition::MirrorTasks for OneTask {
-        fn watch_mirror<'a>(
+    impl permguard_host::tasks::member::MemberTasks for OneTask {
+        fn watch<'a>(
             &'a self,
-            _task: &'a permguard_host::composition::MirrorTask,
+            _task: &'a permguard_host::tasks::member::MemberTask,
             _positions: Vec<(String, u64)>,
         ) -> permguard_core::BoxFuture<
             'a,
             Result<
-                Box<dyn permguard_host::composition::MirrorWatch>,
-                permguard_host::composition::MirrorRefusal,
+                Box<dyn permguard_host::tasks::member::MemberWatch>,
+                permguard_host::tasks::member::MemberRefusal,
             >,
         > {
             Box::pin(std::future::ready(Err(
-                permguard_host::composition::MirrorRefusal {
+                permguard_host::tasks::member::MemberRefusal {
                     code: "unavailable".to_owned(),
                     reason: "this stand-in watches nothing".to_owned(),
                 },
             )))
         }
 
-        fn mirror_tasks(&self) -> Vec<permguard_host::composition::MirrorTask> {
-            vec![permguard_host::composition::MirrorTask {
+        fn tasks(&self) -> Vec<permguard_host::tasks::member::MemberTask> {
+            vec![permguard_host::tasks::member::MemberTask {
                 membership_id: [1; 16],
                 task_id: "mirror".into(),
                 coordinator: COORDINATOR,
@@ -1077,16 +1077,16 @@ mod tests {
             }]
         }
 
-        fn open_mirror<'a>(
+        fn open<'a>(
             &'a self,
-            _task: &'a permguard_host::composition::MirrorTask,
-        ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+            _task: &'a permguard_host::tasks::member::MemberTask,
+        ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
             Box::pin(std::future::ready(Ok(Box::new(Answering {
                 ring: self.ring.clone(),
                 answer: std::sync::Arc::clone(&self.answer),
                 reported: std::sync::Arc::clone(&self.reported),
             })
-                as Box<dyn MirrorSession>)))
+                as Box<dyn MemberSession>)))
         }
     }
 
@@ -1146,7 +1146,7 @@ mod tests {
         // WP-7.2d: the task's progress, on its session, names the mirror as verified.
         assert_eq!(
             *reported.lock().expect("the log"),
-            vec![vec![permguard_host::membership::record::ProgressResource {
+            vec![vec![permguard_host::tasks::progress::ProgressResource {
                 resource: format!(
                     "plane/control/tenant/platform/profile/native/zone/{ZONE}/ledger/{LEDGER}"
                 )
@@ -1690,7 +1690,7 @@ mod tests {
                 ledger_id: LedgerId::from_bytes([1; 16]),
             },
         ];
-        let task = MirrorTask {
+        let task = MemberTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
             coordinator: HostId::from_bytes([2; 16]),
@@ -1718,7 +1718,7 @@ mod tests {
                     .expect("it encodes"));
                 }
                 if predates {
-                    return Err(MirrorRefusal {
+                    return Err(MemberRefusal {
                         code: "body_rejected".into(),
                         reason: "the ledgers are listed with an empty zone, ledger and body".into(),
                     });
@@ -1798,7 +1798,7 @@ mod tests {
         };
         // Held: more than one request carries within a small task bound.
         let held: Vec<LedgerIds> = (0..100).map(ids).collect();
-        let task = MirrorTask {
+        let task = MemberTask {
             membership_id: [1; 16],
             task_id: "mirror".into(),
             coordinator: HostId::from_bytes([2; 16]),
@@ -1817,7 +1817,7 @@ mod tests {
             let answer: Answer = Box::new(move |request: &MirrorRequest| {
                 let asked = ListLedgersRequest::decode(&request.body).expect("a listing body");
                 if predates_paging && asked.after.is_some() {
-                    return Err(MirrorRefusal {
+                    return Err(MemberRefusal {
                         code: "body_rejected".into(),
                         reason: "a listing: unknown field 2".into(),
                     });

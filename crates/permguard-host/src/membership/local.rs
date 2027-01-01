@@ -5,9 +5,9 @@
 //! Control Plane once configured URLs are gone.
 //!
 //! ```text
-//! mirror_tasks ─▶ the membership tasks, and one local task
+//! tasks ─▶ the membership tasks, and one local task
 //!                   coordinator and authority: this Host; resource: `plane/control`, read whole
-//! open_mirror(local) ─▶ a session that calls the Control Plane's `policy.mirror` handler
+//! open(local) ─▶ a session that calls the Control Plane's `policy.mirror` handler
 //!                       in-process: no network, no URL, no TLS
 //! ring() ─▶ this Host's own `control.attest` statement and its identity-signed binding
 //! ```
@@ -34,6 +34,7 @@
 //! to its own Control Plane alike (BUG-0229). Nothing here is reachable by a peer: the nil UUID is
 //! never minted, so no membership's registration answers for it.
 
+use crate::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, is_local};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,20 +42,15 @@ use permguard_core::BoxFuture;
 use permguard_core::authz::{Resource, Selector};
 use permguard_core::identifier::HostId;
 
-use crate::composition::{
-    MemberKeys, MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, StreamShipping,
-    Subscribed, VerifiedRing,
-};
+use crate::composition::{MemberKeys, StreamShipping, Subscribed};
 use crate::keys::ring::Ring;
-use crate::membership::record::ProgressResource;
-use crate::membership::task::{TaskContext, TaskHandler};
+use crate::tasks::handler::{TaskContext, TaskHandler};
+use crate::tasks::member::{
+    MemberRefusal, MemberSession, MemberTask, MemberTasks, MemberWatch, VerifiedRing,
+};
+use crate::tasks::progress::ProgressResource;
 use permguard_host_core::manifest::{Limits, TaskType};
 
-/// The membership id the local task carries: the nil UUID, which no membership is ever minted
-/// with.
-pub const LOCAL_MEMBERSHIP: [u8; 16] = [0; 16];
-/// The local task's id.
-pub const LOCAL_TASK: &str = "local";
 /// The largest message a local session carries: the bound a membership's `policy.mirror` task
 /// is usually signed with.
 pub const LOCAL_MAX_BODY_BYTES: u64 = 1024 * 1024;
@@ -62,19 +58,14 @@ pub const LOCAL_MAX_BODY_BYTES: u64 = 1024 * 1024;
 /// reads a shipment within, local or not. A batch is sealed to this budget and never again, so a
 /// larger one would be answered unverifiable at every pass and the stream would stop behind it
 /// (BUG-0258).
-pub const LOCAL_SHIP_BYTES: u64 = super::record::MAX_BODY_BYTES as u64;
+pub const LOCAL_SHIP_BYTES: u64 = crate::tasks::MAX_BODY_BYTES as u64;
 
 /// The most records a batch of a local task carries: its limits' `max_batch_records`.
 pub const LOCAL_BATCH_RECORDS: u64 = 1000;
 
-/// Whether `task` is the local task.
-pub fn is_local(task: &MirrorTask) -> bool {
-    task.membership_id == LOCAL_MEMBERSHIP && task.task_id == LOCAL_TASK
-}
-
 /// The membership tasks, when this Host holds any, and the local task of its own Control Plane.
 pub struct LocalMirrors {
-    members: Option<Arc<dyn MirrorTasks>>,
+    members: Option<Arc<dyn MemberTasks>>,
     host_id: HostId,
     handler: Arc<dyn TaskHandler>,
     control_attest: Arc<Ring>,
@@ -85,7 +76,7 @@ impl LocalMirrors {
     /// `policy.mirror` handler, or the slot it fills) and verified under `control_attest`, beside
     /// `members`' tasks.
     pub fn new(
-        members: Option<Arc<dyn MirrorTasks>>,
+        members: Option<Arc<dyn MemberTasks>>,
         host_id: HostId,
         handler: Arc<dyn TaskHandler>,
         control_attest: Arc<Ring>,
@@ -98,8 +89,8 @@ impl LocalMirrors {
         }
     }
 
-    fn task(&self) -> MirrorTask {
-        MirrorTask {
+    fn task(&self) -> MemberTask {
+        MemberTask {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
             coordinator: self.host_id,
@@ -115,7 +106,7 @@ impl LocalMirrors {
     /// This Host's own `control.attest` set: its epoch, the digest of its keys, its binding and
     /// its keys. `None` while the ring holds no key or no binding of its epoch.
     fn own_ring(&self) -> Option<VerifiedRing> {
-        let statement = super::statement_of(&self.control_attest).ok()?;
+        let statement = crate::keys::ring::statement_of(&self.control_attest).ok()?;
         Some(VerifiedRing {
             epoch: statement.epoch,
             key_set_digest: permguard_host_core::statement::keys_digest(&statement).ok()?,
@@ -125,7 +116,7 @@ impl LocalMirrors {
     }
 }
 
-impl MirrorTasks for LocalMirrors {
+impl MemberTasks for LocalMirrors {
     fn ended_memberships(&self) -> Vec<String> {
         self.members
             .as_ref()
@@ -140,13 +131,13 @@ impl MirrorTasks for LocalMirrors {
             .unwrap_or_default()
     }
 
-    fn mirror_tasks(&self) -> Vec<MirrorTask> {
+    fn tasks(&self) -> Vec<MemberTask> {
         // A membership task carrying the local task's identity is dropped, whatever the membership
         // side handed over: only this Host's own task is ever routed in-process.
-        let mut tasks: Vec<MirrorTask> = self
+        let mut tasks: Vec<MemberTask> = self
             .members
             .as_ref()
-            .map(|members| members.mirror_tasks())
+            .map(|members| members.tasks())
             .unwrap_or_default()
             .into_iter()
             .filter(|task| task.membership_id != LOCAL_MEMBERSHIP)
@@ -155,12 +146,12 @@ impl MirrorTasks for LocalMirrors {
         tasks
     }
 
-    fn open_mirror<'a>(
+    fn open<'a>(
         &'a self,
-        task: &'a MirrorTask,
-    ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+        task: &'a MemberTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
         if is_local(task) {
-            let session: Box<dyn MirrorSession> = Box::new(LocalSession {
+            let session: Box<dyn MemberSession> = Box::new(LocalSession {
                 host_id: self.host_id,
                 handler: Arc::clone(&self.handler),
                 ring: self.own_ring(),
@@ -169,33 +160,33 @@ impl MirrorTasks for LocalMirrors {
             return Box::pin(async move { Ok(session) });
         }
         match &self.members {
-            Some(members) => members.open_mirror(task),
+            Some(members) => members.open(task),
             None => Box::pin(async move { Err(no_membership(task)) }),
         }
     }
 
-    fn watch_mirror<'a>(
+    fn watch<'a>(
         &'a self,
-        task: &'a MirrorTask,
+        task: &'a MemberTask,
         positions: Vec<(String, u64)>,
-    ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+    ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
         if is_local(task) {
             return Box::pin(async move {
-                Err(MirrorRefusal {
+                Err(MemberRefusal {
                     code: permguard_core::codes::host::NOT_SERVED_YET.to_owned(),
                     reason: "the local task has no watch: its round polls".to_owned(),
                 })
             });
         }
         match &self.members {
-            Some(members) => members.watch_mirror(task, positions),
+            Some(members) => members.watch(task, positions),
             None => Box::pin(async move { Err(no_membership(task)) }),
         }
     }
 }
 
-fn no_membership(task: &MirrorTask) -> MirrorRefusal {
-    MirrorRefusal {
+fn no_membership(task: &MemberTask) -> MemberRefusal {
+    MemberRefusal {
         code: permguard_core::codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
         reason: format!(
             "this Host holds no membership for the task `{}`",
@@ -213,8 +204,8 @@ struct LocalSession {
     calls: u64,
 }
 
-impl MirrorSession for LocalSession {
-    fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>> {
+impl MemberSession for LocalSession {
+    fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MemberRefusal>> {
         self.calls += 1;
         let context = TaskContext {
             membership_id: LOCAL_MEMBERSHIP,
@@ -242,7 +233,7 @@ impl MirrorSession for LocalSession {
         let answer = self
             .handler
             .handle(&context, &body)
-            .map_err(|refusal| MirrorRefusal {
+            .map_err(|refusal| MemberRefusal {
                 code: refusal.code.to_owned(),
                 reason: refusal.reason,
             });
@@ -257,7 +248,7 @@ impl MirrorSession for LocalSession {
     fn report(
         &mut self,
         _resources: Vec<ProgressResource>,
-    ) -> BoxFuture<'_, Result<(), MirrorRefusal>> {
+    ) -> BoxFuture<'_, Result<(), MemberRefusal>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -275,7 +266,8 @@ impl MemberKeys for LocalKeys {
         {
             return Err("a local task verifies only this Host's own Data Plane".to_owned());
         }
-        let statement = super::statement_of(&self.ring).map_err(|error| error.to_string())?;
+        let statement =
+            crate::keys::ring::statement_of(&self.ring).map_err(|error| error.to_string())?;
         if statement
             .keys
             .iter()
@@ -296,7 +288,8 @@ impl MemberKeys for LocalKeys {
     }
 
     fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
-        let statement = super::statement_of(&self.ring).map_err(|error| error.to_string())?;
+        let statement =
+            crate::keys::ring::statement_of(&self.ring).map_err(|error| error.to_string())?;
         Ok(statement
             .keys
             .iter()
@@ -350,7 +343,7 @@ impl LocalShipping {
     /// The subscriptions' epoch: the `data.attest` set's, so a rotation resumes a paused one and
     /// rolls its runs over. `None` while the ring cannot state its set.
     fn epoch(&self) -> Option<u64> {
-        super::statement_of(&self.data_attest)
+        crate::keys::ring::statement_of(&self.data_attest)
             .ok()
             .map(|statement| statement.epoch)
     }
@@ -553,6 +546,7 @@ fn warn_failed(error: &str) {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, is_local};
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -586,32 +580,32 @@ mod tests {
     }
 
     /// A membership side holding one task, whose sessions this suite never opens.
-    struct Members(MirrorTask);
+    struct Members(MemberTask);
 
-    impl MirrorTasks for Members {
-        fn mirror_tasks(&self) -> Vec<MirrorTask> {
+    impl MemberTasks for Members {
+        fn tasks(&self) -> Vec<MemberTask> {
             vec![self.0.clone()]
         }
 
-        fn open_mirror<'a>(
+        fn open<'a>(
             &'a self,
-            _task: &'a MirrorTask,
-        ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+            _task: &'a MemberTask,
+        ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
             Box::pin(async {
-                Err(MirrorRefusal {
+                Err(MemberRefusal {
                     code: "membership".to_owned(),
                     reason: "the membership's own session".to_owned(),
                 })
             })
         }
 
-        fn watch_mirror<'a>(
+        fn watch<'a>(
             &'a self,
-            _task: &'a MirrorTask,
+            _task: &'a MemberTask,
             _positions: Vec<(String, u64)>,
-        ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+        ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
             Box::pin(async {
-                Err(MirrorRefusal {
+                Err(MemberRefusal {
                     code: "membership".to_owned(),
                     reason: "the membership's own watch".to_owned(),
                 })
@@ -660,7 +654,7 @@ mod tests {
         (volume, identity, ring)
     }
 
-    fn local_of(tasks: &[MirrorTask]) -> MirrorTask {
+    fn local_of(tasks: &[MemberTask]) -> MemberTask {
         tasks
             .iter()
             .find(|task| is_local(task))
@@ -673,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn the_local_task_stands_beside_the_membership_tasks() {
         let (_volume, identity, ring) = host("tasks");
-        let membership = MirrorTask {
+        let membership = MemberTask {
             membership_id: [7; 16],
             task_id: "policy-mirror".to_owned(),
             coordinator: HostId::from_bytes([9; 16]),
@@ -690,7 +684,7 @@ mod tests {
             Arc::new(Echo::default()),
             ring,
         );
-        let tasks = mirrors.mirror_tasks();
+        let tasks = mirrors.tasks();
         assert_eq!(tasks.len(), 2);
         assert!(tasks.contains(&membership));
         let local = local_of(&tasks);
@@ -701,20 +695,20 @@ mod tests {
 
         // The membership's task opens and watches on the membership side.
         let refused = mirrors
-            .open_mirror(&membership)
+            .open(&membership)
             .await
             .err()
             .expect("the membership side answers");
         assert_eq!(refused.code, "membership");
         let refused = mirrors
-            .watch_mirror(&membership, Vec::new())
+            .watch(&membership, Vec::new())
             .await
             .err()
             .expect("the membership side answers");
         assert_eq!(refused.code, "membership");
 
         // A membership task carrying the local task's identity is never passed off as local.
-        let forged = MirrorTask {
+        let forged = MemberTask {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
             coordinator: HostId::from_bytes([9; 16]),
@@ -734,7 +728,7 @@ mod tests {
                 ring
             },
         );
-        let tasks = guarded.mirror_tasks();
+        let tasks = guarded.tasks();
         assert_eq!(tasks.len(), 1, "only this Host's own local task");
         assert_eq!(tasks[0].coordinator, identity.host_id());
 
@@ -743,9 +737,9 @@ mod tests {
             let (_, _, ring) = host("tasks-alone");
             ring
         });
-        assert_eq!(alone.mirror_tasks().len(), 1);
+        assert_eq!(alone.tasks().len(), 1);
         let refused = alone
-            .open_mirror(&membership)
+            .open(&membership)
             .await
             .err()
             .expect("no membership answers it");
@@ -769,8 +763,8 @@ mod tests {
             Arc::clone(&echo) as Arc<dyn TaskHandler>,
             Arc::clone(&ring),
         );
-        let task = local_of(&mirrors.mirror_tasks());
-        let mut session = mirrors.open_mirror(&task).await.expect("opens");
+        let task = local_of(&mirrors.tasks());
+        let mut session = mirrors.open(&task).await.expect("opens");
 
         assert_eq!(
             session.call(b"hello".to_vec()).await.expect("answered"),
@@ -792,7 +786,7 @@ mod tests {
         );
         assert_ne!(seen[0].request_id, seen[1].request_id);
 
-        let statement = crate::membership::statement_of(&ring).expect("the statement");
+        let statement = crate::keys::ring::statement_of(&ring).expect("the statement");
         let pinned = session.ring().expect("the Host's own set");
         assert_eq!(pinned.epoch, statement.epoch);
         assert_eq!(pinned.binding, statement.binding);
@@ -807,7 +801,7 @@ mod tests {
             .await
             .expect("nobody to report to");
         let refused = mirrors
-            .watch_mirror(&task, Vec::new())
+            .watch(&task, Vec::new())
             .await
             .err()
             .expect("no watch");
@@ -918,7 +912,7 @@ mod tests {
     #[test]
     fn the_local_ship_tasks_hand_every_batch_to_the_handler_in_process() {
         let (_volume, identity, ring) = host("ship");
-        let epoch = super::super::statement_of(&ring)
+        let epoch = crate::keys::ring::statement_of(&ring)
             .expect("a statement")
             .epoch;
         let engine = Arc::new(Batches::default());
@@ -999,7 +993,7 @@ mod tests {
     #[test]
     fn the_local_keys_are_the_rings_own_set_for_its_own_space() {
         let (_volume, _identity, ring) = host("keys");
-        let statement = super::super::statement_of(&ring).expect("a statement");
+        let statement = crate::keys::ring::statement_of(&ring).expect("a statement");
         let space = *permguard_host_core::rings::space_of(ring.id())
             .expect("a space's ring")
             .as_bytes();

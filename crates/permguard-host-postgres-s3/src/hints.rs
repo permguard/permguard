@@ -3,6 +3,7 @@
 
 //! The hints of the watches, relayed between the instances of a Host.
 
+use permguard_host::tasks::watch::{Hub, Relay};
 use permguard_postgres::Database;
 
 /// The channel the hints of the watches travel on between instances.
@@ -18,12 +19,12 @@ pub(crate) struct PostgresRelay {
     pub(crate) origin: String,
 }
 
-impl permguard_host::membership::watch::Relay for PostgresRelay {
+impl Relay for PostgresRelay {
     fn send(
         &self,
         task_type: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
-        hint: &permguard_host::membership::record::WatchHint,
+        hint: &permguard_host::tasks::watch::WatchHint,
     ) {
         let payload = hint_payload(&self.origin, task_type, resource, hint);
         let sent = self.database.write(|unit| {
@@ -40,10 +41,7 @@ impl permguard_host::membership::watch::Relay for PostgresRelay {
         }
     }
 
-    fn listen(
-        &self,
-        hub: std::sync::Weak<permguard_host::membership::watch::Hub>,
-    ) -> Box<dyn std::any::Any + Send + Sync> {
+    fn listen(&self, hub: std::sync::Weak<Hub>) -> Box<dyn std::any::Any + Send + Sync> {
         let origin = self.origin.clone();
         let heard = move |payload: &str| {
             if let Some((task_type, resource, hint)) = hint_of(payload, &origin)
@@ -80,7 +78,7 @@ fn hint_payload(
     origin: &str,
     task_type: permguard_host_core::manifest::TaskType,
     resource: &permguard_core::authz::Resource,
-    hint: &permguard_host::membership::record::WatchHint,
+    hint: &permguard_host::tasks::watch::WatchHint,
 ) -> String {
     serde_json::json!({
         "origin": origin,
@@ -100,9 +98,9 @@ fn hint_of(
 ) -> Option<(
     permguard_host_core::manifest::TaskType,
     permguard_core::authz::Resource,
-    permguard_host::membership::record::WatchHint,
+    permguard_host::tasks::watch::WatchHint,
 )> {
-    use permguard_host::membership::record::WatchHint;
+    use permguard_host::tasks::watch::WatchHint;
     use permguard_host_core::manifest::TaskType;
 
     let hint = serde_json::from_str::<serde_json::Value>(payload).ok()?;
@@ -126,7 +124,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_host::membership::record::WatchHint;
+    use permguard_host::tasks::watch::WatchHint;
     use permguard_host_core::manifest::TaskType;
 
     /// A hint read back as it was sent, by another instance; the one that sent it reads nothing.

@@ -22,8 +22,8 @@ use permguard_core::authz::{Resource, Selector};
 use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{ApiError, codes};
-use permguard_host::membership::task::{TaskContext, TaskHandler};
 use permguard_host::refusal::Refusal;
+use permguard_host::tasks::handler::{TaskContext, TaskHandler};
 use permguard_notp::{
     FetchObjectsRequest, GetRefRequest, LedgerIds, ListLedgersAnswer, ListLedgersRequest,
     ListedLedger, MAX_LISTED_LEDGERS, MirrorOperation, MirrorRequest, NegotiatePullRequest,
@@ -389,7 +389,7 @@ fn answer_bound(context: &TaskContext) -> usize {
     const ENVELOPE: usize = 64;
     usize::try_from(context.limits.max_body_bytes)
         .unwrap_or(usize::MAX)
-        .min(permguard_host::membership::record::MAX_BODY_BYTES)
+        .min(permguard_host::tasks::MAX_BODY_BYTES)
         .saturating_sub(ENVELOPE)
 }
 

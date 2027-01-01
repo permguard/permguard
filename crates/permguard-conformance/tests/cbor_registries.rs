@@ -11,6 +11,10 @@
 //! it; a tuple gains one trailing element, with the same expectation. A registry that drifts from
 //! the code, or a decoder that starts skipping what it does not know, fails here.
 
+use permguard_host::tasks::contracts::{Capability, ContractRole};
+use permguard_host::tasks::import::{
+    CheckpointOrigin, CheckpointRun, Gap, Origin, RETENTION, UNVERIFIABLE,
+};
 use permguard_host_core::manifest::{MemberRecord, RestoreAnchor};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1409,7 +1413,8 @@ fn keys_bundle_samples() -> Vec<Sample> {
 
 /// A progress report naming every optional label of a resource (WP-4.4).
 fn progress_sample() -> Vec<u8> {
-    use permguard_host::membership::record::{ProgressResource, TaskProgress};
+    use permguard_host::membership::record::TaskProgress;
+    use permguard_host::tasks::progress::ProgressResource;
     TaskProgress {
         membership_id: SCOPE_ID,
         task_id: "decisions".to_owned(),
@@ -1598,10 +1603,10 @@ fn membership_samples() -> Vec<Sample> {
             .then(|| "permguard://acme.com/global/eu-west-1/platform/authority-plane".to_owned()),
     };
     let pending = |optional: bool| Pending {
-        capabilities: vec![permguard_host::membership::record::Capability {
+        capabilities: vec![Capability {
             task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
             version: 1,
-            role: permguard_host::membership::record::ContractRole::Provider,
+            role: ContractRole::Provider,
         }],
         membership_id: SCOPE_ID,
         grant_id: SCOPE_ID,
@@ -1741,7 +1746,7 @@ fn membership_samples() -> Vec<Sample> {
             "import_origins",
             permguard_host::membership::import::Origins {
                 checkpoint: vec![0xD2; 8],
-                origins: vec![permguard_host::membership::import::Origin {
+                origins: vec![Origin {
                     host_id: HostId::from_bytes(SCOPE_ID),
                     membership_id: [6; 16],
                     manifest: vec![0xD2; 8],
@@ -1754,21 +1759,21 @@ fn membership_samples() -> Vec<Sample> {
         ),
         sample(
             "import_checkpoint",
-            permguard_host::membership::import::Checkpoint {
+            permguard_host::tasks::import::Checkpoint {
                 coordinator: HostId::from_bytes([1; 16]),
                 resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
                 revision: [2; 32],
-                origins: vec![permguard_host::membership::import::CheckpointOrigin {
+                origins: vec![CheckpointOrigin {
                     host_id: HostId::from_bytes(SCOPE_ID),
                     runs: vec![
-                        permguard_host::membership::import::CheckpointRun {
+                        CheckpointRun {
                             run: [4; 16],
                             acked: 9,
                             oldest_retained: 4,
                             admitted_at: Some(1_800_000_000),
                             anchor: Some(format!("sha256:{}", "c4".repeat(32))),
                         },
-                        permguard_host::membership::import::CheckpointRun {
+                        CheckpointRun {
                             run: [5; 16],
                             acked: 0,
                             oldest_retained: 1,
@@ -1787,36 +1792,36 @@ fn membership_samples() -> Vec<Sample> {
             .expect("encodes"),
             &["checkpoint_run.admitted_at", "checkpoint_run.anchor"],
             decoder(|bytes| {
-                verdict(permguard_host::membership::import::Checkpoint::decode(
+                verdict(permguard_host::tasks::import::Checkpoint::decode(
                     bytes,
                 ))
             }),
         ),
         sample(
             "import_state",
-            permguard_host::membership::import::State {
+            permguard_host::tasks::import::State {
                 membership_id: [3; 16],
                 revision: [2; 32],
                 checkpoint: vec![0xD2; 8],
                 verified_at: 1_800_000_200,
                 gaps: vec![
-                    permguard_host::membership::import::Gap {
+                    Gap {
                         origin: HostId::from_bytes(SCOPE_ID),
                         run: [4; 16],
                         from: 1,
                         through: Some(2),
-                        reason: permguard_host::membership::import::RETENTION.to_owned(),
+                        reason: RETENTION.to_owned(),
                         detected_at: 1_800_000_300,
                         revision: [2; 32],
                         accepted_at: Some(1_800_000_400),
                         accepted_by: Some("sa:operator".to_owned()),
                     },
-                    permguard_host::membership::import::Gap {
+                    Gap {
                         origin: HostId::from_bytes(SCOPE_ID),
                         run: [5; 16],
                         from: 7,
                         through: None,
-                        reason: permguard_host::membership::import::UNVERIFIABLE.to_owned(),
+                        reason: UNVERIFIABLE.to_owned(),
                         detected_at: 1_800_000_300,
                         revision: [2; 32],
                         accepted_at: None,
@@ -1831,7 +1836,7 @@ fn membership_samples() -> Vec<Sample> {
                 "import_gap.accepted_at",
                 "import_gap.accepted_by",
             ],
-            decoder(|bytes| verdict(permguard_host::membership::import::State::decode(bytes))),
+            decoder(|bytes| verdict(permguard_host::tasks::import::State::decode(bytes))),
         ),
         sample(
             "operator_approval",
@@ -2007,7 +2012,7 @@ fn membership_samples() -> Vec<Sample> {
                 member_boot_id: [0xB1; 16],
                 report_seq: 8,
                 reported_at: 1_800_000_050,
-                resources: vec![permguard_host::membership::record::ProgressResource {
+                resources: vec![permguard_host::tasks::progress::ProgressResource {
                     resource: "plane/data/tenant/platform/profile/native/zone/z2".to_owned(),
                     state: "stale".to_owned(),
                     frontier: None,
@@ -2102,7 +2107,7 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "watch_event",
             permguard_host::membership::record::WatchEvent {
-                hints: vec![permguard_host::membership::record::WatchHint {
+                hints: vec![permguard_host::tasks::watch::WatchHint {
                     key: "zone/z1/ledger/l1".to_owned(),
                     head: "sha256:00".to_owned(),
                     counter: 4,
@@ -2157,10 +2162,10 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "enroll_request",
             EnrollRequest {
-                capabilities: vec![permguard_host::membership::record::Capability {
+                capabilities: vec![Capability {
                     task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
-                    role: permguard_host::membership::record::ContractRole::Provider,
+                    role: ContractRole::Provider,
                 }],
                 member: host(*ZONE_ID.as_bytes()),
                 authority: Some(permguard_host::membership::record::Authority::new(
@@ -2185,10 +2190,10 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "enroll_request",
             EnrollRequest {
-                capabilities: vec![permguard_host::membership::record::Capability {
+                capabilities: vec![Capability {
                     task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
-                    role: permguard_host::membership::record::ContractRole::Provider,
+                    role: ContractRole::Provider,
                 }],
                 member: host(*ZONE_ID.as_bytes()),
                 authority: None,
@@ -2206,10 +2211,10 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "enroll_request",
             EnrollRequest {
-                capabilities: vec![permguard_host::membership::record::Capability {
+                capabilities: vec![Capability {
                     task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
-                    role: permguard_host::membership::record::ContractRole::Provider,
+                    role: ContractRole::Provider,
                 }],
                 member: host(*ZONE_ID.as_bytes()),
                 authority: None,

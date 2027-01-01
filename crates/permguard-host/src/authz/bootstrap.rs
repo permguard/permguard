@@ -24,25 +24,6 @@ pub trait Joined: Send + Sync {
     fn memberships(&self) -> usize;
 }
 
-/// Whether a membership in `role` and `status` makes its Host joined.
-pub fn joins(
-    role: permguard_host_core::manifest::Role,
-    status: permguard_host_core::manifest::Status,
-) -> bool {
-    use permguard_host_core::manifest::{Role, Status};
-
-    role == Role::Member && matches!(status, Status::Active | Status::Suspended)
-}
-
-impl Joined for crate::membership::Store {
-    fn memberships(&self) -> usize {
-        crate::membership::Store::memberships(self)
-            .into_iter()
-            .filter(|(_, held)| joins(held.role, held.status))
-            .count()
-    }
-}
-
 /// The Host's authenticator, watching its bootstrap principal. A use is recorded before the
 /// request goes on; a record the trail cannot take leaves the request admitted, since the
 /// bootstrap is how a member is reached when everything else failed, and is reported louder.
@@ -280,25 +261,5 @@ mod tests {
             reasons(&health).is_empty(),
             "cleared once the window passed"
         );
-    }
-
-    /// A suspended membership is still a joined Host: a coordinator lost is when the bootstrap
-    /// is used. A pending one, or one that ended, is not; a coordinator's never is.
-    #[test]
-    fn a_member_is_joined_while_its_membership_is_active_or_suspended() {
-        use permguard_host_core::manifest::{Role, Status};
-
-        assert!(joins(Role::Member, Status::Active));
-        assert!(joins(Role::Member, Status::Suspended));
-        for status in [
-            Status::Pending,
-            Status::Revoked,
-            Status::Rejected,
-            Status::Expired,
-            Status::Orphaned,
-        ] {
-            assert!(!joins(Role::Member, status), "{status:?}");
-        }
-        assert!(!joins(Role::Coordinator, Status::Active));
     }
 }

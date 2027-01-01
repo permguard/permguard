@@ -19,10 +19,11 @@ use std::time::Duration;
 use permguard_core::{Config, ProductIdentity};
 use permguard_host::composition::{Backend, MemberKeys, Opened, Opening, StreamOpening};
 use permguard_host::keys::ring::Policy;
-use permguard_host::membership::contracts::DECISIONS_SHIP;
-use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LocalKeys};
-use permguard_host::membership::task::TaskContext;
+use permguard_host::membership::local::LocalKeys;
 use permguard_host::spaces::Space;
+use permguard_host::tasks::contracts::DECISIONS_SHIP;
+use permguard_host::tasks::handler::TaskContext;
+use permguard_host::tasks::local::LOCAL_MEMBERSHIP;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::manifest::{Limits, TaskType};
 use permguard_server::plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};
@@ -164,7 +165,7 @@ fn shipped(host: &Host) -> Vec<u8> {
     };
     Ship {
         batch: bytes,
-        statement: permguard_host::membership::statement_of(&host.attest)
+        statement: permguard_host::keys::ring::statement_of(&host.attest)
             .expect("a statement")
             .encode()
             .expect("encodes"),

@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex};
 use permguard_client::{AnyRemote, TlsOptions};
 use permguard_core::BoxFuture;
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
-use permguard_host::composition::{MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks};
-pub use permguard_host::membership::record::ProgressResource;
+use permguard_host::tasks::member::{
+    MemberRefusal, MemberSession, MemberTask, MemberTasks, MemberWatch, VerifiedRing,
+};
+pub use permguard_host::tasks::progress::ProgressResource;
 use permguard_mirror::remote::Remote as _;
 
 /// Every progress report a session carried, by task id (WP-7.2d).
@@ -27,7 +29,7 @@ use permguard_notp::{
 /// The tasks a Host holds, the URL that answers each coordinator, and what was asked.
 #[derive(Clone)]
 pub struct Held {
-    pub tasks: Vec<MirrorTask>,
+    pub tasks: Vec<MemberTask>,
     pub url: String,
     /// The coordinators that refuse every session.
     pub silent: Vec<HostId>,
@@ -49,37 +51,29 @@ pub struct Held {
     pub stalled: Option<Arc<tokio::sync::Semaphore>>,
 }
 
-impl MirrorTasks for Held {
-    fn watch_mirror<'a>(
+impl MemberTasks for Held {
+    fn watch<'a>(
         &'a self,
-        _task: &'a permguard_host::composition::MirrorTask,
+        _task: &'a MemberTask,
         _positions: Vec<(String, u64)>,
-    ) -> permguard_core::BoxFuture<
-        'a,
-        Result<
-            Box<dyn permguard_host::composition::MirrorWatch>,
-            permguard_host::composition::MirrorRefusal,
-        >,
-    > {
-        Box::pin(std::future::ready(Err(
-            permguard_host::composition::MirrorRefusal {
-                code: "unavailable".to_owned(),
-                reason: "this stand-in watches nothing".to_owned(),
-            },
-        )))
+    ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
+        Box::pin(std::future::ready(Err(MemberRefusal {
+            code: "unavailable".to_owned(),
+            reason: "this stand-in watches nothing".to_owned(),
+        })))
     }
 
-    fn mirror_tasks(&self) -> Vec<MirrorTask> {
+    fn tasks(&self) -> Vec<MemberTask> {
         self.tasks.clone()
     }
 
-    fn open_mirror<'a>(
+    fn open<'a>(
         &'a self,
-        task: &'a MirrorTask,
-    ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
-        let opened: Result<Box<dyn MirrorSession>, MirrorRefusal> =
+        task: &'a MemberTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+        let opened: Result<Box<dyn MemberSession>, MemberRefusal> =
             if self.silent.contains(&task.coordinator) {
-                Err(MirrorRefusal {
+                Err(MemberRefusal {
                     code: permguard_core::codes::common::UNAVAILABLE.to_owned(),
                     reason: "the coordinator did not answer".to_owned(),
                 })
@@ -114,11 +108,11 @@ struct Session {
     stalled: Option<Arc<tokio::sync::Semaphore>>,
 }
 
-impl MirrorSession for Session {
+impl MemberSession for Session {
     fn report(
         &mut self,
         resources: Vec<ProgressResource>,
-    ) -> BoxFuture<'_, Result<(), MirrorRefusal>> {
+    ) -> BoxFuture<'_, Result<(), MemberRefusal>> {
         self.reported
             .lock()
             .expect("the log")
@@ -126,9 +120,9 @@ impl MirrorSession for Session {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn ring(&self) -> Option<permguard_host::composition::VerifiedRing> {
+    fn ring(&self) -> Option<VerifiedRing> {
         // The ledgers of these tests hold no history yet: nothing is verified under it.
-        (!self.unpinned).then(|| permguard_host::composition::VerifiedRing {
+        (!self.unpinned).then(|| VerifiedRing {
             epoch: 1,
             key_set_digest: [3; 32],
             binding: b"binding".to_vec(),
@@ -136,7 +130,7 @@ impl MirrorSession for Session {
         })
     }
 
-    fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>> {
+    fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MemberRefusal>> {
         let url = self.url.clone();
         let task = self.task.clone();
         let asked = Arc::clone(&self.asked);
@@ -160,8 +154,8 @@ impl MirrorSession for Session {
     }
 }
 
-fn refused(code: &str, reason: String) -> MirrorRefusal {
-    MirrorRefusal {
+fn refused(code: &str, reason: String) -> MemberRefusal {
+    MemberRefusal {
         code: code.to_owned(),
         reason,
     }
@@ -174,7 +168,7 @@ fn answer(
     body: &[u8],
     only: Option<&[String]>,
     incomplete: bool,
-) -> Result<Vec<u8>, MirrorRefusal> {
+) -> Result<Vec<u8>, MemberRefusal> {
     let request =
         MirrorRequest::decode(body).map_err(|error| refused("body_rejected", error.to_string()))?;
     asked
@@ -314,8 +308,8 @@ fn answer(
 }
 
 /// One `policy.mirror` task of `coordinator`.
-pub fn task(coordinator: HostId, membership: u8, id: &str, required: bool) -> MirrorTask {
-    MirrorTask {
+pub fn task(coordinator: HostId, membership: u8, id: &str, required: bool) -> MemberTask {
+    MemberTask {
         membership_id: [membership; 16],
         task_id: id.to_owned(),
         coordinator,

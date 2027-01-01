@@ -593,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn a_listing_over_the_task_comes_in_pages_that_name_every_ledger() {
         use permguard_core::catalog::Selector;
-        use permguard_host::membership::task::TaskHandler as _;
+        use permguard_host::tasks::handler::TaskHandler as _;
         use permguard_notp::{
             LedgerIds, ListLedgersAnswer, ListLedgersRequest, MAX_LISTED_LEDGERS, MirrorOperation,
             MirrorRequest,
@@ -630,7 +630,7 @@ mod tests {
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
-        let session = permguard_host::membership::task::TaskContext {
+        let session = permguard_host::tasks::handler::TaskContext {
             selector: permguard_core::authz::Selector::under(
                 permguard_core::authz::Resource::host(),
             ),
@@ -714,7 +714,7 @@ mod tests {
     /// not fit is refused, naming its size.
     #[tokio::test]
     async fn a_fetch_over_the_task_is_answered_within_the_task_bound() {
-        use permguard_host::membership::task::TaskHandler as _;
+        use permguard_host::tasks::handler::TaskHandler as _;
         use permguard_notp::{MirrorOperation, MirrorRequest};
 
         let (facade, zone, ledger) = testing_facade_with(None, None);
@@ -730,7 +730,7 @@ mod tests {
         };
         let largest = objects.iter().map(Vec::len).max().expect("objects");
         let total: usize = objects.iter().map(Vec::len).sum();
-        let context = |max_body_bytes: usize| permguard_host::membership::task::TaskContext {
+        let context = |max_body_bytes: usize| permguard_host::tasks::handler::TaskContext {
             selector: permguard_core::authz::Selector::under(
                 permguard_core::authz::Resource::host(),
             ),
@@ -762,7 +762,7 @@ mod tests {
             .encode()
             .expect("it encodes")
         };
-        let negotiate = |session: &permguard_host::membership::task::TaskContext| {
+        let negotiate = |session: &permguard_host::tasks::handler::TaskContext| {
             NegotiatePullResponse::decode(
                 &mirror
                     .handle(
@@ -783,7 +783,7 @@ mod tests {
             )
             .expect("a pull answer")
         };
-        let fetch = |session: &permguard_host::membership::task::TaskContext,
+        let fetch = |session: &permguard_host::tasks::handler::TaskContext,
                      digests: &[Digest],
                      transfer_id: [u8; 16]| {
             mirror.handle(
@@ -858,7 +858,7 @@ mod tests {
     /// which a REST caller cannot name.
     #[tokio::test]
     async fn test_a_member_pulls_over_the_task_what_rest_pushed() {
-        use permguard_host::membership::task::TaskHandler as _;
+        use permguard_host::tasks::handler::TaskHandler as _;
         use permguard_notp::{GetRefRequest, MirrorOperation, MirrorRequest};
 
         let (facade, zone, ledger) = testing_facade_with(None, None);
@@ -873,7 +873,7 @@ mod tests {
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
-        let context = |resource: String| permguard_host::membership::task::TaskContext {
+        let context = |resource: String| permguard_host::tasks::handler::TaskContext {
             selector: permguard_core::authz::Selector::under(
                 permguard_core::authz::Resource::host(),
             ),
@@ -1105,7 +1105,7 @@ mod tests {
             .expect("it encodes")
         };
         let held = vec![permguard_notp::LedgerIds { zone_id, ledger_id }];
-        let deleted_of = |context: &permguard_host::membership::task::TaskContext| {
+        let deleted_of = |context: &permguard_host::tasks::handler::TaskContext| {
             permguard_notp::ListLedgersAnswer::decode(
                 &mirror
                     .handle(context, &asking(held.clone()))
@@ -1482,17 +1482,17 @@ mod tests {
     /// and its new head and counter.
     #[tokio::test]
     async fn test_a_commit_hints_the_watches_of_its_ledger() {
-        use permguard_host::membership::record::{Lease, WatchHint, WatchRequest};
-        use permguard_host_core::manifest::{Limits, TaskType};
+        use permguard_host::tasks::watch::WatchHint;
+        use permguard_host_core::manifest::TaskType;
 
-        let hub = Arc::new(permguard_host::membership::watch::Hub::default());
+        let hub = Arc::new(permguard_host::tasks::watch::Hub::default());
         let hints = permguard_host::composition::Host::builder()
             .watch_hub(Arc::clone(&hub))
             .build()
             .register(
                 permguard_host::composition::Declaration::new("control").task(
-                    &permguard_host::membership::contracts::POLICY_MIRROR,
-                    permguard_host::membership::record::ContractRole::Provider,
+                    &permguard_host::tasks::contracts::POLICY_MIRROR,
+                    permguard_host::tasks::contracts::ContractRole::Provider,
                 ),
             )
             .expect("registers")
@@ -1501,40 +1501,15 @@ mod tests {
         let (zone_id, ledger_id) = facade
             .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
-        let lease = Lease {
-            membership_id: [1; 16],
-            task_id: "mirror".to_owned(),
-            epoch: 1,
-            coordinator: HostId::from_bytes([2; 16]),
-            member: HostId::from_bytes([3; 16]),
-            coordinator_boot_id: [4; 16],
-            member_boot_id: [5; 16],
-            coordinator_plane_id: [7; 16],
-            member_plane_id: [8; 16],
-            selector: permguard_core::authz::Selector::parse("plane/control/*")
-                .expect("a selector"),
-            resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
-            limits: Limits {
-                max_body_bytes: 1024,
-                max_concurrency: 1,
-                max_rate_per_minute: 60,
-                max_batch_records: 10,
-                retention_seconds: 60,
-            },
-            issued_at: 0,
-            expires_at: 60,
-            channel_binding: [6; 32],
-            binding_digest: None,
-        };
-        let queue = hub
-            .subscribe(
-                TaskType::POLICY_MIRROR,
-                &lease,
-                &WatchRequest {
-                    positions: Vec::new(),
-                },
-            )
-            .expect("subscribes");
+        let queue = hub.subscribe(
+            TaskType::POLICY_MIRROR,
+            permguard_core::authz::Selector::parse("plane/control/*").expect("a selector"),
+            permguard_core::authz::Resource::parse(&format!(
+                "plane/control/tenant/platform/profile/native/zone/{zone_id}"
+            ))
+            .expect("a resource"),
+            &[],
+        );
         let routes = routes(facade);
         let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
         let (objects, head) = build_commit();

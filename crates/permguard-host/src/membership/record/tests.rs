@@ -3,6 +3,11 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::tasks::MAX_BODY_BYTES;
+use crate::tasks::contracts::{Capability, ContractRole};
+use crate::tasks::progress::{MAX_PROGRESS_RESOURCES, ProgressResource};
+use crate::tasks::watch::WatchHint;
+use permguard_host_core::manifest::{Role, TaskType};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::suite::Suite;
 
@@ -521,7 +526,7 @@ fn capabilities_are_listed_in_order_and_each_once() {
     };
     values.reverse();
     assert!(read_capabilities(values).is_err(), "out of order");
-    assert!(Capability::read(capability(0).value().expect("encodes")).is_err());
+    assert!(read_capability(capability_value(&capability(0)).expect("encodes")).is_err());
     assert_eq!(
         ContractRole::of(Role::Coordinator, Role::Coordinator),
         ContractRole::Provider

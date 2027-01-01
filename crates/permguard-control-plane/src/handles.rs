@@ -85,8 +85,8 @@ pub const STORAGE: StorageRules = StorageRules {
 /// What this plane declares to the Host under `config`: the ring its head statements verify under is
 /// kept only when the configuration enables it.
 pub fn declaration(config: &permguard_core::Config) -> Declaration {
-    use permguard_host::membership::contracts;
-    use permguard_host::membership::record::ContractRole;
+    use permguard_host::tasks::contracts;
+    use permguard_host::tasks::contracts::ContractRole;
 
     // The task contracts this plane serves at the Host's listener (WP-4.4, owner decision): their
     // bodies answer `not_served_yet` until their packages bring the semantics.
@@ -513,7 +513,7 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::membership::record::ContractRole;
+    use permguard_host::tasks::contracts::ContractRole;
     use permguard_host_core::manifest::TaskType;
 
     /// A configuration that states nothing: every setting at its default.

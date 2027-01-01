@@ -2799,7 +2799,8 @@ mod tests {
     /// none, and a plane that does not provide `policy.mirror` is handed none.
     #[tokio::test]
     async fn get_ledger_lists_the_members_serving_it_with_their_reported_progress() {
-        use permguard_host::composition::{Declaration, Host, ServingMembers};
+        use permguard_host::composition::{Declaration, Host};
+        use permguard_host::tasks::serving::ServingMembers;
         use permguard_host_core::manifest::TaskType;
 
         /// Names one member for exactly the resource it was told about.
@@ -2830,14 +2831,14 @@ mod tests {
             .build();
         let provider = host
             .register(Declaration::new("control").task(
-                &permguard_host::membership::contracts::POLICY_MIRROR,
-                permguard_host::membership::record::ContractRole::Provider,
+                &permguard_host::tasks::contracts::POLICY_MIRROR,
+                permguard_host::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registered");
         let other = host
             .register(Declaration::new("data").task(
-                &permguard_host::membership::contracts::POLICY_MIRROR,
-                permguard_host::membership::record::ContractRole::Consumer,
+                &permguard_host::tasks::contracts::POLICY_MIRROR,
+                permguard_host::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registered");
         assert!(

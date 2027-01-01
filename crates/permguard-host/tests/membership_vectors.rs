@@ -10,10 +10,11 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
 use permguard_core::identifier::{HostId, Uuid, ZoneId};
+use permguard_host::membership::record::MessageKind;
 use permguard_host::membership::record::{
     Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, Pending, chain,
 };
-use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
+use permguard_host::tasks::contracts::{Capability, ContractRole};
 use permguard_host_core::manifest::{
     LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task, TaskType,
     manifest_digest,
@@ -562,9 +563,11 @@ fn the_task_session_records_are_the_bytes_the_independent_generator_computed() {
 #[test]
 fn the_task_router_records_are_the_bytes_the_independent_generator_computed() {
     use permguard_host::membership::record::{
-        KeptProgress, LastSession, ProgressAnswer, ProgressResource, ReplayEntry, TaskAnswer,
-        TaskMessage, TaskProgress, WatchEvent, WatchHint, WatchRequest,
+        KeptProgress, LastSession, ProgressAnswer, ReplayEntry, TaskAnswer, TaskMessage,
+        TaskProgress, WatchEvent, WatchRequest,
     };
+    use permguard_host::tasks::progress::ProgressResource;
+    use permguard_host::tasks::watch::WatchHint;
 
     let v = vectors();
     let r = &v["router"];

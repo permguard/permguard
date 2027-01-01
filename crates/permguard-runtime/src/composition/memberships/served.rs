@@ -14,14 +14,14 @@ use permguard_host::api::{Assurance, Effective, HostApi, Replay};
 use permguard_host::backend::Shared;
 use permguard_host::composition::{ArrivalsRelayed, Backend, Declaration, StreamShipping};
 use permguard_host::membership::appraisal::Appraisal;
-use permguard_host::membership::contracts::Contracts;
 use permguard_host::membership::local::{LocalKeys, LocalShipping, LocalTask};
 use permguard_host::membership::service::Coordinating;
 use permguard_host::membership::task::{LiveSessions, SharedSessions, TaskHandlers, Tasks};
-use permguard_host::membership::watch::{Hub, Relayed};
 use permguard_host::session::CoordinatingSpace;
 use permguard_host::spaces::Space;
 use permguard_host::streams::Served as Streams;
+use permguard_host::tasks::contracts::Contracts;
+use permguard_host::tasks::watch::{Hub, Relayed};
 use permguard_host_core::ids::PlaneId;
 
 use super::super::Composition;
@@ -664,8 +664,8 @@ mod tests {
 
     use permguard_core::authz::Resource;
     use permguard_host::composition::ArrivalRelay;
-    use permguard_host::membership::record::WatchHint;
-    use permguard_host::membership::watch::Relay;
+    use permguard_host::tasks::watch::Relay;
+    use permguard_host::tasks::watch::WatchHint;
     use permguard_host_core::manifest::TaskType;
 
     use super::*;

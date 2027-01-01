@@ -211,7 +211,7 @@ mod tests {
         Task {
             task_id: format!("{}-{retention_seconds}", task_type.as_str()),
             task_type,
-            provider: permguard_host::membership::contracts::Contracts::default()
+            provider: permguard_host::tasks::contracts::Contracts::default()
                 .known(task_type, 1)
                 .expect("one of Permguard's own")
                 .provider,

@@ -248,7 +248,7 @@ async fn the_dormancy_clock_reads_only_the_coordinators_leases() {
         member_boot_id: task.lease.member_boot_id,
         report_seq: 1,
         reported_at: c.context.time.now_secs() + 3600,
-        resources: vec![crate::membership::record::ProgressResource {
+        resources: vec![crate::tasks::progress::ProgressResource {
             resource: RESOURCE.to_owned(),
             state: "serving".to_owned(),
             frontier: None,

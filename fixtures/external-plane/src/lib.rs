@@ -45,7 +45,7 @@ use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
 use permguard_host::composition::{Declaration, Opened, Opening, Registration, RingCustody};
-use permguard_host::membership::record::ContractRole;
+use permguard_host::tasks::contracts::ContractRole;
 use permguard_host::streams::StreamVerifier;
 use permguard_server::App;
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};

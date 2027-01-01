@@ -2123,7 +2123,8 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
 #[tokio::test]
 async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     use crate::keys::ring::testing::CONTROL_ATTEST;
-    use crate::membership::record::{LastSession, ProgressResource, TaskProgress};
+    use crate::membership::record::{LastSession, TaskProgress};
+    use crate::tasks::progress::ProgressResource;
     use permguard_host_core::manifest::TaskType;
 
     let root = scratch("members-progress");
@@ -3218,7 +3219,7 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
 /// the floor is taken, and a task that ships no stream has none.
 #[tokio::test]
 async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approval() {
-    use crate::membership::shipping::ship_floor;
+    use crate::tasks::shipping::ship_floor;
     use permguard_host_core::manifest::TaskType;
     let root = scratch("members-ship-floor");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
@@ -3237,7 +3238,7 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approva
     }
     assert!(
         floor > permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES
-            && floor <= crate::membership::record::MAX_BODY_BYTES as u64,
+            && floor <= crate::tasks::MAX_BODY_BYTES as u64,
         "{floor}"
     );
     let bounded = |max_body_bytes: u64| {

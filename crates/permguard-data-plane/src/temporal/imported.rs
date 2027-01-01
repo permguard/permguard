@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_core::authz::Resource;
 use permguard_events::index::{Index, JournalError, Located, Query};
 use permguard_host::composition::{StreamConsumer, StreamFloor};
-use permguard_host::membership::import::{Checkpoint, State};
+use permguard_host::tasks::import::{Checkpoint, State};
 use serde_json::Value;
 
 /// The most records one read of the consumer takes.

@@ -3737,7 +3737,7 @@ async fn a_store_changed_since_it_was_authorized_is_refused() {
 #[derive(Default)]
 struct Imported {
     held: std::sync::Mutex<u64>,
-    state: std::sync::Mutex<Option<permguard_host::membership::import::State>>,
+    state: std::sync::Mutex<Option<permguard_host::tasks::import::State>>,
     /// Whether the consumer also lists a run of the importing Host's own, `[9; 16]`.
     own: std::sync::Mutex<bool>,
     /// Runs holding real records, by origin and run: what a conflict or a duplicate needs.
@@ -3835,7 +3835,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
     fn import_state(
         &self,
         _: &permguard_core::authz::Resource,
-    ) -> Result<Option<permguard_host::membership::import::State>, String> {
+    ) -> Result<Option<permguard_host::tasks::import::State>, String> {
         Ok(self.state.lock().expect("lock").clone())
     }
 
@@ -3849,12 +3849,8 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
 
 /// The Host's state after verifying a checkpoint `age` seconds ago that names the origin's run
 /// through `through`, with `gaps` gaps.
-fn verified_import(
-    age: u64,
-    through: u64,
-    gaps: usize,
-) -> permguard_host::membership::import::State {
-    use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap};
+fn verified_import(age: u64, through: u64, gaps: usize) -> permguard_host::tasks::import::State {
+    use permguard_host::tasks::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Gap};
 
     let checkpoint = Checkpoint {
         coordinator: HostId::from_bytes([2; 16]),
@@ -3886,7 +3882,7 @@ fn verified_import(
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();
-    permguard_host::membership::import::State {
+    permguard_host::tasks::import::State {
         membership_id: [6; 16],
         revision: [3; 32],
         checkpoint: permguard_objects::cose::Sign1::sign_with(
@@ -3906,7 +3902,7 @@ fn verified_import(
                 run: ORIGIN_RUN,
                 from: at + 1,
                 through: Some(at + 1),
-                reason: permguard_host::membership::import::RETENTION.to_owned(),
+                reason: permguard_host::tasks::import::RETENTION.to_owned(),
                 detected_at: 1,
                 revision: [3; 32],
                 accepted_at: None,
@@ -5327,7 +5323,7 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
     fn import_state(
         &self,
         ledger: &permguard_core::authz::Resource,
-    ) -> Result<Option<permguard_host::membership::import::State>, String> {
+    ) -> Result<Option<permguard_host::tasks::import::State>, String> {
         if self.imports(ledger) {
             self.held.import_state(ledger)
         } else {
@@ -5504,8 +5500,8 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
 type Vouched = ([u8; 16], Vec<([u8; 16], u64)>);
 
 /// The Host's import state after verifying a checkpoint, at `revision`, that names `origins`.
-fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::import::State {
-    use permguard_host::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun};
+fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::tasks::import::State {
+    use permguard_host::tasks::import::{Checkpoint, CheckpointOrigin, CheckpointRun};
 
     let checkpoint = Checkpoint {
         coordinator: HostId::from_bytes([2; 16]),
@@ -5543,7 +5539,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();
-    permguard_host::membership::import::State {
+    permguard_host::tasks::import::State {
         membership_id: [6; 16],
         revision: [revision; 32],
         checkpoint: permguard_objects::cose::Sign1::sign_with(

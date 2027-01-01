@@ -398,7 +398,7 @@ pub(crate) fn ring_statement_of(
     let ring = keys
         .ring(ring)
         .ok_or_else(|| format!("this Host composes no ring `{ring}`"))?;
-    crate::membership::statement_of(ring)
+    crate::keys::ring::statement_of(ring)
         .map_err(|error| error.to_string())?
         .encode()
         .map_err(|error| error.to_string())

@@ -21,7 +21,7 @@ use crate::composition::{
     MemberKeys, RefusedShipping, Retired, RunReceipt, Shipment, StreamAppender,
     StreamConsumerReads, StreamEngine, StreamImport, StreamShipping, Subscribed, Unshipped, Wake,
 };
-use crate::membership::task::TaskHandler;
+use crate::tasks::handler::TaskHandler;
 use permguard_host_core::manifest::TaskType;
 
 /// A stream a Plane of this Host writes.

@@ -16,11 +16,13 @@ use super::*;
 use crate::composition::Payload as _;
 use crate::keys::ring::Ring;
 use crate::keys::ring::testing::CONTROL_ATTEST;
-use crate::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Origin, revision};
-use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};
+use crate::membership::import::revision;
+use crate::membership::task::TaskHandlers;
 use crate::membership::tests::protocol::{Loopback, Side, active_with, member};
 use crate::membership::tests::{Host, granting};
 use crate::refusal::Refusal;
+use crate::tasks::handler::{TaskContext, TaskHandler};
+use crate::tasks::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Origin};
 use crate::time::TimeGuard;
 use permguard_host_core::manifest::Task;
 

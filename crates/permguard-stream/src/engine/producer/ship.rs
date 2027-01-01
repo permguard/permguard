@@ -36,12 +36,12 @@ use std::sync::PoisonError;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_host::composition::{self, Shipment, StreamShipping, Subscribed};
-use permguard_host::membership::local::LOCAL_MEMBERSHIP;
+use permguard_host::tasks::local::LOCAL_MEMBERSHIP;
 use permguard_host_core::storage::Dir;
 // What a ship message carries beside its batch's records: the envelope, the signature, the
 // framing; the statement is counted on its own. The Host's, which a ship task's floor counts too
 // (BUG-0441).
-use permguard_host::membership::shipping::SHIP_OVERHEAD_BYTES;
+use permguard_host::tasks::shipping::SHIP_OVERHEAD_BYTES;
 use permguard_host_core::storage::format;
 use permguard_host_core::storage::write::{read_view, replace_view};
 use permguard_objects::cbor::Value;
@@ -3035,7 +3035,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         let Some((run, probe)) = chosen else {
             return Ok(None);
         };
-        let statement = permguard_host::membership::statement_of(signer)
+        let statement = permguard_host::keys::ring::statement_of(signer)
             .map_err(|error| error.to_string())?
             .encode()
             .map_err(|error| error.0)?;

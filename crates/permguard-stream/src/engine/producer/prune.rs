@@ -39,8 +39,8 @@ use super::{
     Physical, Producer, RECORDS, RESERVE_BYTES, RESERVE_FILE, RUN_OPEN, TERMINAL, Writer,
     decode_group,
 };
-use permguard_host::membership::local::LOCAL_MEMBERSHIP;
 use permguard_host::streams::{PassAudit, Passed};
+use permguard_host::tasks::local::LOCAL_MEMBERSHIP;
 
 const BATCHES: &str = "batches";
 

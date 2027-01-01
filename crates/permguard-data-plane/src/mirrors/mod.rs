@@ -162,7 +162,7 @@ impl PlaneTask for MirrorService {
             // signed rate: one set of buckets for the life of the plane (BUG-0435).
             let tasks = crate::handles::mirror_tasks(context).map(|tasks| {
                 Arc::new(permguard_sync::pacing::Paced::new(tasks))
-                    as Arc<dyn permguard_host::composition::MirrorTasks>
+                    as Arc<dyn permguard_host::tasks::member::MemberTasks>
             });
             if config.mirrors_enabled() && tasks.is_none() {
                 // Mirroring is on, and this Host can hold no task: no Operations API, so no
@@ -232,15 +232,15 @@ impl PlaneTask for MirrorService {
                 config.mirror_local(),
             )?;
             if tasks
-                .mirror_tasks()
+                .tasks()
                 .iter()
-                .any(permguard_host::membership::local::is_local)
+                .any(permguard_host::tasks::local::is_local)
             {
                 let (zones, ledgers) = selections.local_patterns();
                 info!(
                     event.name = "sync.following",
                     component = COMPONENT,
-                    task = permguard_host::membership::local::LOCAL_TASK,
+                    task = permguard_host::tasks::local::LOCAL_TASK,
                     zone.patterns = zones.as_str(),
                     ledger.patterns = ledgers.as_str(),
                     "following this Host's own Control Plane"

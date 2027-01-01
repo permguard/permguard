@@ -1403,7 +1403,7 @@ pub(crate) mod testing {
                 store: memberships,
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
-                contracts: Arc::new(crate::membership::contracts::testing::acting([
+                contracts: Arc::new(crate::tasks::contracts::testing::acting([
                     (TaskType::DECISIONS_SHIP, Role::Coordinator),
                     (TaskType::EVENTS_SHIP, Role::Coordinator),
                     (TaskType::POLICY_MIRROR, Role::Coordinator),

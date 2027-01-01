@@ -98,7 +98,8 @@ pub fn preflight(
             Step::RevokeLocal => Status::Revoked,
         };
         store.check_successor(coordinator, &id, to, None, now)?;
-        super::statement_of(coordinator.ring(super::HOST_OPERATIONS)?)?;
+        crate::keys::ring::statement_of(coordinator.ring(super::HOST_OPERATIONS)?)
+            .map_err(MembershipError::Ring)?;
     }
     Ok(())
 }

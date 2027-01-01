@@ -659,7 +659,7 @@ impl NotpFacade {
             hints.publish(
                 permguard_host_core::manifest::TaskType::POLICY_MIRROR,
                 &permguard_core::authz::Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id),
-                &permguard_host::membership::record::WatchHint {
+                &permguard_host::tasks::watch::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),
                     head: committed.head.to_string(),
                     counter: committed.counter,

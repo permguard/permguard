@@ -24,7 +24,6 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
 use permguard_core::identifier::Uuid;
 
-use super::contracts::Contracts;
 use super::record::{Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending};
 use super::{
     APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Coordinator, DOMAIN, ENROLL, Enrolling,
@@ -37,6 +36,7 @@ use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcom
 use crate::refusal::Refusal;
 use crate::session::record::{EXPORTER_BYTES, Operation};
 use crate::session::{Member, Service, Session};
+use crate::tasks::contracts::Contracts;
 use crate::time::TimeGuard;
 use permguard_host_core::manifest::{Role, Status};
 use permguard_host_core::published::Verified;

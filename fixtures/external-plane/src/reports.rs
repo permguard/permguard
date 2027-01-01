@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use permguard_core::codes::common::INVALID_ARGUMENT;
 use permguard_host::composition::{CompositionError, Registration};
-use permguard_host::membership::contracts::Contract;
+use permguard_host::tasks::contracts::Contract;
 use permguard_host_core::manifest::{Role, TaskType};
-use permguard_host::membership::task::{TaskContext, TaskHandler};
+use permguard_host::tasks::handler::{TaskContext, TaskHandler};
 use permguard_host::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 

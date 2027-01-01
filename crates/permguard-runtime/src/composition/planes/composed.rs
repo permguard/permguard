@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::KeyManager;
-use permguard_host::composition::{Backend, Host, MirrorTasks, SpaceMembers, SpaceSide};
+use permguard_host::api::members::SpaceSide;
+use permguard_host::composition::{Backend, Host, SpaceMembers};
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::Side;
-use permguard_host::membership::task::Deferred;
+use permguard_host::tasks::handler::{Deferred, TaskHandler};
+use permguard_host::tasks::member::MemberTasks;
 
 use super::super::capabilities::Capabilities;
 use super::super::context::Prepared;
@@ -147,7 +149,7 @@ fn beside(
     capabilities: &Capabilities,
     memberships: &Served,
 ) -> Option<Beside> {
-    let served_locally = &permguard_host::membership::contracts::POLICY_MIRROR;
+    let served_locally = &permguard_host::tasks::contracts::POLICY_MIRROR;
     let sides = &capabilities.memberships.sides;
     if sides.coordinating().next().is_none()
         || !sides.following().any(|side| keeps_copies(identified, side))
@@ -214,7 +216,7 @@ fn members(
     if side.coordinates() {
         members.task_slots = prepared.memberships.task_slots.of(&plane_id);
         members.serving =
-            own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
+            own.map(|own| own as Arc<dyn permguard_host::tasks::serving::ServingMembers>);
         members.run_receipts = capabilities.slots.run_receipts.get(&plane_id).cloned();
         members.tenant_fences = capabilities.slots.fences.get(&plane_id).cloned();
         members.revoked_hosts = capabilities.slots.revocations.get(&plane_id).cloned();
@@ -224,16 +226,15 @@ fn members(
             Arc::clone(live) as Arc<dyn permguard_host::registration::registrar::Sessions>
         });
     } else {
-        let tasks = own.map(|own| own as Arc<dyn MirrorTasks>);
-        members.mirror_tasks = match beside.filter(|_| keeps_copies(identified, side)) {
+        let tasks = own.map(|own| own as Arc<dyn MemberTasks>);
+        members.member_tasks = match beside.filter(|_| keeps_copies(identified, side)) {
             Some(beside) => Some(
                 Arc::new(permguard_host::membership::local::LocalMirrors::new(
                     tasks,
                     identified.identity.host_id(),
-                    Arc::clone(&beside.task)
-                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                    Arc::clone(&beside.task) as Arc<dyn TaskHandler>,
                     Arc::clone(&beside.attest),
-                )) as Arc<dyn MirrorTasks>,
+                )) as Arc<dyn MemberTasks>,
             ),
             None => tasks,
         };
@@ -249,9 +250,9 @@ mod tests {
     use permguard_core::config::SETTING_MIRRORS_ENABLED;
     use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
     use permguard_host::composition::{CONTROL_ATTEST, Declaration, Registration, RingCustody};
-    use permguard_host::membership::contracts::POLICY_MIRROR;
-    use permguard_host::membership::local::LOCAL_TASK;
-    use permguard_host::membership::record::ContractRole;
+    use permguard_host::tasks::contracts::ContractRole;
+    use permguard_host::tasks::contracts::POLICY_MIRROR;
+    use permguard_host::tasks::local::LOCAL_TASK;
 
     use super::super::super::testing::TestHost;
 
@@ -330,7 +331,7 @@ mod tests {
                 let handles = server
                     .plane_handles::<Registration>(plane.key)
                     .expect("its handles");
-                let tasks = handles.mirror_tasks().expect("its tasks").mirror_tasks();
+                let tasks = handles.member_tasks().expect("its tasks").tasks();
                 tasks.iter().any(|task| task.task_id == LOCAL_TASK)
             })
             .collect();

@@ -46,11 +46,11 @@ use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN};
 
 use super::member::Member;
-use super::task::{TaskContext, TaskHandler};
 use super::{MembershipError, Store};
 use crate::operations::journal::Initiator;
 use crate::refusal::Refusal;
 use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
+use crate::tasks::handler::{TaskContext, TaskHandler};
 use crate::time::TimeGuard;
 use permguard_host_core::manifest::{Role, Status, Task, TaskType};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};

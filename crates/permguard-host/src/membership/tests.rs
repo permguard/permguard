@@ -3,17 +3,20 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::keys::ring::statement_of;
+use crate::tasks::contracts::Capability;
+use crate::tasks::handler::{Incidents, TaskContext, TaskHandler};
 use permguard_core::encoding::hex;
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 
 use permguard_core::KeyManager as _;
 
-use super::contracts::Contracts;
 use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
 use crate::identity;
 use crate::keys::ring::Policy;
+use crate::tasks::contracts::{Contract, ContractRole, Contracts, POLICY_MIRROR, testing};
 use crate::time::TimeGuard;
 use permguard_host_core::manifest::{
     Limits, REANCHOR_EPOCHS, TaskType, manifest_digest, reanchored_since,
@@ -396,12 +399,12 @@ pub(crate) fn decisions(selector: &str) -> Task {
 
 /// The sides a Control Plane that receives decisions takes.
 fn contracts() -> Contracts {
-    crate::membership::contracts::testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)])
+    testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)])
 }
 
 /// Every contract at version 1, both sides: what a member declares when a test does not care.
-pub(crate) fn member_capabilities() -> Vec<crate::membership::record::Capability> {
-    crate::membership::contracts::testing::all().taken()
+pub(crate) fn member_capabilities() -> Vec<Capability> {
+    testing::all().taken()
 }
 
 /// An approval that brings nothing for the tasks' controls: what a task requiring none needs.
@@ -1611,10 +1614,10 @@ pub(crate) mod protocol {
     /// A task handler that answers each body with `echo:` before it.
     pub(crate) struct Echo;
 
-    impl crate::membership::task::TaskHandler for Echo {
+    impl TaskHandler for Echo {
         fn handle(
             &self,
-            _context: &crate::membership::task::TaskContext,
+            _context: &TaskContext,
             body: &[u8],
         ) -> Result<Vec<u8>, crate::refusal::Refusal> {
             // How often it was reached, so a test tells a replay from a second answer (WP-4.4).
@@ -1625,7 +1628,7 @@ pub(crate) mod protocol {
             }
             // An answer over the task message bound, which the router never sends.
             if body == b"big?" {
-                return Ok(vec![0; crate::membership::record::MAX_BODY_BYTES + 1]);
+                return Ok(vec![0; crate::tasks::MAX_BODY_BYTES + 1]);
             }
             // What the handler is told: the version and the limits it applies (WP-4.4).
             if body == b"context?" {
@@ -1650,9 +1653,9 @@ pub(crate) mod protocol {
         // A fork, reported through the session's incidents (WP-5.3).
         fn handle_with(
             &self,
-            context: &crate::membership::task::TaskContext,
+            context: &TaskContext,
             body: &[u8],
-            incidents: &dyn crate::membership::task::Incidents,
+            incidents: &dyn Incidents,
         ) -> Result<Vec<u8>, crate::refusal::Refusal> {
             // Two reports in one message: the second, the membership suspended, does nothing.
             if body == b"fork twice?" {
@@ -1682,9 +1685,8 @@ pub(crate) mod protocol {
     /// What the protocol harness registers on `role`'s side: `decisions.ship` at versions 1 and
     /// 2 and `events.ship` at 1 (WP-4.4).
     pub(crate) fn harness(role: Role) -> Contracts {
-        use crate::membership::contracts::{
-            DECISIONS_SHIP, EVENTS_IMPORT, EVENTS_SHIP, testing::DECISIONS_SHIP_2,
-        };
+        use crate::tasks::contracts::testing::DECISIONS_SHIP_2;
+        use crate::tasks::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, EVENTS_SHIP};
         [
             &DECISIONS_SHIP,
             &DECISIONS_SHIP_2,
@@ -2657,7 +2659,7 @@ pub(crate) mod protocol {
             coordinator: &c,
             tamper: false,
         };
-        let contracts = crate::membership::contracts::testing::and_acting(
+        let contracts = testing::and_acting(
             harness(Role::Member),
             TaskType::POLICY_MIRROR,
             Role::Coordinator,
@@ -3290,7 +3292,7 @@ fn enroll_task(
     coordinator: &Host,
     member: &Host,
     task: Task,
-    declared: Vec<record::Capability>,
+    declared: Vec<Capability>,
 ) -> [u8; 16] {
     let grant = grant_tasks(coordinator, vec![task.clone()]);
     let request = EnrollRequest {
@@ -3359,13 +3361,10 @@ fn a_host_without_the_policy_mirror_provider_is_refused_at_approval() {
     let data_only = Contracts::of_the_host()
         .with_declared(
             &crate::composition::Declaration::new("data")
+                .task(&POLICY_MIRROR, ContractRole::Consumer)
                 .task(
-                    &crate::membership::contracts::POLICY_MIRROR,
-                    crate::membership::record::ContractRole::Consumer,
-                )
-                .task(
-                    &crate::membership::contracts::DECISIONS_SHIP,
-                    crate::membership::record::ContractRole::Provider,
+                    &crate::tasks::contracts::DECISIONS_SHIP,
+                    ContractRole::Provider,
                 ),
         )
         .expect("the contracts agree");
@@ -3377,10 +3376,10 @@ fn a_host_without_the_policy_mirror_provider_is_refused_at_approval() {
     // With the Control Plane's declaration the capability holds; whatever else approval checks
     // comes after it.
     let with_control = data_only
-        .with_declared(&crate::composition::Declaration::new("control").task(
-            &crate::membership::contracts::POLICY_MIRROR,
-            crate::membership::record::ContractRole::Provider,
-        ))
+        .with_declared(
+            &crate::composition::Declaration::new("control")
+                .task(&POLICY_MIRROR, ContractRole::Provider),
+        )
         .expect("the contracts agree");
     assert!(
         !matches!(
@@ -3392,7 +3391,7 @@ fn a_host_without_the_policy_mirror_provider_is_refused_at_approval() {
 }
 
 /// The task of a Plane of another repository, `fixture`, which the member provides.
-static REPORT: crate::membership::contracts::Contract = crate::membership::contracts::Contract {
+static REPORT: Contract = Contract {
     task_type: TaskType::named("fixture.report"),
     version: 1,
     provider: Role::Member,
@@ -3568,7 +3567,7 @@ fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
         .store
         .check_approve(
             &c.coordinator(),
-            &crate::membership::contracts::testing::all(),
+            &testing::all(),
             &id,
             None,
             None,
@@ -3631,12 +3630,12 @@ fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
 /// side, refuses the approval.
 #[test]
 fn approval_refuses_a_member_without_the_matching_client_contract() {
-    let side = |role| record::Capability {
+    let side = |role| Capability {
         task_type: TaskType::DECISIONS_SHIP,
         version: 1,
         role,
     };
-    for declared in [Vec::new(), vec![side(record::ContractRole::Consumer)]] {
+    for declared in [Vec::new(), vec![side(ContractRole::Consumer)]] {
         let (c, m) = (Host::new("client-c"), Host::new("client-m"));
         let id = enroll_task(&c, &m, decisions("plane/data/*"), declared);
         let refused = unserved(c.store.check_approve(
@@ -3659,7 +3658,7 @@ fn approval_refuses_a_member_without_the_matching_client_contract() {
         &c,
         &m,
         decisions("plane/data/*"),
-        vec![side(record::ContractRole::Provider)],
+        vec![side(ContractRole::Provider)],
     );
     c.store
         .check_approve(
@@ -3682,10 +3681,10 @@ fn approval_refuses_a_version_the_provider_did_not_register() {
     let (c, m) = (Host::new("version-c"), Host::new("version-m"));
     let mut second = decisions("plane/data/*");
     second.version = 2;
-    let member_side = |version| record::Capability {
+    let member_side = |version| Capability {
         task_type: TaskType::DECISIONS_SHIP,
         version,
-        role: record::ContractRole::Provider,
+        role: ContractRole::Provider,
     };
     let id = enroll_task(&c, &m, second.clone(), vec![member_side(1), member_side(2)]);
     let approve = |contracts: &Contracts, narrow: Option<&Narrow>| {
@@ -3707,10 +3706,7 @@ fn approval_refuses_a_version_the_provider_did_not_register() {
         "{refused}"
     );
     let both = contracts()
-        .with(
-            &crate::membership::contracts::testing::DECISIONS_SHIP_2,
-            record::ContractRole::Consumer,
-        )
+        .with(&testing::DECISIONS_SHIP_2, ContractRole::Consumer)
         .expect("the contracts agree");
     let (manifest, _) = approve(&both, None).expect("version 2 on both sides");
     assert_eq!(manifest.tasks[0].version, 2);
@@ -4987,4 +4983,22 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     let taken = security::reconcile_recorded(&empty, &given).expect("taken");
     assert_eq!(taken, vec![permguard_core::security::Taken::Left(None); 3]);
     assert!(empty.entries().expect("reads").is_empty());
+}
+
+/// A suspended membership is still a joined Host: a coordinator lost is when the bootstrap
+/// is used. A pending one, or one that ended, is not; a coordinator's never is.
+#[test]
+fn a_member_is_joined_while_its_membership_is_active_or_suspended() {
+    assert!(joins(Role::Member, Status::Active));
+    assert!(joins(Role::Member, Status::Suspended));
+    for status in [
+        Status::Pending,
+        Status::Revoked,
+        Status::Rejected,
+        Status::Expired,
+        Status::Orphaned,
+    ] {
+        assert!(!joins(Role::Member, status), "{status:?}");
+    }
+    assert!(!joins(Role::Coordinator, Status::Active));
 }

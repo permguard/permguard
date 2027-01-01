@@ -239,7 +239,7 @@ mod tests {
     use super::*;
     use crate::api::testing::{actor, admin, facade, grant_to};
     use crate::composition::{ImportOrigin, Imported, StreamImport};
-    use crate::membership::import::{Gap, RETENTION, State};
+    use crate::tasks::import::{Gap, RETENTION, State};
     use permguard_core::identifier::Uuid;
 
     const LEDGER: &str = "plane/data/tenant/platform/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";

@@ -21,10 +21,10 @@
 //!         ─▶ task messages on the same connection, each naming the lease's epoch (WP-4.3)
 //! ```
 
+use crate::tasks::progress::ProgressResource;
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
 
-use super::contracts::Contracts;
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
     MembershipRequest, MessageKind, Pending, ProgressAnswer, TaskAnswer, TaskMessage, TaskProgress,
@@ -39,6 +39,7 @@ use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcom
 use crate::refusal::Refusal;
 use crate::session::record::Operation;
 use crate::spaces::Space;
+use crate::tasks::contracts::Contracts;
 use crate::time::TimeGuard;
 use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_host_core::ids::PlaneId;
@@ -223,7 +224,7 @@ impl LeaseBounds {
 }
 
 /// An open task session, as the member holds it.
-pub struct MemberTask {
+pub struct OpenTask {
     pub lease: Lease,
     channel: Box<dyn TaskChannel>,
     /// The coordinator as the session proved it.
@@ -235,13 +236,13 @@ pub struct MemberTask {
     watch: Option<String>,
 }
 
-impl MemberTask {
+impl OpenTask {
     /// The coordinator as the session proved it.
     pub fn peer(&self) -> &permguard_host_core::published::Verified {
         &self.peer
     }
 
-    /// The coordinator's key sets the session's proof presented, bound to [`MemberTask::peer`].
+    /// The coordinator's key sets the session's proof presented, bound to [`OpenTask::peer`].
     pub fn rings(&self) -> &crate::session::ProvedRings {
         &self.rings
     }
@@ -277,7 +278,7 @@ impl MemberTask {
 
     /// Turns this session into a watch from `positions`, the counter held per key (WP-4.4): the
     /// coordinator answers at once, then sends hints and heartbeats, read with
-    /// [`MemberTask::next_event`]. The session takes no other message.
+    /// [`OpenTask::next_event`]. The session takes no other message.
     pub async fn watch(&mut self, positions: Vec<(String, u64)>) -> Result<(), MembershipError> {
         let request_id = "watch".to_owned();
         let answer = self
@@ -1283,7 +1284,7 @@ impl Member<'_> {
             .lease
             .limits
             .max_body_bytes
-            .min(u64::try_from(super::record::MAX_BODY_BYTES).unwrap_or(u64::MAX));
+            .min(u64::try_from(crate::tasks::MAX_BODY_BYTES).unwrap_or(u64::MAX));
         // And the most records a batch carries, which a batch is sealed to likewise (BUG-0399).
         let max_records = held.task.lease.limits.max_batch_records;
         // The lease's epoch: a revision the session took is the one a pause is set at (after the
@@ -1422,13 +1423,13 @@ impl Member<'_> {
     /// mark went. A report that fails is logged: the next pass reports again.
     async fn report_unshipped(
         &self,
-        session: &mut MemberTask,
+        session: &mut OpenTask,
         subscription: &crate::composition::Subscribed<'_>,
         marked: &crate::composition::Unshipped,
         remaining: Option<&crate::composition::Unshipped>,
     ) {
         let resource = match remaining {
-            Some(remaining) => super::record::ProgressResource {
+            Some(remaining) => ProgressResource {
                 resource: remaining.resource.clone(),
                 state: UNSHIPPED.to_owned(),
                 frontier: Some(remaining.tail.to_string()),
@@ -1436,7 +1437,7 @@ impl Member<'_> {
                 verified_at: None,
                 reason: Some(format!("acknowledged through {}", remaining.truncate_safe)),
             },
-            None => super::record::ProgressResource {
+            None => ProgressResource {
                 resource: marked.resource.clone(),
                 state: SHIPPED.to_owned(),
                 frontier: Some(marked.tail.to_string()),
@@ -1479,7 +1480,7 @@ impl Member<'_> {
         task_id: &str,
         resource: &str,
         evidence: Vec<(String, Vec<u8>)>,
-    ) -> Result<MemberTask, MembershipError> {
+    ) -> Result<OpenTask, MembershipError> {
         match self
             .open_task_once(initiator.clone(), id, task_id, resource, evidence.clone())
             .await
@@ -1502,7 +1503,7 @@ impl Member<'_> {
         task_id: &str,
         resource: &str,
         evidence: Vec<(String, Vec<u8>)>,
-    ) -> Result<MemberTask, MembershipError> {
+    ) -> Result<OpenTask, MembershipError> {
         // A reset under way opens no task session under the identity it retires (WP-4.9).
         self.store.unfenced()?;
         let held = self.store.membership(id).ok_or_else(|| {
@@ -1636,7 +1637,7 @@ impl Member<'_> {
             ));
         }
         self.store.keep_lease(id, task_id, &answer.lease)?;
-        Ok(MemberTask {
+        Ok(OpenTask {
             peer: opened.peer.clone(),
             rings: opened.rings,
             watch: None,

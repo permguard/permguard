@@ -38,7 +38,7 @@ is cut.
   In `contracts/openapi/host.json` a task's `type` is a name with a pattern, before a closed list.
 - **For Rust callers, the tasks of a membership come from the Planes a server runs.**
   A Plane declares its side of a contract with `Declaration::task`, in place of `handles_task` and `uses_task`; a task of its own is named `<plane>.<verb>`, and any other is refused when the Plane registers.
-  `TaskType` is a name, `TaskType::POLICY_MIRROR` and its like for Permguard's own; `Task` says which role provides it; `permguard_host::membership::contracts::Contracts` takes the place of `Capabilities`.
+  `TaskType` is a name, `TaskType::POLICY_MIRROR` and its like for Permguard's own; `Task` says which role provides it; `permguard_host::tasks::contracts::Contracts` takes the place of `Capabilities`.
   No signed record changes: those in force read, sign and verify as before.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.

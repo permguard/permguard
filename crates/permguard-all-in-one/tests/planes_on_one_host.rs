@@ -62,7 +62,7 @@ fn the_control_plane_gets_what_it_declared_and_nothing_else() {
 /// The membership store's answer a test fixes, as the Operations API would give it.
 struct Members;
 
-impl permguard_host::composition::ServingMembers for Members {
+impl permguard_host::tasks::serving::ServingMembers for Members {
     fn serving_members(
         &self,
         _: &permguard_core::authz::Resource,
@@ -73,8 +73,8 @@ impl permguard_host::composition::ServingMembers for Members {
     fn import_origins(
         &self,
         _: &permguard_core::authz::Resource,
-    ) -> Result<permguard_host::membership::import::OriginSet, String> {
-        Ok(permguard_host::membership::import::OriginSet {
+    ) -> Result<permguard_host::tasks::import::OriginSet, String> {
+        Ok(permguard_host::tasks::import::OriginSet {
             revision: [3; 32],
             origins: Vec::new(),
             spaces: Vec::new(),
@@ -138,8 +138,8 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     ));
     let claiming = host
         .register(Declaration::new("rival").task(
-            &permguard_host::membership::contracts::EVENTS_IMPORT,
-            permguard_host::membership::record::ContractRole::Consumer,
+            &permguard_host::tasks::contracts::EVENTS_IMPORT,
+            permguard_host::tasks::contracts::ContractRole::Consumer,
         ))
         .expect_err("the member's Host consumes events.import");
     assert!(

@@ -581,7 +581,7 @@ impl Store {
                 // One Authority Plane per `control` relationship (iteration 05, decision C7): the
                 // pair the member shows is compared; a membership of no kind is not.
                 if self.contracts.kind_of(&grant.tasks)
-                    == Some(super::record::MembershipKind::Control)
+                    == Some(crate::tasks::contracts::MembershipKind::Control)
                     && let Some(why) = request
                         .authority
                         .as_ref()

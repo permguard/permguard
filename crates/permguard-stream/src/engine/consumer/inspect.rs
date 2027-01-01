@@ -427,7 +427,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
     fn import_state(
         &self,
         resource: &Resource,
-    ) -> Result<Option<permguard_host::membership::import::State>, String> {
+    ) -> Result<Option<permguard_host::tasks::import::State>, String> {
         permguard_host::composition::StreamImport::import_state(self, resource)
     }
 

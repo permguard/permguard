@@ -3,19 +3,20 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::tasks::handler::{TaskContext, TaskHandler};
 use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::authz::Selector;
 
 use super::*;
-use crate::membership::contracts::Contracts;
 use crate::membership::member::Connector;
 use crate::membership::task::TaskHandlers;
 use crate::membership::tests::protocol::{Loopback, Side, joined_under, move_to, target_of};
 use crate::membership::tests::{Host, offered_nothing};
 use crate::operations::mutation::Applying;
 use crate::secrets::{Coordinator, Root};
+use crate::tasks::contracts::Contracts;
 use permguard_host_core::manifest::{Limits, Role, Status};
 
 const ZONE: ZoneId = ZoneId::from_bytes([
@@ -1201,12 +1202,8 @@ struct Rotating {
     moved: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl crate::membership::task::TaskHandler for Rotating {
-    fn handle(
-        &self,
-        context: &crate::membership::task::TaskContext,
-        body: &[u8],
-    ) -> Result<Vec<u8>, Refusal> {
+impl TaskHandler for Rotating {
+    fn handle(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal> {
         if self.moved.load(std::sync::atomic::Ordering::SeqCst) {
             self.second.handle(context, body)
         } else {

@@ -24,7 +24,7 @@ use support::{Host, SPACE, Text, descriptor, ledger, scratch};
 
 /// The keys of `host`'s `data.attest` set, as its registration at the coordinator registers them.
 fn keys_of(host: &Host) -> Vec<Vec<u8>> {
-    permguard_host::membership::statement_of(&host.attest)
+    permguard_host::keys::ring::statement_of(&host.attest)
         .expect("a statement")
         .keys
         .iter()
@@ -37,7 +37,7 @@ fn keys_of(host: &Host) -> Vec<Vec<u8>> {
 fn ship(host: &Host, consumer: &Consumer<Text>, membership: [u8; 16], batch: &[u8]) -> Answer {
     let body = Ship {
         batch: batch.to_vec(),
-        statement: permguard_host::membership::statement_of(&host.attest)
+        statement: permguard_host::keys::ring::statement_of(&host.attest)
             .expect("a statement")
             .encode()
             .expect("encodes"),

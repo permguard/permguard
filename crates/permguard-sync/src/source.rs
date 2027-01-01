@@ -13,8 +13,8 @@
 
 use anyhow::{Context, Result};
 use permguard_core::identifier::Uuid;
-use permguard_host::composition::MirrorTask;
-use permguard_host::membership::local;
+use permguard_host::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
+use permguard_host::tasks::member::MemberTask;
 
 /// A set of name patterns. Empty means everything — so an absent list and a
 /// `.*` behave the same, and neither is a special case anywhere downstream.
@@ -134,7 +134,7 @@ impl TaskSelections {
 
     /// Warns of every narrowing that names no task this Host holds: a mistyped id follows
     /// nothing, and says so rather than staying silent.
-    pub fn report_unmatched(&self, held: &[MirrorTask]) {
+    pub fn report_unmatched(&self, held: &[MemberTask]) {
         for selection in &self.selections {
             let matched = held.iter().any(|task| {
                 Uuid::from_bytes(task.membership_id).to_string() == selection.membership
@@ -150,11 +150,11 @@ impl TaskSelections {
                 );
             }
         }
-        if self.local.is_some() && !held.iter().any(local::is_local) {
+        if self.local.is_some() && !held.iter().any(permguard_host::tasks::local::is_local) {
             tracing::warn!(
                 event.name = "sync.task_unmatched",
                 component = "data-plane",
-                task = local::LOCAL_TASK,
+                task = LOCAL_TASK,
                 "`mirrors.local` narrows the local task, which only a process hosting both Planes \
                  has"
             );
@@ -170,7 +170,7 @@ impl TaskSelections {
 }
 
 fn is_local(membership: &[u8; 16], task: &str) -> bool {
-    *membership == local::LOCAL_MEMBERSHIP && task == local::LOCAL_TASK
+    *membership == LOCAL_MEMBERSHIP && task == LOCAL_TASK
 }
 
 #[cfg(test)]
@@ -194,13 +194,13 @@ mod tests {
     }
 
     fn follows_local(selections: &TaskSelections, zone: &str, ledger: &str) -> bool {
-        selections.follows(&local::LOCAL_MEMBERSHIP, local::LOCAL_TASK, zone, ledger)
+        selections.follows(&LOCAL_MEMBERSHIP, LOCAL_TASK, zone, ledger)
     }
 
     #[test]
     fn no_pattern_follows_everything() {
         let every = TaskSelections::compile(&[], None).expect("compiles");
-        assert!(every.follows_task(&local::LOCAL_MEMBERSHIP, local::LOCAL_TASK));
+        assert!(every.follows_task(&LOCAL_MEMBERSHIP, LOCAL_TASK));
         assert!(follows_local(&every, "acme", "anything"));
         assert_eq!(every.local_patterns(), ("*".to_owned(), "*".to_owned()));
         assert!(follows_local(&local(&[], &[]), "acme", "anything"));
@@ -266,7 +266,7 @@ mod tests {
             }),
         )
         .expect("compiles");
-        assert!(selections.follows_task(&local::LOCAL_MEMBERSHIP, local::LOCAL_TASK));
+        assert!(selections.follows_task(&LOCAL_MEMBERSHIP, LOCAL_TASK));
         assert!(selections.follows_task(&MEMBERSHIP, "mirror"));
         assert!(!selections.follows_task(&MEMBERSHIP, "other"));
         assert!(follows_local(&selections, "local-zone", "main"));
@@ -274,6 +274,6 @@ mod tests {
         assert!(selections.follows(&MEMBERSHIP, "mirror", "acme", "main"));
         assert!(!selections.follows(&MEMBERSHIP, "mirror", "local-zone", "main"));
         // A membership whose id is not the nil one is never the local task, whatever its name.
-        assert!(!selections.follows_task(&MEMBERSHIP, local::LOCAL_TASK));
+        assert!(!selections.follows_task(&MEMBERSHIP, LOCAL_TASK));
     }
 }

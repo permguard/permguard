@@ -26,13 +26,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use permguard_core::authz::Resource;
 
-use super::{Member, MemberTask};
+use super::{Member, OpenTask};
 use crate::composition::{ImportOrigin, Imported, RunReceipt, StreamImport};
 use crate::membership::MembershipError;
-use crate::membership::import::{
-    FORK, Gap, MAX_GAPS, Origins, RETENTION, Request, State, UNVERIFIABLE, verify_origins,
-};
+use crate::membership::import::{Origins, Request, verify_origins};
 use crate::operations::journal::Initiator;
+use crate::tasks::import::{Checkpoint, FORK, Gap, MAX_GAPS, RETENTION, State, UNVERIFIABLE};
 use permguard_host_core::manifest::{Role, Status, TaskType};
 
 /// The most batches one pass imports of one ledger: a member far behind catches up over several
@@ -345,7 +344,7 @@ impl Member<'_> {
     /// through what it names, a run a gap holds back aside.
     fn holds_through(
         state: &State,
-        checkpoint: &crate::membership::import::Checkpoint,
+        checkpoint: &Checkpoint,
         verified: &crate::membership::import::VerifiedOrigins,
         ledger: &Resource,
         importing: &Importing,
@@ -396,7 +395,7 @@ impl Member<'_> {
     /// Asks for the batch covering `seq` and ingests it.
     async fn import_batch(
         &self,
-        session: &mut MemberTask,
+        session: &mut OpenTask,
         ledger: &Resource,
         origin: &ImportOrigin<'_>,
         run: [u8; 16],
