@@ -11,7 +11,8 @@ use permguard_core::decisions::IncludeSection;
 use permguard_core::domains::{digest, protected};
 use permguard_core::encoding::hex;
 use permguard_host::composition::CarriedFrom;
-use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host::composition::RingId;
+use permguard_host::tasks::contracts::{Contract, MembershipKind, SignedTask};
 use permguard_host_core::manifest::{Role, TaskType};
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
@@ -32,6 +33,10 @@ pub static DECISIONS_SHIP: Contract = Contract {
     messages: "7-contracts/3-contract-evidence-decisions.md: decision evidence batches",
 };
 
+/// The same, as the Data Plane that ships the log signs it.
+pub static DECISIONS_SHIP_SIGNED: SignedTask =
+    DECISIONS_SHIP.signed_under(RingId::new(DATA_ATTEST));
+
 /// The decision log's descriptor, version 1.
 pub fn descriptor() -> Descriptor {
     Descriptor {
@@ -47,8 +52,8 @@ pub fn descriptor() -> Descriptor {
         max_batch_records: 1000,
         retention: Retention::Evidence,
         subscription_required: true,
-        ring: DATA_ATTEST,
-        task: Some(&DECISIONS_SHIP),
+        ring: DECISIONS_SHIP_SIGNED.ring.as_str(),
+        task: Some(DECISIONS_SHIP_SIGNED),
     }
 }
 

@@ -5,8 +5,8 @@
 
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
-use permguard_host::membership::contracts::POLICY_MIRROR;
-use permguard_host::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP};
+use permguard_host::composition::RingId;
+use permguard_host::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
 use permguard_host_core::manifest::{Limits, TaskType};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -232,7 +232,7 @@ fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
+        task: Some(DECISIONS_SHIP.signed_under(RingId::new(DATA_ATTEST))),
     }
 }
 
@@ -262,7 +262,7 @@ fn segment(records: &Path) -> PathBuf {
 }
 
 /// WP-5.1: a descriptor names lowercase names, versions from 1, registered domains, a known ring
-/// and a ring streams are signed with; registering a version again with another
+/// and the ring its task's provider signs with; registering a version again with another
 /// protected field is refused, while a new version, or a changed limit, registers.
 #[test]
 fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
@@ -286,6 +286,8 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     refused(|d| d.max_record_bytes = 0);
     refused(|d| d.max_record_bytes = MAX_RECORD_BYTES + 1);
     refused(|d| d.ring = "audit.sign");
+    refused(|d| d.ring = CONTROL_ATTEST);
+    refused(|d| d.task = Some(POLICY_MIRROR.signed_under(RingId::new(CONTROL_ATTEST))));
 
     let host = Host::new("descriptor");
     host.streams()
@@ -332,7 +334,7 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
         record_domain: "fixture.receipt.v1\n",
         resource_shape: ResourceShape::Plane,
         ring: "fixture.attest",
-        task: Some(&SHIP),
+        task: Some(SHIP.signed_under(RingId::new("fixture.attest"))),
         ..descriptor()
     };
     own().check().expect("all of it its own");
@@ -366,8 +368,18 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
     );
     refused(|d| d.ring = DATA_ATTEST, DATA_ATTEST);
     refused(|d| d.ring = HOST_OPERATIONS, HOST_OPERATIONS);
-    refused(|d| d.task = Some(&ANOTHERS), "other.ship");
-    refused(|d| d.task = Some(&POLICY_MIRROR), "policy.mirror");
+    refused(
+        |d| d.task = Some(ANOTHERS.signed_under(RingId::new("fixture.attest"))),
+        "other.ship",
+    );
+    refused(
+        |d| d.task = Some(SHIP.signed_under(RingId::new("fixture.other"))),
+        "the `fixture.ship` task is not signed with `fixture.attest`",
+    );
+    refused(
+        |d| d.task = Some(POLICY_MIRROR.signed_under(RingId::new("fixture.attest"))),
+        "policy.mirror",
+    );
     // A Plane called as Permguard or as the Host names nothing of its own. The registry holds no
     // such `typ`, so it is put together here.
     const AS_PERMGUARD: &str = concat!("permguard", ".receipt.batch.v1");
@@ -617,9 +629,7 @@ fn several_engines_live_on_one_volume_one_for_each_plane() {
 #[test]
 fn a_plane_opens_its_streams_under_its_own_key_set() {
     use super::open::PlaneStreams;
-    use permguard_host::composition::{
-        Backend, DATA_ATTEST as DATA_SET, Opening, RingId, StreamOpening,
-    };
+    use permguard_host::composition::{Backend, DATA_ATTEST as DATA_SET, Opening, StreamOpening};
     use permguard_host::keys::ring::testing::{DATA_SPACE, spaces};
     use permguard_host::spaces::Space;
 

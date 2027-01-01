@@ -62,7 +62,7 @@ use std::sync::Arc;
 use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
-use permguard_host::tasks::contracts::Contract;
+use permguard_host::tasks::contracts::SignedTask;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::manifest::TaskType;
@@ -286,8 +286,9 @@ pub struct Descriptor {
     pub subscription_required: bool,
     /// The ring that signs its batches.
     pub ring: &'static str,
-    /// The contract of the membership task that ships it, when one does.
-    pub task: Option<&'static Contract>,
+    /// The membership task that ships it, when one does, as its provider signs it: under
+    /// [`Self::ring`].
+    pub task: Option<SignedTask>,
 }
 
 /// The most bytes one record takes, whatever a descriptor says: below a journal frame.
@@ -295,7 +296,8 @@ pub const MAX_RECORD_BYTES: u32 = 1 << 20;
 
 impl Descriptor {
     /// Validates the descriptor (registration): lowercase names, versions of at least 1, the
-    /// domains, the ring and the task its Plane may name, and bounds.
+    /// domains, the ring and the task its Plane may name, the ring its task's provider signs with,
+    /// bounds.
     ///
     /// A Plane of Permguard names what this repository registers. A Plane of another repository names
     /// all four under itself, so nothing of it is ever read as Permguard's or as another Plane's.
@@ -330,6 +332,15 @@ impl Descriptor {
         {
             return refused(format!(
                 "a record of 1 to {MAX_RECORD_BYTES} bytes and a batch of at least one record"
+            ));
+        }
+        if let Some(task) = self.task
+            && task.ring.as_str() != self.ring
+        {
+            return refused(format!(
+                "the `{}` task is not signed with `{}`",
+                task.contract.task_type.as_str(),
+                self.ring
             ));
         }
         Ok(())
@@ -399,17 +410,17 @@ impl Descriptor {
         if !own(self.ring) {
             return refused("ring", self.ring);
         }
-        if let Some(contract) = self.task
-            && !own(contract.task_type.as_str())
+        if let Some(task) = self.task_type()
+            && !own(task.as_str())
         {
-            return refused("task", contract.task_type.as_str());
+            return refused("task", task.as_str());
         }
         Ok(())
     }
 
     /// The task that ships it, when one does.
     pub fn task_type(&self) -> Option<TaskType> {
-        self.task.map(|contract| contract.task_type)
+        self.task.map(|task| task.contract.task_type)
     }
 
     /// The digest of the fields a change of which makes a new descriptor version: everything

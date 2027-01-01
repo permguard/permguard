@@ -41,7 +41,8 @@ is cut.
   `TaskType` is a name; `Task` says which role provides it; `permguard_host::tasks::contracts::Contracts` takes the place of `Capabilities`.
   What serves a task states its contract, `permguard_decisions::stream::DECISIONS_SHIP` and its like, and the memberships state Permguard's five in `permguard_host::membership::contracts`.
   A Host built by hand is given the contracts it knows with `Host::builder().contracts(..)`, those of `permguard_host::membership::contracts::contracts()` for the memberships of Permguard; without them it registers no Plane that declares a task of Permguard.
-  A contract names no key set any more: a stream's descriptor says the ring its batches are signed under, so a descriptor is no longer refused for a ring its task's contract does not name.
+  A contract names no key set any more: what serves the task says it beside the contract, with `Contract::signed_under`.
+  A descriptor whose ring is not the one its task is signed under is refused as before.
   No signed record changes: those in force read, sign and verify as before.
 - **For Rust callers, an audit engine is opened with the actions it records.**
   `audit::Engine::open`, `Mutations::open_offline` and what a shared backend opens offline take the registry.
@@ -84,7 +85,7 @@ is cut.
   The batch `typ`, the record domain, the ring and the task of a stream of another repository's Plane are named under that Plane, `<plane>.<name>`; those of Permguard's Planes stay the registered ones, and any other is refused.
   `StreamDescriptor` has a field more, `stream`: the name `<plane>/<type>` the stream is opened, shipped and read under; `identity` stays what discovery publishes.
   What a Plane hands over is a `permguard_host::streams::Served`: its producers and its consumers, each read by the Operations API through `Inspect`, and `Reads` puts several together.
-  `Descriptor::task` of `permguard-stream` is the contract of the task that ships the stream, a `&'static Contract`, before the name of a task.
+  `Descriptor::task` of `permguard-stream` is the task that ships the stream as its provider signs it, a `SignedTask`, before the name of a task.
   The start is refused when a Plane opens a stream it does not declare, one on the side it does not declare, one twice, or one under a key set it does not declare.
   A Plane that opens a producer of a stream it declares as consumed, or the other way round, declares the other side too with `Declaration::keeps_stream_side`.
   A Plane that runs in no space reads what it keeps itself, never what another Plane does: `HostBuilder::plane_streams` takes the place of `HostBuilder::streams`, and names the Plane.

@@ -16,9 +16,11 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Resource;
 use permguard_core::domains::{digest, protected};
 use permguard_core::keys::Jwk;
+use permguard_host::composition::RingId;
 use permguard_host::identity::{Identity, Suite, directories, is_provisioned};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::{Policy, Ring};
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::rings::{DATA_ATTEST, HOST_OPERATIONS};
 
@@ -75,7 +77,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
+        task: Some(DECISIONS_SHIP.signed_under(RingId::new(DATA_ATTEST))),
     }
 }
 

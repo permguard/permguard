@@ -5,11 +5,14 @@
 //! is, and the ones a Host knows with the sides of them it takes.
 //!
 //! A contract says what a task is: its name and version, the role that provides it, the kind of
-//! membership a grant of it makes, and where its messages are defined. What its provider signs under
-//! is not said here: a stream names its ring, and a Plane declares the ones it keeps. The
-//! capability that serves a task states it, and declares the side it takes with
+//! membership a grant of it makes, and where its messages are defined. The capability that serves a
+//! task states it, and declares the side it takes with
 //! [`crate::composition::Declaration::task`]; the memberships state those they read in a grant.
 //! None is named here.
+//!
+//! The ring its provider signs under is no part of a contract, since the memberships that grant the
+//! task know no Plane's ring: the capability says it beside the contract ([`SignedTask`]), and a
+//! stream sealed under another is refused when it is registered.
 //!
 //! [`Contracts`] holds both, built once by the composition. A task no contract states is refused
 //! where it enters, naming it ([`Contracts::known`]): a grant, an approval, a join, and the
@@ -19,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use crate::composition::RingId;
 use permguard_host_core::manifest::{Role, Task, TaskType};
 use permguard_host_core::records::RecordError;
 
@@ -126,6 +130,22 @@ impl Contract {
             ContractRole::Consumer => self.provider.other(),
         }
     }
+
+    /// This task, whose provider signs what it sends under `ring`.
+    pub const fn signed_under(&'static self, ring: RingId) -> SignedTask {
+        SignedTask {
+            contract: self,
+            ring,
+        }
+    }
+}
+
+/// A task as the capability that serves it states it: its contract, and beside it the ring its
+/// provider signs what it sends under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedTask {
+    pub contract: &'static Contract,
+    pub ring: RingId,
 }
 
 /// Two contracts that state one task differently: a version stated twice, or two versions whose

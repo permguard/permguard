@@ -11,8 +11,9 @@ use permguard_core::domains::{digest, protected};
 use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::CarriedFrom;
+use permguard_host::composition::RingId;
 use permguard_host::streams;
-use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host::tasks::contracts::{Contract, MembershipKind, SignedTask};
 use permguard_host_core::manifest::{Role, TaskType};
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
@@ -33,6 +34,9 @@ pub static EVENTS_SHIP: Contract = Contract {
     kind: Some(MembershipKind::PERMGUARD),
     messages: "7-contracts/4-contract-evidence-events.md: event evidence batches",
 };
+
+/// The same, as the Data Plane that ships the journal signs it.
+pub static EVENTS_SHIP_SIGNED: SignedTask = EVENTS_SHIP.signed_under(RingId::new(DATA_ATTEST));
 
 /// The task that hands a Data Plane what the others of its Control Plane recorded.
 pub static EVENTS_IMPORT: Contract = Contract {
@@ -58,8 +62,8 @@ pub fn descriptor() -> Descriptor {
         max_batch_records: 1000,
         retention: Retention::History,
         subscription_required: true,
-        ring: DATA_ATTEST,
-        task: Some(&EVENTS_SHIP),
+        ring: EVENTS_SHIP_SIGNED.ring.as_str(),
+        task: Some(EVENTS_SHIP_SIGNED),
     }
 }
 
