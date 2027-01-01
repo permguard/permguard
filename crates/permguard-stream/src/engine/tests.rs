@@ -11351,67 +11351,161 @@ fn a_record_gone_before_its_carry_is_stated_and_never_named_carried() {
     }
 }
 
+/// The `host.stream.run_unshipped` lines a test's thread logs: their count and their reason.
+#[derive(Clone, Default)]
+struct Unshipped(Arc<Mutex<Vec<(u64, String)>>>);
+
+#[derive(Default)]
+struct UnshippedLine {
+    name: String,
+    records: u64,
+    reason: String,
+}
+
+impl tracing::field::Visit for UnshippedLine {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "records" {
+            self.records = value;
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "event.name" => self.name = value.to_owned(),
+            "reason" => self.reason = value.to_owned(),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl tracing::Subscriber for Unshipped {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = UnshippedLine::default();
+        event.record(&mut line);
+        if line.name == "host.stream.run_unshipped"
+            && *event.metadata().level() == tracing::Level::WARN
+        {
+            self.0
+                .lock()
+                .expect("lock")
+                .push((line.records, line.reason));
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 /// What a Host running both Planes records while no membership exists follows
-/// `acknowledged_retention`: its own Control Plane holds it. What of it is still there when a
-/// membership comes is carried, and what is not is said, never counted as carried.
+/// `acknowledged_retention`. What of it is still there when a membership comes is carried, and
+/// what is not is never counted as carried: each process logs it once, apart where the local
+/// task's coordinator had refused it and nobody has it, and the stream list counts it. The
+/// operator's setting deleted it and nothing brings it back, so health never degrades for it.
 #[test]
 fn what_the_local_task_had_deleted_before_a_membership_is_said() {
     use permguard_host::composition::StreamAppender as _;
+    use permguard_host::streams::Inspect as _;
 
-    let host = Host::new("carry-own");
-    let here = Host::new("carry-own-h");
-    let coordinator = Host::new("carry-own-c");
-    let (own, consumer) = (consumer_on(&here), consumer_on(&coordinator));
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let resource = ledger(1).to_string();
     let local = local_subscribed(&covering);
     let new = subscribed_by(MEMBERSHIP, &covering, 1);
-    let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
-    producer
-        .open_run(&ledger(1), None)
-        .expect("opened by nobody");
-    producer.due(&local).expect("due");
-    let mut run = [0; 16];
-    for at in 0..3 {
-        run = producer
-            .append(&ledger(1), &format!("held-{at}"))
-            .expect("appended")
-            .run_id;
+    for refused in [false, true] {
+        let tag = format!("carry-own-{refused}");
+        let host = Host::new(&tag);
+        let here = Host::new(&format!("{tag}-h"));
+        let coordinator = Host::new(&format!("{tag}-c"));
+        let (own, consumer) = (consumer_on(&here), consumer_on(&coordinator));
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        producer
+            .open_run(&ledger(1), None)
+            .expect("opened by nobody");
+        producer.due(&local).expect("due");
+        for at in 0..3 {
+            producer
+                .append(&ledger(1), &format!("held-{at}"))
+                .expect("appended");
+        }
+        if refused {
+            producer.due(&local).expect("due");
+            let shipment = producer
+                .next(&local, &resource, 448 * 1024, u64::MAX)
+                .expect("next")
+                .expect("a batch");
+            producer
+                .dropped(&local, &resource, &shipment)
+                .expect("refused");
+        } else {
+            pump_as(&producer, &own, &host, &local);
+        }
+        assert!(collected(&producer) > 0, "no membership waits for it");
+        producer
+            .append(&ledger(1), &"kept".to_owned())
+            .expect("appended");
+        let before: Vec<[u8; 16]> = producer
+            .produced_runs(&ledger(1))
+            .expect("read")
+            .iter()
+            .map(|run| run.run)
+            .collect();
+        let listed = |producer: &Producer<Text>| -> Vec<Option<u64>> {
+            let view = producer.view().expect("read");
+            view.resources.iter().map(|held| held.collected).collect()
+        };
+        assert_eq!(listed(&producer), [None], "nothing it is late for yet");
+        let ended = if refused {
+            "ledger: nobody has them"
+        } else {
+            "once the local task was done with them"
+        };
+        let said = |producer: &Producer<Text>, lines: &Unshipped| {
+            assert!(producer.refused().expect("read").is_empty(), "{tag}");
+            assert_eq!(listed(producer), [Some(3)], "{tag}");
+            let lines = lines.0.lock().expect("lock");
+            assert_eq!(lines.len(), 1, "{tag}: {lines:?}");
+            assert_eq!(lines[0].0, 3, "{tag}");
+            assert!(
+                lines[0].1.contains("acknowledged_retention") && lines[0].1.ends_with(ended),
+                "{tag}: {lines:?}"
+            );
+        };
+        let lines = Unshipped::default();
+        tracing::subscriber::with_default(lines.clone(), || {
+            // The first append of the carry fails: the one after it, and a restart, say the same.
+            producer.carry_with(Arc::new(|_, _, _| Err("no space left".to_owned())));
+            assert_eq!(producer.due(&new).expect("due"), Vec::<String>::new());
+            assert!(producer.unread(&new)[0].ends_with("no space left"));
+            producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+            pump_as(&producer, &consumer, &host, &new);
+            producer.due(&new).expect("due");
+        });
+        assert_eq!(texts_past(&producer, &before), ["kept"]);
+        said(&producer, &lines);
+        drop(producer);
+        let producer = host.sealer();
+        producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+        let lines = Unshipped::default();
+        tracing::subscriber::with_default(lines.clone(), || {
+            producer.due(&new).expect("due");
+        });
+        said(&producer, &lines);
     }
-    pump_as(&producer, &own, &host, &local);
-    assert!(collected(&producer) > 0, "no membership waits for it");
-    producer
-        .append(&ledger(1), &"kept".to_owned())
-        .expect("appended");
-    let before: Vec<[u8; 16]> = producer
-        .produced_runs(&ledger(1))
-        .expect("read")
-        .iter()
-        .map(|run| run.run)
-        .collect();
-    // The first append of the carry fails: the one after it, and a restart, say the same.
-    producer.carry_with(Arc::new(|_, _, _| Err("no space left".to_owned())));
-    assert_eq!(producer.due(&new).expect("due"), Vec::<String>::new());
-    assert!(producer.unread(&new)[0].ends_with("no space left"));
-    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
-    let said = |producer: &Producer<Text>| {
-        let lost = lost_on_health(producer);
-        assert_eq!(lost.len(), 1, "{lost:?}");
-        assert!(
-            lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
-                && lost[0].contains("acknowledged_retention")
-                && lost[0].ends_with("once the local task was done with them"),
-            "{lost:?}"
-        );
-    };
-    pump_as(&producer, &consumer, &host, &new);
-    assert_eq!(texts_past(&producer, &before), ["kept"]);
-    said(&producer);
-    drop(producer);
-    let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
-    producer.due(&new).expect("due");
-    said(&producer);
 }
 
 /// A stream an identity reset retired counts what its membership's coordinator never had, in every

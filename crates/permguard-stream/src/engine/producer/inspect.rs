@@ -19,7 +19,7 @@ use super::super::anchor::{Anchor, anchor_in};
 use super::super::reads::{anchor_view, page_view, span_view};
 use super::super::{RecordCodec, StreamError};
 use super::seal::spans_of;
-use super::ship::{subscriptions_held, truncate_safe_of};
+use super::ship::{collected_records, subscriptions_held, truncate_safe_of};
 use super::{Physical, Producer, SubscriptionState};
 
 /// One run as the journal holds it: `(run, fence, last_seq, ended, claimed)`, `claimed` the
@@ -179,9 +179,12 @@ impl<C: RecordCodec> Inspect for Producer<C> {
                 Some(state) if state.unshipped.is_some() => "behind",
                 _ => "open",
             };
+            let collected =
+                collected_records(&writer.dir).map_err(|error: StreamError| error.to_string())?;
             resources.push(ResourceState {
                 resource: physical.key.resource.clone(),
                 state: state.to_owned(),
+                collected: (collected > 0).then_some(collected),
             });
         }
         // What an identity a reset retired left unshipped on this volume (BUG-0163).
@@ -192,6 +195,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             resources.push(ResourceState {
                 resource: retired.resource,
                 state: "retired".to_owned(),
+                collected: None,
             });
         }
         Ok(StreamView {

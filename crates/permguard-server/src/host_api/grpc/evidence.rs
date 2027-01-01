@@ -222,6 +222,7 @@ impl EvidenceService for Served {
                         .map(|resource| v1::StreamResource {
                             resource: resource.resource,
                             state: resource.state,
+                            collected: resource.collected,
                         })
                         .collect(),
                 })

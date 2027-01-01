@@ -640,6 +640,7 @@ impl Host for GrpcHost {
                         .map(|resource| ResourceState {
                             resource: resource.resource,
                             state: resource.state,
+                            collected: resource.collected,
                         })
                         .collect(),
                 })

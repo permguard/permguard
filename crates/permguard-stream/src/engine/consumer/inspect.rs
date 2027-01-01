@@ -66,6 +66,7 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
             resources.push(ResourceState {
                 resource: key.resource.clone(),
                 state: if forked { "forked" } else { "held" }.to_owned(),
+                collected: None,
             });
         }
         Ok(StreamView {

@@ -463,6 +463,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             resources: vec![permguard_host::api::streams::ResourceState {
                 resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
                 state: "open".to_owned(),
+                collected: Some(3),
             }],
         }])
     }

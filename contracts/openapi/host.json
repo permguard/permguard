@@ -12104,6 +12104,12 @@
             "type": "string",
             "description": "`open`, `forked`, `behind` (a drain left records unshipped), `held` (a consumer) or `retired` (an identity a reset retired left records no subscription acknowledged, which can never ship).",
             "x-grpc-field": "state"
+          },
+          "collected": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many records `operations.streams.acknowledged_retention` deleted before a membership covered the stream: no membership's coordinator is sent them. Absent when there are none.",
+            "x-grpc-field": "collected"
           }
         },
         "required": [

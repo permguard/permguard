@@ -523,8 +523,10 @@ const ACKNOWLEDGED: &str = "ACKNOWLEDGED";
 /// as [`Unheld`]: no coordinator gets them from this stream, and every process says so.
 const NOT_CARRIED: &str = "NOT_CARRIED";
 /// The records of a run no membership fenced that `acknowledged_retention` had deleted before a
-/// carry could read them, as [`Unheld`]: the local task was done with them, no membership's
-/// coordinator gets them from this stream, and every process says so.
+/// carry could read them, as [`Unheld`]: the local task was done with them and no membership's
+/// coordinator gets them from this stream. The operator's setting deleted them and nothing brings
+/// them back, so every process logs it and `host streams list` counts them, and health does not
+/// degrade for them.
 const COLLECTED: &str = "COLLECTED";
 /// The records the coordinator of the membership that fenced their run refused, as [`Unheld`]: it
 /// holds no such ledger. They are not sent again, and not taken for its own.
@@ -755,6 +757,15 @@ struct Unheld {
     first: u64,
     through: u64,
     records: u64,
+}
+
+/// How many records of `dir`'s stream `acknowledged_retention` deleted before a membership
+/// covered it, which no membership's coordinator is sent.
+pub(super) fn collected_records(dir: &Dir) -> Result<u64, StreamError> {
+    Ok(unheld(dir, COLLECTED)?
+        .iter()
+        .map(|collected| collected.records)
+        .sum())
 }
 
 /// What an error names an [`Unheld`].
@@ -1439,7 +1450,8 @@ impl<C: RecordCodec> Producer<C> {
     /// restart resumes where it stopped (BUG-0115). What there is to carry is judged now, the run
     /// ended: the run is named carried before its first record is, and one of which nothing is
     /// left to carry is named as its coordinator's, never as carried. A record the journal holds
-    /// no more is never counted as carried: it is stated, on the log and on health.
+    /// no more is never counted as carried: it is stated, on the log, and on health where a
+    /// membership's coordinator should have had it.
     fn carry_run(
         &self,
         physical: &Physical,
@@ -1681,15 +1693,44 @@ impl<C: RecordCodec> Producer<C> {
                 "of a membership that ended, and deleted before they were carried",
             );
         }
+        if collected.is_empty() {
+            return Ok(());
+        }
+        let refused = unheld(&physical.writer().dir, REFUSED_HERE)?;
         for lost in collected {
-            self.state_lost(
-                physical,
-                subscribed,
-                &lost.run,
-                lost.records,
-                "deleted under `acknowledged_retention` before a membership covered the stream, \
-                 once the local task was done with them",
-            );
+            // Of these the local task's coordinator had none either.
+            let nobody = refused
+                .iter()
+                .find(|refused| refused.run == lost.run)
+                .map_or(0, |refused| {
+                    (lost.through.min(refused.through) + 1)
+                        .saturating_sub(lost.first.max(refused.first))
+                        .min(refused.records)
+                        .min(lost.records)
+                });
+            for (records, reason) in [
+                (
+                    lost.records - nobody,
+                    "deleted under `acknowledged_retention` before a membership covered the \
+                     stream, once the local task was done with them",
+                ),
+                (
+                    nobody,
+                    "deleted under `acknowledged_retention` before a membership covered the \
+                     stream, and refused by the local task's coordinator, which held no such \
+                     ledger: nobody has them",
+                ),
+            ] {
+                let first = records > 0
+                    && self
+                        .collected
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert((lost.run, reason));
+                if first {
+                    self.warn_unshipped(physical, subscribed, &lost.run, records, reason);
+                }
+            }
         }
         Ok(())
     }
@@ -1728,6 +1769,17 @@ impl<C: RecordCodec> Producer<C> {
                 }
             }
         }
+        self.warn_unshipped(physical, subscribed, run, records, reason);
+    }
+
+    fn warn_unshipped(
+        &self,
+        physical: &Physical,
+        subscribed: &Subscribed<'_>,
+        run: &[u8; 16],
+        records: u64,
+        reason: &str,
+    ) {
         tracing::warn!(
             event.name = "host.stream.run_unshipped",
             component = "stream",

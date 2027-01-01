@@ -1313,6 +1313,9 @@ message StreamDescriptor {
 message StreamResource {
   string resource = 1;
   string state = 2;
+  // How many records `operations.streams.acknowledged_retention` deleted before a membership
+  // covered the stream: no membership's coordinator is sent them. Absent when there are none.
+  optional uint64 collected = 3;
 }
 // The query of a stream's frontier (WP-5.7a), under `streams.read` or `frontier.read` on
 // `resource`, which is authorized before anything else is read.

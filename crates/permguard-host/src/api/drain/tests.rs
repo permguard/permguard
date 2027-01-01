@@ -37,6 +37,7 @@ impl StreamReads for Shipped {
                 resources: vec![ResourceState {
                     resource: LEDGER.to_owned(),
                     state: "open".to_owned(),
+                    collected: None,
                 }],
             },
             // A stream nobody ships is not the drain's.
@@ -51,6 +52,7 @@ impl StreamReads for Shipped {
                 resources: vec![ResourceState {
                     resource: LEDGER.to_owned(),
                     state: "open".to_owned(),
+                    collected: None,
                 }],
             },
         ])

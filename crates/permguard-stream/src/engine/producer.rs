@@ -153,6 +153,9 @@ pub struct Producer<C> {
     /// The runs whose records no live membership ships, stated at WARN by this process
     /// (BUG-0105): each said once, and named on health while the process runs (BUG-0115).
     pub(crate) stated: Mutex<BTreeMap<[u8; 16], permguard_host::composition::RefusedShipping>>,
+    /// The runs whose records `acknowledged_retention` deleted before a membership covered their
+    /// stream, each said once at WARN by this process with why, and never on health.
+    pub(crate) collected: Mutex<std::collections::BTreeSet<([u8; 16], &'static str)>>,
     /// The streams whose seal or garbage collection found them corrupt, by resource, with why:
     /// named on health until a seal of the stream succeeds again (BUG-0116).
     pub(crate) corrupt: Mutex<BTreeMap<String, String>>,
@@ -194,6 +197,7 @@ impl<C: RecordCodec> Producer<C> {
             unverified: Mutex::new(BTreeMap::new()),
             failing: Mutex::new(BTreeMap::new()),
             stated: Mutex::new(BTreeMap::new()),
+            collected: Mutex::new(std::collections::BTreeSet::new()),
             corrupt: Mutex::new(BTreeMap::new()),
             closed: std::sync::atomic::AtomicBool::new(false),
             acknowledged_retention: None,
