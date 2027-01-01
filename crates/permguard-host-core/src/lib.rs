@@ -13,6 +13,7 @@
 //! | [`areas`]     | the names of the directories the storage library tells apart                       |
 //! | [`ids`]       | the ids a Host mints                                                               |
 //! | [`keys`]      | a key as whoever signs with it holds it: its provider, and a credential's held key |
+//! | [`manifest`]  | a membership's manifest as its coordinator signed it, and its parties and tasks     |
 //! | [`published`] | a Host identity as another Host published it, and its verification                 |
 //! | [`records`]   | the records of a Host identity, and the reading of a labelled map                  |
 //! | [`rings`]     | the names of the key rings                                                         |
@@ -31,6 +32,7 @@
 pub mod areas;
 pub mod ids;
 pub mod keys;
+pub mod manifest;
 pub mod published;
 pub mod records;
 pub mod rings;

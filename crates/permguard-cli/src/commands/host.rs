@@ -8,6 +8,7 @@
 //! the Host's security-mutation transaction (WP-3.6), recorded in the volume's audit trail; a
 //! mutation a crash left open is resolved before anything else.
 
+use permguard_host_core::manifest::Role;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -1900,8 +1901,8 @@ fn reset_plan(
             .iter()
             .map(|(id, held, step)| {
                 let peer = match held.role {
-                    permguard_host::membership::record::Role::Coordinator => &held.request.member,
-                    permguard_host::membership::record::Role::Member => &held.request.coordinator,
+                    Role::Coordinator => &held.request.member,
+                    Role::Member => &held.request.coordinator,
                 };
                 ResetPlanned {
                     membership_id: Uuid::from_bytes(*id).to_string(),

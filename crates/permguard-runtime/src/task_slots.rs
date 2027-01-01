@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use permguard_host::composition::Declaration;
-use permguard_host::membership::record::TaskType;
 use permguard_host::membership::task::{Deferred, TaskHandler, TaskHandlers};
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::TaskType;
 
 /// One slot for each task and version.
 pub(crate) type Slots = BTreeMap<(TaskType, u64), Arc<Deferred>>;
@@ -98,9 +98,10 @@ mod tests {
     use permguard_host::membership::contracts::{
         Contract, DECISIONS_SHIP, POLICY_MIRROR, ZONE_SECRETS,
     };
-    use permguard_host::membership::record::{ContractRole, Role};
+    use permguard_host::membership::record::ContractRole;
     use permguard_host::membership::task::TaskContext;
     use permguard_host::refusal::Refusal;
+    use permguard_host_core::manifest::Role;
 
     use super::*;
 

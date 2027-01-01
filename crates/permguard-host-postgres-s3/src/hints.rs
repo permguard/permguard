@@ -21,7 +21,7 @@ pub(crate) struct PostgresRelay {
 impl permguard_host::membership::watch::Relay for PostgresRelay {
     fn send(
         &self,
-        task_type: permguard_host::membership::record::TaskType,
+        task_type: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
         hint: &permguard_host::membership::record::WatchHint,
     ) {
@@ -78,7 +78,7 @@ impl permguard_host::membership::watch::Relay for PostgresRelay {
 /// What a hint travels as between instances: JSON, with the instance that sent it.
 fn hint_payload(
     origin: &str,
-    task_type: permguard_host::membership::record::TaskType,
+    task_type: permguard_host_core::manifest::TaskType,
     resource: &permguard_core::authz::Resource,
     hint: &permguard_host::membership::record::WatchHint,
 ) -> String {
@@ -98,11 +98,12 @@ fn hint_of(
     payload: &str,
     origin: &str,
 ) -> Option<(
-    permguard_host::membership::record::TaskType,
+    permguard_host_core::manifest::TaskType,
     permguard_core::authz::Resource,
     permguard_host::membership::record::WatchHint,
 )> {
-    use permguard_host::membership::record::{TaskType, WatchHint};
+    use permguard_host::membership::record::WatchHint;
+    use permguard_host_core::manifest::TaskType;
 
     let hint = serde_json::from_str::<serde_json::Value>(payload).ok()?;
     if hint["origin"].as_str() == Some(origin) {
@@ -125,7 +126,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_host::membership::record::{TaskType, WatchHint};
+    use permguard_host::membership::record::WatchHint;
+    use permguard_host_core::manifest::TaskType;
 
     /// A hint read back as it was sent, by another instance; the one that sent it reads nothing.
     #[test]

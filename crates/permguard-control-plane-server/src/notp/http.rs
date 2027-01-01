@@ -636,14 +636,14 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
+            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource: "plane/control".to_owned(),
             member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
-            limits: permguard_host::membership::record::Limits {
+            limits: permguard_host_core::manifest::Limits {
                 max_body_bytes: BOUND as u64,
                 max_concurrency: 1,
                 max_rate_per_minute: 60,
@@ -736,14 +736,14 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
+            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
             member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
-            limits: permguard_host::membership::record::Limits {
+            limits: permguard_host_core::manifest::Limits {
                 max_body_bytes: max_body_bytes as u64,
                 max_concurrency: 1,
                 max_rate_per_minute: 60,
@@ -879,14 +879,14 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host::membership::record::TaskType::POLICY_MIRROR,
+            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource,
             member: HostId::from_bytes([0x43; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
-            limits: permguard_host::membership::record::Limits {
+            limits: permguard_host_core::manifest::Limits {
                 max_body_bytes: 1 << 24,
                 max_concurrency: 1,
                 max_rate_per_minute: 60,
@@ -1482,9 +1482,8 @@ mod tests {
     /// and its new head and counter.
     #[tokio::test]
     async fn test_a_commit_hints_the_watches_of_its_ledger() {
-        use permguard_host::membership::record::{
-            Lease, Limits, TaskType, WatchHint, WatchRequest,
-        };
+        use permguard_host::membership::record::{Lease, WatchHint, WatchRequest};
+        use permguard_host_core::manifest::{Limits, TaskType};
 
         let hub = Arc::new(permguard_host::membership::watch::Hub::default());
         let hints = permguard_host::composition::Host::builder()

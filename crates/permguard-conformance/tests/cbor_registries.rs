@@ -11,6 +11,7 @@
 //! it; a tuple gains one trailing element, with the same expectation. A registry that drifts from
 //! the code, or a decoder that starts skipping what it does not know, fails here.
 
+use permguard_host_core::manifest::{MemberRecord, RestoreAnchor};
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
@@ -1435,11 +1436,13 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_core::authz::Selector;
     use permguard_host::membership::appraisal::Policy;
     use permguard_host::membership::record::{
-        Action, Admits, Approval, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry,
-        Grant, Joined, Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest,
-        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, Role, SpaceRef, Status,
-        Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
-        result_digest,
+        Action, Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, Lease,
+        LeaseAnswer, LeaseRequest, MembershipAnswer, MembershipRequest, OperatorApproval, Pending,
+        TaskAnswer, TaskMessage, chain, evidence_bytes,
+    };
+    use permguard_host_core::manifest::{
+        AssuranceBinding, Claim, LeasePolicy, Limits, Manifest, Role, SpaceRef, Status, Task,
+        TaskType, Verdict, result_bytes, result_digest,
     };
     use permguard_host_core::statement::RingStatement;
     use permguard_objects::crypto::suite::Suite;
@@ -1545,7 +1548,7 @@ fn membership_samples() -> Vec<Sample> {
         issued_at: 1_800_000_000,
         not_after: 1_831_536_000,
         status: Status::Active,
-        restore: (epoch > 1).then_some(permguard_host::membership::record::RestoreAnchor {
+        restore: (epoch > 1).then_some(RestoreAnchor {
             plan_id: [0xA1; 16],
             previous_boot_id: [0xB0; 16],
             at: 1_799_999_000,
@@ -1596,7 +1599,7 @@ fn membership_samples() -> Vec<Sample> {
     };
     let pending = |optional: bool| Pending {
         capabilities: vec![permguard_host::membership::record::Capability {
-            task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+            task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
             version: 1,
             role: permguard_host::membership::record::ContractRole::Provider,
         }],
@@ -2155,7 +2158,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
@@ -2183,7 +2186,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
@@ -2204,7 +2207,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![permguard_host::membership::record::Capability {
-                    task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
@@ -4578,8 +4581,8 @@ fn zone_tuple() -> zone::Tuple {
 }
 
 /// A member record (iteration 02, WP-10.1).
-fn member_record() -> permguard_host::membership::record::MemberRecord {
-    permguard_host::membership::record::MemberRecord {
+fn member_record() -> MemberRecord {
+    MemberRecord {
         member_id: HostId::from_bytes([
             0x01, 0x9a, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x6d,

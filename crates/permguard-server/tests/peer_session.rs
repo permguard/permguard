@@ -115,7 +115,7 @@ async fn exchange(connection: &mut Connection, frames: Vec<Frame>, answers: usiz
 
 /// A side running a Control Plane and a Data Plane with no membership task of its own.
 fn contracts() -> permguard_host::membership::contracts::Contracts {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     permguard_host::membership::contracts::testing::acting([
         (TaskType::DECISIONS_SHIP, Role::Coordinator),
@@ -724,7 +724,7 @@ async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
 /// endpoint is refused, never passed over; none reachable is said.
 #[tokio::test]
 async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_connect() {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("endpoints");
     let trusted = Trusted::new();
@@ -862,7 +862,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     use permguard_host::api::members::{
         ApproveMember, ChangeMember, PlanMemberRevoke, RunMemberRevoke, SyncMembership,
     };
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("membership");
     let trusted = Trusted::new();
@@ -1037,7 +1037,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
 async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     use permguard_host::api::members::ApproveMember;
     use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("member-reset");
     let trusted = Trusted::new();
@@ -1294,7 +1294,7 @@ struct Acting<'a> {
 }
 
 fn acting(side: &Side) -> Acting<'_> {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
     Acting {
         side,
         contracts: permguard_host::membership::contracts::testing::acting([(
@@ -1388,7 +1388,7 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
 /// and none past `max_instances`; a grant revoked revokes the memberships under it.
 #[tokio::test]
 async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("join-at-start");
     let trusted = Trusted::new();
@@ -1615,7 +1615,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
 #[tokio::test]
 async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
     use permguard_host::membership::MembershipError;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("reset-fence");
     let trusted = Trusted::new();
@@ -1693,7 +1693,7 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
 #[tokio::test]
 async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_emergency_one() {
     use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("reset-orphan");
     let trusted = Trusted::new();
@@ -1805,7 +1805,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
 async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it() {
     use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::member::Member;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("task-session");
     let trusted = Trusted::new();
@@ -2056,7 +2056,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
     use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::MembershipError;
     use permguard_host::membership::member::Member;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("expired-member");
     let trusted = Trusted::new();
@@ -2239,7 +2239,7 @@ fn evidence_degraded(side: &Side) -> bool {
 /// ride the session kept open.
 #[tokio::test]
 async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pass() {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("continuous");
     let trusted = Trusted::new();
@@ -2386,7 +2386,7 @@ async fn a_member_keeps_shipping_after_its_rotation_and_its_coordinators_restart
 /// says and the member ships a third record.
 async fn ships_across_rotations(after: CoordinatorAfter) {
     use permguard_host::api::identity::RotateIdentity;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch(match after {
         CoordinatorAfter::Rotates => "rotations",
@@ -2561,7 +2561,7 @@ fn producer_acked(
 #[tokio::test]
 async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     use permguard_core::Drained;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("drain-f28");
     let trusted = Trusted::new();
@@ -2750,7 +2750,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 #[tokio::test]
 async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     use permguard_core::Drained;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("ship-past-frame");
     let trusted = Trusted::new();
@@ -2834,7 +2834,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
 /// WP-5.8: a Host that ships no stream drains complete at once, whatever its deadline.
 #[tokio::test]
 async fn a_host_shipping_no_stream_drains_complete() {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("drain-no-stream");
     let trusted = Trusted::new();
@@ -2873,7 +2873,7 @@ async fn moved(
     follows: &Side,
     still: &Side,
 ) -> Side {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     member.stop().await;
     let member = streaming_side(
@@ -2931,7 +2931,7 @@ fn revocation_reasons(side: &Side) -> Vec<String> {
 /// not answer, the records stay in the trail, their count audited, and the new one is joined.
 #[tokio::test]
 async fn a_control_replace_changes_nothing_until_its_streams_drain() {
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("control-replace");
     let trusted = Trusted::new();
@@ -3119,7 +3119,7 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
 #[tokio::test]
 async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     use permguard_host::api::members::{ApproveMember, ReleaseControl, SyncMembership};
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("control-release");
     let trusted = Trusted::new();
@@ -3298,7 +3298,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
 #[tokio::test]
 async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     use permguard_host::api::members::{ApproveMember, SyncMembership, TaskView};
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     let root = scratch("mirror-tasks");
     let trusted = Trusted::new();
@@ -3507,7 +3507,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
 async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to() {
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_host::composition::Declaration;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
     use permguard_runtime::Composition;
     use permguard_server::plane::factories::{key_manager_for, secret_store_for};
 

@@ -433,10 +433,11 @@ sections:
   "1-architecture/3-architecture-server-host-membership.md#model":
     paths:
       - crates/permguard-host/src/membership/record.rs
+      - crates/permguard-host-core/src/manifest.rs
       - crates/permguard-host/src/membership/contracts.rs
       - crates/permguard-host/src/composition.rs
     tests:
-      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
+      - crates/permguard-host-core/src/manifest/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
       - crates/permguard-host/src/membership/contracts/tests.rs::every_task_of_permguard_has_one_contract_with_its_provider_and_kind
       - crates/permguard-host/src/composition.rs::a_task_contract_is_declared_by_one_plane_alone
       - crates/permguard-host/src/composition.rs::no_plane_claims_a_contract_the_host_serves
@@ -470,10 +471,11 @@ sections:
   "1-architecture/3-architecture-server-host-membership.md#manifest-and-key-bootstrap":
     paths:
       - crates/permguard-host/src/membership/record.rs
+      - crates/permguard-host-core/src/manifest.rs
       - crates/permguard-host/src/membership/mod.rs
       - crates/permguard-host/src/membership/member.rs
     tests:
-      - crates/permguard-host/src/membership/record/tests.rs::a_manifest_names_its_predecessor_except_at_genesis_and_a_lease_policy_orders_its_clocks
+      - crates/permguard-host-core/src/manifest/tests.rs::a_manifest_names_its_predecessor_except_at_genesis_and_a_lease_policy_orders_its_clocks
       - crates/permguard-host/src/membership/tests.rs::same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused
       - crates/permguard-host/src/membership/tests.rs::a_member_refuses_a_genesis_wider_than_its_request
       - crates/permguard-host/src/membership/tests.rs::a_member_refuses_a_manifest_already_past_its_not_after
@@ -483,6 +485,7 @@ sections:
     paths:
       - crates/permguard-host/src/membership/appraisal.rs
       - crates/permguard-host/src/membership/record.rs
+      - crates/permguard-host-core/src/manifest.rs
       - crates/permguard-host/src/api/members.rs
     tests:
       - crates/permguard-host/src/membership/appraisal/tests.rs::every_required_control_is_recorded_with_the_class_accepted
@@ -504,10 +507,11 @@ sections:
   "1-architecture/3-architecture-server-host-membership.md#state-and-durable-transitions":
     paths:
       - crates/permguard-host/src/membership/record.rs
+      - crates/permguard-host-core/src/manifest.rs
       - crates/permguard-host/src/membership/mod.rs
       - crates/permguard-host/src/membership/reset.rs
     tests:
-      - crates/permguard-host/src/membership/record/tests.rs::only_the_transitions_of_the_table_are_allowed
+      - crates/permguard-host-core/src/manifest/tests.rs::only_the_transitions_of_the_table_are_allowed
       - crates/permguard-host/src/api/members/tests.rs::a_pending_membership_is_rejected_by_a_genesis_and_is_never_resumed_into_activity
       - crates/permguard-host/src/membership/tests.rs::recovery_sees_the_operation_that_wrote_a_membership_and_no_other
       - crates/permguard-host/src/membership/tests.rs::every_membership_action_is_a_registered_mutation
@@ -5296,7 +5300,7 @@ sections:
       - crates/permguard-host/src/composition.rs
     tests:
       - crates/permguard-host/src/membership/tests.rs::a_member_records_one_control_coordinator
-      - crates/permguard-host/src/membership/record/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
+      - crates/permguard-host-core/src/manifest/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
       - crates/permguard-host/src/membership/tests.rs::a_second_control_coordinator_receives_no_enrollment
   "1-architecture/3-architecture-server-host-membership.md#what-unique-means":
     paths:

@@ -12,8 +12,9 @@ use permguard_core::authz::{Resource, Selector};
 use permguard_objects::digest::Digest;
 
 use super::*;
-use crate::membership::record::{
-    AssuranceBinding, LeasePolicy, Limits, Manifest, SpaceRef, Status, Task, TaskType, Verdict,
+use permguard_host_core::manifest::{
+    AssuranceBinding, LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task,
+    TaskType, Verdict, result_digest,
 };
 
 /// The id the test verifier is registered under.
@@ -108,7 +109,7 @@ fn task(id: &str, requirements: &[Control]) -> Task {
         version: 1,
         task_id: id.to_owned(),
         task_type: TaskType::DECISIONS_SHIP,
-        provider: crate::membership::record::Role::Member,
+        provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,
@@ -192,7 +193,7 @@ fn manifest(tasks: Vec<Task>, binding: Option<AssuranceBinding>) -> Manifest {
         not_after: NOW + 365 * 86_400,
         status: Status::Active,
         restore: None,
-        member_record: crate::membership::record::MemberRecord::test(),
+        member_record: MemberRecord::test(),
     }
 }
 
@@ -280,7 +281,7 @@ fn every_required_control_is_recorded_with_the_class_accepted() {
     assert_eq!(binding.expires_at, NOW + 3600);
     assert_eq!(
         binding.result_digest,
-        crate::membership::record::result_digest(
+        result_digest(
             &binding.member,
             &binding.task_ids,
             &binding.policy_revision,

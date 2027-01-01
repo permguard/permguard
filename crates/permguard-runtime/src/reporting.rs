@@ -38,9 +38,9 @@ use permguard_host::inventory::{
     Report, SpaceHoldings, SpaceReport, TenantServed, Usage,
 };
 use permguard_host::membership::Sides;
-use permguard_host::membership::record::Role;
 use permguard_host::platform::HeldPlatform;
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::Role;
 
 /// The reports and heartbeats sent, by outcome: `ok`, `refused`.
 pub const REPORTS: Metric = Metric::counter(

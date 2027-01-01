@@ -38,9 +38,10 @@ use permguard_objects::cose::Sign1;
 use serde::{Deserialize, Serialize};
 
 use super::grants::GrantStatus;
-use super::record::{Entry, Kind, Manifest, Status, chain, manifest_digest};
+use super::record::{Entry, Kind, chain};
 use super::store::MemberStore;
 use super::{MembershipError, State, Succession, apply, replay, succession};
+use permguard_host_core::manifest::{Manifest, Status, manifest_digest};
 
 /// The record of every journal entry one operation of a coordinating side wrote, whole, with the
 /// space's `security_seq`: what `restore reconcile` replays.

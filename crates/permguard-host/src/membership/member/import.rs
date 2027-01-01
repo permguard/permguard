@@ -32,8 +32,8 @@ use crate::membership::MembershipError;
 use crate::membership::import::{
     FORK, Gap, MAX_GAPS, Origins, RETENTION, Request, State, UNVERIFIABLE, verify_origins,
 };
-use crate::membership::record::{Role, Status, TaskType};
 use crate::operations::journal::Initiator;
+use permguard_host_core::manifest::{Role, Status, TaskType};
 
 /// The most batches one pass imports of one ledger: a member far behind catches up over several
 /// passes.

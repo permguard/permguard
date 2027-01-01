@@ -29,9 +29,9 @@ use super::{
     invalid, refusal_of,
 };
 use crate::membership::AUDIT_REVOKED;
-use crate::membership::record::Status;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Failure};
+use permguard_host_core::manifest::{Role, Status};
 
 /// How long a replace waits for its streams to drain unless told otherwise.
 pub const DRAIN_TIMEOUT_DEFAULT: Duration = Duration::from_secs(60);
@@ -513,7 +513,7 @@ impl HostApi {
             .memberships()
             .into_iter()
             .filter(|(_, held)| {
-                held.role == crate::membership::record::Role::Member
+                held.role == Role::Member
                     && !held.status.is_terminal()
                     && held.request.coordinator.identifier != control.identifier
             })

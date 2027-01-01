@@ -20,11 +20,14 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_host::identity::{self, Identity, Suite};
 use permguard_host::keys::ring::{Policy, Ring};
-use permguard_host::membership::record::{EnrollRequest, Limits, Role, Status, Task, TaskType};
-use permguard_host::membership::{self, Coordinator, Enrolling, Offered, REANCHOR_EPOCHS, Store};
+use permguard_host::membership::record::EnrollRequest;
+use permguard_host::membership::{self, Coordinator, Enrolling, Offered, Store};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::restore::{Marker, Mode, RestoreStore as _};
+use permguard_host_core::manifest::{
+    Limits, REANCHOR_EPOCHS, Role, SpaceRef, Status, Task, TaskType,
+};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::members::PostgresMembers;
@@ -123,8 +126,8 @@ impl Host {
     }
 
     /// This Host's Data Plane space as a membership's member.
-    fn space_ref(&self) -> membership::record::SpaceRef {
-        membership::record::SpaceRef {
+    fn space_ref(&self) -> SpaceRef {
+        SpaceRef {
             identifier: identifier(DATA_PLANE),
             host_id: self.identity.host_id(),
             plane_id: DATA_SPACE,

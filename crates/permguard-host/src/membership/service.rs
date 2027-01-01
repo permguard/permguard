@@ -25,9 +25,7 @@ use permguard_core::codes;
 use permguard_core::identifier::Uuid;
 
 use super::contracts::Contracts;
-use super::record::{
-    Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending, Status,
-};
+use super::record::{Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending};
 use super::{
     APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Coordinator, DOMAIN, ENROLL, Enrolling,
     MembershipError, Offered, REVOKE_PEER, Store,
@@ -40,6 +38,7 @@ use crate::refusal::Refusal;
 use crate::session::record::{EXPORTER_BYTES, Operation};
 use crate::session::{Member, Service, Session};
 use crate::time::TimeGuard;
+use permguard_host_core::manifest::{Role, Status};
 use permguard_host_core::published::Verified;
 
 /// The coordinator's side of the memberships, as a session serves it.
@@ -135,8 +134,7 @@ impl Coordinating {
     pub(super) fn member_of(&self, id: &[u8; 16], member: &Member) -> Result<(), Refusal> {
         match self.store.membership(id) {
             Some(held)
-                if held.role == super::record::Role::Coordinator
-                    && !held.request.member.is(member) =>
+                if held.role == Role::Coordinator && !member.is_party(&held.request.member) =>
             {
                 Err(refusal(
                     codes::common::FORBIDDEN,

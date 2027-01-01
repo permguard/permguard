@@ -26,10 +26,10 @@ pub trait Joined: Send + Sync {
 
 /// Whether a membership in `role` and `status` makes its Host joined.
 pub fn joins(
-    role: crate::membership::record::Role,
-    status: crate::membership::record::Status,
+    role: permguard_host_core::manifest::Role,
+    status: permguard_host_core::manifest::Status,
 ) -> bool {
-    use crate::membership::record::{Role, Status};
+    use permguard_host_core::manifest::{Role, Status};
 
     role == Role::Member && matches!(status, Status::Active | Status::Suspended)
 }
@@ -286,7 +286,7 @@ mod tests {
     /// is used. A pending one, or one that ended, is not; a coordinator's never is.
     #[test]
     fn a_member_is_joined_while_its_membership_is_active_or_suspended() {
-        use crate::membership::record::{Role, Status};
+        use permguard_host_core::manifest::{Role, Status};
 
         assert!(joins(Role::Member, Status::Active));
         assert!(joins(Role::Member, Status::Suspended));

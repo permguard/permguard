@@ -24,9 +24,10 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Principal;
 use permguard_core::identifier::Uuid;
 
-use super::record::{Approval, EnrollRequest, Grant, Joined, Kind, Pending, Role, Status};
+use super::record::{Approval, EnrollRequest, Grant, Joined, Kind, Pending};
 use super::{Coordinator, Enrolling, MembershipError, State, Store, check_tasks, fresh_id, rank};
 use crate::operations::mutation::Applying;
+use permguard_host_core::manifest::{Role, SpaceRef, Status, Task};
 
 /// A grant's own status: what its suspension, resumption or revocation left. An expiry is read at
 /// `now`, never written.
@@ -90,7 +91,7 @@ pub struct NewGrant {
     pub parent: Option<[u8; 16]>,
     pub admits: super::record::Admits,
     pub selector: permguard_core::authz::Selector,
-    pub tasks: Vec<super::record::Task>,
+    pub tasks: Vec<Task>,
     pub approval: Approval,
     pub auto_approve_limit: Option<u64>,
     pub max_instances: Option<u64>,
@@ -211,11 +212,7 @@ fn standing(state: &State, id: &[u8; 16], now: u64) -> Result<Standing, Membersh
 
 /// Refused when one more instance under `id` would pass the `max_instances` of a grant of its
 /// lineage, the instances under it counted once each, whichever grant below admitted them.
-fn check_instances(
-    state: &State,
-    id: &[u8; 16],
-    member: &super::record::SpaceRef,
-) -> Result<(), MembershipError> {
+fn check_instances(state: &State, id: &[u8; 16], member: &SpaceRef) -> Result<(), MembershipError> {
     for held in lineage(state, id)? {
         let Some(limit) = held.grant.max_instances else {
             continue;
@@ -544,7 +541,7 @@ impl Store {
         if self.host_revoked(&peer.host_id) {
             return Err(refused("the Authority Plane revoked this Host"));
         }
-        if !request.member.is(enrolling.member)
+        if !enrolling.member.is_party(&request.member)
             || request.member.epoch != peer.epoch
             || request.member.fingerprint != peer.first_fingerprint()
         {
@@ -569,7 +566,7 @@ impl Store {
                 held.role == Role::Coordinator
                     && !held.status.is_terminal()
                     && held.request.grant_id == *grant_id
-                    && held.request.member.is(enrolling.member)
+                    && enrolling.member.is_party(&held.request.member)
             }) {
                 plan.held.push(Joined {
                     membership_id: *id,

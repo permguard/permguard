@@ -4,11 +4,12 @@
 #![allow(clippy::expect_used)]
 
 use super::*;
-use crate::membership::record::{Admits, Task, TaskType};
+use crate::membership::record::Admits;
 use crate::membership::tests::{
     Host, decisions, enroll, enrolling, grant_with, maker, new_grant, request,
 };
 use permguard_core::authz::Selector;
+use permguard_host_core::manifest::{Task, TaskType};
 
 const DAY: u64 = 86_400;
 

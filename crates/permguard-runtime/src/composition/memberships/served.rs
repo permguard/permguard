@@ -664,8 +664,9 @@ mod tests {
 
     use permguard_core::authz::Resource;
     use permguard_host::composition::ArrivalRelay;
-    use permguard_host::membership::record::{TaskType, WatchHint};
+    use permguard_host::membership::record::WatchHint;
     use permguard_host::membership::watch::Relay;
+    use permguard_host_core::manifest::TaskType;
 
     use super::*;
     use crate::streams::tests::Empty;

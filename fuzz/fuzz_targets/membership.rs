@@ -8,7 +8,8 @@ use std::str::FromStr;
 use libfuzzer_sys::fuzz_target;
 
 use permguard_core::assurance::EvidenceClass;
-use permguard_host::membership::record::{Action, Admits, Approval, ContractRole, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind, LastSession, Lease, LeaseAnswer, LeaseRequest, Manifest, MembershipAnswer, MembershipRequest, Pending, ProgressAnswer, ReplayEntry, Role, Status, TaskAnswer, TaskMessage, TaskProgress, TaskType, Verdict, WatchEvent, WatchRequest};
+use permguard_host::membership::record::{Action, Admits, Approval, ContractRole, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind, LastSession, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer, MembershipRequest, Pending, ProgressAnswer, ReplayEntry, TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest};
+use permguard_host_core::manifest::{Manifest, Role, Status, TaskType, Verdict};
 use permguard_host_core::statement::RingStatement;
 use permguard_host::membership::import;
 use permguard_host::registration::record::{

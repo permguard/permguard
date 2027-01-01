@@ -35,6 +35,7 @@
 //! from the fingerprint the manifest names. Signer manifests of the streams
 //! (WP-5.x) are added by their packages; every resource receives the Host's rings.
 
+use permguard_host_core::manifest::{Status, manifest_digest};
 use std::fmt;
 use std::sync::Arc;
 
@@ -699,10 +700,7 @@ impl Source<'_> {
             let Some(presentation) = request.identity.clone() else {
                 continue;
             };
-            if manifest.status != membership::record::Status::Active
-                || manifest.not_after <= issued_at
-                || !covered
-            {
+            if manifest.status != Status::Active || manifest.not_after <= issued_at || !covered {
                 continue;
             }
             projected.push((
@@ -1368,7 +1366,7 @@ fn verify_peers(
         let payload = envelope
             .verify(suite, &public_key, protected::MEMBERSHIP_MANIFEST)
             .map_err(|error| BundleError::Signature(error.to_string()))?;
-        let pinned = membership::record::Manifest::decode(payload)?;
+        let pinned = permguard_host_core::manifest::Manifest::decode(payload)?;
         let id = pinned.membership_id;
         let fixed = entries
             .iter()
@@ -1376,8 +1374,7 @@ fn verify_peers(
             .ok_or_else(|| {
                 BundleError::Outside("a peer of a membership the frontier does not name".to_owned())
             })?;
-        if fixed.epoch != pinned.epoch
-            || membership::record::manifest_digest(manifest).raw() != &fixed.manifest_digest
+        if fixed.epoch != pinned.epoch || manifest_digest(manifest).raw() != &fixed.manifest_digest
         {
             return Err(BundleError::Outside(
                 "a peer manifest is not the one the frontier names".to_owned(),
@@ -1391,7 +1388,7 @@ fn verify_peers(
                 "a peer manifest names another coordinator".to_owned(),
             ));
         }
-        if pinned.status != membership::record::Status::Active {
+        if pinned.status != Status::Active {
             return Err(BundleError::Outside(
                 "a peer whose membership is not active".to_owned(),
             ));

@@ -487,7 +487,7 @@ fn objectives_checked(
     let alarms_after = declared
         .iter()
         .filter(|(declaration, config)| {
-            declaration.takes_part_as(permguard_host::membership::record::Role::Member)
+            declaration.takes_part_as(permguard_host_core::manifest::Role::Member)
                 && config.mirrors_enabled()
         })
         .map(|(_, config)| config.mirrors_stale_after())

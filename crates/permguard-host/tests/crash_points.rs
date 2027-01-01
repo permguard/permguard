@@ -2064,10 +2064,10 @@ mod membering {
     use permguard_core::authz::Selector;
     use permguard_host::membership::grants::NewGrant;
     use permguard_host::membership::record::{Admits, Approval};
-    use permguard_host::membership::record::{Limits, Role, Task, TaskType};
     use permguard_host::membership::{self, Memberships, Store};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
+    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
 
     const NOW: u64 = 1_800_000_000;
 

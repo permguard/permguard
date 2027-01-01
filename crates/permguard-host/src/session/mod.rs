@@ -53,6 +53,7 @@ use crate::keys::registry::Registry;
 use crate::refusal::Refusal;
 use crate::registration::keys::CredentialKey;
 use crate::time::TimeGuard;
+use permguard_host_core::manifest::SpaceRef;
 use permguard_host_core::published::{Presentation, Verified};
 
 use record::{EXPORTER_BYTES, Open, Operation, Proved, VERSION};
@@ -111,6 +112,16 @@ pub struct Member {
     pub host_id: HostId,
     pub plane_id: [u8; 16],
     pub boot_id: [u8; 16],
+}
+
+impl Member {
+    /// Whether `party` is this space, as a membership names it: the same identifier, Host and
+    /// plane id.
+    pub fn is_party(&self, party: &SpaceRef) -> bool {
+        self.identifier == party.identifier
+            && self.host_id == party.host_id
+            && self.plane_id == party.plane_id
+    }
 }
 
 /// What admits a session beside its token: the member's space, the Host identity its enrollment

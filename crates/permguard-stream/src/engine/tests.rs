@@ -5,6 +5,7 @@
 
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
+use permguard_host_core::manifest::{Limits, TaskType};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -4571,7 +4572,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         member: host.identity.host_id(),
         member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
-        limits: permguard_host::membership::record::Limits {
+        limits: Limits {
             max_body_bytes: 1 << 20,
             max_concurrency: 1,
             max_rate_per_minute: 60,
@@ -4628,7 +4629,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         member: host.identity.host_id(),
         member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
-        limits: permguard_host::membership::record::Limits {
+        limits: Limits {
             max_body_bytes: 1 << 20,
             max_concurrency: 1,
             max_rate_per_minute: 60,
@@ -4702,7 +4703,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         member: host.identity.host_id(),
         member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
-        limits: permguard_host::membership::record::Limits {
+        limits: Limits {
             max_body_bytes: 1 << 20,
             max_concurrency: 1,
             max_rate_per_minute: 60,
@@ -6652,16 +6653,11 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
 struct Kept(Option<u64>);
 
 impl permguard_host::streams::Retention for Kept {
-    fn seconds(
-        &self,
-        _: permguard_host::membership::record::TaskType,
-        _: &str,
-        _: &HostId,
-    ) -> Option<u64> {
+    fn seconds(&self, _: TaskType, _: &str, _: &HostId) -> Option<u64> {
         self.0
     }
 
-    fn receives(&self, _: permguard_host::membership::record::TaskType, _: &str) -> bool {
+    fn receives(&self, _: TaskType, _: &str) -> bool {
         false
     }
 }
@@ -12624,7 +12620,7 @@ fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
             .expect("a space's ring")
             .as_bytes(),
         request_id: "start".to_owned(),
-        limits: permguard_host::membership::record::Limits {
+        limits: Limits {
             max_body_bytes: 1 << 20,
             max_concurrency: 1,
             max_rate_per_minute: 60,

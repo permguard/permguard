@@ -150,12 +150,12 @@ pub(crate) mod tests {
     use permguard_host::composition::{
         ConsumedPage, ConsumedRun, MemberKeys, RunReceipt, StreamConsumerReads, Wake,
     };
-    use permguard_host::membership::record::TaskType;
     use permguard_host::membership::task::TaskHandler;
     use permguard_host::streams::descriptor::testing::produced;
     use permguard_host::streams::{
         Inspect, Pass, PassAudit, Passed, StreamDescriptor, StreamIngest,
     };
+    use permguard_host_core::manifest::TaskType;
 
     /// A consumer of the stream `<0>/<1>` that keeps nothing, and counts the batches it
     /// heard another instance took.

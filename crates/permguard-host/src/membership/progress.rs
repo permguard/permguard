@@ -13,9 +13,10 @@
 //! `last_session_at`. A report is stale once its `received_at` is older than the lease policy's
 //! `max_session_seconds`, or its epoch is no longer the membership's; silence changes nothing.
 
-use super::record::{KeptProgress, LastSession, Manifest, TaskProgress};
+use super::record::{KeptProgress, LastSession, TaskProgress};
 use super::store::Doc;
 use super::{MembershipError, Store};
+use permguard_host_core::manifest::Manifest;
 
 pub use super::files::PROGRESS as DIRECTORY;
 

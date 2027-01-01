@@ -32,11 +32,11 @@ use permguard_host::membership::Store;
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
-use permguard_host::membership::record::{Role, SpaceRef, TaskType};
 use permguard_host::session::Context;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::{Role, SpaceRef, TaskType};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_transport::Surface;

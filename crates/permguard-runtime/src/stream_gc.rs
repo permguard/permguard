@@ -14,9 +14,9 @@ use permguard_core::authz::Resource;
 use permguard_core::identifier::HostId;
 use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
 use permguard_host::audit::Engine;
-use permguard_host::membership::record::{Manifest, TaskType};
 use permguard_host::streams::{Pass, Passed, Retention};
 use permguard_host::time::TimeGuard;
+use permguard_host_core::manifest::{Manifest, TaskType};
 
 /// How often a pass runs; the first is at start.
 pub const PASS: Duration = Duration::from_secs(3600);
@@ -152,7 +152,7 @@ impl Retention for Memberships {
     }
 
     fn receives(&self, task: TaskType, resource: &str) -> bool {
-        use permguard_host::membership::record::{Role, Status};
+        use permguard_host_core::manifest::{Role, Status};
 
         self.manifests(|held| held.role == Role::Member && held.status == Status::Active)
             .is_some_and(|manifests| received(&manifests, task, resource))
@@ -201,7 +201,9 @@ mod tests {
     use super::*;
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::authz::Selector;
-    use permguard_host::membership::record::{LeasePolicy, Limits, SpaceRef, Status, Task};
+    use permguard_host_core::manifest::{
+        LeasePolicy, Limits, MemberRecord, SpaceRef, Status, Task,
+    };
 
     const PRODUCER: HostId = HostId::from_bytes([7; 16]);
 
@@ -265,7 +267,7 @@ mod tests {
             not_after: 2,
             status: Status::Active,
             restore: None,
-            member_record: permguard_host::membership::record::MemberRecord {
+            member_record: MemberRecord {
                 member_id: HostId::from_bytes([
                     0x01, 0x9a, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x6d,
                 ]),

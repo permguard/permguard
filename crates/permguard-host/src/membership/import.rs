@@ -40,8 +40,8 @@ use permguard_core::domains::protected;
 use permguard_objects::cbor::Value;
 use permguard_objects::cose::Sign1;
 
-use super::record::{Manifest, Status, TaskType};
 use super::{MembershipError, public_of};
+use permguard_host_core::manifest::{Manifest, Status, TaskType};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 use permguard_host_core::rings::CONTROL_ATTEST;
 

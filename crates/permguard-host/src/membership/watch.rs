@@ -19,11 +19,10 @@ use std::time::Duration;
 use permguard_core::authz::{Resource, Selector};
 use permguard_core::codes;
 
-use super::record::{
-    Lease, MAX_WATCH_KEYS, Status, TaskAnswer, TaskType, WatchEvent, WatchHint, WatchRequest,
-};
+use super::record::{Lease, MAX_WATCH_KEYS, TaskAnswer, WatchEvent, WatchHint, WatchRequest};
 use crate::refusal::Refusal;
 use crate::session::Watching;
+use permguard_host_core::manifest::{Status, TaskType};
 
 /// How long a quiet watch waits before it sends a heartbeat (owner decision).
 pub const HEARTBEAT: Duration = Duration::from_secs(15);

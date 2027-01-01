@@ -11,10 +11,13 @@ use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
 use permguard_core::identifier::{HostId, Uuid, ZoneId};
 use permguard_host::membership::record::{
-    Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, LeasePolicy, Limits,
-    Manifest, Pending, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
+    Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, Pending, chain,
 };
-use permguard_host::membership::record::{Capability, ContractRole, MessageKind, Role};
+use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
+use permguard_host_core::manifest::{
+    LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task, TaskType,
+    manifest_digest,
+};
 
 /// The member's one contract: the provider of `decisions.ship`, version 1 (WP-4.4).
 fn capability() -> Capability {
@@ -292,9 +295,8 @@ fn the_assurance_records_are_the_bytes_the_independent_generator_computed() {
 
     use permguard_core::assurance::{Control, EvidenceClass};
     use permguard_host::membership::appraisal::{Policy, nonce};
-    use permguard_host::membership::record::{
-        AssuranceBinding, Claim, OperatorApproval, Verdict, evidence_digest, result_digest,
-    };
+    use permguard_host::membership::record::{OperatorApproval, evidence_digest};
+    use permguard_host_core::manifest::{AssuranceBinding, Claim, Verdict, result_digest};
 
     let v = vectors();
     let a = &v["assurance"];
@@ -753,9 +755,9 @@ fn the_zone_secrets_records_are_the_bytes_the_independent_generator_computed() {
 }
 
 /// The member record the vectors sign (WP-10.1).
-fn member_record(v: &serde_json::Value) -> permguard_host::membership::record::MemberRecord {
+fn member_record(v: &serde_json::Value) -> MemberRecord {
     let id = hex(&v["member_record"]["member_id"]);
-    permguard_host::membership::record::MemberRecord {
+    MemberRecord {
         member_id: HostId::from_slice(&id).expect("16 bytes"),
         name: "dp-eu-1".to_owned(),
         groups: vec!["eu".to_owned()],

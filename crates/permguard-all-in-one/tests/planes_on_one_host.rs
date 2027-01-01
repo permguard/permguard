@@ -88,7 +88,7 @@ impl permguard_host::composition::ServingMembers for Members {
 #[test]
 fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_does() {
     use permguard_host::composition::ImportCheckpointV1;
-    use permguard_host::membership::record::TaskType;
+    use permguard_host_core::manifest::TaskType;
 
     let host = Host::builder()
         .ring(

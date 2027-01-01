@@ -48,10 +48,7 @@ use super::{Planned, rfc3339};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::contracts::Contracts;
 use crate::membership::member::{Connector, Member, Target};
-use crate::membership::record::{
-    AssuranceBinding, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef, Status,
-    Task, TaskType,
-};
+use crate::membership::record::OperatorApproval;
 use crate::membership::service::code_of;
 use crate::membership::{
     APPRAISE, APPROVE, AUDIT_APPRAISED, AUDIT_APPROVED, AUDIT_ASSURANCE_APPROVED,
@@ -63,6 +60,10 @@ use crate::membership::{
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+use permguard_host_core::manifest::{
+    AssuranceBinding, LeasePolicy, Limits, Manifest, Role, SpaceRef, Status, Task, TaskType,
+    Verdict,
+};
 use permguard_objects::cose::Sign1;
 
 mod control;
@@ -785,8 +786,7 @@ impl MemberView {
                 Role::Coordinator => viewing.appraisal.is_current(binding, viewing.now),
                 // The member cannot read its coordinator's policy: the verdict and the expiry.
                 Role::Member => {
-                    binding.verdict == crate::membership::record::Verdict::Accepted
-                        && viewing.now < binding.expires_at
+                    binding.verdict == Verdict::Accepted && viewing.now < binding.expires_at
                 }
             };
             AssuranceView::of(binding, current)
@@ -2563,7 +2563,7 @@ impl HostApi {
             if let Some(held) = memberships
                 .store
                 .membership(&membership_id)
-                .filter(|held| held.role == crate::membership::record::Role::Member)
+                .filter(|held| held.role == Role::Member)
             {
                 if held.status.is_terminal() {
                     return Err(refusal_of(MembershipError::Transition {
@@ -2689,7 +2689,7 @@ impl HostApi {
         let as_member = memberships
             .store
             .membership(&membership_id)
-            .is_some_and(|held| held.role == crate::membership::record::Role::Member);
+            .is_some_and(|held| held.role == Role::Member);
         let asked = if as_member
             && presented().is_ok()
             && memberships
@@ -3307,7 +3307,7 @@ impl HostApi {
     }
 
     pub(crate) fn ended_memberships_in(&self, memberships: &MembershipService) -> Vec<String> {
-        use crate::membership::record::{Role, Status};
+        use permguard_host_core::manifest::{Role, Status};
 
         memberships
             .store
@@ -3337,9 +3337,7 @@ impl HostApi {
         let mut tasks = Vec::new();
         // An ignored `control` membership follows no mirror (iteration 05, decision C6).
         for (membership_id, held) in memberships.store.memberships_in_force() {
-            if held.role != crate::membership::record::Role::Member
-                || held.status != crate::membership::record::Status::Active
-            {
+            if held.role != Role::Member || held.status != Status::Active {
                 continue;
             }
             // The nil id is the local task's (WP-7.7): a membership minted with it is never
@@ -3357,7 +3355,7 @@ impl HostApi {
                 continue;
             };
             for task in &manifest.tasks {
-                if task.task_type != crate::membership::record::TaskType::POLICY_MIRROR {
+                if task.task_type != TaskType::POLICY_MIRROR {
                     continue;
                 }
                 // A mirror runs over the zone or the ledger its selector names.

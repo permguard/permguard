@@ -22,6 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{HostId, Uuid, host_id};
+use permguard_host_core::manifest::Role;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -98,8 +99,8 @@ pub struct ResetMembership {
 impl ResetMembership {
     fn of(id: &[u8; 16], held: &Held, step: Step) -> Self {
         let peer = match held.role {
-            crate::membership::record::Role::Coordinator => &held.request.member,
-            crate::membership::record::Role::Member => &held.request.coordinator,
+            Role::Coordinator => &held.request.member,
+            Role::Member => &held.request.coordinator,
         };
         Self {
             membership_id: Uuid::from_bytes(*id).to_string(),

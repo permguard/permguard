@@ -41,7 +41,7 @@ use permguard_external_plane_fixture::receipts::Receipts;
 use permguard_external_plane_fixture::reports::{self, REPORT, Report};
 use permguard_external_plane_fixture::{FixturePlane, PLANE, edition};
 use permguard_host::composition::{Backend, Host, Opening, RingCustody};
-use permguard_host::membership::record::Limits;
+use permguard_host_core::manifest::Limits;
 use permguard_host::membership::task::{Deferred, TaskContext, TaskHandler as _};
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::plane::{PlaneModule as _, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};

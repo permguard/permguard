@@ -9,6 +9,7 @@ use crate::membership::Enrolling;
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{Host, decisions, granting};
 use crate::operations::mutation::Applying;
+use permguard_host_core::manifest::{MAX_BOUND, Task};
 use permguard_host_core::published::verify_published;
 use permguard_host_core::rings::HOST_OPERATIONS;
 
@@ -293,7 +294,7 @@ async fn enrolled_asking(
     api: &HostApi,
     member: &Host,
     request_id: &str,
-    offered: crate::membership::record::Task,
+    offered: Task,
 ) -> (String, Pending) {
     let created = api
         .create_grant(
@@ -631,7 +632,7 @@ async fn a_limit_beyond_what_is_signed_is_refused_and_stops_no_later_mutation() 
     let root = scratch("members-grant-bound");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let mut task = task_view();
-    task.limits.retention_seconds = crate::membership::record::MAX_BOUND + 1;
+    task.limits.retention_seconds = MAX_BOUND + 1;
     let refused = api
         .create_grant(
             &admin(),
@@ -2122,7 +2123,8 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
 #[tokio::test]
 async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     use crate::keys::ring::testing::CONTROL_ATTEST;
-    use crate::membership::record::{LastSession, ProgressResource, TaskProgress, TaskType};
+    use crate::membership::record::{LastSession, ProgressResource, TaskProgress};
+    use permguard_host_core::manifest::TaskType;
 
     let root = scratch("members-progress");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS, CONTROL_ATTEST]);
@@ -2288,7 +2290,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
 
 /// `member` enrolled with an `events.ship` task over `plane/data/*`, pending approval.
 async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pending {
-    use crate::membership::record::TaskType;
+    use permguard_host_core::manifest::TaskType;
 
     let mut events = decisions("plane/data/*");
     events.task_id = "events".to_owned();
@@ -3216,8 +3218,8 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
 /// the floor is taken, and a task that ships no stream has none.
 #[tokio::test]
 async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approval() {
-    use crate::membership::record::TaskType;
     use crate::membership::shipping::ship_floor;
+    use permguard_host_core::manifest::TaskType;
     let root = scratch("members-ship-floor");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let floor = ship_floor(TaskType::DECISIONS_SHIP).expect("a floor");
@@ -4395,7 +4397,7 @@ async fn a_replace_that_ended_one_membership_and_not_another_names_both() {
                 first,
                 &held.one,
                 vec![crate::membership::tests::granting(
-                    crate::membership::record::TaskType::EVENTS_SHIP,
+                    permguard_host_core::manifest::TaskType::EVENTS_SHIP,
                     "plane/data/*",
                 )],
             ),

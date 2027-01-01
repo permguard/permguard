@@ -1250,7 +1250,7 @@ impl<C: RecordCodec> Consumer<C> {
 }
 
 impl<C: RecordCodec> permguard_host::streams::StreamIngest for Consumer<C> {
-    fn shipped_by(&self) -> Option<(permguard_host::membership::record::TaskType, u64)> {
+    fn shipped_by(&self) -> Option<(permguard_host_core::manifest::TaskType, u64)> {
         self.descriptor
             .task
             .map(|contract| (contract.task_type, contract.version))

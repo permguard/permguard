@@ -6,7 +6,7 @@
 //! type, retention class, provider task and producer identity. A value that drifts from the
 //! contract fails here, not in a reader that trusted it.
 
-use permguard_host::membership::record::TaskType;
+use permguard_host_core::manifest::TaskType;
 use permguard_stream::engine::{Descriptor, ResourceShape, Retention};
 
 /// One column of the table.

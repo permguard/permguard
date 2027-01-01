@@ -488,11 +488,11 @@ impl Declaration {
 
     /// The tasks whose messages this Plane answers, each with its version: the coordinator's side
     /// of what it declared, since a member opens every session and its coordinator answers there.
-    pub fn answered_tasks(&self) -> Vec<(crate::membership::record::TaskType, u64)> {
+    pub fn answered_tasks(&self) -> Vec<(permguard_host_core::manifest::TaskType, u64)> {
         self.tasks
             .iter()
             .filter(|(contract, side)| {
-                contract.role_of(*side) == crate::membership::record::Role::Coordinator
+                contract.role_of(*side) == permguard_host_core::manifest::Role::Coordinator
             })
             .map(|(contract, _)| (contract.task_type, contract.version))
             .collect()
@@ -501,7 +501,8 @@ impl Declaration {
     /// The membership kinds this Plane takes part in, by side, from the task contracts it
     /// registers (iteration 05, decision C9): what its discovery document says, never configured.
     pub fn memberships(&self) -> PlaneMemberships {
-        use crate::membership::record::{MembershipKind, Role};
+        use crate::membership::record::MembershipKind;
+        use permguard_host_core::manifest::Role;
         let side = |role: Role| -> Vec<KindTakenPart> {
             MembershipKind::ALL
                 .into_iter()
@@ -646,7 +647,7 @@ impl Declaration {
     }
 
     /// Whether this Plane takes part in the memberships as `role`, by the task contracts it brings.
-    pub fn takes_part_as(&self, role: crate::membership::record::Role) -> bool {
+    pub fn takes_part_as(&self, role: permguard_host_core::manifest::Role) -> bool {
         self.tasks
             .iter()
             .any(|(contract, side)| contract.role_of(*side) == role)
@@ -697,7 +698,7 @@ impl Declaration {
 
     /// The first declared task that is neither Permguard's, under the contract the Host states,
     /// nor the Plane's own by its name, or whose contracts disagree.
-    fn foreign_task(&self) -> Option<crate::membership::record::TaskType> {
+    fn foreign_task(&self) -> Option<permguard_host_core::manifest::TaskType> {
         use crate::membership::contracts::{Contracts, PERMGUARD};
         self.tasks
             .iter()
@@ -994,7 +995,7 @@ impl std::error::Error for CompositionError {}
 pub struct Host {
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     task_slots: BTreeMap<
-        (crate::membership::record::TaskType, u64),
+        (permguard_host_core::manifest::TaskType, u64),
         Arc<crate::membership::task::Deferred>,
     >,
     hub: Option<Arc<crate::membership::watch::Hub>>,
@@ -1041,7 +1042,7 @@ struct Claims {
 pub struct SpaceMembers {
     /// The slots of the handlers its Plane provides, which its side's task sessions route to.
     pub task_slots: BTreeMap<
-        (crate::membership::record::TaskType, u64),
+        (permguard_host_core::manifest::TaskType, u64),
         Arc<crate::membership::task::Deferred>,
     >,
     /// Who serves a resource under the memberships the space coordinates.
@@ -1077,7 +1078,7 @@ pub struct SpaceMembers {
 pub struct HostBuilder {
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     task_slots: BTreeMap<
-        (crate::membership::record::TaskType, u64),
+        (permguard_host_core::manifest::TaskType, u64),
         Arc<crate::membership::task::Deferred>,
     >,
     hub: Option<Arc<crate::membership::watch::Hub>>,
@@ -1226,7 +1227,7 @@ impl HostBuilder {
     /// sessions already route to (WP-7.12).
     pub fn task_slot(
         mut self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         version: u64,
         slot: Arc<crate::membership::task::Deferred>,
     ) -> Self {
@@ -1664,14 +1665,14 @@ impl Host {
         // The tasks this Plane answers its members' messages of, and among them those it provides:
         // what it publishes hints of and names its members under.
         let answered = declaration.answered_tasks();
-        let provides = |role: crate::membership::record::Role| {
+        let provides = |role: permguard_host_core::manifest::Role| {
             declaration.tasks.iter().filter(move |(contract, side)| {
                 *side == crate::membership::record::ContractRole::Provider
                     && contract.provider == role
             })
         };
-        let provided: Vec<crate::membership::record::TaskType> =
-            provides(crate::membership::record::Role::Coordinator)
+        let provided: Vec<permguard_host_core::manifest::TaskType> =
+            provides(permguard_host_core::manifest::Role::Coordinator)
                 .map(|(contract, _)| contract.task_type)
                 .collect();
         Ok(Registration {
@@ -1751,7 +1752,7 @@ impl Host {
                 .iter()
                 .any(|(contract, side)| {
                     *side == crate::membership::record::ContractRole::Consumer
-                        && contract.provider == crate::membership::record::Role::Coordinator
+                        && contract.provider == permguard_host_core::manifest::Role::Coordinator
                 })
                 .then(|| members.mirror_tasks.clone())
                 .flatten(),
@@ -1810,15 +1811,15 @@ impl Host {
 /// A Plane's handles: what its declaration granted, and nothing else.
 pub struct Registration {
     task_slots: BTreeMap<
-        (crate::membership::record::TaskType, u64),
+        (permguard_host_core::manifest::TaskType, u64),
         Arc<crate::membership::task::Deferred>,
     >,
     /// The tasks the Plane answers the messages of, as the coordinator.
-    answered: Vec<(crate::membership::record::TaskType, u64)>,
+    answered: Vec<(permguard_host_core::manifest::TaskType, u64)>,
     /// Those of them it provides.
-    provided: Vec<crate::membership::record::TaskType>,
+    provided: Vec<permguard_host_core::manifest::TaskType>,
     /// Every task the Plane declared, provided or consumed: what it may name members under.
-    declared_tasks: Vec<crate::membership::record::TaskType>,
+    declared_tasks: Vec<permguard_host_core::manifest::TaskType>,
     hints: Option<Hints>,
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     declared_mutations: Vec<&'static str>,
@@ -2473,7 +2474,7 @@ impl Registration {
     /// routes the task at all; one without task sessions does not.
     pub fn serve_task(
         &self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         version: u64,
         handler: Arc<dyn crate::membership::task::TaskHandler>,
     ) -> Result<bool, CompositionError> {
@@ -2677,7 +2678,7 @@ impl Registration {
     /// Plane that does not provide `task`, or a Host without memberships.
     pub fn serving_members(
         &self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
     ) -> Vec<crate::api::members::ServingMemberView> {
         if !self.provides(task) {
@@ -2693,7 +2694,7 @@ impl Registration {
     /// a Plane that does not provide `task`, or a Host without memberships.
     pub fn import_origins(
         &self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
     ) -> Option<Result<crate::membership::import::OriginSet, String>> {
         if !self.provides(task) {
@@ -2710,7 +2711,7 @@ impl Registration {
     /// `decisions.ship` and `events.ship`, which its members' records arrive by (BUG-0425).
     pub fn member_named(
         &self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         host_id: &HostId,
     ) -> Option<MemberName> {
         if !self.declared_tasks.contains(&task) {
@@ -2720,7 +2721,7 @@ impl Registration {
     }
 
     /// Whether the Plane declared it provides `task` as a coordinator, at any version.
-    fn provides(&self, task: crate::membership::record::TaskType) -> bool {
+    fn provides(&self, task: permguard_host_core::manifest::TaskType) -> bool {
         self.provided.contains(&task)
     }
 
@@ -3227,7 +3228,7 @@ impl permguard_core::keys::PublicSet for PublicKeys {
 #[derive(Clone)]
 pub struct Hints {
     hub: Arc<crate::membership::watch::Hub>,
-    tasks: Vec<crate::membership::record::TaskType>,
+    tasks: Vec<permguard_host_core::manifest::TaskType>,
 }
 
 impl std::fmt::Debug for Hints {
@@ -3243,7 +3244,7 @@ impl Hints {
     /// provide reaches no one.
     pub fn publish(
         &self,
-        task: crate::membership::record::TaskType,
+        task: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
         hint: &crate::membership::record::WatchHint,
     ) {
@@ -3885,7 +3886,7 @@ pub trait StreamFloor: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subscribed<'a> {
     pub membership_id: [u8; 16],
-    pub task_type: crate::membership::record::TaskType,
+    pub task_type: permguard_host_core::manifest::TaskType,
     pub task_id: &'a str,
     /// Whether the manifest makes it required: only a required subscription blocks deletion.
     pub required: bool,
@@ -5177,14 +5178,14 @@ mod tests {
             ),
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
-            task_type: crate::membership::record::TaskType::POLICY_MIRROR,
+            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
             version: 1,
             epoch: 1,
             resource: resource.to_owned(),
             member: HostId::from_bytes([2; 16]),
             member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
-            limits: crate::membership::record::Limits {
+            limits: permguard_host_core::manifest::Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
                 max_rate_per_minute: 60,
@@ -5212,8 +5213,8 @@ mod tests {
     /// declared the task may.
     #[test]
     fn a_task_slot_is_served_once_by_the_plane_that_declared_it() {
-        use crate::membership::record::TaskType;
         use crate::membership::task::TaskHandler as _;
+        use permguard_host_core::manifest::TaskType;
 
         let slot = Arc::new(crate::membership::task::Deferred::default());
         let host = Host::builder()
@@ -5262,7 +5263,7 @@ mod tests {
     /// the Control Plane consumes `decisions.ship` — and of no task it did not declare.
     #[test]
     fn a_plane_names_the_members_of_a_task_it_consumes() {
-        use crate::membership::record::TaskType;
+        use permguard_host_core::manifest::TaskType;
 
         struct Named;
 
@@ -5390,7 +5391,8 @@ mod tests {
     /// without watches hands out none.
     #[test]
     fn hints_reach_the_watches_of_a_task_the_plane_provides() {
-        use crate::membership::record::{Lease, Limits, TaskType, WatchHint, WatchRequest};
+        use crate::membership::record::{Lease, WatchHint, WatchRequest};
+        use permguard_host_core::manifest::{Limits, TaskType};
 
         let hub = Arc::new(crate::membership::watch::Hub::default());
         let host = Host::builder().watch_hub(Arc::clone(&hub)).build();
@@ -5614,7 +5616,7 @@ mod tests {
     /// Host's or another space's.
     #[test]
     fn sec_018_each_space_is_given_its_own_side_of_its_memberships() {
-        use crate::membership::record::TaskType;
+        use permguard_host_core::manifest::TaskType;
 
         struct Tasks;
 
@@ -6530,7 +6532,8 @@ mod tests {
     /// of its side claims it once.
     #[test]
     fn a_task_contract_is_declared_by_one_plane_alone() {
-        use crate::membership::record::{ContractRole, TaskType};
+        use crate::membership::record::ContractRole;
+        use permguard_host_core::manifest::TaskType;
 
         let host = self::host();
         let control = Declaration::new("control")
@@ -6586,7 +6589,8 @@ mod tests {
     #[test]
     fn a_plane_brings_the_contracts_of_its_own_tasks_alone() {
         use crate::membership::contracts::{Contract, POLICY_MIRROR};
-        use crate::membership::record::{ContractRole, Role, TaskType};
+        use crate::membership::record::ContractRole;
+        use permguard_host_core::manifest::{Role, TaskType};
 
         static REPORT: Contract = Contract {
             task_type: TaskType::named("fixture.report"),

@@ -53,7 +53,7 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
                 membership_id,
                 grant_id: [0x6c; 16],
                 coordinator: coordinator.coordinator_ref(),
-                member: crate::membership::record::SpaceRef {
+                member: permguard_host_core::manifest::SpaceRef {
                     identifier: crate::membership::sides::testing::space()
                         .identifier()
                         .clone(),

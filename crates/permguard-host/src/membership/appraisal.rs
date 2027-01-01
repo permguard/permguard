@@ -28,9 +28,9 @@ use permguard_objects::cbor::Value;
 use permguard_objects::digest::Digest;
 
 use super::MembershipError;
-use super::record::{
-    AssuranceBinding, Claim, Manifest, OperatorApproval, SpaceRef, Status, Task, Verdict,
-    check_reason, evidence_digest, result_digest,
+use super::record::{OperatorApproval, check_reason, evidence_digest};
+use permguard_host_core::manifest::{
+    AssuranceBinding, Claim, Manifest, SpaceRef, Status, Task, Verdict, result_digest,
 };
 
 /// The most pieces of evidence one appraisal takes.

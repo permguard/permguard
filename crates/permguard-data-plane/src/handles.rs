@@ -463,7 +463,8 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::membership::record::{ContractRole, TaskType};
+    use permguard_host::membership::record::ContractRole;
+    use permguard_host_core::manifest::TaskType;
 
     /// The task contracts this plane registers, version 1 (WP-4.4, owner decision).
     #[test]

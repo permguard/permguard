@@ -10,11 +10,14 @@ use std::time::Duration;
 use permguard_core::KeyManager as _;
 
 use super::contracts::Contracts;
-use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest, TaskType};
+use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
 use crate::identity;
 use crate::keys::ring::Policy;
 use crate::time::TimeGuard;
+use permguard_host_core::manifest::{
+    Limits, REANCHOR_EPOCHS, TaskType, manifest_digest, reanchored_since,
+};
 use permguard_host_core::rings::{CONTROL_ATTEST, DATA_ATTEST};
 use permguard_host_core::storage::volume::Volume;
 
@@ -380,7 +383,7 @@ pub(crate) fn decisions(selector: &str) -> Task {
         selector: Selector::parse(selector).expect("a selector"),
         resource_types: vec!["decision".to_owned()],
         required: true,
-        limits: record::Limits {
+        limits: Limits {
             max_body_bytes: 1 << 20,
             max_concurrency: 4,
             max_rate_per_minute: 600,
@@ -2736,7 +2739,7 @@ pub(crate) mod protocol {
             *c.host.control_space().identifier()
         );
         assert_eq!(held_m.coordinator.host_id, c.host.identity.host_id());
-        assert!(held_c.member.is(&m.host.member()));
+        assert!(m.host.member().is_party(&held_c.member));
 
         let (manifest, _) = c
             .host
@@ -3513,7 +3516,7 @@ fn a_manifest_in_force_with_an_unknown_task_is_refused_and_its_end_is_taken() {
 
     let ended = Manifest {
         epoch: active.epoch + 1,
-        previous: Some(super::record::manifest_digest(&envelope)),
+        previous: Some(manifest_digest(&envelope)),
         status: Status::Revoked,
         ..active
     };
@@ -3608,7 +3611,7 @@ fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
 
     let ended = Manifest {
         epoch: active.epoch + 1,
-        previous: Some(super::record::manifest_digest(&envelope)),
+        previous: Some(manifest_digest(&envelope)),
         status: Status::Revoked,
         ..active
     };

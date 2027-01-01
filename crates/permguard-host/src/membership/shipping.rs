@@ -16,6 +16,7 @@
 //! with no lock held, and puts it back. A second round, a drain or the reconciliation, finds the
 //! stream in use and leaves it to the first, so a stream never has two batches in flight.
 
+use permguard_host_core::manifest::MAX_BOUND;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -42,8 +43,8 @@ pub const SHIP_OVERHEAD_BYTES: usize = 4096;
 /// task cannot promise.
 ///
 /// [`MAX_KEYS`]: permguard_host_core::statement::MAX_KEYS
-pub fn ship_floor(task: super::record::TaskType) -> Option<u64> {
-    use super::record::TaskType;
+pub fn ship_floor(task: permguard_host_core::manifest::TaskType) -> Option<u64> {
+    use permguard_host_core::manifest::TaskType;
     let record = match task {
         TaskType::DECISIONS_SHIP => permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
         TaskType::EVENTS_SHIP => permguard_core::config::EVENTS_STREAM_MAX_RECORD_BYTES,
@@ -85,7 +86,7 @@ fn largest_statement_bytes() -> u64 {
             let jwk = serde_json::to_string(&crate::keys::ring::jwk_of(&kid, &public)).ok()?;
             let statement = permguard_host_core::statement::RingStatement {
                 ring: ring.to_owned(),
-                epoch: super::record::MAX_BOUND,
+                epoch: MAX_BOUND,
                 suite,
                 keys: vec![jwk; permguard_host_core::statement::MAX_KEYS],
                 binding: vec![0xff; permguard_host_core::statement::MAX_BINDING_ENVELOPE_BYTES],
@@ -507,7 +508,7 @@ mod tests {
     /// the stream's 256 KiB bound, base64url and quoted; it fits in one peer frame.
     #[test]
     fn a_ship_tasks_floor_is_the_one_the_contract_states() {
-        use crate::membership::record::TaskType;
+        use permguard_host_core::manifest::TaskType;
         let record = (256 * 1024_u64).div_ceil(3) * 4 + 3;
         let floor = ship_floor(TaskType::DECISIONS_SHIP).expect("a floor");
         assert_eq!(floor, ship_floor(TaskType::EVENTS_SHIP).expect("a floor"));

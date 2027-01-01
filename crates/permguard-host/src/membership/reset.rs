@@ -12,7 +12,6 @@
 //! | coordinator | `active`, `suspended` | revoked here: the successor in status `revoked`            |
 //! | member      | any live one        | revoked at the coordinator, or, in an emergency, `orphaned`  |
 
-use super::record::{Role, Status};
 use super::{
     AUDIT_ORPHANED, AUDIT_REJECTED, AUDIT_REVOKED, Coordinator, DOMAIN, END_ON_RESET, Held,
     MembershipError, ORPHAN, Store,
@@ -20,6 +19,7 @@ use super::{
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use permguard_core::identifier::Uuid;
+use permguard_host_core::manifest::{Role, Status};
 
 /// What a reset does to one live membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

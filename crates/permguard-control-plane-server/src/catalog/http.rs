@@ -2800,7 +2800,7 @@ mod tests {
     #[tokio::test]
     async fn get_ledger_lists_the_members_serving_it_with_their_reported_progress() {
         use permguard_host::composition::{Declaration, Host, ServingMembers};
-        use permguard_host::membership::record::TaskType;
+        use permguard_host_core::manifest::TaskType;
 
         /// Names one member for exactly the resource it was told about.
         struct Named(std::sync::Mutex<Option<permguard_core::authz::Resource>>);

@@ -1296,7 +1296,7 @@ mod tests {
         }
 
         // The coordinator's re-anchor of the membership.
-        let reanchored = 6 + permguard_host::membership::REANCHOR_EPOCHS;
+        let reanchored = 6 + permguard_host_core::manifest::REANCHOR_EPOCHS;
         revision.store(reanchored, std::sync::atomic::Ordering::SeqCst);
         let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
         assert_eq!(outcome.failed, 0, "{outcome:?}");

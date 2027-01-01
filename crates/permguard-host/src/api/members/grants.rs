@@ -24,12 +24,13 @@ use permguard_core::{ErrorClass, codes};
 use super::{HostApi, MembershipService, Mutation, Refusal, TaskView, failure, invalid, profile};
 use super::{id_of, rfc3339, selector, tasks, time};
 use crate::membership::grants::{GrantChange, HeldGrant, NewGrant};
-use crate::membership::record::{Admits, Approval, Role, TaskType};
+use crate::membership::record::{Admits, Approval};
 use crate::membership::{
     AUDIT_GRANT_RESUMED, AUDIT_GRANT_REVOKED, AUDIT_GRANT_SUSPENDED, AUDIT_GRANTED, AUDIT_REVOKED,
     DOMAIN, GRANT, GRANT_RESUME, GRANT_REVOKE, GRANT_SUSPEND, REVOKE_RUN,
 };
 use crate::operations::mutation::Applied;
+use permguard_host_core::manifest::{Role, Status, TaskType};
 
 /// A page of a list: 100 when unset, at most 1 000.
 const PAGE_DEFAULT: usize = 100;
@@ -494,10 +495,10 @@ impl HostApi {
             let Some(held) = side.store.membership(&membership) else {
                 continue;
             };
-            let to = if held.status == crate::membership::record::Status::Pending {
-                crate::membership::record::Status::Rejected
+            let to = if held.status == Status::Pending {
+                Status::Rejected
             } else {
-                crate::membership::record::Status::Revoked
+                Status::Revoked
             };
             let revoked = self.mutations().and_then(|mutations| {
                 mutations

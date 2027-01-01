@@ -158,7 +158,7 @@ pub fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
 /// coordinates under `task`, through its registration; `None` when no Host registered the plane.
 pub(crate) fn member_names(
     context: &PlaneContext<'_>,
-    task: permguard_host::membership::record::TaskType,
+    task: permguard_host_core::manifest::TaskType,
 ) -> Option<Arc<dyn crate::members::NamesMembers>> {
     registration(context).map(|registration| {
         Arc::new(crate::members::Registered { registration, task })
@@ -513,7 +513,8 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::membership::record::{ContractRole, TaskType};
+    use permguard_host::membership::record::ContractRole;
+    use permguard_host_core::manifest::TaskType;
 
     /// A configuration that states nothing: every setting at its default.
     fn config() -> permguard_core::Config {

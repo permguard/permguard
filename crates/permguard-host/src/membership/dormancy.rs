@@ -26,7 +26,6 @@
 //! outage longer than a membership's threshold therefore leaves the member that time again, from
 //! the start, to open a session; one that never does is suspended a threshold after the start.
 
-use super::record::{Role, Status};
 use super::service::Coordinating;
 use super::{
     AUDIT_DORMANT, AUDIT_HOST_REVOKED, AUDIT_REVOKED, AUDIT_SUSPENDED, DORMANT, MembershipError,
@@ -34,6 +33,7 @@ use super::{
 };
 use crate::operations::journal::Initiator;
 use permguard_core::identifier::{HostId, Uuid};
+use permguard_host_core::manifest::{Role, Status};
 
 /// The initiator of dormancy's transitions, naming their reason.
 pub const INITIATOR: &str = "dormancy";

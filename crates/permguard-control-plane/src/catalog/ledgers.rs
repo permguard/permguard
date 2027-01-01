@@ -153,7 +153,7 @@ pub fn get_served<'z>(
         .as_ref()
         .map(|host| {
             host.serving_members(
-                permguard_host::membership::record::TaskType::POLICY_MIRROR,
+                permguard_host_core::manifest::TaskType::POLICY_MIRROR,
                 &super::ledger_resource(zone.tenant, zone.id, ledger.id),
             )
             .into_iter()

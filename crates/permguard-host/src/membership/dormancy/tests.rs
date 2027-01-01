@@ -10,12 +10,12 @@ use std::time::Duration;
 use permguard_core::codes;
 
 use super::*;
-use crate::membership::record::LeasePolicy;
 use crate::membership::tests::Host;
 use crate::membership::tests::protocol::{Loopback, Side, active, harness, member, move_to};
 use crate::operations::journal::Initiator as Who;
 use crate::operations::mutation::Applying;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::manifest::LeasePolicy;
 
 const RESOURCE: &str = "plane/data/tenant/platform/profile/native/zone/z1";
 const DORMANT_AFTER: u64 = 100;

@@ -46,13 +46,13 @@ use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN};
 
 use super::member::Member;
-use super::record::{Task, TaskType};
 use super::task::{TaskContext, TaskHandler};
 use super::{MembershipError, Store};
 use crate::operations::journal::Initiator;
 use crate::refusal::Refusal;
 use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
 use crate::time::TimeGuard;
+use permguard_host_core::manifest::{Role, Status, Task, TaskType};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The contract version this module speaks.
@@ -683,9 +683,7 @@ impl Store {
             std::collections::BTreeMap<HostId, u64>,
         > = std::collections::BTreeMap::new();
         for (id, held) in self.memberships_in_force() {
-            if held.role != super::record::Role::Member
-                || held.status != super::record::Status::Active
-            {
+            if held.role != Role::Member || held.status != Status::Active {
                 continue;
             }
             let Some((manifest, ..)) = &held.manifest else {
@@ -1045,9 +1043,7 @@ impl Member<'_> {
         let mut done = 0;
         // An ignored `control` membership delivers no key (iteration 05, decision C6).
         for (id, held) in self.store.memberships_in_force() {
-            if held.role != super::record::Role::Member
-                || held.status != super::record::Status::Active
-            {
+            if held.role != Role::Member || held.status != Status::Active {
                 continue;
             }
             let Some((manifest, ..)) = &held.manifest else {

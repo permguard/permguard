@@ -27,8 +27,8 @@ use permguard_core::assurance::AssuranceProfile;
 use super::contracts::Contracts;
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
-    MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, TaskAnswer,
-    TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
+    MembershipRequest, MessageKind, Pending, ProgressAnswer, TaskAnswer, TaskMessage, TaskProgress,
+    WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, DOMAIN, Held, JOIN, MembershipError, SYNC, Store,
@@ -42,6 +42,7 @@ use crate::spaces::Space;
 use crate::time::TimeGuard;
 use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::{Role, SpaceRef, Status, Task, TaskType};
 use permguard_host_core::published::Verified;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
@@ -794,12 +795,10 @@ impl Member<'_> {
     pub async fn sync_due(&self, initiator: Initiator) -> usize {
         let mut moved = 0;
         for (id, held) in self.store.memberships() {
-            if held.role != super::record::Role::Member
+            if held.role != Role::Member
                 || !matches!(
                     held.status,
-                    super::record::Status::Pending
-                        | super::record::Status::Active
-                        | super::record::Status::Suspended
+                    Status::Pending | Status::Active | Status::Suspended
                 )
             {
                 continue;
@@ -946,7 +945,7 @@ impl Member<'_> {
             for task in manifest.tasks.iter().filter(|task| {
                 matches!(
                     task.task_type,
-                    super::record::TaskType::DECISIONS_SHIP | super::record::TaskType::EVENTS_SHIP
+                    TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
                 )
             }) {
                 let subscription = crate::composition::Subscribed {
@@ -1024,14 +1023,13 @@ impl Member<'_> {
             let Some((manifest, ..)) = &held.manifest else {
                 continue;
             };
-            let tasks: Vec<&super::record::Task> = manifest
+            let tasks: Vec<&Task> = manifest
                 .tasks
                 .iter()
                 .filter(|task| {
                     matches!(
                         task.task_type,
-                        super::record::TaskType::DECISIONS_SHIP
-                            | super::record::TaskType::EVENTS_SHIP
+                        TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
                     )
                 })
                 .collect();
@@ -1179,7 +1177,7 @@ impl Member<'_> {
         &self,
         initiator: &Initiator,
         subscription: &crate::composition::Subscribed<'_>,
-        task: &super::record::Task,
+        task: &Task,
         resource: &str,
         engine: &dyn crate::composition::StreamShipping,
         kept: &super::shipping::ShipSessions,
@@ -1236,7 +1234,7 @@ impl Member<'_> {
         &self,
         initiator: &Initiator,
         subscription: &crate::composition::Subscribed<'_>,
-        task: &super::record::Task,
+        task: &Task,
         resource: &str,
         engine: &dyn crate::composition::StreamShipping,
         kept: &super::shipping::ShipSessions,

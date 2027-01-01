@@ -261,7 +261,7 @@ fn shipping<'a>(
 ) -> permguard_host::composition::Subscribed<'a> {
     permguard_host::composition::Subscribed {
         membership_id,
-        task_type: permguard_host::membership::record::TaskType::DECISIONS_SHIP,
+        task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
         task_id: "decisions",
         required: true,
         epoch,

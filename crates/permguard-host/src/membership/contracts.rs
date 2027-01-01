@@ -30,7 +30,8 @@ use std::fmt;
 
 use crate::composition::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, RingId};
 
-use super::record::{Capability, ContractRole, MembershipKind, Role, Task, TaskType};
+use super::record::{Capability, ContractRole, MembershipKind};
+use permguard_host_core::manifest::{Role, Task, TaskType};
 
 /// One versioned task contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

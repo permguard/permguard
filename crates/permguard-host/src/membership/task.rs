@@ -33,8 +33,8 @@ use permguard_objects::cose::Sign1;
 
 use super::appraisal::{Appraisal, Evidence};
 use super::record::{
-    LastSession, Lease, LeaseAnswer, LeaseRequest, Limits, MessageKind, ProgressAnswer, Status,
-    TaskAnswer, TaskMessage, TaskProgress, TaskType, WatchRequest, channel_binding,
+    LastSession, Lease, LeaseAnswer, LeaseRequest, MessageKind, ProgressAnswer, TaskAnswer,
+    TaskMessage, TaskProgress, WatchRequest, channel_binding,
 };
 use super::replay::{Gate, message_digest};
 use super::watch::{Hub, LeaseFence, Watch};
@@ -46,6 +46,7 @@ use crate::operations::mutation::{Applied, Begin, Failure, Outcome};
 use crate::refusal::Refusal;
 use crate::session::record::EXPORTER_BYTES;
 use crate::session::{Session, TaskRefusal, TaskSession, Watching};
+use permguard_host_core::manifest::{Limits, Manifest, Role, Status, TaskType};
 use permguard_host_core::published::Verified;
 use permguard_host_core::records::subject;
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -869,9 +870,7 @@ impl super::service::Coordinating {
         let held = self
             .store
             .membership(&id)
-            .filter(|held| {
-                held.role == super::record::Role::Coordinator && held.request.member.is(member)
-            })
+            .filter(|held| held.role == Role::Coordinator && member.is_party(&held.request.member))
             .ok_or_else(|| {
                 refusal(
                     codes::host::MEMBERSHIP_UNKNOWN,
@@ -983,7 +982,7 @@ impl super::service::Coordinating {
                 .map_err(of)?;
             let manifest = Sign1::decode(&envelope)
                 .ok()
-                .and_then(|sign1| super::record::Manifest::decode(sign1.payload_unverified()).ok())
+                .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
                 .ok_or_else(|| refusal(codes::common::UNAVAILABLE, "the revision does not read"))?;
             (manifest, Some(envelope))
         };

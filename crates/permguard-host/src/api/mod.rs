@@ -973,6 +973,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::authz::PublicGrant;
     use crate::operations::mutation::Projection;
+    use permguard_host_core::manifest::{Role, TaskType};
     use permguard_host_core::storage::volume::Volume;
 
     /// One audit record as the facade's tests read it: action, subject, target and phase.
@@ -1403,18 +1404,9 @@ pub(crate) mod testing {
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
                 contracts: Arc::new(crate::membership::contracts::testing::acting([
-                    (
-                        crate::membership::record::TaskType::DECISIONS_SHIP,
-                        crate::membership::record::Role::Coordinator,
-                    ),
-                    (
-                        crate::membership::record::TaskType::EVENTS_SHIP,
-                        crate::membership::record::Role::Coordinator,
-                    ),
-                    (
-                        crate::membership::record::TaskType::POLICY_MIRROR,
-                        crate::membership::record::Role::Coordinator,
-                    ),
+                    (TaskType::DECISIONS_SHIP, Role::Coordinator),
+                    (TaskType::EVENTS_SHIP, Role::Coordinator),
+                    (TaskType::POLICY_MIRROR, Role::Coordinator),
                 ])),
                 connector: None,
                 // A fixed policy and a verifier that checks its nonce: tasks requiring none of

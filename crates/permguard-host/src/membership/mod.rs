@@ -75,10 +75,11 @@ use permguard_host_core::statement::{RingStatement, StatementError, verify_state
 use store::{Doc, MemberStore};
 
 use contracts::Contracts;
-use record::{
-    Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, Role, SpaceRef, Status, Task,
-    chain, manifest_digest,
+use permguard_host_core::manifest::{
+    LeasePolicy, MAX_TASKS, Manifest, MemberRecord, REANCHOR_EPOCHS, RestoreAnchor, Role, SpaceRef,
+    Status, Task, TaskType, Verdict, manifest_digest, member_groups, member_name,
 };
+use record::{Entry, Kind, OperatorApproval, Pending, chain};
 
 pub use sides::{Side, Sides, keeps_a_side};
 
@@ -154,16 +155,6 @@ pub const AUDIT_SYNCED: &str = "host.membership.synced";
 /// The member adopted a restored coordinator's re-anchoring manifest (BUG-0199): a break in the
 /// chain it held, recorded as such.
 pub const AUDIT_REANCHORED: &str = "host.membership.reanchored";
-/// How far a re-anchoring manifest's epoch leaps past the one it revises: above any epoch a member
-/// may have reached after the snapshot the coordinator was restored from (BUG-0199).
-pub const REANCHOR_EPOCHS: u64 = 1 << 20;
-
-/// Whether a membership at epoch `revision` was re-anchored since epoch `held` (BUG-0445): a
-/// re-anchor leaps [`REANCHOR_EPOCHS`] past the epoch it revises, into a later multiple of it,
-/// which no ordinary revision of one chain reaches.
-pub fn reanchored_since(held: u64, revision: u64) -> bool {
-    revision / REANCHOR_EPOCHS > held / REANCHOR_EPOCHS
-}
 pub const AUDIT_VERIFIED: &str = "host.membership.verified";
 pub const AUDIT_ORPHANED: &str = "host.membership.orphaned";
 pub const AUDIT_APPRAISED: &str = "host.membership.appraised";
@@ -522,7 +513,7 @@ pub struct Store {
     root_version: std::sync::atomic::AtomicU64,
     /// The `dr` restore of this volume, when it was restored: what a coordinator's first revision
     /// of a membership it held before re-anchors the chain on (BUG-0199).
-    restored: Option<record::RestoreAnchor>,
+    restored: Option<RestoreAnchor>,
     /// When the entries were last read from a store other instances share (WP-28.4).
     read_at: Mutex<std::time::Instant>,
     /// Set while a thread reads the store's new entries for the bound: the others read the state
@@ -707,10 +698,10 @@ fn check_tasks(
     tasks: &[Task],
     offered: Option<(&Selector, &[Task])>,
 ) -> Result<(), MembershipError> {
-    if tasks.is_empty() || tasks.len() > record::MAX_TASKS {
+    if tasks.is_empty() || tasks.len() > MAX_TASKS {
         return Err(MembershipError::Invalid(format!(
             "a membership grants 1 to {} tasks",
-            record::MAX_TASKS
+            MAX_TASKS
         )));
     }
     let mut named = BTreeSet::new();
@@ -1006,7 +997,7 @@ impl Store {
     pub fn open_in(
         store: Arc<dyn MemberStore>,
         contracts: Arc<Contracts>,
-        restored: Option<record::RestoreAnchor>,
+        restored: Option<RestoreAnchor>,
     ) -> Result<Arc<Self>, MembershipError> {
         let state = replay(store.as_ref())?;
         Ok(Arc::new(Self {
@@ -1943,9 +1934,7 @@ impl Store {
                 let live = held.role == Role::Member
                     && matches!(
                         held.status,
-                        record::Status::Pending
-                            | record::Status::Active
-                            | record::Status::Suspended
+                        Status::Pending | Status::Active | Status::Suspended
                     );
                 let ships: Vec<String> = held
                     .granted()
@@ -1953,7 +1942,7 @@ impl Store {
                     .filter(|task| {
                         matches!(
                             task.task_type,
-                            record::TaskType::DECISIONS_SHIP | record::TaskType::EVENTS_SHIP
+                            TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
                         )
                     })
                     .map(|task| task.task_id.clone())
@@ -2241,7 +2230,7 @@ impl Store {
             return Ok(false);
         };
         let held = self.held(id)?;
-        if held.role != Role::Coordinator || !held.request.member.is(member) {
+        if held.role != Role::Coordinator || !member.is_party(&held.request.member) {
             return Ok(false);
         }
         self.store.remove(&Doc::Verification { membership: id })
@@ -2333,7 +2322,7 @@ impl Store {
 
     /// The member record of `host_id` among the memberships this Host coordinates that are live
     /// (active or suspended): the record every one of them carries.
-    pub fn live_member(&self, host_id: &HostId) -> Option<record::MemberRecord> {
+    pub fn live_member(&self, host_id: &HostId) -> Option<MemberRecord> {
         self.read()
             .memberships
             .values()
@@ -2345,7 +2334,7 @@ impl Store {
     }
 
     /// Every live member this Host coordinates, once each.
-    pub fn live_members(&self) -> Vec<(record::MemberRecord, SpaceRef)> {
+    pub fn live_members(&self) -> Vec<(MemberRecord, SpaceRef)> {
         let mut seen = BTreeSet::new();
         self.read()
             .memberships
@@ -2367,7 +2356,7 @@ impl Store {
         pending: &Pending,
         narrow: Option<&Narrow>,
         now: u64,
-    ) -> Result<record::MemberRecord, MembershipError> {
+    ) -> Result<MemberRecord, MembershipError> {
         let name = narrow.and_then(|narrow| narrow.name.clone());
         let groups = narrow.and_then(|narrow| narrow.groups.clone());
         if let Some(live) = self.live_member(&pending.member.host_id) {
@@ -2381,15 +2370,15 @@ impl Store {
             }
             return Ok(live);
         }
-        let name = record::member_name(
+        let name = member_name(
             name.or_else(|| pending.name.clone())
                 .unwrap_or_else(|| default_member_name(&pending.member)),
         )?;
         // Groups widen what a token addressed to a group reaches, so they are the coordinator's:
         // the approval's alone.
-        let groups = record::member_groups(groups.unwrap_or_default())?;
+        let groups = member_groups(groups.unwrap_or_default())?;
         self.check_name_free(&name, &pending.member.host_id)?;
-        Ok(record::MemberRecord {
+        Ok(MemberRecord {
             member_id: HostId::from_bytes(fresh_id(now)?),
             name,
             groups,
@@ -2704,7 +2693,7 @@ impl Store {
                     status: to,
                     // A refused enrollment never makes a live member: its record is provisional.
                     restore: None,
-                    member_record: record::MemberRecord {
+                    member_record: MemberRecord {
                         member_id: HostId::from_bytes(fresh_id(now)?),
                         name: held
                             .request
@@ -2788,14 +2777,14 @@ impl Store {
         let current = self
             .live_member(&host_id)
             .unwrap_or_else(|| manifest.member_record.clone());
-        let record = record::MemberRecord {
+        let record = MemberRecord {
             member_id: current.member_id,
             name: name
-                .map(record::member_name)
+                .map(member_name)
                 .transpose()?
                 .unwrap_or_else(|| current.name.clone()),
             groups: groups
-                .map(record::member_groups)
+                .map(member_groups)
                 .transpose()?
                 .unwrap_or_else(|| current.groups.clone()),
         };
@@ -2935,7 +2924,7 @@ impl Store {
             let binding = current.assurance_binding.as_ref().ok_or_else(|| {
                 MembershipError::Invalid("the membership has no assurance binding".to_owned())
             })?;
-            if binding.verdict == record::Verdict::Revoked {
+            if binding.verdict == Verdict::Revoked {
                 return Err(MembershipError::Invalid(
                     "the assurance binding is already revoked".to_owned(),
                 ));
@@ -2993,7 +2982,7 @@ impl Store {
             MembershipError::Unknown("no membership of that id names this member".to_owned())
         })?;
         if held.role != Role::Coordinator
-            || !held.request.member.is(member)
+            || !member.is_party(&held.request.member)
             || held.status == Status::Orphaned
         {
             return Err(MembershipError::Unknown(

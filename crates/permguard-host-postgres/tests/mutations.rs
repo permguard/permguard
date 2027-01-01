@@ -965,7 +965,7 @@ fn every_attempt_ends_once_told_whether_it_was_kept() {
 fn an_undone_membership_entry_is_never_shown() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host::membership::record::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
 
     let Some(server) = server("an_undone_membership_entry_is_never_shown") else {
         return;
@@ -1058,7 +1058,7 @@ fn an_undone_membership_entry_is_never_shown() {
 fn a_membership_changed_on_one_instance_is_read_on_another() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host::membership::record::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
 
     let Some(server) = server("a_membership_changed_on_one_instance_is_read_on_another") else {
         return;
@@ -1255,7 +1255,7 @@ fn a_ring_rotates_through_the_engine_on_postgresql() {
 fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host::membership::record::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
 
     let Some(server) = server("a_reset_fences_the_memberships_of_every_instance_on_postgresql")
     else {

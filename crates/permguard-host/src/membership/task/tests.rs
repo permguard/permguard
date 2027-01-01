@@ -10,12 +10,12 @@ use permguard_core::codes;
 
 use super::*;
 use crate::membership::member::{Connector, Member, Target, TaskOpen, TaskState};
-use crate::membership::record::{LeasePolicy, Role};
 use crate::membership::tests::protocol::{Loopback, Side, active, member, move_to};
 use crate::membership::tests::{EXPORTER, Host};
 use crate::membership::{MembershipError, verify_lease};
 use crate::operations::journal::Initiator as Who;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
+use permguard_host_core::manifest::{LeasePolicy, Role, Task};
 
 const RESOURCE: &str = "plane/data/tenant/platform/profile/native/zone/z1";
 
@@ -1557,9 +1557,7 @@ async fn a_lease_granting_other_limits_than_the_manifest_is_refused_by_the_membe
 }
 
 /// A decisions task under `plane/data/*` with `edit` applied to it.
-fn decisions_with(
-    edit: impl FnOnce(&mut crate::membership::record::Task),
-) -> crate::membership::record::Task {
+fn decisions_with(edit: impl FnOnce(&mut Task)) -> Task {
     let mut task = crate::membership::tests::decisions("plane/data/*");
     edit(&mut task);
     task
@@ -2063,8 +2061,9 @@ async fn a_report_past_its_session_bound_is_stale_and_silence_changes_nothing() 
 /// watch heartbeats.
 #[tokio::test]
 async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
-    use crate::membership::record::{TaskType, WatchHint};
+    use crate::membership::record::WatchHint;
     use permguard_core::authz::Resource;
+    use permguard_host_core::manifest::TaskType;
 
     let (c, m) = (Side::new("watch-c", true), Side::new("watch-m", false));
     let id = active(&c, &m, None).await;
@@ -2129,8 +2128,9 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
 /// `epoch_stale`.
 #[tokio::test]
 async fn a_watch_ends_on_overflow_and_on_a_fence() {
-    use crate::membership::record::{MAX_WATCH_KEYS, Status, TaskType, WatchHint};
+    use crate::membership::record::{MAX_WATCH_KEYS, WatchHint};
     use permguard_core::authz::Resource;
+    use permguard_host_core::manifest::{Status, TaskType};
 
     let here = Resource::parse(RESOURCE).expect("a resource");
     let (c, m) = (

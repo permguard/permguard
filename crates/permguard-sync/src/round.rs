@@ -943,7 +943,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         // membership's re-anchor says: the head it signs now replaces the history it lost
         // (BUG-0445).
         let reanchor = held.as_ref().is_some_and(|held| {
-            permguard_host::membership::reanchored_since(held.revision, revision)
+            permguard_host_core::manifest::reanchored_since(held.revision, revision)
         });
         // A checkpoint that did not parse, and no journal state to write it again from: nothing on
         // the volume names a state to continue from. The mirror is pulled as one never verified,

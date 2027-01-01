@@ -21,10 +21,10 @@ use permguard_host::composition::{Backend, MemberKeys, Opened, Opening, StreamOp
 use permguard_host::keys::ring::Policy;
 use permguard_host::membership::contracts::DECISIONS_SHIP;
 use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LocalKeys};
-use permguard_host::membership::record::Limits;
 use permguard_host::membership::task::TaskContext;
 use permguard_host::spaces::Space;
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::{Limits, TaskType};
 use permguard_server::plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};
 use permguard_stream::engine::ingest::{Answer, Outcome, Ship};
 use permguard_stream::engine::{Sealing, Streams};
@@ -71,16 +71,11 @@ fn space(n: u8, named: &str) -> Space {
 struct Kept;
 
 impl permguard_host::streams::Retention for Kept {
-    fn seconds(
-        &self,
-        _: permguard_host::membership::record::TaskType,
-        _: &str,
-        _: &permguard_core::identifier::HostId,
-    ) -> Option<u64> {
+    fn seconds(&self, _: TaskType, _: &str, _: &permguard_core::identifier::HostId) -> Option<u64> {
         None
     }
 
-    fn receives(&self, _: permguard_host::membership::record::TaskType, _: &str) -> bool {
+    fn receives(&self, _: TaskType, _: &str) -> bool {
         false
     }
 }

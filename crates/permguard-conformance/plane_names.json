@@ -1108,6 +1108,17 @@
   ],
   "exceptions": [
     {
+      "source": "crates/permguard-host-core/src/manifest.rs",
+      "until": "WP-05",
+      "names": {
+        "decisions ship": 3,
+        "events import": 3,
+        "events ship": 3,
+        "policy mirror": 3,
+        "zone secrets": 3
+      }
+    },
+    {
       "source": "crates/permguard-host/src/composition.rs",
       "until": "WP-05",
       "names": {
@@ -1305,12 +1316,7 @@
       "names": {
         "\"control\"": 1,
         "::control": 5,
-        "authority plane": 1,
-        "decisions ship": 3,
-        "events import": 3,
-        "events ship": 3,
-        "policy mirror": 3,
-        "zone secrets": 3
+        "authority plane": 1
       }
     },
     {

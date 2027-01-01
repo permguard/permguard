@@ -34,7 +34,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_embedded::Embedded;
     use permguard_host::api::members::ApproveMember;
-    use permguard_host::membership::record::{Role, TaskType};
+    use permguard_host_core::manifest::{Role, TaskType};
 
     const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
     const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";

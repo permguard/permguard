@@ -17,12 +17,12 @@ use crate::composition::Payload as _;
 use crate::keys::ring::Ring;
 use crate::keys::ring::testing::CONTROL_ATTEST;
 use crate::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Origin, revision};
-use crate::membership::record::Task;
 use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};
 use crate::membership::tests::protocol::{Loopback, Side, active_with, member};
 use crate::membership::tests::{Host, granting};
 use crate::refusal::Refusal;
 use crate::time::TimeGuard;
+use permguard_host_core::manifest::Task;
 
 const LEDGER: &str = "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1";
 const RUN: [u8; 16] = [7; 16];

@@ -46,8 +46,9 @@ use crate::composition::{
     Subscribed, VerifiedRing,
 };
 use crate::keys::ring::Ring;
-use crate::membership::record::{Limits, ProgressResource, TaskType};
+use crate::membership::record::ProgressResource;
 use crate::membership::task::{TaskContext, TaskHandler};
+use permguard_host_core::manifest::{Limits, TaskType};
 
 /// The membership id the local task carries: the nil UUID, which no membership is ever minted
 /// with.

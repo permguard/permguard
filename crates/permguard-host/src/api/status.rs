@@ -192,12 +192,13 @@ impl HostApi {
             // past its lease and its offline grace (BUG-0437).
             .chain(self.offline_tasks().into_iter().map(|offline| {
                 let membership = Uuid::from_bytes(offline.membership_id).to_string();
-                let what =
-                    if offline.task_type == crate::membership::record::TaskType::POLICY_MIRROR {
-                        "what it mirrors is not served"
-                    } else {
-                        "it takes no remote action"
-                    };
+                let what = if offline.task_type
+                    == permguard_host_core::manifest::TaskType::POLICY_MIRROR
+                {
+                    "what it mirrors is not served"
+                } else {
+                    "it takes no remote action"
+                };
                 DegradedView {
                     capability: format!("membership.{membership}.{}", offline.task_id),
                     reason: format!(

@@ -10,6 +10,7 @@
 #[path = "members.rs"]
 pub mod members;
 
+use permguard_host_core::manifest::TaskType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -438,24 +439,16 @@ pub async fn side_with(
     };
     let tasks = Arc::new(permguard_host::membership::task::Tasks {
         handlers: permguard_host::membership::task::TaskHandlers::default()
-            .register(
-                permguard_host::membership::record::TaskType::DECISIONS_SHIP,
-                1,
-                ship,
-            )
+            .register(TaskType::DECISIONS_SHIP, 1, ship)
             .and_then(|handlers| {
                 // A `policy.mirror` provider that echoes what a member's session carries
                 // (WP-7.2a).
-                handlers.register(
-                    permguard_host::membership::record::TaskType::POLICY_MIRROR,
-                    1,
-                    Arc::new(Echo),
-                )
+                handlers.register(TaskType::POLICY_MIRROR, 1, Arc::new(Echo))
             })
             .and_then(|handlers| {
                 // The zone keys of its zones, under the roots its space mints per tenant (D-617).
                 handlers.register(
-                    permguard_host::membership::record::TaskType::ZONE_SECRETS,
+                    TaskType::ZONE_SECRETS,
                     permguard_host::membership::zone::VERSION,
                     Arc::new(permguard_host::membership::zone::ZoneSecrets {
                         coordinator: permguard_host::secrets::Coordinator::new(

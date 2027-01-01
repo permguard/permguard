@@ -15,7 +15,7 @@ use std::sync::Arc;
 use permguard_core::identifier::HostId;
 pub use permguard_host::composition::MemberName;
 use permguard_host::composition::Registration;
-use permguard_host::membership::record::TaskType;
+use permguard_host_core::manifest::TaskType;
 use serde_json::Value;
 
 /// Names the member a Host id belongs to.

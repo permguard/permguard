@@ -11,12 +11,12 @@ use permguard_core::authz::Selector;
 use super::*;
 use crate::membership::contracts::Contracts;
 use crate::membership::member::Connector;
-use crate::membership::record::{Limits, Role, Status};
 use crate::membership::task::TaskHandlers;
 use crate::membership::tests::protocol::{Loopback, Side, joined_under, move_to, target_of};
 use crate::membership::tests::{Host, offered_nothing};
 use crate::operations::mutation::Applying;
 use crate::secrets::{Coordinator, Root};
+use permguard_host_core::manifest::{Limits, Role, Status};
 
 const ZONE: ZoneId = ZoneId::from_bytes([
     0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x73, 0x33, 0xb3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,

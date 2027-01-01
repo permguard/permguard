@@ -53,6 +53,7 @@
 //! Each settlement names the last record it judged of each trail and the Audit Plane that showed it,
 //! and a restore from a snapshot taken after it keeps that beside what the snapshot knew of the trail.
 
+use permguard_host_core::manifest::RestoreAnchor;
 use std::collections::BTreeMap;
 
 pub mod host;
@@ -637,8 +638,8 @@ impl Marker {
     /// What a coordinator's memberships re-anchor their chains on at their first revision since
     /// this restore (BUG-0199), when it is a `dr`: its plan, the boot id the snapshot recorded and
     /// when it ran. A `clone` keeps no membership, a `forensic` restore serves none.
-    pub fn anchor(&self) -> Option<crate::membership::record::RestoreAnchor> {
-        (self.mode == Mode::Dr).then_some(crate::membership::record::RestoreAnchor {
+    pub fn anchor(&self) -> Option<RestoreAnchor> {
+        (self.mode == Mode::Dr).then_some(RestoreAnchor {
             plan_id: self.plan_id,
             previous_boot_id: self.previous_boot_id,
             at: self.at,
@@ -1101,9 +1102,7 @@ pub fn progress(
 
 /// The anchor every side of the Host's memberships opens with (BUG-0199; D-652): that of the
 /// `dr` the restore marker `restores` holds, on a volume or on `postgresql-s3`.
-pub fn anchor(
-    restores: &dyn RestoreStore,
-) -> Result<Option<crate::membership::record::RestoreAnchor>, String> {
+pub fn anchor(restores: &dyn RestoreStore) -> Result<Option<RestoreAnchor>, String> {
     Ok(restores.load()?.and_then(|marker| marker.anchor()))
 }
 

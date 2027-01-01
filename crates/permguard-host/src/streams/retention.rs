@@ -8,7 +8,7 @@
 
 use permguard_core::identifier::HostId;
 
-use crate::membership::record::TaskType;
+use permguard_host_core::manifest::TaskType;
 
 /// What one step deleted, or would delete, of one stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
