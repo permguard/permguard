@@ -131,7 +131,7 @@ while IFS= read -r file; do
         fi
     done
 
-    if printf '%s\n' "${TEST_FILES}" | grep -qxF "${file}"; then
+    if grep -qxF "${file}" <<<"${TEST_FILES}"; then
         continue
     fi
 
@@ -158,7 +158,7 @@ while IFS= read -r file; do
                     continue
                 fi
                 if [ -n "${in_file_backend}" ] \
-                    && printf '%s\n' "${constructor}" | grep -qE "^(${FILE_BACKEND_WAYS_IN})"; then
+                    && grep -qE "^(${FILE_BACKEND_WAYS_IN})" <<<"${constructor}"; then
                     continue
                 fi
                 foreign="yes"

@@ -57,13 +57,13 @@ linked="$(cargo tree --color never --manifest-path "${MANIFEST}" --edges normal,
 
 failed=0
 for package in ${NEVER}; do
-    if printf '%s\n' "${linked}" | grep -qx "${package}"; then
+    if grep -qx "${package}" <<<"${linked}"; then
         printf 'error: the external server links %s\n' "${package}" >&2
         failed=1
     fi
 done
 for package in ${ALWAYS}; do
-    if ! printf '%s\n' "${linked}" | grep -qx "${package}"; then
+    if ! grep -qx "${package}" <<<"${linked}"; then
         printf 'error: the external server does not link %s\n' "${package}" >&2
         failed=1
     fi
@@ -71,7 +71,7 @@ done
 shared="$(cargo tree --color never --manifest-path "${MANIFEST}" --edges normal,build \
     --features postgresql-s3 --prefix none --format '{lib}' | sed 's/ (\*)$//' | sort -u)"
 for package in ${ADAPTERS}; do
-    if printf '%s\n' "${shared}" | grep -qx "${package}"; then
+    if grep -qx "${package}" <<<"${shared}"; then
         printf 'error: the external server on postgresql-s3 links %s\n' "${package}" >&2
         failed=1
     fi
@@ -97,7 +97,7 @@ if ! output="$(env -u PERMGUARD_TEST_POSTGRES -u PERMGUARD_TEST_POSTGRES_CA -u P
     exit 1
 fi
 # A run that tested nothing proved nothing.
-if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed'; then
+if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<<"${output}"; then
     printf '%s\n' "${output}" >&2
     printf 'error: the external server ran no test\n' >&2
     exit 1
@@ -111,7 +111,7 @@ if ! output="$(cargo test --manifest-path "${MANIFEST}" --features test-postgres
 fi
 # The same here: where no server is named the test passes without serving, so a run of none means
 # that it is no longer there, not that it was skipped.
-if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed'; then
+if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<<"${output}"; then
     printf '%s\n' "${output}" >&2
     printf 'error: the external server on postgresql-s3 ran no test\n' >&2
     exit 1

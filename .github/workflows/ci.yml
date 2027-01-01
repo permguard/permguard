@@ -341,7 +341,7 @@ jobs:
           pattern='^(feat|fix|docs|test|chore|refactor|perf|build|ci|revert)(\([a-z0-9./-]+\))?!?: .+'
           failed=0
           while read -r sha subject; do
-            if ! printf '%s' "${subject}" | grep -qE "${pattern}"; then
+            if ! grep -qE "${pattern}" <<<"${subject}"; then
               echo "${sha} does not start with a type: ${subject}" >&2
               failed=1
             fi
@@ -379,7 +379,7 @@ jobs:
             echo "nothing an operator can see changed"
             exit 0
           fi
-          if echo "${changed}" | grep -q '^CHANGELOG.md$'; then
+          if grep -q '^CHANGELOG.md$' <<<"${changed}"; then
             echo "ok: the changelog was updated"
             exit 0
           fi

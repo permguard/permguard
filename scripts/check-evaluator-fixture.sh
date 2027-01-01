@@ -99,13 +99,13 @@ check() {
 
     local failed=0
     for package in ${forbidden}; do
-        if printf '%s\n' "${linked}" | grep -qx "${package}"; then
+        if grep -qx "${package}" <<<"${linked}"; then
             printf 'error: built with `%s`, the application links %s\n' "${name}" "${package}" >&2
             failed=1
         fi
     done
     for package in ${allowed}; do
-        if ! printf '%s\n' "${linked}" | grep -qx "${package}"; then
+        if ! grep -qx "${package}" <<<"${linked}"; then
             printf 'error: built with `%s`, the application does not link %s\n' "${name}" "${package}" >&2
             failed=1
         fi
@@ -131,7 +131,7 @@ check() {
         exit 1
     fi
     # A profile that ran nothing proved nothing.
-    if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed'; then
+    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<<"${output}"; then
         printf '%s\n' "${output}" >&2
         printf 'error: the profile `%s` ran no test\n' "${name}" >&2
         exit 1

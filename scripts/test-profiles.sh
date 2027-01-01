@@ -44,7 +44,7 @@ run() {
         exit 1
     fi
     # A profile that ran nothing proved nothing: every one of these has tests of its own.
-    if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed'; then
+    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' <<<"${output}"; then
         printf '%s\n' "${output}" >&2
         printf 'error: the profile `%s` ran no test\n' "${name}" >&2
         exit 1

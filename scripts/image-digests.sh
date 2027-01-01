@@ -36,7 +36,7 @@ refs="$(yq -r '.dockers_v2[] | .images[] as $image | .tags[] | $image + ":" + .'
     echo "FAIL: ${config} names no image under dockers_v2" >&2
     exit 1
 }
-if printf '%s\n' "${refs}" | grep -q '{{'; then
+if grep -q '{{' <<<"${refs}"; then
     echo "FAIL: a tag template this script does not render:" >&2
     printf '%s\n' "${refs}" | grep '{{' >&2
     exit 1

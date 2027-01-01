@@ -37,7 +37,7 @@ fi
 # Tolerated rather than documented: `v0.1.1` is what half the muscle memory types.
 version="${version#v}"
 
-if ! printf '%s' "${version}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?$'; then
+if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?$' <<<"${version}"; then
     echo "not a version: ${version}" >&2
     echo "expected <major>.<minor>.<patch>, without the leading v" >&2
     exit 1
