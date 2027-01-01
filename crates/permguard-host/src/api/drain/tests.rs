@@ -138,8 +138,7 @@ fn host_keeping(tag: &str, runs: Vec<ProducerRun>, misnamed: Vec<String>) -> Hos
         Arc::new(crate::api::testing::Recording::default()),
     );
     std::mem::forget(volume);
-    api.with_streams(Arc::new(Shipped(runs, misnamed)))
-        .with_volume(VOLUME, 3)
+    crate::api::testing::reading(api, Arc::new(Shipped(runs, misnamed))).with_volume(VOLUME, 3)
 }
 
 fn bytes(export: &DrainReceiptExport) -> (Vec<u8>, Vec<u8>, Vec<Vec<u8>>) {

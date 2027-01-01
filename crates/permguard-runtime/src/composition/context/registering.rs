@@ -202,7 +202,7 @@ impl Composition {
                                         tenants: placed.declaration.tenants_held(),
                                     })
                                     .collect(),
-                                capabilities.memberships.sides.clone(),
+                                capabilities.parts.memberships(),
                                 Arc::clone(&exchange.counted),
                                 context.server.health().lifecycle().clone(),
                                 Arc::clone(&exchange.holdings),

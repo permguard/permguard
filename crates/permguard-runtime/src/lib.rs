@@ -57,4 +57,7 @@ pub mod time;
 pub mod witness;
 pub mod zone;
 
-pub use composition::{AuthorityObserving, AuthoritySource, Composition, ReloadHandler};
+pub use composition::{
+    AuthorityObserving, AuthoritySource, Composition, MembershipsPart, ReloadHandler,
+    StreamReadsPart,
+};

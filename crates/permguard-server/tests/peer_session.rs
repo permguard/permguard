@@ -3405,7 +3405,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_host::composition::Declaration;
     use permguard_host_core::manifest::Role;
-    use permguard_runtime::Composition;
+    use permguard_runtime::{Composition, MembershipsPart, StreamReadsPart};
     use permguard_server::plane::factories::{key_manager_for, secret_store_for};
 
     /// A service of the application's own: it hands the test the Operations API the composition
@@ -3537,10 +3537,11 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                     .task(&DECISIONS_SHIP, ContractRole::Provider),
             ))
         })
-        .with_peer_connector({
+        .with_host_part(Box::new(StreamReadsPart))
+        .with_host_part(Box::new(MembershipsPart::reaching({
             let trusted = Arc::clone(&trusted);
             move |_, context| Ok(embedded_connector(&trusted, context))
-        })
+        })))
         // The Control Plane its Data Plane follows, where it registers before any session.
         .with_service(Box::new(Registers {
             trusted: Arc::clone(&trusted),

@@ -42,7 +42,10 @@ impl Composition {
         capabilities: &Capabilities,
         prepared: Prepared<'a>,
     ) -> Result<Registered<'a>> {
-        let host = match composed::composed(storage, identified, capabilities, &prepared) {
+        let composed = self.part_contracts().and_then(|contracts| {
+            composed::composed(storage, identified, capabilities, &prepared, contracts)
+        });
+        let host = match composed {
             Ok(host) => host,
             Err(error) => return Err(prepared.released(error).await),
         };

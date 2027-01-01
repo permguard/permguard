@@ -35,12 +35,10 @@ use permguard_core::platform::PlatformRecord;
 use permguard_host::composition::TenantsHeld;
 use permguard_host::inventory::{
     Counted, Destination, Generation, Heartbeat, InventoryPlane, Membership, PlatformStanding,
-    Report, SpaceHoldings, SpaceReport, TenantServed, Usage,
+    Report, SpaceHoldings, SpaceMemberships, SpaceReport, TenantServed, Usage,
 };
-use permguard_host::membership::Sides;
 use permguard_host::platform::HeldPlatform;
 use permguard_host_core::ids::PlaneId;
-use permguard_host_core::manifest::Role;
 
 /// The reports and heartbeats sent, by outcome: `ok`, `refused`.
 pub const REPORTS: Metric = Metric::counter(
@@ -72,7 +70,8 @@ pub struct Reporting {
     /// The Host's Peer API `public_url`; `None` without one.
     pub peer: Option<String>,
     pub spaces: Vec<Space>,
-    pub sides: Sides,
+    /// The memberships each space holds as a member.
+    pub memberships: SpaceMemberships,
     pub counted: Arc<Counted>,
     pub health: Lifecycle,
     /// What each space holds, by tenant, as its Plane measures it.
@@ -98,7 +97,7 @@ impl Reporting {
         boot_id: [u8; 16],
         peer: Option<String>,
         spaces: Vec<Space>,
-        sides: Sides,
+        memberships: SpaceMemberships,
         counted: Arc<Counted>,
         health: Lifecycle,
         holdings: Arc<SpaceHoldings>,
@@ -110,7 +109,7 @@ impl Reporting {
             boot_id,
             peer,
             spaces,
-            sides,
+            memberships,
             counted,
             health,
             holdings,
@@ -151,24 +150,7 @@ impl Reporting {
             Some(phase) => phase.as_str().to_owned(),
             None => "unknown".to_owned(),
         };
-        let memberships: Vec<(PermguardId, String, Selector)> = self
-            .sides
-            .of(space.plane_id)
-            .map(|side| {
-                side.store
-                    .memberships()
-                    .into_iter()
-                    .filter(|(_, held)| held.role == Role::Member)
-                    .map(|(_, held)| {
-                        (
-                            held.request.coordinator.identifier.clone(),
-                            held.status.as_str().to_owned(),
-                            held.request.selector.clone(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let memberships = (self.memberships)(space.plane_id);
         SpaceReport {
             plane_id: *space.plane_id.as_bytes(),
             identifier: space.identifier.to_string(),
@@ -176,21 +158,14 @@ impl Reporting {
             state,
             tenants: self.tenants(space, &memberships),
             memberships: memberships
-                .iter()
-                .map(|(with, state, _)| Membership {
-                    with: with.to_string(),
-                    state: state.clone(),
-                })
+                .into_iter()
+                .map(|(membership, _)| membership)
                 .collect(),
         }
     }
 
     /// The tenants `space` serves, with the zones it holds of each and their usage.
-    fn tenants(
-        &self,
-        space: &Space,
-        memberships: &[(PermguardId, String, Selector)],
-    ) -> Vec<TenantServed> {
+    fn tenants(&self, space: &Space, memberships: &[(Membership, Selector)]) -> Vec<TenantServed> {
         let Some(holds) = space.tenants else {
             return Vec::new();
         };
@@ -215,7 +190,7 @@ impl Reporting {
             .collect();
         if holds == TenantsHeld::All {
             // Those its memberships' selectors reach, zones or none.
-            for (_, _, selector) in memberships {
+            for (_, selector) in memberships {
                 if let Some(tenant) = tenant_of(selector) {
                     zones.entry(tenant).or_default();
                 }
@@ -486,7 +461,7 @@ mod tests {
                 component: "control".to_owned(),
                 tenants: Some(TenantsHeld::WithZones),
             }],
-            Sides::default(),
+            Arc::new(|_| Vec::new()),
             Arc::new(Counted::default()),
             Lifecycle::default(),
             holdings,

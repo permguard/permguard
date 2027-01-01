@@ -87,14 +87,6 @@ impl HostStreams {
         Ok(())
     }
 
-    /// The streams of the Plane that runs in `space`.
-    pub(crate) fn of_space(&self, space: &PlaneId) -> Option<&Arc<Served>> {
-        self.0
-            .iter()
-            .find(|held| held.space.as_ref() == Some(space))
-            .map(|held| &held.served)
-    }
-
     /// Each space whose Plane opened streams, with them.
     pub(crate) fn by_space(&self) -> impl Iterator<Item = (PlaneId, &Arc<Served>)> {
         self.0
@@ -394,15 +386,20 @@ pub(crate) mod tests {
                 .map(|(name, _)| name.to_owned())
                 .collect()
         };
+        let of_space = |space: PlaneId| {
+            held.by_space()
+                .find(|(of, _)| *of == space)
+                .map(|(_, served)| served)
+        };
         assert_eq!(
-            names(held.of_space(&space(1)).expect("the first")),
+            names(of_space(space(1)).expect("the first")),
             ["fixture/receipts"]
         );
         assert_eq!(
-            names(held.of_space(&space(2)).expect("the second")),
+            names(of_space(space(2)).expect("the second")),
             ["second/notes"]
         );
-        assert!(held.of_space(&space(3)).is_none(), "it opened none");
+        assert!(of_space(space(3)).is_none(), "it opened none");
         assert_eq!(held.of_no_space().count(), 0);
         held.hold(
             None,

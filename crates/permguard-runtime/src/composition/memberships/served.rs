@@ -4,8 +4,6 @@
 //! What a Host serves of its memberships: the sessions its members open, and the Operations API it
 //! is administered by.
 
-use permguard_host::membership::contracts::ZONE_SECRETS;
-use permguard_host::tasks::contracts::ContractRole;
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,43 +14,40 @@ use permguard_host::api::HostApi;
 use permguard_host::api::members::{MembershipService, MembershipsApi};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::backend::Shared;
-use permguard_host::composition::{ArrivalsRelayed, Declaration, StreamShipping};
+use permguard_host::composition::{
+    ArrivalsRelayed, Backend, HostState, PartServing, RingId, ServedPart, StreamShipping,
+};
+use permguard_host::keys::ring::Ring;
 use permguard_host::membership::appraisal::Appraisal;
+use permguard_host::membership::contracts::ZONE_SECRETS;
 use permguard_host::membership::local::{LocalKeys, LocalShipping, LocalTask};
-use permguard_host::membership::registrations::Registering;
+use permguard_host::membership::registrations::{Registering, RegistrationSlots};
 use permguard_host::membership::service::Coordinating;
 use permguard_host::membership::task::{LiveSessions, SharedSessions, TaskHandlers, Tasks};
 use permguard_host::session::CoordinatingSpace;
 use permguard_host::spaces::Space;
 use permguard_host::streams::Served as Streams;
-use permguard_host::tasks::contracts::Contracts;
+use permguard_host::tasks::contracts::{ContractRole, Contracts};
 use permguard_host::tasks::watch::{Hub, Relayed};
 use permguard_host_core::ids::PlaneId;
 
-use super::super::Composition;
-use super::super::capabilities::Capabilities;
-use super::super::context::HostContext;
-use super::super::identity::Identified;
-use super::super::storage::OpenedStorage;
-use crate::task_slots::TaskSlots;
+use super::{ConnectorFactory, Memberships};
 
 /// The memberships of this Host, served.
-pub(in crate::composition) struct Served {
+pub(super) struct Served {
+    pub(super) memberships: Arc<Memberships>,
     /// The memberships over the Operations API facade (WP-2.5), which serve a ledger under them for
     /// the Plane that provides `policy.mirror` (WP-4.4); `None` on a Host that has no listener for
     /// it and follows no Control Plane.
-    pub(in crate::composition) api: Option<Arc<MembershipsApi>>,
+    pub(super) api: Option<Arc<MembershipsApi>>,
     /// The coordinating sides, whose silent members the dormancy pass suspends (WP-4.6).
-    pub(in crate::composition) coordinating: Vec<Arc<Coordinating>>,
+    pub(super) coordinating: Vec<Arc<Coordinating>>,
     /// The open task sessions of each Control Plane's space: what its registrar reads to tell
     /// another boot beside a live session (Key registration, SEC-007).
-    pub(in crate::composition) live: BTreeMap<PlaneId, Arc<LiveSessions>>,
+    pub(super) live: BTreeMap<PlaneId, Arc<LiveSessions>>,
     /// What listens to the instances this one shares its backend with, for as long as it is held:
     /// the batches their consumers acknowledge, and the hints of their watches.
     _heard: Heard,
-    pub(in crate::composition) hub: Arc<Hub>,
-    /// What each Plane fills with the handlers of its own tasks.
-    pub(in crate::composition) task_slots: TaskSlots,
 }
 
 /// The listening to the other instances of a shared backend.
@@ -68,13 +63,6 @@ struct Coordinated {
     live: BTreeMap<PlaneId, Arc<LiveSessions>>,
 }
 
-/// Where what reaches a coordinating space goes: each task to its slot, each watch to the hub.
-#[derive(Clone, Copy)]
-struct TaskRoutes<'a> {
-    task_slots: &'a TaskSlots,
-    hub: &'a Arc<Hub>,
-}
-
 /// What an enrollment is approved by: the tasks this Host can take a part in, and the policy the
 /// member's assurance is appraised under.
 struct Approving {
@@ -88,87 +76,66 @@ struct Approving {
 /// with no listener): a Host embedded in an application composes the same membership side with no
 /// ingress when one of its Data Planes follows a Control Plane, each session showing that space's
 /// credential. A served Host composes it beside its listener.
-pub(in crate::composition) fn calls_out(identified: &Identified) -> Result<bool> {
-    if !identified.config.is_embedded() {
+pub(super) fn calls_out(host: &HostState<'_>) -> Result<bool> {
+    if !host.config.is_embedded() {
         return Ok(false);
     }
-    identified.placed.iter().try_fold(false, |follows, placed| {
-        followed_of(identified, &placed.space).map(|followed| follows || followed.is_some())
+    host.planes.iter().try_fold(false, |follows, placed| {
+        followed_of(host, placed.space).map(|followed| follows || followed.is_some())
     })
 }
 
-/// Serves the memberships `capabilities` opened, to who `context` authorizes, over `api` when the
-/// Host has one.
-pub(in crate::composition) fn serve(
-    composition: &Composition,
-    api: Option<&Arc<HostApi>>,
-    declared: &[Declaration],
-    context: &HostContext<'_>,
-    storage: &OpenedStorage,
-    identified: &Identified,
-    capabilities: &Capabilities,
-) -> Result<Served> {
-    // The handlers of the tasks a coordinating Plane answers are its own, and it is composed
-    // after the task sessions: each task of each such space routes to a slot its Plane fills
-    // (WP-7.12). The watches' hub is shared the same way, so a commit's hint reaches every
-    // watch of the ledger.
-    let task_slots = TaskSlots::new(
-        capabilities.memberships.sides.coordinating().map(|side| {
-            let plane_id = side.space.plane_id();
-            let own = identified
-                .placed
-                .iter()
-                .find(|placed| placed.space.plane_id() == plane_id)
-                .and_then(|placed| {
-                    declared
-                        .iter()
-                        .find(|declaration| declaration.plane() == placed.served.plane)
-                });
-            (plane_id, own.cloned())
-        }),
-        declared
-            .iter()
-            .filter(|declaration| {
-                identified
-                    .placed
-                    .iter()
-                    .all(|placed| placed.served.plane != declaration.plane())
-            })
-            .cloned(),
-    );
-    let hub = Arc::new(Hub::default());
-    let shared = storage.backend.shared();
+/// Serves `memberships` over the facade of the Host, when it has one: this Host reaches the
+/// coordinators of its own through what `connector` makes.
+pub(super) fn serve(
+    memberships: Arc<Memberships>,
+    connector: Option<&ConnectorFactory>,
+    host: &HostState<'_>,
+    serving: &PartServing<'_>,
+) -> Result<ServedPart> {
+    // The Authority Plane this Host trusts, what each `control` relationship compares
+    // (iteration 05, decision C7): held before any membership session is served.
+    for side in memberships.sides.iter() {
+        side.store.hold_authority(Arc::clone(serving.trust));
+        // Where this Host is reached, as its discovery publishes it, for its coordinators
+        // (iteration 05, decisions C8 and I6).
+        side.store
+            .hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
+                permguard_core::planes::discovery::operations_api_base(host.config),
+                permguard_core::planes::discovery::host_http_base(host.config),
+            ));
+    }
+    let shared = match host.backend {
+        Backend::Volume(_) => None,
+        Backend::Shared(shared) => Some(shared),
+    };
     let heard = heard(
         shared.and_then(Shared::handle),
         shared.and_then(Shared::handle),
-        capabilities.planes.all.as_deref(),
-        &hub,
+        host.every_stream.as_deref(),
+        &memberships.hub,
     );
-    let (api, coordinated) = match api {
+    let (api, coordinated) = match serving.api {
         Some(api) => {
-            let (api, coordinated) = memberships_api(
-                composition,
-                Arc::clone(api),
-                context,
-                storage,
-                identified,
-                capabilities,
-                TaskRoutes {
-                    task_slots: &task_slots,
-                    hub: &hub,
-                },
-            )?;
+            let (api, coordinated) = memberships_api(&memberships, connector, api, host, serving)?;
             (Some(Arc::new(api)), coordinated)
         }
         None => (None, Coordinated::default()),
     };
-    Ok(Served {
-        api,
-        coordinating: coordinated.sides,
-        live: coordinated.live,
-        _heard: heard,
-        hub,
-        task_slots,
+    // Where each Control Plane of this Host hands the registrations its space coordinates.
+    let registrations = RegistrationSlots(memberships.slots.registrations.clone());
+    let mut handles: Vec<Arc<dyn Any + Send + Sync>> = vec![Arc::new(registrations)];
+    handles.extend(api.iter().map(|api| Arc::clone(api) as _));
+    Ok(ServedPart {
+        answers: api.as_ref().map(|api| api.answers()).unwrap_or_default(),
+        handles,
+        driven: Some(Box::new(Served {
+            memberships,
+            api,
+            coordinating: coordinated.sides,
+            live: coordinated.live,
+            _heard: heard,
+        })),
     })
 }
 
@@ -212,31 +179,27 @@ fn heard(
     }
 }
 
-/// The API the memberships are operated through, over `api`, with what serves each space they
-/// coordinate, whose tasks and watches `routes` names.
+/// The API `memberships` are operated through, over `api`, with what serves each space they
+/// coordinate.
 fn memberships_api(
-    composition: &Composition,
-    api: Arc<HostApi>,
-    context: &HostContext<'_>,
-    storage: &OpenedStorage,
-    identified: &Identified,
-    capabilities: &Capabilities,
-    routes: TaskRoutes<'_>,
+    memberships: &Memberships,
+    connector: Option<&ConnectorFactory>,
+    api: &Arc<HostApi>,
+    host: &HostState<'_>,
+    serving: &PartServing<'_>,
 ) -> Result<(MembershipsApi, Coordinated)> {
-    let (time, config) = (&storage.time, &identified.config);
-    let memberships = &capabilities.memberships;
-    let (host_streams, slots) = (&capabilities.planes.streams, &capabilities.slots);
+    let config = host.config;
     // Without a Control Plane's space this Host serves no zone keys: it does not offer the
     // coordinator's side of `zone.secrets`, so an approval naming it is refused
     // `task_unserved` instead of signing a task nothing can deliver (BUG-0096).
     let contracts = if memberships.coordinators.is_empty() {
         Arc::new(
-            (*memberships.contracts)
+            (**host.contracts)
                 .clone()
                 .without(&ZONE_SECRETS, ContractRole::Provider),
         )
     } else {
-        Arc::clone(&memberships.contracts)
+        Arc::clone(host.contracts)
     };
     // The appraisal policy configured; no verifier ships, so `attested` is refused until a
     // composition registers one (WP-4.2, owner decision).
@@ -251,26 +214,17 @@ fn memberships_api(
         contracts,
         appraisal,
     };
-    let (spaces, coordinated) = coordinated(
-        context,
-        storage,
-        identified,
-        capabilities,
-        &approving,
-        routes,
-    )?;
+    let (spaces, coordinated) = coordinated(memberships, &approving, host, serving)?;
     let session_context = permguard_host::session::Context {
-        time: Arc::clone(time),
-        audit: Some(Arc::clone(&identified.trails)),
-        metrics: context.server.metrics().clone(),
+        time: Arc::clone(host.time),
+        audit: Some(Arc::clone(host.trails)),
+        metrics: serving.server.metrics().clone(),
     };
     // How this Host, as a member, reaches the Control Planes its spaces follow: each
     // session with the token of the space it acts for. The connection itself is an
     // adapter's: without one composed, this Host reaches no coordinator.
-    let connector = composition
-        .peer_connector
-        .as_ref()
-        .map(|connect| connect(config, &context.server))
+    let connector = connector
+        .map(|connect| connect(config, serving.server))
         .transpose()
         .context("building how this Host reaches the Control Planes its spaces follow")?;
     // The membership side of each space: a Control Plane's coordinates, a Data
@@ -280,11 +234,11 @@ fn memberships_api(
         .iter()
         .map(|side| {
             let plane_id = side.space.plane_id();
-            let served = host_streams.of_space(&plane_id);
+            let served = host.streams_of(&plane_id);
             Ok(Arc::new(MembershipService {
                 space: side.space.clone(),
                 // The Control Plane a Data Plane's side follows and joins.
-                control: followed_of(identified, &side.space)?,
+                control: followed_of(host, &side.space)?,
                 store: Arc::clone(&side.store),
                 contracts: Arc::clone(&approving.contracts),
                 connector: connector.clone(),
@@ -297,7 +251,7 @@ fn memberships_api(
                 // names (WP-6.2c2a).
                 importing: served
                     .and_then(|served| served.imported())
-                    .zip(slots.import_receipts.get(&plane_id))
+                    .zip(memberships.slots.import_receipts.get(&plane_id))
                     .and_then(|(imported, receipts)| {
                         imported.ledgers.clone().map(|ledgers| {
                             Arc::new(permguard_host::membership::member::import::Importing {
@@ -316,22 +270,20 @@ fn memberships_api(
         context: Some(session_context),
         spaces,
     };
-    let memberships = MembershipsApi::new(Arc::clone(&api), sides, sessions);
+    let served = MembershipsApi::new(Arc::clone(api), sides, sessions);
     // The gaps of the history each space imports, which an operator accepts (BUG-0128).
-    let memberships = host_streams
-        .by_space()
-        .filter_map(|(_, served)| served.imported())
-        .fold(memberships, |api, imported| {
+    let served = host
+        .streams
+        .iter()
+        .filter_map(|(_, streams)| streams.imported())
+        .fold(served, |api, imported| {
             api.with_imports(Arc::clone(&imported.engine))
         });
-    let memberships = match local_shipping(identified, capabilities, &approving.contracts) {
-        Some(local) => memberships.with_local_shipping(local),
-        None => memberships,
+    let served = match local_shipping(memberships, host, &approving.contracts) {
+        Some(local) => served.with_local_shipping(local),
+        None => served,
     };
-    // What the Host asks its memberships, held before anything serves it.
-    api.with_parts(vec![memberships.answers()])
-        .map_err(anyhow::Error::msg)?;
-    Ok((memberships, coordinated))
+    Ok((served, coordinated))
 }
 
 /// The open task sessions, shared by the PeerChannel and the sessions route. A contract
@@ -342,18 +294,15 @@ fn memberships_api(
 ///
 /// Answered with each space as the Peer API, which holds it from then on, routes a session to it.
 fn coordinated(
-    context: &HostContext<'_>,
-    storage: &OpenedStorage,
-    identified: &Identified,
-    capabilities: &Capabilities,
+    memberships: &Memberships,
     approving: &Approving,
-    routes: TaskRoutes<'_>,
+    host: &HostState<'_>,
+    serving: &PartServing<'_>,
 ) -> Result<(Vec<CoordinatingSpace>, Coordinated)> {
-    let time = &storage.time;
-    let slots = &capabilities.slots;
+    let (time, slots) = (host.time, &memberships.slots);
     let mut spaces = Vec::new();
     let mut coordinated = Coordinated::default();
-    for side in capabilities.memberships.sides.coordinating() {
+    for side in memberships.sides.coordinating() {
         let plane_id = side.space.plane_id();
         // The space's registrations: the keys its members registered here, what their batches and
         // checkpoints verify under (Key registration).
@@ -373,12 +322,7 @@ fn coordinated(
         // The Host serves `zone.secrets` itself, each Control Plane's space with the zone
         // roots it keeps by tenant (WP-4.7).
         let mut handlers = TaskHandlers::default();
-        if let Some(coordinator) = capabilities
-            .memberships
-            .coordinators
-            .get(&plane_id)
-            .cloned()
-        {
+        if let Some(coordinator) = memberships.coordinators.get(&plane_id).cloned() {
             handlers = permguard_host::membership::zone::ZoneSecrets {
                 coordinator,
                 store: Arc::clone(&side.store),
@@ -391,7 +335,7 @@ fn coordinated(
         // The ingest of the tasks that ship this space's streams, on the consumers its Plane
         // opened (WP-5.3).
         if let (Some(served), Some(receipts)) = (
-            capabilities.planes.streams.of_space(&plane_id),
+            host.streams_of(&plane_id),
             slots.run_receipts.get(&plane_id),
         ) {
             for (_, consumer) in served.consumers() {
@@ -408,24 +352,24 @@ fn coordinated(
             }
         }
         // What is left of the tasks its Plane answers is the Plane's own.
-        let handlers = routes.task_slots.served_by(&plane_id, handlers)?;
+        let handlers = memberships.task_slots.served_by(&plane_id, handlers)?;
         // On a backend other instances share, the open sessions are every instance's: the
         // clone alarm meets an incarnation another instance holds (WP-28.4).
-        let live = storage
-            .backend
-            .shared()
-            .and_then(|shared| shared.handle::<SharedSessions>())
-            .map_or_else(Arc::default, |sessions| {
-                Arc::new(LiveSessions::shared((sessions.0)(plane_id)))
-            });
+        let shared = match host.backend {
+            Backend::Volume(_) => None,
+            Backend::Shared(shared) => shared.handle::<SharedSessions>(),
+        };
+        let live = shared.map_or_else(Arc::default, |sessions| {
+            Arc::new(LiveSessions::shared((sessions.0)(plane_id)))
+        });
         let tasks = Arc::new(Tasks {
             live,
             appraisal: Arc::new(approving.appraisal.clone()),
             handlers,
-            hub: Arc::clone(routes.hub),
+            hub: Arc::clone(&memberships.hub),
             // A member restarted while a cut path kept its old sessions open is refused
             // until the Operations API drops them, not taken for a clone (BUG-0411).
-            clone_grace: identified.config.limits().dead_peer_noticed_within(),
+            clone_grace: host.config.limits().dead_peer_noticed_within(),
             ..Tasks::default()
         });
         coordinated.live.insert(plane_id, Arc::clone(&tasks.live));
@@ -434,9 +378,9 @@ fn coordinated(
         let coordinating = Arc::new(Coordinating {
             space: side.space.clone(),
             store: Arc::clone(&side.store),
-            mutations: Arc::clone(&identified.mutations),
-            identity: Arc::clone(&identified.identity),
-            keys: Arc::clone(&capabilities.rings.registry),
+            mutations: Arc::clone(host.mutations),
+            identity: Arc::clone(host.identity),
+            keys: Arc::clone(host.keys),
             contracts: Arc::clone(&approving.contracts),
             time: Arc::clone(time),
             tasks,
@@ -451,15 +395,12 @@ fn coordinated(
         // The space as its Peer API routes a session to it by the token's `aud`: its
         // registrations, its side of the memberships, and its credential, what signs the
         // first-contact proof each session opens with.
-        let credential = identified
+        let credential = host
             .credentials
             .iter()
             .find(|credential| credential.space == Some(plane_id))
             .and_then(|credential| {
-                permguard_host::first_contact::SigningCredential::of(
-                    credential,
-                    context.exchange.svid_keys.as_ref(),
-                )
+                permguard_host::first_contact::SigningCredential::of(credential, serving.svid_keys)
             })
             .with_context(|| {
                 format!(
@@ -468,7 +409,7 @@ fn coordinated(
                 )
             })?;
         // Its Peer API serves its registrations from now on, refused until its Plane opens them.
-        context.exchange.peer_planes.publish(Arc::new(Registering {
+        serving.peer_planes.publish(Arc::new(Registering {
             identifier: side.space.identifier().clone(),
             registrations: Arc::clone(&registrations),
         }));
@@ -490,12 +431,11 @@ fn coordinated(
 /// with no membership. A space beside several coordinating ones follows one of them
 /// through a membership of its own, never a local task.
 fn local_shipping(
-    identified: &Identified,
-    capabilities: &Capabilities,
+    memberships: &Memberships,
+    host: &HostState<'_>,
     contracts: &Contracts,
 ) -> Option<Arc<LocalShipping>> {
-    let sides = &capabilities.memberships.sides;
-    let streams = &capabilities.planes.streams;
+    let sides = &memberships.sides;
     let coordinating: Vec<_> = sides
         .coordinating()
         .map(|side| side.space.plane_id())
@@ -507,8 +447,8 @@ fn local_shipping(
     let ([to], [from]) = (coordinating.as_slice(), following.as_slice()) else {
         return None;
     };
-    let receipts = capabilities.slots.run_receipts.get(to)?;
-    let (consumers, engine) = (streams.of_space(to)?, streams.of_space(from)?);
+    let receipts = memberships.slots.run_receipts.get(to)?;
+    let (consumers, engine) = (host.streams_of(to)?, host.streams_of(from)?);
     let shipped: Vec<_> = consumers
         .consumers()
         .filter_map(|(_, consumer)| Some((consumer.shipped_by()?, consumer)))
@@ -516,7 +456,12 @@ fn local_shipping(
     let ring = shipped
         .iter()
         .find(|((task, version), _)| contracts.known(*task, *version).is_some())
-        .and_then(|(_, consumer)| capabilities.rings.kept(consumer.ring()))?;
+        .and_then(|(_, consumer)| {
+            // The first Plane that keeps a ring of that kind.
+            let kept = |(_, id, _): &&(PlaneId, RingId, Arc<Ring>)| id.as_str() == consumer.ring();
+            host.rings.iter().find(kept)
+        })
+        .map(|(_, _, ring)| Arc::clone(ring))?;
     let keys: Arc<dyn permguard_host::composition::MemberKeys> = Arc::new(LocalKeys {
         ring: Arc::clone(&ring),
     });
@@ -533,21 +478,17 @@ fn local_shipping(
     Some(Arc::new(LocalShipping::new(
         Arc::clone(engine) as Arc<dyn StreamShipping>,
         ingests,
-        identified.identity.host_id(),
+        host.identity.host_id(),
         ring,
     )))
 }
 
 /// The Control Plane each Data Plane's space follows, `dataPlane.control` of its own entry:
 /// the entry's configuration, one of a list as well as the only one.
-fn followed_of(identified: &Identified, space: &Space) -> Result<Option<FollowedControl>> {
-    match identified
-        .placed
-        .iter()
-        .find(|placed| placed.space.plane_id() == space.plane_id())
-    {
+fn followed_of(host: &HostState<'_>, space: &Space) -> Result<Option<FollowedControl>> {
+    match host.plane_of(&space.plane_id()) {
         Some(placed) if space.kind() == permguard_core::identifier::Kind::DataPlane => {
-            permguard_core::planes::settings::followed_control(&placed.served.config)
+            permguard_core::planes::settings::followed_control(placed.config)
         }
         _ => Ok(None),
     }
@@ -557,11 +498,11 @@ fn followed_of(identified: &Identified, space: &Space) -> Result<Option<Followed
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::membership::contracts::POLICY_MIRROR;
     use std::sync::{Mutex, Weak};
 
     use permguard_core::authz::Resource;
     use permguard_host::composition::ArrivalRelay;
+    use permguard_host::membership::contracts::POLICY_MIRROR;
     use permguard_host::tasks::watch::Relay;
     use permguard_host::tasks::watch::WatchHint;
     use permguard_host_core::manifest::TaskType;

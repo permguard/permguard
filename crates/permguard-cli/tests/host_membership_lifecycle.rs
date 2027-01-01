@@ -476,7 +476,6 @@ fn launch_host(
                     listeners: Vec::new(),
                     audit: Some(audit),
                 })
-                .with_streams(Arc::new(FixedStreams))
                 // The spaces whose sets this Host holds.
                 .with_spaces(permguard_host::keys::ring::testing::spaces())
                 // The Host's own credential (`host credential show`): its listener's certificate.
@@ -511,8 +510,14 @@ fn launch_host(
             );
             let api = Arc::new(MembershipsApi::new(Arc::clone(&host_api), sides, sessions));
             host_api
-                .with_parts(vec![api.answers()])
-                .expect("the memberships answer alone");
+                .with_parts(vec![
+                    permguard_host::api::Answers {
+                        streams: Some(Arc::new(FixedStreams)),
+                        ..permguard_host::api::Answers::default()
+                    },
+                    api.answers(),
+                ])
+                .expect("each answers its own");
             // The Control Plane's object sweep, answering what it was asked (TC-4).
             host_api
                 .gc_jobs()

@@ -18,6 +18,8 @@ pub mod app;
 #[cfg(feature = "authority-refresh")]
 pub use permguard_outbound::authority_refresh;
 pub use permguard_runtime::banner;
+/// What a Host serves beside its Planes, named here where the composition selects it.
+pub use permguard_runtime::{MembershipsPart, StreamReadsPart};
 /// The services a Host runs for itself are `permguard-runtime`'s (RD-15), named here where the
 /// composition starts them.
 pub use permguard_runtime::{

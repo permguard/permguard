@@ -1,42 +1,167 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The memberships of a Host, in the three turns a start takes them in:
+//! The memberships of a Host, one of its parts ([`HostPart`]):
 //!
-//! | Turn      | What it does                                                                     |
-//! | --------- | -------------------------------------------------------------------------------- |
-//! | [`open`]  | opens the side each space takes of them, and the secrets it keeps                |
-//! | [`serve`] | serves the sessions of the members, and the API they are administered by         |
-//! | [`drive`] | runs the passes that keep them: leases, zone keys, joins, shipping and imports   |
+//! | File        | What it does                                                                    |
+//! | ----------- | ------------------------------------------------------------------------------- |
+//! | this one    | opens the side each space takes of them, and the secrets it keeps               |
+//! | `slots`     | keeps what each space's own Plane fills once it registers                       |
+//! | `retention` | says how long what the Host receives is kept                                    |
+//! | `served`    | serves the sessions of the members, and the API they are administered by        |
+//! | `passes`    | runs the passes that keep them: leases, zone keys, joins, shipping and imports  |
+//! | `handed`    | hands the Plane of each space its own side                                      |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use permguard_host::composition::{Backend, Declaration, FenceGate};
+use permguard_core::{Config, ServerContext};
+use permguard_host::audit::ActionSchema;
+use permguard_host::authz::bootstrap::Joined;
+use permguard_host::composition::{
+    Backend, HostPart, HostState, OpenedPart, PartServing, ServedPart,
+};
+use permguard_host::inventory::{Membership, SpaceMemberships};
 use permguard_host::membership::Sides;
+use permguard_host::membership::member::Connector;
 use permguard_host::secrets::{Coordinator, SpaceSecrets};
+use permguard_host::streams::Retention;
 use permguard_host::tasks::contracts::Contracts;
+use permguard_host::tasks::watch::Hub;
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::manifest::Role;
 
-use super::identity::Identified;
-use super::storage::OpenedStorage;
+use crate::task_slots::TaskSlots;
+use slots::PlaneSlots;
 
+mod handed;
 mod passes;
+mod retention;
 mod served;
+mod slots;
 
-pub(super) use passes::{DeliveredZoneKeys, drive};
-pub(super) use served::{Served, calls_out, serve};
+/// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
+/// configuration and what its composition holds: its platform record, its spaces' credentials and
+/// the Identity Sources the Authority Plane publishes.
+type ConnectorFactory =
+    Arc<dyn Fn(&Config, &ServerContext<'_>) -> Result<Arc<dyn Connector>> + Send + Sync>;
+
+/// The memberships of a Host, as a composition selects them.
+#[derive(Default)]
+pub struct MembershipsPart {
+    connector: Option<ConnectorFactory>,
+}
+
+impl MembershipsPart {
+    /// The memberships of a Host that reaches, as a member, the Control Planes its spaces follow
+    /// through what `connect` makes: each session with the token of the space it acts for
+    /// (`req1-iam-community.md` Memberships). One made without it reaches none: a join is refused.
+    pub fn reaching<F>(connect: F) -> Self
+    where
+        F: Fn(&Config, &ServerContext<'_>) -> Result<Arc<dyn Connector>> + Send + Sync + 'static,
+    {
+        Self {
+            connector: Some(Arc::new(connect)),
+        }
+    }
+}
+
+impl HostPart for MembershipsPart {
+    fn name(&self) -> &'static str {
+        "memberships"
+    }
+
+    fn actions(&self) -> Vec<&'static ActionSchema> {
+        permguard_host::membership::actions::ACTIONS
+            .iter()
+            .collect()
+    }
+
+    fn contracts(&self) -> Contracts {
+        permguard_host::membership::contracts::contracts()
+    }
+
+    fn open(&self, host: &HostState<'_>) -> Result<Box<dyn OpenedPart>> {
+        Ok(Box::new(Opened {
+            memberships: Arc::new(open(host)?),
+            connector: self.connector.clone(),
+        }))
+    }
+}
 
 /// The memberships of this Host, open and recovered.
-pub(super) struct Memberships {
+struct Memberships {
     /// What coordinates the zones of the tenants of each Control Plane's space.
-    pub(super) coordinators: BTreeMap<PlaneId, Coordinator>,
+    coordinators: BTreeMap<PlaneId, Coordinator>,
     /// The secrets of each side's space, by tenant.
-    pub(super) secrets: BTreeMap<PlaneId, Arc<dyn SpaceSecrets>>,
-    pub(super) sides: Sides,
-    /// The tasks this Host can take a part in.
-    pub(super) contracts: Arc<Contracts>,
+    secrets: BTreeMap<PlaneId, Arc<dyn SpaceSecrets>>,
+    sides: Sides,
+    slots: PlaneSlots,
+    /// What each Plane fills with the handlers of its own tasks.
+    task_slots: TaskSlots,
+    hub: Arc<Hub>,
+}
+
+/// The memberships, open, and how this Host reaches a coordinator.
+struct Opened {
+    memberships: Arc<Memberships>,
+    connector: Option<ConnectorFactory>,
+}
+
+impl OpenedPart for Opened {
+    fn retention(&self) -> Option<Arc<dyn Retention>> {
+        Some(Arc::new(retention::Received(
+            self.memberships.sides.clone(),
+        )))
+    }
+
+    fn memberships(&self) -> Option<SpaceMemberships> {
+        let sides = self.memberships.sides.clone();
+        Some(Arc::new(move |space| held_as_member(&sides, space)))
+    }
+
+    fn joined(&self) -> Option<Arc<dyn Joined>> {
+        let sides = &self.memberships.sides;
+        let follows = sides.following().next().is_some();
+        (follows && sides.coordinating().next().is_none())
+            .then(|| Arc::new(sides.clone()) as Arc<dyn Joined>)
+    }
+
+    fn calls_out(&self, host: &HostState<'_>) -> Result<bool> {
+        served::calls_out(host)
+    }
+
+    fn serve(&self, host: &HostState<'_>, serving: &PartServing<'_>) -> Result<ServedPart> {
+        served::serve(
+            Arc::clone(&self.memberships),
+            self.connector.as_ref(),
+            host,
+            serving,
+        )
+    }
+}
+
+/// The memberships the side of `space` holds as a member, as the Inventory Plane is told of them.
+fn held_as_member(
+    sides: &Sides,
+    space: PlaneId,
+) -> Vec<(Membership, permguard_core::authz::Selector)> {
+    let Some(side) = sides.of(space) else {
+        return Vec::new();
+    };
+    side.store
+        .memberships()
+        .into_iter()
+        .filter(|(_, held)| held.role == Role::Member)
+        .map(|(_, held)| {
+            let membership = Membership {
+                with: held.request.coordinator.identifier.to_string(),
+                state: held.status.as_str().to_owned(),
+            };
+            (membership, held.request.selector)
+        })
+        .collect()
 }
 
 /// The memberships (WP-4.1): each space's own side, a Control Plane's the memberships it
@@ -44,16 +169,9 @@ pub(super) struct Memberships {
 /// (`req1-iam-community.md` Host Space Capabilities, Membership sides): its store in the
 /// space on the volume, rows keyed by its plane id on the shared backend, so a membership
 /// mutation a crash left open is resolved before anything reads it.
-///
-/// `declared` is what the Planes of this Host declare, and `fences` the tenant fences of each Control
-/// Plane's space.
-pub(super) fn open(
-    declared: &[Declaration],
-    storage: &OpenedStorage,
-    identified: &Identified,
-    fences: &BTreeMap<PlaneId, Arc<FenceGate>>,
-) -> Result<Memberships> {
-    let backend = storage.backend.open();
+fn open(host: &HostState<'_>) -> Result<Memberships> {
+    let backend = host.backend;
+    let slots = PlaneSlots::of(&host.planes);
     // A coordinator restored for disaster recovery on the shared backend re-anchors each
     // membership's chain at its first revision since, as a volume's does (BUG-0199).
     let restored = match backend {
@@ -62,21 +180,8 @@ pub(super) fn open(
             .context("reading the restore of the shared backend")?,
         Backend::Volume(_) => None,
     };
-    // The task contracts this Host speaks and the sides of them it takes: its own and those
-    // its selected Planes declare (WP-4.4, ISO-007), so an approval names no task this Host
-    // cannot serve.
-    let contracts = Arc::new(
-        declared
-            .iter()
-            .try_fold(
-                permguard_host::membership::contracts::contracts(),
-                Contracts::with_declared,
-            )
-            .context("reading the task contracts of the Planes")?,
-    );
     let sides = Sides::new(
-        identified
-            .placed
+        host.planes
             .iter()
             .filter(|placed| permguard_host::membership::keeps_a_side(placed.space.kind()))
             .map(|placed| {
@@ -85,7 +190,7 @@ pub(super) fn open(
                     Backend::Volume(volume) => permguard_host::membership::Store::open(
                         volume,
                         plane_id,
-                        Arc::clone(&contracts),
+                        Arc::clone(host.contracts),
                     )
                     .with_context(|| {
                         format!(
@@ -99,7 +204,7 @@ pub(super) fn open(
                             .handle::<permguard_host::membership::store::SharedMembers>()
                             .context("the shared backend keeps no memberships")?
                             .space)(plane_id),
-                        Arc::clone(&contracts),
+                        Arc::clone(host.contracts),
                         restored.clone(),
                     )
                     .with_context(|| {
@@ -120,11 +225,10 @@ pub(super) fn open(
     for side in sides.iter() {
         // A member's leases are written once a backup barrier lowers, as the rings' maintenance
         // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
-        if let Some(engine) = &identified.file_mutations {
-            side.store.set_hold(Arc::new(engine.barrier()));
+        if let Some(barrier) = &host.barrier {
+            side.store.set_hold(Arc::clone(barrier));
         }
-        identified
-            .mutations
+        host.mutations
             .recover(&permguard_host::membership::Memberships(&side.store))
             .map_err(anyhow::Error::msg)
             .with_context(|| {
@@ -135,7 +239,7 @@ pub(super) fn open(
             })?;
         // No new invitation, enrollment or approval naming a tenant its fence does not serve
         // (Tenants): the fences of the Control Plane whose side it is.
-        if let Some(gate) = fences.get(&side.space.plane_id()) {
+        if let Some(gate) = slots.fences.get(&side.space.plane_id()) {
             side.store.hold_fences(Arc::clone(gate));
         }
         // The Control Plane reads the Authority Plane's revocations for the memberships it
@@ -146,10 +250,10 @@ pub(super) fn open(
             // Every change of the memberships it coordinates is a security mutation of the
             // Control Plane's space, replayed by `restore reconcile` (Restore and clone).
             side.store
-                .number_security(Arc::clone(&identified.mutations), side.space.plane_id());
+                .number_security(Arc::clone(host.mutations), side.space.plane_id());
             side.store.require_revocations(Arc::new(
                 permguard_host::registration::revocations::Freshness::new(
-                    identified.config.revocation_max_staleness(),
+                    host.config.revocation_max_staleness(),
                 ),
             ));
         }
@@ -170,9 +274,8 @@ pub(super) fn open(
             }),
             Backend::Shared(shared) => {
                 let sealer = Arc::new(
-                    identified
-                        .custodian
-                        .sealer(identified.identity.host_id())
+                    host.custodian
+                        .sealer(host.identity.host_id())
                         .map_err(anyhow::Error::msg)
                         .context("sealing the spaces' secrets")?,
                 );
@@ -192,7 +295,7 @@ pub(super) fn open(
     };
     // Each Control Plane's space coordinates the zones of its tenants with the roots it keeps,
     // at `operations.secrets.zone_key_version`, this Host the authority of their keys (WP-3.3).
-    let zone_key_version: permguard_host::secrets::KeyVersion = identified
+    let zone_key_version: permguard_host::secrets::KeyVersion = host
         .config
         .secrets_zone_key_version()
         .parse()
@@ -206,7 +309,7 @@ pub(super) fn open(
                     plane_id,
                     Coordinator::new(
                         Arc::clone(secrets),
-                        identified.identity.host_id(),
+                        host.identity.host_id(),
                         zone_key_version,
                     ),
                 )
@@ -218,10 +321,129 @@ pub(super) fn open(
         // (BUG-0097).
         side.store.hold_root_version(zone_key_version.get());
     }
+    // The handlers of the tasks a coordinating Plane answers are its own, and it is composed after the
+    // task sessions: each task of each such space routes to a slot its Plane fills (WP-7.12). The
+    // watches' hub is shared the same way, so a commit's hint reaches every watch of the ledger.
+    let task_slots = TaskSlots::new(
+        sides.coordinating().map(|side| {
+            let plane_id = side.space.plane_id();
+            let own = host.plane_of(&plane_id).and_then(|placed| {
+                host.declared
+                    .iter()
+                    .find(|declaration| declaration.plane() == placed.plane)
+            });
+            (plane_id, own.cloned())
+        }),
+        host.declared
+            .iter()
+            .filter(|declaration| {
+                host.planes
+                    .iter()
+                    .all(|placed| placed.plane != declaration.plane())
+            })
+            .cloned(),
+    );
     Ok(Memberships {
         coordinators,
         secrets,
         sides,
-        contracts,
+        slots,
+        task_slots,
+        hub: Arc::default(),
     })
+}
+
+/// The memberships as a test follows them.
+#[cfg(test)]
+pub(super) mod testing {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::{Mutex, Weak};
+
+    use super::passes::DeliveredZoneKeys;
+    use super::*;
+
+    /// The part a composition gives, and what it opened last.
+    #[derive(Clone, Default)]
+    pub(in crate::composition) struct Followed(Arc<Mutex<Option<Opening>>>);
+
+    struct Opening {
+        memberships: Weak<Memberships>,
+        hub: Weak<Hub>,
+        stores: Vec<Weak<permguard_host::membership::Store>>,
+    }
+
+    impl Followed {
+        /// Whether the memberships opened last keep the secrets of `space`, and the slot its Plane
+        /// fills with the batches it imports.
+        pub(in crate::composition) fn keep_what_is_of(&self, space: &PlaneId) -> bool {
+            let memberships = self.opened();
+            memberships.secrets.contains_key(space)
+                && memberships.slots.import_receipts.contains_key(space)
+        }
+
+        /// Whether `space` is delivered zone keys as a member, over `backend`.
+        pub(in crate::composition) fn receive_zone_keys_of(
+            &self,
+            space: &PlaneId,
+            backend: Backend<'_>,
+        ) -> bool {
+            DeliveredZoneKeys::of(&self.opened(), backend)
+                .expect("the delivered zone keys")
+                .received
+                .contains_key(space)
+        }
+
+        /// Whether nothing holds the memberships opened last, nor the hub of their watches.
+        pub(in crate::composition) fn are_gone(&self) -> bool {
+            let opening = self.0.lock().expect("held");
+            let opening = opening.as_ref().expect("opened");
+            opening.memberships.strong_count() == 0 && opening.hub.strong_count() == 0
+        }
+
+        /// Whether nothing holds the store of any side opened last.
+        pub(in crate::composition) fn stores_are_gone(&self) -> bool {
+            let opening = self.0.lock().expect("held");
+            let stores = &opening.as_ref().expect("opened").stores;
+            assert!(!stores.is_empty(), "no side was opened");
+            stores.iter().all(|store| store.strong_count() == 0)
+        }
+
+        fn opened(&self) -> Arc<Memberships> {
+            let opening = self.0.lock().expect("held");
+            let opening = opening.as_ref().expect("opened");
+            opening.memberships.upgrade().expect("still held")
+        }
+    }
+
+    impl HostPart for Followed {
+        fn name(&self) -> &'static str {
+            MembershipsPart::default().name()
+        }
+
+        fn actions(&self) -> Vec<&'static ActionSchema> {
+            MembershipsPart::default().actions()
+        }
+
+        fn contracts(&self) -> Contracts {
+            MembershipsPart::default().contracts()
+        }
+
+        fn open(&self, host: &HostState<'_>) -> Result<Box<dyn OpenedPart>> {
+            let memberships = Arc::new(open(host)?);
+            *self.0.lock().expect("held") = Some(Opening {
+                memberships: Arc::downgrade(&memberships),
+                hub: Arc::downgrade(&memberships.hub),
+                stores: memberships
+                    .sides
+                    .iter()
+                    .map(|side| Arc::downgrade(&side.store))
+                    .collect(),
+            });
+            Ok(Box::new(Opened {
+                memberships,
+                connector: None,
+            }))
+        }
+    }
 }

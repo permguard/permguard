@@ -366,7 +366,6 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
             ],
             audit: Some(audit),
         })
-        .with_streams(Arc::new(FixedStreams))
         .with_backups(
             Arc::new(permguard_host::operations::backup::OnVolume::new(
                 Arc::new(backups),
@@ -392,8 +391,14 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
         sides,
         PeerSessions::none(),
     ));
-    api.with_parts(vec![memberships.answers()])
-        .expect("the memberships answer alone");
+    api.with_parts(vec![
+        permguard_host::api::Answers {
+            streams: Some(Arc::new(FixedStreams)),
+            ..permguard_host::api::Answers::default()
+        },
+        memberships.answers(),
+    ])
+    .expect("each answers its own");
     // The object sweep a Control Plane provides (WP-7.11b), answering fixed reports.
     api.gc_jobs()
         .provide(

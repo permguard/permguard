@@ -1,14 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The fifth phase of a start: what every Plane and service of this Host reads, its memberships
-//! served, and what runs beside the server.
+//! The fifth phase of a start: what every Plane and service of this Host reads, its parts served,
+//! and what runs beside the server.
 //!
 //! | Part          | What it does                                                                 |
 //! | ------------- | ---------------------------------------------------------------------------- |
 //! | `authority`   | opens what the Host decides with, and the platform record it follows         |
 //! | `exchange`    | hands the Planes where they meet the Host's own work                         |
-//! | `memberships` | serves the memberships of each space, and runs what keeps them               |
 //! | `operations`  | makes the facade the Host is operated through                                |
 //! | `registering` | registers, ships and reports at the Planes the platform record names         |
 //! | `watches`     | runs the watches over the Host's clock, credentials, trails and storage      |
@@ -19,12 +18,14 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::{AuditRecorder, Config, KeyManager, ProductIdentity, ServerContext};
-use permguard_host::composition::{Backend, Declaration};
+use permguard_host::api::HostApi;
+use permguard_host::composition::{
+    Backend, Declaration, DrivenPart, Handover, PartDriving, PartServing,
+};
 
 use super::Composition;
 use super::capabilities::Capabilities;
 use super::identity::Identified;
-use super::memberships;
 use super::storage::OpenedStorage;
 use crate::registering::Driven;
 use crate::tasks::{Tasks, say_left};
@@ -45,10 +46,14 @@ pub(super) struct Prepared<'a> {
     pub(super) tasks: Tasks,
     /// The Host's work at the Planes its platform record names, when it has any.
     pub(super) registering: Option<Driven>,
-    pub(super) zone_keys: memberships::DeliveredZoneKeys,
+    /// What hands the Planes their own share of each part.
+    pub(super) handovers: Vec<Handover>,
+    /// What the parts of this Host run.
+    _driven: Vec<Box<dyn DrivenPart>>,
     /// What reads the Platform Plane's document; `None` on an unfederated Host.
     _platform_client: Option<Box<dyn Any + Send>>,
-    pub(super) memberships: memberships::Served,
+    /// The facade the Host is operated through; `None` on a Host nobody operates.
+    pub(super) api: Option<Arc<HostApi>>,
     /// What tells readiness and the trail of the clock's anomalies.
     _clock_observer: Arc<HostClockObserver>,
     pub(super) context: HostContext<'a>,
@@ -126,25 +131,31 @@ impl Composition {
         let mut context =
             self.host_context(config_file, declared, storage, identified, capabilities)?;
         let config = &identified.config;
-        let calls_out = memberships::calls_out(identified)?;
-        // Nobody serves the facade yet, and nothing runs over it, until its memberships answer it.
+        let host = capabilities.host_state(declared, storage, identified);
+        let calls_out = capabilities.parts.calls_out(&host)?;
+        // Nobody serves the facade yet, and nothing runs over it, until every part answers it.
         let api = (config.admin_addr().is_some() || config.peer_addr().is_some() || calls_out)
             .then(|| self.operations_api(&context, storage, identified, capabilities))
             .transpose()?;
-        let memberships = memberships::serve(
-            self,
-            api.as_ref(),
-            declared,
-            &context,
-            storage,
-            identified,
-            capabilities,
+        let served = capabilities.parts.serve(
+            &host,
+            &PartServing {
+                server: &context.server,
+                api: api.as_ref(),
+                trust: &context.authority.trust,
+                peer_planes: &context.exchange.peer_planes,
+                svid_keys: context.exchange.svid_keys.as_ref(),
+            },
         )?;
-        if let (Some(api), Some(memberships)) = (&api, &memberships.api) {
-            context.server = context
-                .server
-                .with_host_handles(Arc::clone(api) as _)
-                .with_extension(Arc::clone(memberships) as _);
+        if let Some(api) = &api {
+            context.server = context.server.with_host_handles(Arc::clone(api) as _);
+        }
+        let mut driven = Vec::new();
+        for part in served {
+            for handle in part.handles {
+                context.server = context.server.with_extension(handle);
+            }
+            driven.extend(part.driven);
         }
         let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self
@@ -167,22 +178,25 @@ impl Composition {
             tasks,
         );
         let platform_client = self.read_the_platform(&context, storage, identified)?;
-        let zone_keys = memberships::drive(
-            &context,
-            storage,
-            identified,
-            capabilities,
-            &memberships,
-            registered,
-            tasks,
-        )
-        .await?;
+        let mut handovers = Vec::new();
+        for part in &driven {
+            let driving = PartDriving {
+                server: &context.server,
+                registered: registered.clone(),
+                evidence_freshness: storage.objectives.evidence_freshness,
+                run: &mut |name, pass| {
+                    tasks.spawn(name, pass);
+                },
+            };
+            handovers.push(part.drive(&host, driving).await?);
+        }
         Ok(Prepared {
             tasks: std::mem::take(tasks),
             registering,
-            zone_keys,
+            handovers,
+            _driven: driven,
             _platform_client: platform_client,
-            memberships,
+            api,
             _clock_observer: clock_observer,
             context,
         })
@@ -320,12 +334,6 @@ impl Composition {
         server = server.with_extension(
             Arc::clone(&capabilities.shipped.lag) as Arc<dyn std::any::Any + Send + Sync>
         );
-        // Where each Control Plane of this Host hands the registrations its space coordinates.
-        server = server.with_extension(Arc::new(
-            permguard_host::membership::registrations::RegistrationSlots(
-                capabilities.slots.registrations.clone(),
-            ),
-        ));
         let (server, exchange) =
             exchange::published(self, server, &authority, identified, capabilities)?;
         let recovery = authority
@@ -333,18 +341,6 @@ impl Composition {
             .bootstrap()
             .context("reading the bootstrap commitment")?
             .map(|held| held.principal);
-        // The Authority Plane this Host trusts, what each `control` relationship compares
-        // (iteration 05, decision C7): held before any membership session is served.
-        for side in capabilities.memberships.sides.iter() {
-            side.store.hold_authority(Arc::clone(&authority.trust));
-            // Where this Host is reached, as its discovery publishes it, for its coordinators
-            // (iteration 05, decisions C8 and I6).
-            side.store
-                .hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
-                    permguard_core::planes::discovery::operations_api_base(config),
-                    permguard_core::planes::discovery::host_http_base(config),
-                ));
-        }
         Ok(HostContext {
             server,
             recovery,
@@ -391,9 +387,16 @@ pub fn record_build(identity: &ProductIdentity, config: &Config, host: &str) {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use std::sync::OnceLock;
+
     use anyhow::bail;
+    use permguard_host::api::Answers;
+    use permguard_host::api::members::MembershipsApi;
+    use permguard_host::composition::{HostPart, HostState, OpenedPart, ServedPart};
     use permguard_host::time::CAPABILITY;
 
+    use super::super::MembershipsPart;
+    use super::super::memberships::testing::Followed;
     use super::super::testing::TestHost;
     use super::*;
 
@@ -417,7 +420,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn iso_014_a_prepared_host_dropped_leaves_nothing_running() {
         let host = host("context-drop");
-        let composition = composition(&host);
+        let memberships = Followed::default();
+        let composition = composition(&host).with_host_part(Box::new(memberships.clone()));
         let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let running = tokio::runtime::Handle::current().metrics();
@@ -441,18 +445,24 @@ mod tests {
             assert!(running.num_alive_tasks() > tasks);
             assert!(prepared.registering.is_some());
             let space = identified.placed[0].space.plane_id();
-            assert!(prepared.zone_keys.received.contains_key(&space));
+            assert!(memberships.receive_zone_keys_of(&space, storage.backend.open()));
+            assert_eq!(prepared.handovers.len(), 1);
             assert!(prepared.context.server.authenticator().is_some());
+            let served = prepared.context.server.extension::<MembershipsApi>();
             let held = (
-                Arc::downgrade(prepared.memberships.api.as_ref().expect("its API")),
-                Arc::downgrade(&prepared.memberships.hub),
+                Arc::downgrade(prepared.api.as_ref().expect("its API")),
+                Arc::downgrade(&served.expect("the memberships' API")),
                 Arc::downgrade(&prepared.context.authority.authorization),
                 Arc::downgrade(prepared.context.authority.platform.as_ref().expect("held")),
             );
             drop((prepared, capabilities));
             host.left_nothing(tasks, &files, turn).await;
             assert!(held.0.upgrade().is_none(), "the API is still held");
-            assert!(held.1.upgrade().is_none(), "the hub is still held");
+            assert!(
+                held.1.upgrade().is_none(),
+                "the memberships' API is still held"
+            );
+            assert!(memberships.are_gone(), "the memberships are still held");
             assert!(
                 held.2.upgrade().is_none(),
                 "the authorization is still held"
@@ -462,6 +472,97 @@ mod tests {
 
         drop((identified, storage));
         host.left_nothing(tasks, &[], "no part of it kept").await;
+    }
+
+    /// A part that looks at the Host as it is asked to serve.
+    struct Looking(Arc<OnceLock<Seen>>);
+
+    /// What it saw.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        /// Whether the facade is made.
+        facade: bool,
+        /// Whether anybody reaches the facade to serve it.
+        reached: bool,
+        phase: Option<permguard_core::lifecycle::Phase>,
+        running: usize,
+    }
+
+    impl HostPart for Looking {
+        fn name(&self) -> &'static str {
+            "looking"
+        }
+
+        fn open(&self, _: &HostState<'_>) -> Result<Box<dyn OpenedPart>> {
+            Ok(Box::new(Self(Arc::clone(&self.0))))
+        }
+    }
+
+    impl OpenedPart for Looking {
+        fn serve(&self, _: &HostState<'_>, serving: &PartServing<'_>) -> Result<ServedPart> {
+            let seen = Seen {
+                facade: serving.api.is_some(),
+                reached: serving.server.host_handles::<HostApi>().is_some(),
+                phase: serving
+                    .server
+                    .health()
+                    .lifecycle()
+                    .phase(permguard_core::lifecycle::HOST),
+                running: tokio::runtime::Handle::current()
+                    .metrics()
+                    .num_alive_tasks(),
+            };
+            self.0.set(seen).expect("asked once");
+            Ok(ServedPart {
+                answers: Answers::default(),
+                handles: Vec::new(),
+                driven: None,
+            })
+        }
+    }
+
+    /// Between the making of the facade and what its parts answer it nothing runs, no listener and
+    /// no timer, and nobody is handed the facade to serve it: a call would find a Host that holds
+    /// no membership and no stream.
+    #[tokio::test]
+    async fn nothing_runs_over_the_facade_before_its_parts_answer_it() {
+        let host = host("context-parts");
+        let seen = Arc::new(OnceLock::new());
+        let composition = host
+            .with_data_plane(Declaration::receives_imports)
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
+            .with_host_part(Box::new(Looking(Arc::clone(&seen))));
+        let (storage, identified) = host.identified(&composition);
+        let declared = [Declaration::new("data")];
+        let running = tokio::runtime::Handle::current().metrics();
+        let before = running.num_alive_tasks();
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+
+        let prepared = composition
+            .prepare(
+                &host.file(),
+                &declared,
+                &storage,
+                &identified,
+                &capabilities,
+            )
+            .await
+            .expect("the Host");
+
+        assert_eq!(
+            seen.get(),
+            Some(&Seen {
+                facade: true,
+                reached: false,
+                phase: Some(permguard_core::lifecycle::Phase::Load),
+                running: before,
+            })
+        );
+        let server = &prepared.context.server;
+        assert!(server.host_handles::<HostApi>().is_some());
+        assert!(running.num_alive_tasks() > before, "its passes run now");
     }
 
     /// A prepared Host hears of its clock for as long as it is held: an anomaly found at its start
@@ -529,8 +630,9 @@ mod tests {
             ),
             (
                 "no way to the Control Planes",
-                self::composition(&host)
-                    .with_peer_connector(|_, _| bail!("no way to the Control Planes")),
+                self::composition(&host).with_host_part(Box::new(MembershipsPart::reaching(
+                    |_, _| bail!("no way to the Control Planes"),
+                ))),
                 host.file(),
             ),
             (

@@ -161,3 +161,29 @@ fn a_host_knows_the_contracts_it_is_given_and_no_other() {
     assert!(gone.taken().is_empty());
     assert!(gone.states(SHIP.task_type), "the task is known still");
 }
+
+/// What a part of the Host brings is joined with what the Planes declare: every contract of the two
+/// is known and every side taken; two that state one task differently are refused.
+#[test]
+fn the_contracts_of_two_sources_are_one_set() {
+    let planes = Contracts::knowing([&SHIP]).taking([(&SHIP, ContractRole::Consumer)]);
+    let part = Contracts::knowing([&SHIP_2, &REPORT]).taking([(&SHIP_2, ContractRole::Provider)]);
+    let both = planes.clone().and(part).expect("they agree");
+    assert!(both.states(REPORT.task_type));
+    assert!(both.takes(SHIP.task_type, ContractRole::Consumer));
+    assert!(both.takes(SHIP_2.task_type, ContractRole::Provider));
+    assert!(!both.takes(REPORT.task_type, ContractRole::Provider));
+    assert_eq!(both.taken().len(), 2);
+
+    static ELSEWHERE: Contract = Contract {
+        messages: "elsewhere",
+        ..SHIP
+    };
+    let refused = planes
+        .and(Contracts::knowing([&ELSEWHERE]))
+        .expect_err("the two state the task otherwise");
+    assert_eq!(
+        refused.to_string(),
+        "two contracts state `known.ship` differently at version 1"
+    );
+}

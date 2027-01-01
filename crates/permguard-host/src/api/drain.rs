@@ -60,7 +60,7 @@ impl HostApi {
                 "a drain receipt is signed under `{HOST_OPERATIONS}`, which this Host does not hold"
             )
         })?;
-        let streams = match self.streams.as_deref() {
+        let streams = match self.reads() {
             None => Vec::new(),
             Some(reads) => drained_streams(reads)?,
         };

@@ -60,9 +60,9 @@ use permguard_core::planes::settings::{
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
 use permguard_offline::factories::{audit_sink_for, key_manager_for, secret_store_for};
-use permguard_runtime::Composition;
 use permguard_runtime::host::DefaultServerHost;
 use permguard_runtime::planes::{DeclaredStreams, register_streams};
+use permguard_runtime::{Composition, MembershipsPart, StreamReadsPart};
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
@@ -166,6 +166,10 @@ impl Builder {
                 permguard_data_plane::embedded::declaration(config),
             ))
         })
+        // What the Host serves beside its Plane: its streams' reads, and its memberships, which
+        // reach no coordinator until `with_membership` says how.
+        .with_host_part(Box::new(StreamReadsPart))
+        .with_host_part(Box::new(MembershipsPart::default()))
         // What the Plane opens in its space before it starts: the streams of its evidence.
         .with_plane_open(PLANE, Arc::new(permguard_data_plane::embedded::open))
         .with_startup_check(|config| {
@@ -407,7 +411,9 @@ impl Embedded {
     pub fn with_membership(self) -> Self {
         self.compose(|composition| {
             composition
-                .with_peer_connector(permguard_outbound::peer::connector)
+                .with_host_part(Box::new(MembershipsPart::reaching(
+                    permguard_outbound::peer::connector,
+                )))
                 // The Control Plane the Data Plane follows, where the Host registers its keys
                 // before any session.
                 .with_service(Box::new(Following))

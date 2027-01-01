@@ -17,7 +17,7 @@ use super::rings::Rings;
 use crate::streams::HostStreams;
 
 /// What the Planes opened, which the Host holds and never knows what it is.
-pub(in crate::composition) struct Opened {
+pub(in crate::composition) struct OpenedPlanes {
     /// What each Plane that opens something keeps, by its key: `None` for one that keeps nothing.
     pub(in crate::composition) states: BTreeMap<&'static str, Option<Arc<dyn Any + Send + Sync>>>,
     /// Every stream of the Host together: what it ships, what the garbage collection runs
@@ -36,7 +36,7 @@ impl Composition {
         identified: &Identified,
         rings: &Rings,
         retention: &Arc<dyn Retention>,
-    ) -> Result<Opened> {
+    ) -> Result<OpenedPlanes> {
         let (backend, time, config) = (storage.backend.open(), &storage.time, &identified.config);
         let running: Vec<&'static str> = self
             .plane_declarations
@@ -104,7 +104,7 @@ impl Composition {
             }
         }
         let all = streams.all().map(Arc::new);
-        Ok(Opened {
+        Ok(OpenedPlanes {
             states,
             all,
             streams,

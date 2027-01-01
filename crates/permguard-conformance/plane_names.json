@@ -1164,16 +1164,7 @@
       }
     },
     {
-      "source": "crates/permguard-runtime/src/composition/memberships/served.rs",
-      "until": "WP-05",
-      "names": {
-        "control planes": 1,
-        "data plane": 1,
-        "zone secrets": 3
-      }
-    },
-    {
-      "source": "crates/permguard-runtime/src/composition/planes/composed.rs",
+      "source": "crates/permguard-runtime/src/composition/memberships/handed.rs",
       "until": "WP-05",
       "names": {
         "control attest": 1,
@@ -1181,6 +1172,15 @@
         "mirror": 1,
         "mirrors": 3,
         "policy mirror": 1
+      }
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition/memberships/served.rs",
+      "until": "WP-05",
+      "names": {
+        "control planes": 1,
+        "data plane": 1,
+        "zone secrets": 3
       }
     },
     {

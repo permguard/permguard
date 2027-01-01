@@ -153,9 +153,13 @@ fn producer_of(text: &str) -> Result<HostId, Refusal> {
 impl HostApi {
     /// The engine's reads, or the refusal a process without them answers.
     fn stream_reads(&self) -> Result<&dyn StreamReads, Refusal> {
-        self.streams
-            .as_deref()
+        self.reads()
             .ok_or_else(|| unavailable("no stream engine is open on this process"))
+    }
+
+    /// The engine's reads; `None` on a process without them.
+    pub(super) fn reads(&self) -> Option<&dyn StreamReads> {
+        self.parts().find_map(|part| part.streams.as_deref())
     }
 
     /// The resource of a stream read, admitted on it under `operation`, or else under
@@ -375,7 +379,7 @@ mod tests {
     };
     use std::sync::{Arc, Mutex};
 
-    use super::super::testing::{actor, admin, facade};
+    use super::super::testing::{actor, admin, facade, reading};
     use super::*;
 
     /// An engine serving `data/decisions` alone, remembering the run and range each read asks.
@@ -508,9 +512,10 @@ mod tests {
             .expect_err("no engine");
         assert_eq!(code(refused), codes::stream::STORE_UNAVAILABLE);
 
-        let api = with_reader(facade("streams-read"))
-            .await
-            .with_streams(Arc::new(Asked::default()));
+        let api = reading(
+            with_reader(facade("streams-read")).await,
+            Arc::new(Asked::default()),
+        );
         assert_eq!(api.streams_list(&admin()).expect("listed").streams.len(), 1);
         // BUG-0297: a served stream that holds no such ledger, ids swapped or naming nothing,
         // answers `ledger_not_held`, never an empty read of a ledger that seems held.
@@ -621,7 +626,7 @@ mod tests {
             )
             .to_string(),
         );
-        let api = facade("streams-frontier-only").with_streams(Arc::new(Asked::default()));
+        let api = reading(facade("streams-frontier-only"), Arc::new(Asked::default()));
         let drain = actor(DRAIN);
         let frontier = api
             .stream_frontier(&drain, "data", "decisions", &query(ledger))
@@ -674,9 +679,10 @@ mod tests {
     async fn a_records_read_is_bounded_and_names_a_whole_run() {
         let ledger = "plane/data/tenant/platform/profile/native/zone/z/ledger/l";
         let asked = Arc::new(Asked::default());
-        let api = with_reader(facade("streams-records"))
-            .await
-            .with_streams(Arc::clone(&asked) as Arc<dyn StreamReads>);
+        let api = reading(
+            with_reader(facade("streams-records")).await,
+            Arc::clone(&asked) as Arc<dyn StreamReads>,
+        );
         let producer = "00".repeat(16);
         let run = "ff".repeat(16);
         for refused in [

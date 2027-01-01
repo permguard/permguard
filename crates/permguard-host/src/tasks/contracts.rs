@@ -185,6 +185,16 @@ impl Contracts {
         self
     }
 
+    /// These and those `others` states, with the sides it takes; refused when the two state one task
+    /// differently.
+    pub fn and(mut self, others: Self) -> Result<Self, Conflict> {
+        for contract in others.known.into_values() {
+            self = self.knowing_too(contract)?;
+        }
+        self.taken.extend(others.taken);
+        Ok(self)
+    }
+
     /// These and the contracts `declaration` brings, each with the side its Plane takes.
     pub fn with_declared(
         self,
@@ -204,7 +214,14 @@ impl Contracts {
         contract: &'static Contract,
         side: ContractRole,
     ) -> Result<Self, Conflict> {
-        let key = (contract.task_type, contract.version);
+        self = self.knowing_too(contract)?;
+        self.taken.insert(capability(contract, side));
+        Ok(self)
+    }
+
+    /// These and `contract`, no side of it taken; refused when a contract held states the task
+    /// otherwise.
+    fn knowing_too(mut self, contract: &'static Contract) -> Result<Self, Conflict> {
         let agrees = self.of_type(contract.task_type).all(|held| {
             held.provider == contract.provider
                 && held.kind == contract.kind
@@ -216,8 +233,8 @@ impl Contracts {
                 version: contract.version,
             });
         }
-        self.known.insert(key, contract);
-        self.taken.insert(capability(contract, side));
+        self.known
+            .insert((contract.task_type, contract.version), contract);
         Ok(self)
     }
 

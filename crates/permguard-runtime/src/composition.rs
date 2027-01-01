@@ -13,7 +13,6 @@
 //!
 //! | Adapter                                 | Without it                                           |
 //! | --------------------------------------- | ---------------------------------------------------- |
-//! | [`Composition::with_peer_connector`]    | this Host reaches no coordinator: a join is refused  |
 //! | [`Composition::with_authority_refresh`] | the Platform Plane is never read: the start is refused |
 //! | [`Composition::with_process_shutdown`]  | the start needs a composed shutdown signal           |
 //! | [`Composition::with_hangup_listener`]   | no reload is heard                                   |
@@ -31,8 +30,8 @@
 //! | `admission`    | chooses the backend, listens for the stop, judges process and volume private |
 //! | `storage`      | claims the volume or opens the shared backend; the clock, the secrets        |
 //! | `identity`     | opens who the Host and its Planes are, and the trail of what they do         |
-//! | `capabilities` | opens the rings, what each Plane keeps, the memberships and the backups      |
-//! | `context`      | makes what the Planes read, serves the memberships, runs the Host's watches  |
+//! | `capabilities` | opens the rings, what each Plane and each part keeps, and the backups        |
+//! | `context`      | makes what the Planes read, serves the parts, runs the Host's watches        |
 //! | `planes`       | registers each Plane with the Host, which hands it its handles in its space  |
 //! | `run`          | runs the server host until it stops, and ends what runs beside it            |
 
@@ -59,13 +58,17 @@ mod capabilities;
 mod context;
 mod identity;
 mod memberships;
+mod parts;
 mod planes;
 mod run;
 mod storage;
+mod stream_reads;
 #[cfg(test)]
 mod testing;
 
 pub use context::record_build;
+pub use memberships::MembershipsPart;
+pub use stream_reads::StreamReadsPart;
 
 /// What a build does when it is asked to re-read what it can.
 pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
@@ -73,9 +76,6 @@ pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
 /// Listens for the request to reload and calls the handler each time, until its task is aborted.
 type HangupListener = Box<dyn Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync>;
 
-/// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
-/// configuration and what its composition holds: its platform record, its spaces' credentials and
-/// the Identity Sources the Authority Plane publishes.
 /// How the Host reaches the Audit and Inventory Plane its platform record names when they run
 /// elsewhere, built from the composed context.
 type SharedPeersFactory = Box<
@@ -83,15 +83,6 @@ type SharedPeersFactory = Box<
             &Config,
             &permguard_core::ServerContext<'_>,
         ) -> Result<Arc<dyn permguard_host::registration::host::SharedPeers>>
-        + Send
-        + Sync,
->;
-
-type PeerConnectorFactory = Box<
-    dyn Fn(
-            &Config,
-            &permguard_core::ServerContext<'_>,
-        ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
         + Send
         + Sync,
 >;
@@ -282,7 +273,8 @@ pub struct Composition {
     /// The process's own stop signals, when whoever owns the process listens for them.
     process_shutdown: Option<ShutdownFactory>,
     hangup_listener: Option<HangupListener>,
-    peer_connector: Option<PeerConnectorFactory>,
+    /// The capabilities of the whole Host this build selects, in the order it does.
+    parts: Vec<Box<dyn permguard_host::composition::HostPart>>,
     shared_peers: Option<SharedPeersFactory>,
     authority_refresh: Option<AuthorityRefresh>,
     svid_client: Option<Arc<dyn SvidClient>>,
@@ -332,7 +324,7 @@ impl Composition {
             instanced_sections: Vec::new(),
             process_shutdown: None,
             hangup_listener: None,
-            peer_connector: None,
+            parts: Vec::new(),
             shared_peers: None,
             authority_refresh: None,
             svid_client: None,
@@ -751,23 +743,6 @@ impl Composition {
         F: Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync + 'static,
     {
         self.hangup_listener = Some(Box::new(listen));
-
-        self
-    }
-
-    /// Supplies how this Host, as a member, reaches the Control Planes its spaces follow: each
-    /// session with the token of the space it acts for (`req1-iam-community.md` Memberships).
-    pub fn with_peer_connector<F>(mut self, connect: F) -> Self
-    where
-        F: Fn(
-                &Config,
-                &permguard_core::ServerContext<'_>,
-            ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.peer_connector = Some(Box::new(connect));
 
         self
     }

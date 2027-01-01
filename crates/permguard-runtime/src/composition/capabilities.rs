@@ -3,31 +3,29 @@
 
 //! The fourth phase of a start: what the Host gives its Planes, and what each keeps of its own.
 //!
-//! | Part          | What it opens                                                    |
-//! | ------------- | ---------------------------------------------------------------- |
-//! | `rings`       | the key rings of the Host and of each Plane                      |
-//! | `planes`      | the stores and the streams of each Plane, which the Plane opens  |
-//! | `memberships` | the side each space takes of the memberships, and its secrets    |
-//! | `backups`     | the Host's backups                                               |
+//! | Part      | What it opens                                                   |
+//! | --------- | --------------------------------------------------------------- |
+//! | `rings`   | the key rings of the Host and of each Plane                     |
+//! | `planes`  | the stores and the streams of each Plane, which the Plane opens |
+//! | `parts`   | what each part of the Host keeps, over what the Planes opened   |
+//! | `backups` | the Host's backups                                              |
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use permguard_host::audit::lag::ShipLag;
 use permguard_host::audit::ship::{ShippedFloor, ShippedState, ShippedStore, VolumeShipped};
-use permguard_host::composition::{Backend, Declaration, FenceGate, RevocationSlot, RunReceipts};
-use permguard_host::membership::registrations::RegistrationSlot;
+use permguard_host::composition::{Backend, Declaration, HostState};
 use permguard_host::operations::backup::BackupStore;
 use permguard_host::streams::Retention;
-use permguard_host_core::ids::PlaneId;
+use permguard_host::tasks::contracts::Contracts;
 
 use super::Composition;
-use super::identity::{Identified, Placed};
-use super::memberships::{self, Memberships};
+use super::identity::Identified;
+use super::parts::{OpenedParts, host_state};
 use super::storage::OpenedStorage;
 use backups::open_backups;
-use planes::Opened;
+pub(super) use planes::OpenedPlanes;
 pub(super) use rings::Rings;
 
 mod backups;
@@ -40,28 +38,11 @@ pub(super) struct Capabilities {
     pub(super) shipped: Shipped,
     /// The Host's backups; `None` on a backend that keeps none.
     pub(super) backups: Option<Arc<dyn BackupStore>>,
-    pub(super) memberships: Memberships,
-    pub(super) planes: Opened,
+    pub(super) parts: OpenedParts,
+    /// The tasks known here: those of the parts, and those the Planes declare.
+    pub(super) contracts: Arc<Contracts>,
+    pub(super) planes: OpenedPlanes,
     pub(super) rings: Rings,
-    pub(super) slots: Slots,
-}
-
-/// The slots each space's own Plane fills once it registers, one for each space whose Plane
-/// declares that it does.
-pub(super) struct Slots {
-    /// Which stream runs the space keeps of what it receives (Tenants on the volume, Filed on
-    /// receipt).
-    pub(super) run_receipts: BTreeMap<PlaneId, Arc<RunReceipts>>,
-    /// Which batches of the history it imports over `events.import` it keeps (Filed on receipt).
-    pub(super) import_receipts: BTreeMap<PlaneId, Arc<RunReceipts>>,
-    /// The tenant fences the memberships it coordinates are held to (Tenants).
-    pub(super) fences: BTreeMap<PlaneId, Arc<FenceGate>>,
-    /// Where it hands the Hosts it learned are revoked: the coordinator of the memberships of its
-    /// space, which suspends theirs (Revocation).
-    pub(super) revocations: BTreeMap<PlaneId, Arc<RevocationSlot>>,
-    /// Where it hands the registrations its space coordinates, which the Peer API serves by the
-    /// space the token's `aud` names (Key registration).
-    pub(super) registrations: BTreeMap<PlaneId, Arc<RegistrationSlot>>,
 }
 
 /// What the Audit Plane acknowledged of the Host's trails.
@@ -82,50 +63,53 @@ impl Composition {
         storage: &OpenedStorage,
         identified: &Identified,
     ) -> Result<Capabilities> {
-        let slots = Slots::of(&identified.placed);
         let rings = self.open_rings(declared, storage, identified)?;
-        // The memberships a stream's retention reads, bound once they are open below.
-        let members = Arc::new(OnceLock::new());
-        let retention: Arc<dyn Retention> =
-            Arc::new(crate::stream_gc::Memberships(Arc::clone(&members)));
+        // What a stream's retention asks the parts of the Host, bound once they are open below.
+        let kept = Arc::new(OnceLock::new());
+        let retention: Arc<dyn Retention> = Arc::new(crate::stream_gc::Kept(Arc::clone(&kept)));
         let planes = self.open_planes(storage, identified, &rings, &retention)?;
-        let memberships = memberships::open(declared, storage, identified, &slots.fences)?;
+        // The task contracts this Host speaks: those of its parts, then those its Planes declare,
+        // each with the side it takes. One that contradicts another stops the start.
+        let contracts = Arc::new(
+            declared
+                .iter()
+                .try_fold(self.part_contracts()?, Contracts::with_declared)
+                .context("reading the task contracts of the Planes")?,
+        );
+        let parts = self.open_parts(&host_state(
+            declared, storage, identified, &rings, &planes, &contracts,
+        ))?;
         let backups = open_backups(storage, identified)?;
-        let _ = members.set(memberships.sides.clone());
+        let _ = kept.set(parts.retention());
         let shipped = Shipped::open(storage, identified)?;
         Ok(Capabilities {
             shipped,
             backups,
-            memberships,
+            parts,
+            contracts,
             planes,
             rings,
-            slots,
         })
     }
 }
 
-impl Slots {
-    fn of(placed: &[Placed]) -> Self {
-        Self {
-            run_receipts: slots(placed, Declaration::is_receiving_runs),
-            import_receipts: slots(placed, Declaration::is_receiving_imports),
-            fences: slots(placed, Declaration::is_fencing_tenants),
-            revocations: slots(placed, Declaration::is_learning_revoked_hosts),
-            registrations: slots(placed, Declaration::is_coordinating_registrations),
-        }
+impl Capabilities {
+    /// The Host of the Planes `declared`, as its parts read it.
+    pub(super) fn host_state<'a>(
+        &'a self,
+        declared: &'a [Declaration],
+        storage: &'a OpenedStorage,
+        identified: &'a Identified,
+    ) -> HostState<'a> {
+        host_state(
+            declared,
+            storage,
+            identified,
+            &self.rings,
+            &self.planes,
+            &self.contracts,
+        )
     }
-}
-
-/// One empty slot of `T` for each space whose Plane declares the part `takes` reads.
-fn slots<T: Default>(
-    placed: &[Placed],
-    takes: impl Fn(&Declaration) -> bool,
-) -> BTreeMap<PlaneId, Arc<T>> {
-    placed
-        .iter()
-        .filter(|placed| takes(&placed.declaration))
-        .map(|placed| (placed.space.plane_id(), Arc::default()))
-        .collect()
 }
 
 impl Shipped {
@@ -157,11 +141,14 @@ impl Shipped {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use std::collections::BTreeMap;
+
     use permguard_core::config::SETTING_AUDIT_RETENTION_SECURITY;
     use permguard_host::audit::ship::{Acked, Shipped as Acknowledged, Shipper};
     use permguard_host::audit::{Class, HOST};
     use permguard_host::composition::Opened;
 
+    use super::super::memberships::testing::Followed;
     use super::super::testing::TestHost;
     use super::*;
 
@@ -177,7 +164,8 @@ mod tests {
     #[test]
     fn iso_014_capabilities_dropped_give_back_what_they_opened() {
         let host = TestHost::new("capabilities-open");
-        let composition = composition(&host);
+        let memberships = Followed::default();
+        let composition = composition(&host).with_host_part(Box::new(memberships.clone()));
         let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let before = host.open_files();
@@ -187,8 +175,7 @@ mod tests {
 
         let space = identified.placed[0].space.plane_id();
         assert!(capabilities.rings.operations.is_some());
-        assert!(capabilities.slots.import_receipts.contains_key(&space));
-        assert!(capabilities.memberships.secrets.contains_key(&space));
+        assert!(memberships.keep_what_is_of(&space));
         assert!(capabilities.backups.is_some());
         let kept = capabilities.planes.states["data"].clone().expect("a state");
         assert_eq!(kept.downcast_ref::<&str>(), Some(&"kept"));
@@ -208,6 +195,7 @@ mod tests {
         assert!(held.0.upgrade().is_none(), "the key registry is still held");
         assert!(held.1.upgrade().is_none(), "the Host's ring is still held");
         assert!(held.2.upgrade().is_none(), "the lag is still held");
+        assert!(memberships.are_gone(), "the memberships are still held");
         assert_eq!(host.open_files(), before);
         drop(opened().expect("opens again in the same process"));
         drop(identified);
@@ -307,12 +295,14 @@ mod tests {
         assert!(!kept(), "its seal is acknowledged");
     }
 
-    /// What a Plane's streams are kept by reads the memberships this Host opened after them.
+    /// What a Plane's streams are kept by asks the parts this Host opened after them.
     #[test]
-    fn a_planes_retention_is_handed_the_memberships() {
+    fn a_planes_retention_is_handed_the_parts() {
         let host = TestHost::new("capabilities-retention");
+        let memberships = Followed::default();
         let composition = host
             .with_data_plane(Declaration::receives_imports)
+            .with_host_part(Box::new(memberships.clone()))
             .with_keys_factory(permguard_offline::factories::key_manager_for)
             .with_plane_open(
                 "data",
@@ -326,13 +316,11 @@ mod tests {
             .open_capabilities(&[Declaration::new("data")], &storage, &identified)
             .expect("the capabilities");
 
-        let side = capabilities.memberships.sides.iter().next().expect("one");
-        let side = Arc::downgrade(&side.store);
         let retention = capabilities.planes.states["data"].clone().expect("held");
         drop(capabilities);
 
-        assert!(side.upgrade().is_some(), "the retention reads them");
+        assert!(!memberships.stores_are_gone(), "the retention reads them");
         drop(retention);
-        assert!(side.upgrade().is_none(), "and nothing else does");
+        assert!(memberships.stores_are_gone(), "and nothing else does");
     }
 }

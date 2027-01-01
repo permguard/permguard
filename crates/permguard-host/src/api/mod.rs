@@ -138,6 +138,8 @@ pub struct Composition {
 /// say of it leaves out.
 #[derive(Default)]
 pub struct Answers {
+    /// What the streams of this Host hold and where they stand (WP-5.7a).
+    pub streams: Option<Arc<dyn streams::StreamReads>>,
     /// What the key bundle projects beside the Host's own keys.
     pub peers: Option<Arc<dyn crate::keys::bundle::BundledPeers>>,
     /// How this Host proves another's identity: its one peer client.
@@ -167,8 +169,6 @@ pub struct HostApi {
     /// first listener; without them it answers as a Host that has none.
     parts: std::sync::OnceLock<Vec<Answers>>,
     audit: Option<Arc<crate::audit::Engine>>,
-    /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
-    streams: Option<Arc<dyn streams::StreamReads>>,
     /// The spaces of this Host, as its registry holds them: what a call about a space's own is
     /// checked against, the token's `aud` that space's identifier.
     spaces: Vec<crate::spaces::Space>,
@@ -227,7 +227,6 @@ impl HostApi {
             listeners: composition.listeners,
             parts: std::sync::OnceLock::new(),
             audit: composition.audit,
-            streams: None,
             spaces: Vec::new(),
             backups: None,
             backup_labels: (None, None),
@@ -246,6 +245,10 @@ impl HostApi {
     /// listener. Refused, and nothing given, when two of them answer the same, or a second time.
     pub fn with_parts(&self, parts: Vec<Answers>) -> Result<(), String> {
         for (what, answering) in [
+            (
+                "the reads of its streams",
+                parts.iter().filter(|part| part.streams.is_some()).count(),
+            ),
             (
                 "the peers of the key bundle",
                 parts.iter().filter(|part| part.peers.is_some()).count(),
@@ -324,15 +327,9 @@ impl HostApi {
         self
     }
 
-    /// This facade reading the Host's streams through `streams` (WP-5.7a).
     /// Names the volume this process claimed and its claim generation (TD-2).
     pub fn with_volume(mut self, volume_id: [u8; 16], generation: u64) -> Self {
         self.volume = Some((volume_id, generation));
-        self
-    }
-
-    pub fn with_streams(mut self, streams: Arc<dyn streams::StreamReads>) -> Self {
-        self.streams = Some(streams);
         self
     }
 
@@ -1115,6 +1112,16 @@ pub(crate) mod testing {
 
     /// The Host a test's tokens are for, `…/host/<host_id>`: what a call about the Host's own asks.
     pub(crate) const HOST: &str = "permguard://cluster.local/global/local-region/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
+    /// `api`, its Host's streams read through `streams`.
+    pub(crate) fn reading(api: HostApi, streams: Arc<dyn super::streams::StreamReads>) -> HostApi {
+        api.with_parts(vec![super::Answers {
+            streams: Some(streams),
+            ..super::Answers::default()
+        }])
+        .expect("nothing else answers it");
+        api
+    }
 
     pub(crate) fn bearer(
         name: &str,

@@ -32,6 +32,7 @@
 //! (WP-5.1), handed in by the server as a [`StreamEngine`].
 
 mod opening;
+mod part;
 
 use crate::tasks::contracts::Contracts;
 use crate::tasks::handler::{Deferred, TaskHandler};
@@ -44,6 +45,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub use opening::{Backend, Open, Opened, Opening, StreamOpening, spaceless_data};
+pub use part::{
+    DrivenPart, Handover, HostPart, HostState, OpenedPart, PartDriving, PartServing, PlacedPlane,
+    ServedPart,
+};
 use permguard_core::identifier::HostId;
 #[cfg(test)]
 use permguard_core::keys::Signature;

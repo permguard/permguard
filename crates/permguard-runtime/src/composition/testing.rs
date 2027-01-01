@@ -27,9 +27,9 @@ use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
-use super::Composition;
 use super::identity::Identified;
 use super::storage::OpenedStorage;
+use super::{Composition, MembershipsPart, StreamReadsPart};
 
 #[cfg(target_os = "linux")]
 fn open_files() -> Vec<PathBuf> {
@@ -178,6 +178,8 @@ impl TestHost {
             Box::new(MemoryStorage::new()),
             Box::new(RecordingAuditSink::new()),
         )
+        .with_host_part(Box::new(StreamReadsPart))
+        .with_host_part(Box::new(MembershipsPart::default()))
         .with_host_credential_provisioner(|config, host_id| {
             permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)

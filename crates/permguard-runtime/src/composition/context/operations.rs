@@ -72,10 +72,6 @@ impl Composition {
             audit: Some(Arc::clone(trails)),
         });
         let streams = &capabilities.planes.all;
-        let api = match streams {
-            Some(streams) => api.with_streams(Arc::new(streams.reads())),
-            None => api,
-        };
         // The Audit and Inventory Planes of this Host, as its Peer API serves them.
         let api = api.with_peer_planes(Arc::clone(&context.exchange.peer_planes));
         // The spaces of this Host, what a call about a space's own key sets is checked against.

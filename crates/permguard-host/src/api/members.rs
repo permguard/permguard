@@ -195,6 +195,7 @@ impl MembershipsApi {
     pub fn answers(&self) -> Answers {
         let degraded = Arc::clone(&self.declared);
         Answers {
+            streams: None,
             peers: Some(Arc::clone(&self.declared) as _),
             prover: self.declared.prover(),
             reset: Some(Arc::clone(&self.declared) as _),
