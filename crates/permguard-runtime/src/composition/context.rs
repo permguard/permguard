@@ -19,14 +19,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_core::{AuditRecorder, Config, KeyManager, ProductIdentity, ServerContext};
 use permguard_host::api::HostApi;
-use permguard_host::composition::{
-    Backend, Declaration, DrivenParts, Handover, PartDriving, PartServing,
-};
+use permguard_host::composition::{Backend, Declaration, Handover, PartDriving, PartServing};
 
 use super::Composition;
 use super::capabilities::Capabilities;
 use super::identity::Identified;
 use super::storage::OpenedStorage;
+use crate::drain::DrivenParts;
 use crate::registering::Driven;
 use crate::tasks::{Tasks, say_left};
 use crate::time::HostClockObserver;
@@ -153,11 +152,11 @@ impl Composition {
             context.server = context.server.with_host_handles(Arc::clone(api) as _);
         }
         let mut driven = Vec::new();
-        for part in served {
+        for (name, part) in served {
             for handle in part.handles {
                 context.server = context.server.with_host_handles(handle);
             }
-            driven.extend(part.driven);
+            driven.extend(part.driven.map(|part| (name, part)));
         }
         // What they run, which ships what each owes as the Host stops.
         let driven = Arc::new(DrivenParts::new(driven));

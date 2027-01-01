@@ -14,7 +14,7 @@ use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_host::api::members::MembershipsApi;
-use permguard_host::composition::DrivenParts;
+use permguard_runtime::drain::DrivenParts;
 use permguard_transport::Surface;
 
 use super::COMPONENT;
@@ -173,34 +173,35 @@ impl Service for OperationsApiService {
     ) -> BoxFuture<'a, Result<permguard_core::Drained>> {
         use permguard_core::Drained;
 
-        let surface = match self.running.lock() {
-            Ok(mut running) => running.take(),
-            Err(_) => return ready(Err(anyhow!("the Operations API's lock is poisoned"))),
-        };
+        let surface = self
+            .running
+            .lock()
+            .map(|mut running| running.take())
+            .map_err(|_| anyhow!("the Operations API's lock is poisoned"));
         Box::pin(async move {
-            let surfaces =
-                crate::host::drain_surfaces(COMPONENT, surface.into_iter().collect(), deadline)
-                    .await?;
+            let surfaces = match surface {
+                Ok(surface) => {
+                    crate::host::drain_surfaces(COMPONENT, surface.into_iter().collect(), deadline)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             // The evidence after the requests (WP-5.8): the producers ship to their required
             // subscriptions, and a stream left behind makes the drain incomplete.
             let shipped = match context.host_handles::<DrivenParts>() {
-                Some(parts) => parts.drain(deadline).await?,
-                None => Drained::Complete,
+                Some(parts) => parts.drain(deadline).await,
+                None => Ok(Drained::Complete),
             };
-            if (&surfaces, &shipped) == (&Drained::Complete, &Drained::Complete)
-                && context.config().shutdown_recover_drain()
+            if matches!(
+                (&surfaces, &shipped),
+                (Ok(Drained::Complete), Ok(Drained::Complete))
+            ) && context.config().shutdown_recover_drain()
                 && let Some(api) = context.host_handles::<HostApi>()
             {
                 permguard_runtime::drain::print_receipt(&api)?;
             }
-            Ok(match (surfaces, shipped) {
-                (Drained::Complete, Drained::Complete) => Drained::Complete,
-                (Drained::Incomplete(cut), Drained::Complete)
-                | (Drained::Complete, Drained::Incomplete(cut)) => Drained::Incomplete(cut),
-                (Drained::Incomplete(cut), Drained::Incomplete(unshipped)) => {
-                    Drained::Incomplete(format!("{cut}; {unshipped}"))
-                }
-            })
+            // Neither hides what the other left.
+            permguard_runtime::drain::together([surfaces, shipped])
         })
     }
 

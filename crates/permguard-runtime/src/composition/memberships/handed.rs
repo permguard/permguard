@@ -227,10 +227,10 @@ mod tests {
     use permguard_core::keys::KeyManager;
     use permguard_host::api::HostApi;
     use permguard_host::api::members::MembershipsApi;
-    use permguard_host::composition::DrivenParts;
     use permguard_host::membership::registrations::RegistrationSlot;
 
     use super::super::super::testing::TestHost;
+    use crate::drain::DrivenParts;
     use permguard_host_core::statement::keys_digest;
 
     fn control() -> Declaration {

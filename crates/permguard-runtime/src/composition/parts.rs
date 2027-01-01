@@ -59,19 +59,22 @@ impl Composition {
     pub(super) fn open_parts(&self, host: &HostState<'_>) -> Result<OpenedParts> {
         self.parts
             .iter()
-            .map(|part| part.open(host))
+            .map(|part| Ok((part.name(), part.open(host)?)))
             .collect::<Result<_>>()
             .map(OpenedParts)
     }
 }
 
-/// The parts of a Host, open.
-pub(super) struct OpenedParts(Vec<Box<dyn OpenedPart>>);
+/// The parts of a Host, open, each by its name.
+pub(super) struct OpenedParts(Vec<(&'static str, Box<dyn OpenedPart>)>);
 
 impl OpenedParts {
     /// What each says of how long what the Host receives is kept.
     pub(super) fn retention(&self) -> Vec<Arc<dyn Retention>> {
-        self.0.iter().filter_map(|part| part.retention()).collect()
+        self.0
+            .iter()
+            .filter_map(|(_, part)| part.retention())
+            .collect()
     }
 
     /// The memberships of each space, as the Inventory Plane is told of them.
@@ -79,38 +82,38 @@ impl OpenedParts {
         let kept: Vec<_> = self
             .0
             .iter()
-            .filter_map(|part| part.memberships())
+            .filter_map(|(_, part)| part.memberships())
             .collect();
         Arc::new(move |space| kept.iter().flat_map(|of| of(space)).collect())
     }
 
     /// Whether this Host joined a coordinator, when it follows one and is none itself.
     pub(super) fn joined(&self) -> Option<Arc<dyn permguard_host::authz::bootstrap::Joined>> {
-        self.0.iter().find_map(|part| part.joined())
+        self.0.iter().find_map(|(_, part)| part.joined())
     }
 
     /// Whether one of them opens connections of its own on a Host that listens to nobody.
     pub(super) fn calls_out(&self, host: &HostState<'_>) -> Result<bool> {
         self.0
             .iter()
-            .try_fold(false, |calls, part| Ok(part.calls_out(host)? || calls))
+            .try_fold(false, |calls, (_, part)| Ok(part.calls_out(host)? || calls))
     }
 
-    /// What each answers the Host's facade, which is given all of it at once.
+    /// What each serves, by its name, and the Host's facade given what they answer, all of it at once.
     pub(super) fn serve(
         &self,
         host: &HostState<'_>,
         serving: &PartServing<'_>,
-    ) -> Result<Vec<ServedPart>> {
+    ) -> Result<Vec<(&'static str, ServedPart)>> {
         let mut served = self
             .0
             .iter()
-            .map(|part| part.serve(host, serving))
+            .map(|(name, part)| Ok((*name, part.serve(host, serving)?)))
             .collect::<Result<Vec<_>>>()?;
         if let Some(api) = serving.api {
             let answers: Vec<Answers> = served
                 .iter_mut()
-                .map(|part| std::mem::take(&mut part.answers))
+                .map(|(_, part)| std::mem::take(&mut part.answers))
                 .collect();
             api.with_parts(answers).map_err(anyhow::Error::msg)?;
         }

@@ -98,40 +98,10 @@ pub trait DrivenPart: Send + Sync {
         driving: PartDriving<'a>,
     ) -> BoxFuture<'a, anyhow::Result<Handover>>;
 
-    /// Ships what it owes before the Host stops, until `deadline`: what is left behind makes the
-    /// stop incomplete, and says why.
+    /// Ships what it owes before the Host stops, until `deadline`, beside every other part, and is
+    /// cut soon after: what is left behind makes the stop incomplete, and says why.
     fn drain(&self, _deadline: Instant) -> BoxFuture<'_, anyhow::Result<Drained>> {
         ready(Ok(Drained::Complete))
-    }
-}
-
-/// What the parts of a Host run, which its services alone reach as it stops,
-/// `ServerContext::host_handles`.
-pub struct DrivenParts(Vec<Box<dyn DrivenPart>>);
-
-impl DrivenParts {
-    pub fn new(parts: Vec<Box<dyn DrivenPart>>) -> Self {
-        Self(parts)
-    }
-
-    /// Each of them, in the order they run.
-    pub fn iter(&self) -> impl Iterator<Item = &dyn DrivenPart> {
-        self.0.iter().map(AsRef::as_ref)
-    }
-
-    /// Ships what each owes, one after the other, until `deadline`: incomplete when one is.
-    pub async fn drain(&self, deadline: Instant) -> anyhow::Result<Drained> {
-        let mut left = Vec::new();
-        for part in &self.0 {
-            if let Drained::Incomplete(why) = part.drain(deadline).await? {
-                left.push(why);
-            }
-        }
-        Ok(if left.is_empty() {
-            Drained::Complete
-        } else {
-            Drained::Incomplete(left.join("; "))
-        })
     }
 }
 
@@ -233,51 +203,4 @@ pub struct PartDriving<'a> {
     pub evidence_freshness: Option<Duration>,
     /// Runs a pass beside the server, by its name, until the Host stops.
     pub run: &'a mut (dyn FnMut(&'static str, BoxFuture<'static, ()>) + Send),
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    /// A part that leaves something behind, or nothing.
-    struct Leaves(Option<&'static str>);
-
-    impl DrivenPart for Leaves {
-        fn drive<'a>(
-            &'a self,
-            _: &'a HostState<'a>,
-            _: PartDriving<'a>,
-        ) -> BoxFuture<'a, anyhow::Result<Handover>> {
-            ready(Ok(Box::new(Ok)))
-        }
-
-        fn drain(&self, _: Instant) -> BoxFuture<'_, anyhow::Result<Drained>> {
-            ready(Ok(self.0.map_or(Drained::Complete, |left| {
-                Drained::Incomplete(left.to_owned())
-            })))
-        }
-    }
-
-    /// The stop of a Host is complete once every part shipped what it owed, and names what each
-    /// left otherwise.
-    #[tokio::test]
-    async fn the_stop_is_complete_when_every_part_is() {
-        for (left, expected) in [
-            (vec![], Drained::Complete),
-            (vec![None, None], Drained::Complete),
-            (
-                vec![Some("a stream"), None, Some("a report")],
-                Drained::Incomplete("a stream; a report".to_owned()),
-            ),
-        ] {
-            let parts = left
-                .into_iter()
-                .map(|left| Box::new(Leaves(left)) as Box<dyn DrivenPart>)
-                .collect();
-            let drained = DrivenParts::new(parts).drain(Instant::now()).await;
-            assert_eq!(drained.expect("drained"), expected);
-        }
-    }
 }

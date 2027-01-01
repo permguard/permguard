@@ -280,6 +280,9 @@ is cut.
 - **On PostgreSQL, the record of a rotation or a reset of the Host carries the number it took.**
   `host.identity.rotated`, `host.identity.reset` and `host.keys.rotated` take the next number of the Host's `security_seq`, and on PostgreSQL their outcome record carried neither the space nor the number, so a restore found a number missing that no record could supply.
   The record now carries `plane_id`, `security_epoch` and `security_number`, as on a volume.
+- **A stop ships what the Host owes even when its listener does not drain.**
+  Before, an error of the Operations API's listener ended the drain before the decisions and events were shipped.
+  The stop says every error and everything left behind, and exits with status `75` as before.
 
 ## [0.4.4] - 2026-12-30
 
