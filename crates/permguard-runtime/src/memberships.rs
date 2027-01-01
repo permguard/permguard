@@ -14,14 +14,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 
 /// How often the pass runs.
 pub const PASS: Duration = Duration::from_secs(60);
 
 /// Runs the pass now and every [`PASS`], for as long as it is polled. With `imports`, the pass also
 /// imports the origins' history.
-pub async fn drive(api: Arc<HostApi>, imports: bool) {
+pub async fn drive(api: Arc<MembershipsApi>, imports: bool) {
     let mut interval = tokio::time::interval(PASS);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -57,7 +57,7 @@ pub async fn drive(api: Arc<HostApi>, imports: bool) {
         // (`authority_refresh`).
         // A drain's marks go once their streams are shipped, and the Host's readiness with
         // them (WP-5.8).
-        if let Err(error) = api.settle_unshipped() {
+        if let Err(error) = api.host().settle_unshipped() {
             tracing::warn!(
                 event.name = "host.stream_settle_failed",
                 component = "host",

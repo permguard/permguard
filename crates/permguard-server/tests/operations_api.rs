@@ -27,12 +27,16 @@ use permguard_core::{
     AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, ProductIdentity,
     ServerContext, Service as _,
 };
+use permguard_host::api::members::MembershipsApi;
+use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::{Authorization, PublicGrant};
+use permguard_host::blocking::Blocking;
 use permguard_host::composition::HOST_OPERATIONS;
 use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::{self, OperationsApiService};
+use permguard_server::plane::Routes;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 use permguard_transport::ActorLayer;
@@ -196,12 +200,12 @@ fn bearer_interceptor(
 
 /// A facade over its own volume, the administrator's token holding every Host operation and
 /// `keys.read` public, as a deployment would declare it.
-fn facade(tag: &str) -> Arc<HostApi> {
+fn facade(tag: &str) -> Arc<MembershipsApi> {
     facade_on(tag).0
 }
 
 /// [`facade`], and the volume it keeps its stores on.
-fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
+fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let mutations = Arc::new(
@@ -337,7 +341,10 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
             time: Arc::new(permguard_host::time::TimeGuard::system(
                 std::time::Duration::from_secs(30),
             )),
-            peer_sessions: permguard_host::api::sessions::PeerSessions::none(),
+            peer_sessions: permguard_core::PeerSessionsReport {
+                served: false,
+                reason: Some(permguard_core::PeerSessionsReport::NO_LISTENER),
+            },
             // A listener of each authentication shape, with and without a TLS minimum (WP-2.11).
             listeners: vec![
                 permguard_core::ListenerReport::of(
@@ -358,17 +365,6 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
                 ),
             ],
             audit: Some(audit),
-            memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
-                space: permguard_host::membership::sides::testing::space(),
-                control: None,
-                store: members,
-                contracts: Arc::new(permguard_host::membership::contracts::testing::known()),
-                connector: None,
-                appraisal: permguard_host::membership::appraisal::Appraisal::default(),
-                live: Arc::default(),
-                shipping: None,
-                importing: None,
-            })],
         })
         .with_streams(Arc::new(FixedStreams))
         .with_backups(
@@ -380,6 +376,24 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
             None,
         ),
     );
+    let sides = vec![Arc::new(permguard_host::api::members::MembershipService {
+        space: permguard_host::membership::sides::testing::space(),
+        control: None,
+        store: members,
+        contracts: Arc::new(permguard_host::membership::contracts::testing::known()),
+        connector: None,
+        appraisal: permguard_host::membership::appraisal::Appraisal::default(),
+        live: Arc::default(),
+        shipping: None,
+        importing: None,
+    })];
+    let memberships = Arc::new(MembershipsApi::new(
+        Arc::clone(&api),
+        sides,
+        PeerSessions::none(),
+    ));
+    api.with_parts(vec![memberships.answers()])
+        .expect("the memberships answer alone");
     // The object sweep a Control Plane provides (WP-7.11b), answering fixed reports.
     api.gc_jobs()
         .provide(
@@ -389,7 +403,38 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
             Arc::new(FixedSweep) as Arc<dyn permguard_host::gc::GcJob>,
         )
         .expect("the object sweep is provided");
-    (api, root)
+    (memberships, root)
+}
+
+/// The Operations API over `api` and its Host.
+fn routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    host_api::routes(Arc::clone(api.host()), api, disclosure, pool)
+}
+
+/// The Operations API's REST routes over `api` and its Host.
+fn rest_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    host_api::http::routes(Arc::clone(api.host()), api, disclosure, pool)
+}
+
+/// The Peer API over `api` and its Host.
+fn peer_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+    host_api::peer_routes(Arc::clone(api.host()), api, disclosure, pool)
+}
+
+/// The gRPC services over `api` and its Host.
+fn grpc_served(
+    api: Arc<MembershipsApi>,
+    disclosure: Disclosure,
+    pool: Blocking,
+) -> host_api::grpc::Served {
+    host_api::grpc::Served::new(Arc::clone(api.host()), api, disclosure, pool)
+}
+
+/// `context` holding `api` and its Host, as the composition hands them to the listeners.
+fn holding<'a>(context: ServerContext<'a>, api: Arc<MembershipsApi>) -> ServerContext<'a> {
+    context
+        .with_host_handles(Arc::clone(api.host()) as _)
+        .with_extension(api)
 }
 
 /// A sweep answering one ledger's fixed report (WP-7.11b).
@@ -2370,7 +2415,7 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations() {
     let rest = Transport::Rest(
-        host_api::http::routes(
+        rest_routes(
             facade("vectors-rest"),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -2379,7 +2424,7 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
     let mut grpc = tonic::service::RoutesBuilder::default();
-    let served = host_api::grpc::Served::new(
+    let served = grpc_served(
         facade("vectors-grpc"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -2496,7 +2541,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
     use permguard_conformance::schema::Document;
 
     let rest = Transport::Rest(
-        host_api::http::routes(
+        rest_routes(
             facade("schemas"),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -2517,7 +2562,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
 
     // The refusal bodies, read raw: a conflict with its revision, a denial. On a facade of their
     // own, since the script ends by resetting the identity of its own.
-    let router = host_api::http::routes(
+    let router = rest_routes(
         facade("schemas-raw"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -2594,7 +2639,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
 #[tokio::test]
 async fn the_rest_vectors_refuse_with_the_contract_codes() {
     let rest = Transport::Rest(
-        host_api::http::routes(
+        rest_routes(
             facade("codes"),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -2840,7 +2885,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
 /// refuses a stranger member, and the ring carries its cache policy as a header.
 #[tokio::test]
 async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_open_body() {
-    let router = host_api::http::routes(
+    let router = rest_routes(
         facade("rest-shapes"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -3037,13 +3082,15 @@ async fn the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring() {
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
     let api = facade("listener-facade");
-    let context = ServerContext::new(
-        ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
-        &config,
-        &storage,
-        &audit,
-    )
-    .with_host_handles(api);
+    let context = holding(
+        ServerContext::new(
+            ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
+            &config,
+            &storage,
+            &audit,
+        ),
+        api,
+    );
 
     let service = OperationsApiService::new();
     service.start(&context).await.expect("the listener starts");
@@ -3113,8 +3160,10 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
 
     let root = scratch("listener-no-tls");
     let clear = listener_config(&root, "127.0.0.1:0", false);
-    let context = ServerContext::new(identity, &clear, &storage, &audit)
-        .with_host_handles(facade("listener-no-tls-facade"));
+    let context = holding(
+        ServerContext::new(identity, &clear, &storage, &audit),
+        facade("listener-no-tls-facade"),
+    );
     let refused = OperationsApiService::new()
         .start(&context)
         .await
@@ -3126,8 +3175,10 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     let root = scratch("listener-plain-off-loopback");
     let exposed = listener_config(&root, "0.0.0.0:0", true);
     permguard_std::provision::prepare(&exposed, &[]).expect("the material is generated");
-    let context = ServerContext::new(identity, &exposed, &storage, &audit)
-        .with_host_handles(facade("listener-plain-off-loopback-facade"));
+    let context = holding(
+        ServerContext::new(identity, &exposed, &storage, &audit),
+        facade("listener-plain-off-loopback-facade"),
+    );
     let refused = OperationsApiService::new()
         .start(&context)
         .await
@@ -3498,7 +3549,7 @@ fn open_offence(
 /// without authorizing fails here, unless `OPEN_ROUTES` says why it is open.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator() {
-    let router = host_api::routes(
+    let router = routes(
         facade("walk"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -3506,7 +3557,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     // What the Peer API alone serves is walked on its own router.
-    let peer = host_api::peer_routes(
+    let peer = peer_routes(
         facade("walk-peer"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
@@ -3781,7 +3832,7 @@ impl Authenticator for TokenBearers {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     const OPERATOR: &str = "sa:operator";
-    let router = host_api::routes(
+    let router = routes(
         facade("token-access"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -3893,7 +3944,7 @@ fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
 /// refused as the route refuses them, before anything of the query is read.
 #[tokio::test]
 async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_else() {
-    let router = host_api::routes(
+    let router = routes(
         facade("malformed-query"),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -3998,7 +4049,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
     let unimplemented = Some("12".to_owned());
     let api = facade("two-apis");
     let operations = || {
-        host_api::routes(
+        routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -4007,7 +4058,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
-        host_api::peer_routes(
+        peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
@@ -4071,7 +4122,7 @@ async fn grpc_status_at(router: axum::Router, path: &str) -> Option<String> {
 async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
     let api = facade("registrations");
     let operations = || {
-        host_api::routes(
+        routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -4080,7 +4131,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
-        host_api::peer_routes(
+        peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
@@ -4141,7 +4192,7 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
 async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
     let api = facade("shared-planes");
     let operations = || {
-        host_api::routes(
+        routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
@@ -4150,7 +4201,7 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
     let peer = || {
-        host_api::peer_routes(
+        peer_routes(
             Arc::clone(&api),
             Disclosure::Minimal,
             permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
@@ -4241,8 +4292,10 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         ]),
     )
     .expect("the config builds");
-    let context = ServerContext::new(identity, &config, &storage, &audit)
-        .with_host_handles(facade("peer-api-facade"));
+    let context = holding(
+        ServerContext::new(identity, &config, &storage, &audit),
+        facade("peer-api-facade"),
+    );
     let refused = host_api::PeerApiService::new()
         .start(&context)
         .await
@@ -4277,9 +4330,11 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
             },
         }])
     };
-    let context = ServerContext::new(identity, &config, &storage, &audit)
-        .with_host_handles(facade("peer-api-nameless"))
-        .with_extension(Arc::new(space(Vec::new(), "nameless")));
+    let context = holding(
+        ServerContext::new(identity, &config, &storage, &audit),
+        facade("peer-api-nameless"),
+    )
+    .with_extension(Arc::new(space(Vec::new(), "nameless")));
     let refused = host_api::PeerApiService::new()
         .start(&context)
         .await
@@ -4289,12 +4344,14 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         "{refused:#}"
     );
 
-    let context = ServerContext::new(identity, &config, &storage, &audit)
-        .with_host_handles(facade("peer-api-served"))
-        .with_extension(Arc::new(space(
-            vec!["cp.billing.acme.internal".to_owned()],
-            "billing",
-        )));
+    let context = holding(
+        ServerContext::new(identity, &config, &storage, &audit),
+        facade("peer-api-served"),
+    )
+    .with_extension(Arc::new(space(
+        vec!["cp.billing.acme.internal".to_owned()],
+        "billing",
+    )));
     let service = host_api::PeerApiService::new();
     service.start(&context).await.expect("the Peer API binds");
     assert!(service.bound().is_some(), "listening");
@@ -4311,7 +4368,7 @@ async fn a_full_host_api_pool_sheds_a_blocking_call_at_once() {
         1,
         permguard_core::Metrics::none(),
     );
-    let router = host_api::routes(facade("host-api-pool"), Disclosure::Minimal, pool.clone())
+    let router = routes(facade("host-api-pool"), Disclosure::Minimal, pool.clone())
         .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let ask = || {
@@ -4386,7 +4443,7 @@ async fn a_slow_store_holds_the_operations_api_pool_and_never_the_workers() {
         3,
         permguard_core::Metrics::none(),
     );
-    let router = host_api::routes(api, Disclosure::Minimal, pool.clone())
+    let router = routes(api, Disclosure::Minimal, pool.clone())
         .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let _slow = permguard_core::fault::inject(

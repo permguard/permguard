@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 use permguard_core::{Disclosure, Refusal};
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::{self, HostApi};
 use permguard_host::blocking::Blocking;
 
@@ -26,10 +27,11 @@ mod members;
 
 type Answer<T> = Result<Response<T>, Status>;
 
-/// What every rpc reaches: the facade and how much a refusal says.
+/// What every rpc reaches: the facades and how much a refusal says.
 #[derive(Clone)]
 pub struct Served {
     api: Arc<HostApi>,
+    memberships: Arc<MembershipsApi>,
     disclosure: Disclosure,
     /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
     /// (`req1-iam-community.md` APIs): the Operations API refuses it.
@@ -40,11 +42,17 @@ pub struct Served {
 }
 
 impl Served {
-    /// The services over `api`, refusing as `disclosure` allows, their blocking calls in `pool`.
+    /// The services over `api` and `memberships`, refusing as `disclosure` allows, their blocking calls in `pool`.
     /// For the composition and tests.
-    pub fn new(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Self {
+    pub fn new(
+        api: Arc<HostApi>,
+        memberships: Arc<MembershipsApi>,
+        disclosure: Disclosure,
+        pool: Blocking,
+    ) -> Self {
         Self {
             api,
+            memberships,
             disclosure,
             peer_api: false,
             pool,
@@ -85,6 +93,30 @@ impl Served {
     {
         self.pool
             .call_to_end(self.component(), &self.api, call)
+            .await
+            .map_err(|refusal| self.refuse(refusal))
+    }
+
+    /// [`Served::blocking`] on the memberships.
+    async fn on_memberships<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&MembershipsApi) -> Result<T, Refusal> + Send + 'static,
+    ) -> Result<T, Status> {
+        self.pool
+            .call(self.component(), &self.memberships, call)
+            .await
+            .map_err(|refusal| self.refuse(refusal))
+    }
+
+    /// [`Served::awaited`] on the memberships.
+    async fn awaited_on_memberships<T, F, Fut>(&self, call: F) -> Result<T, Status>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<MembershipsApi>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, Refusal>>,
+    {
+        self.pool
+            .call_to_end(self.component(), &self.memberships, call)
             .await
             .map_err(|refusal| self.refuse(refusal))
     }
@@ -403,7 +435,9 @@ impl IdentityService for Served {
             .cloned();
         let actor = permguard_transport::actor_of(request.extensions());
         let responder = self
-            .blocking(move |api| api.peer_responder(&actor, peer.as_deref(), binding.as_deref()))
+            .on_memberships(move |api| {
+                api.peer_responder(&actor, peer.as_deref(), binding.as_deref())
+            })
             .await?;
         Ok(Response::new(super::peer::respond(
             responder,

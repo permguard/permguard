@@ -21,7 +21,8 @@ use permguard_host_core::operations::membership::{AcceptImportGaps, ImportGapsAc
 use permguard_core::authz::{Actor, Resource, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::{HostApi, Mutation, Refusal};
+use super::members::MembershipsApi;
+use super::{Mutation, Refusal};
 use crate::operations::mutation::{Applied, Failure};
 
 /// The operation an acceptance runs as, in the memberships' domain.
@@ -68,7 +69,7 @@ fn data_ledger(text: &str) -> Result<Resource, Refusal> {
         })
 }
 
-impl HostApi {
+impl MembershipsApi {
     /// `POST /host/v1/imports/gaps/accept`: the open gaps of `accept.origin`'s run `accept.run`
     /// over the ledger `accept.resource`, accepted by the caller, under `membership.admin`.
     pub async fn accept_import_gaps(
@@ -80,13 +81,15 @@ impl HostApi {
         // right is asked on the ledger, where the Authority Plane gives that space's token its
         // selectors; else on the Host.
         let toward_space = self
+            .host
             .token_toward(actor)
             .is_some_and(|toward| toward.kind() != permguard_core::identifier::Kind::Host);
         let admitted = if toward_space {
             let ledger = data_ledger(&accept.resource)?;
-            self.admit_on(actor, operations::MEMBERSHIP_ADMIN, &ledger)?
+            self.host
+                .admit_on(actor, operations::MEMBERSHIP_ADMIN, &ledger)?
         } else {
-            self.admit(actor, operations::MEMBERSHIP_ADMIN)?
+            self.host.admit(actor, operations::MEMBERSHIP_ADMIN)?
         };
         let mutation = Mutation {
             idempotency: accept.idempotency.clone(),
@@ -143,12 +146,12 @@ impl HostApi {
             }
             Ok(open)
         };
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let principal = admitted.principal.clone();
         // The origin in one form, whichever the operator typed: as `import_gap` logs it.
         let origin_text = origin.hyphenated();
         let target = format!("{}/{}/{}", accept.resource, origin_text, accept.run);
-        self.transact(
+        self.host.transact(
             crate::membership::DOMAIN,
             &admitted.principal,
             ACCEPT,
@@ -188,14 +191,16 @@ impl HostApi {
                     revision: state.gaps.len() as u64,
                     target: Some(target.clone()),
                     value: ImportGapsAccepted {
-                        receipt: self.receipt(applying.operation_id(), state.gaps.len() as u64),
+                        receipt: self
+                            .host
+                            .receipt(applying.operation_id(), state.gaps.len() as u64),
                         accepted,
                     },
                 })
             },
             |operation_id, revision, _| {
                 Ok(ImportGapsAccepted {
-                    receipt: self.receipt(operation_id, revision),
+                    receipt: self.host.receipt(operation_id, revision),
                     accepted: 0,
                 })
             },
@@ -211,7 +216,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::api::testing::{actor, admin, facade, grant_to};
+    use crate::api::members::testing::facade;
+    use crate::api::testing::{actor, admin, grant_to};
     use crate::composition::{ImportOrigin, Imported, StreamImport};
     use crate::tasks::import::{Gap, RETENTION, State};
     use permguard_core::identifier::Uuid;

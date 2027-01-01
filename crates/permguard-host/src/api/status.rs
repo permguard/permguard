@@ -44,7 +44,11 @@ impl HostApi {
                     .flat_map(|component| component.degraded),
             )
             // Then what its capabilities name themselves, as they stand now.
-            .chain(self.degraded.iter().flat_map(|source| source()))
+            .chain(
+                self.parts()
+                    .filter_map(|part| part.degraded.as_ref())
+                    .flat_map(|source| source()),
+            )
             .map(Into::into)
             .collect();
         StatusView {

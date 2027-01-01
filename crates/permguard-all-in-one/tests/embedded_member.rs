@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::identifier::{LedgerId, ZoneId};
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 
 #[path = "../../permguard-data-plane/tests/support/examples.rs"]
 #[allow(dead_code)]
@@ -42,7 +42,9 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
 
     /// A service of the application's own: it hands the test the Operations API composed in
     /// process.
-    struct Probe(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<HostApi>>>>>);
+    struct Probe(
+        std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<MembershipsApi>>>>>,
+    );
 
     impl permguard_core::Service for Probe {
         fn name(&self) -> &'static str {
@@ -55,7 +57,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         ) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
                 if let Some(report) = self.0.lock().ok().and_then(|mut held| held.take()) {
-                    let _ = report.send(context.host_handles::<HostApi>());
+                    let _ = report.send(context.extension::<MembershipsApi>());
                 }
                 Ok(())
             })
@@ -295,7 +297,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
 
         let mut owed = false;
         for _ in 0..200 {
-            if api.shipping_behind().unwrap_or(false) {
+            if api.host().shipping_behind().unwrap_or(false) {
                 owed = true;
                 break;
             }
@@ -315,7 +317,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     assert!(owed, "the decisions were never owed the coordinator");
     served.expect("the Host stopped with nothing owed: the drain shipped every decision");
     assert!(
-        !api.shipping_behind().expect("read"),
+        !api.host().shipping_behind().expect("read"),
         "decisions are still owed the coordinator after the stop"
     );
 }

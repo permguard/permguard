@@ -126,7 +126,10 @@ impl Composition {
         let memberships =
             memberships::serve(self, declared, &context, storage, identified, capabilities)?;
         if let Some(api) = &memberships.api {
-            context.server = context.server.with_host_handles(Arc::clone(api) as _);
+            context.server = context
+                .server
+                .with_host_handles(Arc::clone(api.host()) as _)
+                .with_extension(Arc::clone(api) as _);
         }
         let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self

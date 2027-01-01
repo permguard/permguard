@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::membership::{MembershipError, Sides};
 use permguard_host::secrets::{Coordinator, ZoneHandle, ZoneKeyring, ZoneKeys, ZonePurpose};
 use permguard_host_core::ids::PlaneId;
@@ -76,7 +76,7 @@ const LOOK: Duration = Duration::from_secs(1);
 /// active or revised, for as long as it is polled, reloading `keyrings` after each, as [`reload`]
 /// does: a Data Plane approved decides with its zone keys at once, not a minute later.
 pub async fn drive(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     sides: Sides,
     keys: SpaceKeys,
     keyrings: Keyrings,

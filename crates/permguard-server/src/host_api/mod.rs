@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Host's two APIs (`req1-iam-community.md` APIs), over the one facade
-//! `permguard_host::api::HostApi`. The handlers here decode, hand the actor the boundary decided
+//! `permguard_host::api::HostApi` and the memberships' over it,
+//! `permguard_host::api::members::MembershipsApi`. The handlers here decode, hand the actor the boundary decided
 //! to the facade, and map its answer onto the wire; nothing is decided in this module.
 //!
 //! | API            | Listener                          | Serves                                    |
@@ -33,6 +34,7 @@ use std::sync::Arc;
 
 use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::blocking::Blocking;
 
 use crate::plane::{GrpcServices, Routes};
@@ -58,9 +60,19 @@ pub const PEER_COMPONENT: &str = "peer-api";
 ///
 /// Their blocking calls run in `pool`, the Operations API's store pool in a server
 /// ([`permguard_host::blocking::Store::OperationsApi`]).
-pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    let rest = http::routes(Arc::clone(&api), disclosure, pool.clone());
-    crate::plane::shared_port(rest, grpc_routes(api, disclosure, pool))
+pub fn routes(
+    api: Arc<HostApi>,
+    memberships: Arc<MembershipsApi>,
+    disclosure: Disclosure,
+    pool: Blocking,
+) -> Routes {
+    let rest = http::routes(
+        Arc::clone(&api),
+        Arc::clone(&memberships),
+        disclosure,
+        pool.clone(),
+    );
+    crate::plane::shared_port(rest, grpc_routes(api, memberships, disclosure, pool))
 }
 
 /// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
@@ -73,10 +85,20 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Rout
 ///
 /// Its blocking calls and its sessions' frames run in `pool`, the Peer API's store pool in a server
 /// ([`permguard_host::blocking::Store::PeerApi`]).
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+pub fn peer_routes(
+    api: Arc<HostApi>,
+    memberships: Arc<MembershipsApi>,
+    disclosure: Disclosure,
+    pool: Blocking,
+) -> Routes {
     let mut routes = GrpcServices::default();
-    let peer_served =
-        grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
+    let peer_served = grpc::Served::new(
+        Arc::clone(&api),
+        Arc::clone(&memberships),
+        disclosure,
+        pool.clone(),
+    )
+    .on_the_peer_api();
     routes.add_service(
         v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
@@ -126,13 +148,18 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) ->
             }
         },
     ));
-    crate::plane::shared_port(http::peer_routes(api, disclosure, pool), grpc)
+    crate::plane::shared_port(http::peer_routes(api, memberships, disclosure, pool), grpc)
 }
 
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
-pub fn grpc_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+pub fn grpc_routes(
+    api: Arc<HostApi>,
+    memberships: Arc<MembershipsApi>,
+    disclosure: Disclosure,
+    pool: Blocking,
+) -> Routes {
     let mut routes = GrpcServices::default();
-    let served = grpc::Served::new(api, disclosure, pool);
+    let served = grpc::Served::new(api, memberships, disclosure, pool);
     routes.add_service(
         v1::identity_service_server::IdentityServiceServer::new(served.clone())
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),

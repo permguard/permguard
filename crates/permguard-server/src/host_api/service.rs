@@ -5,7 +5,7 @@
 //! transports of the Operations API on it. It starts and stops with
 //! the Host's other services and is listed by the lifecycle like them.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
@@ -13,6 +13,7 @@ use tracing::info;
 use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_transport::Surface;
 
 use super::COMPONENT;
@@ -56,7 +57,10 @@ impl Service for OperationsApiService {
                 );
                 return Ok(());
             };
-            let Some(api) = context.host_handles::<HostApi>() else {
+            let Some((api, memberships)) = context
+                .host_handles::<HostApi>()
+                .zip(context.extension::<MembershipsApi>())
+            else {
                 bail!(
                     "`admin.addr` is {configured} and the composition built no Operations API: the \
                      listener has nothing to serve"
@@ -82,58 +86,58 @@ impl Service for OperationsApiService {
             }
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
-            let admission = api.authorization();
+            let admission = Arc::clone(api.authorization());
             let stated = crate::plane::admission::Stated::of_the_host()?;
-            let surface =
-                Surface::listener(
-                    COMPONENT,
-                    configured,
-                    crate::plane::admission::admitted(
-                        super::routes(
-                            api,
-                            context.config().error_detail(),
-                            permguard_host::blocking::store(
-                                permguard_host::blocking::Store::OperationsApi,
-                                context.config(),
-                                context.metrics(),
-                            ),
+            let surface = Surface::listener(
+                COMPONENT,
+                configured,
+                crate::plane::admission::admitted(
+                    super::routes(
+                        api,
+                        memberships,
+                        context.config().error_detail(),
+                        permguard_host::blocking::store(
+                            permguard_host::blocking::Store::OperationsApi,
+                            context.config(),
+                            context.metrics(),
                         ),
-                        "Operations API",
-                        &stated,
-                        admission,
-                    )?,
-                )
-                .tls(Some(&tls))
-                // On plain TLS a client certificate is asked without being required, as the Authority
-                // Plane's own listener asks it: the recovery principal `host grants bootstrap`
-                // commits proves its certificate's key, and a credential binds its token by
-                // `cnf.x5t#S256` (`req1-iam-community.md` Who can use
-                // mTLS; Configuration and runtime state, Bootstrap and recovery).
-                .client_trust((!tls.is_mutual()).then(|| {
-                    std::sync::Arc::new(ShownCertificate) as std::sync::Arc<dyn ClientTrust>
-                }))
-                // A listener asking a certificate serves nobody as anonymous but where the contract
-                // opens a route: the public rings and the peer sessions, which prove their own caller.
-                .readable_by_anyone(
-                    stated
-                        .open_paths()
-                        .iter()
-                        .cloned()
-                        .chain([super::peer::channel_path()]),
-                )
-                .limits(context.config().limits())
-                .metrics(context.metrics().clone())
-                .authenticator(context.authenticator())
-                // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
-                // resources, or one of its spaces for that space's memberships and grants.
-                .serving(context.identifiers())
-                // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
-                .public_url(context.config().admin_public_url().map(str::to_owned))
-                // The peer channel is one long-lived stream: bounded per frame, not in total.
-                .streaming([super::peer::channel_path()])
-                .start()
-                .await
-                .context("starting the Operations API")?;
+                    ),
+                    "Operations API",
+                    &stated,
+                    admission,
+                )?,
+            )
+            .tls(Some(&tls))
+            // On plain TLS a client certificate is asked without being required, as the Authority
+            // Plane's own listener asks it: the recovery principal `host grants bootstrap`
+            // commits proves its certificate's key, and a credential binds its token by
+            // `cnf.x5t#S256` (`req1-iam-community.md` Who can use
+            // mTLS; Configuration and runtime state, Bootstrap and recovery).
+            .client_trust(
+                (!tls.is_mutual()).then(|| Arc::new(ShownCertificate) as Arc<dyn ClientTrust>),
+            )
+            // A listener asking a certificate serves nobody as anonymous but where the contract
+            // opens a route: the public rings and the peer sessions, which prove their own caller.
+            .readable_by_anyone(
+                stated
+                    .open_paths()
+                    .iter()
+                    .cloned()
+                    .chain([super::peer::channel_path()]),
+            )
+            .limits(context.config().limits())
+            .metrics(context.metrics().clone())
+            .authenticator(context.authenticator())
+            // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
+            // resources, or one of its spaces for that space's memberships and grants.
+            .serving(context.identifiers())
+            // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
+            .public_url(context.config().admin_public_url().map(str::to_owned))
+            // The peer channel is one long-lived stream: bounded per frame, not in total.
+            .streaming([super::peer::channel_path()])
+            .start()
+            .await
+            .context("starting the Operations API")?;
 
             let bound = surface.address();
             *self
@@ -178,7 +182,7 @@ impl Service for OperationsApiService {
                     .await?;
             // The evidence after the requests (WP-5.8): the producers ship to their required
             // subscriptions, and a stream left behind makes the drain incomplete.
-            let shipped = match context.host_handles::<HostApi>() {
+            let shipped = match context.extension::<MembershipsApi>() {
                 Some(api) => crate::shipping::drain(&api, deadline).await?,
                 None => Drained::Complete,
             };

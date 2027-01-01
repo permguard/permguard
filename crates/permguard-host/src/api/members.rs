@@ -60,8 +60,9 @@ use permguard_core::{ErrorClass, codes};
 
 use super::replay::Plan;
 use super::rfc3339;
+use super::sessions::PeerSessions;
 use super::shipping::UNSHIPPED_NAMED;
-use super::{HostApi, Mutation, Refusal};
+use super::{Answers, HostApi, Mutation, Refusal};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::OperatorApproval;
@@ -124,6 +125,101 @@ pub struct MembershipService {
     /// The consumer and the ledgers the member side imports with, as its `events.import` tasks
     /// deliver them (WP-6.2c2a); without one it imports nothing.
     pub importing: Option<Arc<crate::membership::member::import::Importing>>,
+}
+
+/// The memberships on the two APIs: every operation of theirs defined once, over the Host's own
+/// facade, which authorizes, numbers, records and plans for them as for the Host's operations.
+pub struct MembershipsApi {
+    pub(super) host: Arc<HostApi>,
+    pub(super) sides: Vec<Arc<MembershipService>>,
+    pub(super) declared: Arc<Declared>,
+    /// Peer Host sessions on the listener (WP-2.3).
+    pub(super) sessions: PeerSessions,
+    /// The peer sessions open on this Host, by principal (SEC-009, SEC-014).
+    pub(super) session_bounds: Arc<crate::session::bounds::SessionBounds>,
+    /// The local ship tasks of a Host that runs both Planes, given once the server composed them.
+    pub(super) local_shipping: Option<Arc<crate::membership::local::LocalShipping>>,
+    /// The ship sessions and buckets kept across rounds (iteration 04, WP-31.2).
+    pub(super) ship_sessions: Arc<crate::membership::shipping::ShipSessions>,
+    /// The shipper's wake, `true` asking it to reconcile, once the runtime drives one
+    /// (iteration 04, WP-31.3).
+    pub(super) shipper: std::sync::OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// How a drain run here waits between its shipping passes, once the runtime gives a timer
+    /// (iteration 05, decision C10): this library holds none of its own.
+    pub(super) pause: std::sync::OnceLock<Pause>,
+    /// The history each space imports, a Data Plane's own (Host Space Capabilities, Streams),
+    /// whose gaps an operator accepts (BUG-0128).
+    pub(super) imports: Vec<Arc<dyn crate::composition::StreamImport>>,
+}
+
+/// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
+pub type Pause =
+    Arc<dyn Fn(std::time::Duration) -> permguard_core::BoxFuture<'static, ()> + Send + Sync>;
+
+impl MembershipsApi {
+    /// The memberships `sides` keeps, over `host`; their sessions are `sessions`. For composition
+    /// roots and tests only.
+    pub fn new(
+        host: Arc<HostApi>,
+        sides: Vec<Arc<MembershipService>>,
+        sessions: PeerSessions,
+    ) -> Self {
+        let declared = Arc::new(Declared::new(
+            sides.clone(),
+            host.provisioned_identity().cloned(),
+            Arc::clone(host.keys()),
+            host.assurance().profile.clone(),
+            Arc::clone(host.time()),
+        ));
+        Self {
+            host,
+            sides,
+            declared,
+            sessions,
+            session_bounds: Arc::default(),
+            local_shipping: None,
+            ship_sessions: Arc::default(),
+            shipper: std::sync::OnceLock::new(),
+            pause: std::sync::OnceLock::new(),
+            imports: Vec::new(),
+        }
+    }
+
+    /// The Host's facade they are served over.
+    pub fn host(&self) -> &Arc<HostApi> {
+        &self.host
+    }
+
+    /// What the Host asks them: the memberships its key bundle projects, its peer client, what a
+    /// reset of its identity settles first, and the required tasks no coordinator leases.
+    pub fn answers(&self) -> Answers {
+        let degraded = Arc::clone(&self.declared);
+        Answers {
+            peers: Some(Arc::clone(&self.declared) as _),
+            prover: self.declared.prover(),
+            reset: Some(Arc::clone(&self.declared) as _),
+            degraded: Some(Arc::new(move || degraded.degraded())),
+        }
+    }
+
+    /// This facade accepting the gaps of the history `imports` holds too (BUG-0128): one a space
+    /// that imports.
+    #[must_use]
+    pub fn with_imports(mut self, imports: Arc<dyn crate::composition::StreamImport>) -> Self {
+        self.imports.push(imports);
+        self
+    }
+
+    /// This facade shipping its Data Plane's streams to its own Control Plane through `local`
+    /// on every ship pass.
+    #[must_use]
+    pub fn with_local_shipping(
+        mut self,
+        local: Arc<crate::membership::local::LocalShipping>,
+    ) -> Self {
+        self.local_shipping = Some(local);
+        self
+    }
 }
 
 fn invalid(detail: impl Into<String>) -> Refusal {
@@ -759,11 +855,11 @@ fn failure(error: MembershipError) -> Failure<Refusal> {
     }
 }
 
-impl HostApi {
+impl MembershipsApi {
     /// The one membership side of this Host, when it keeps exactly one: what a call that names
     /// no space is about.
     pub(super) fn memberships(&self) -> Result<&MembershipService, Refusal> {
-        match self.memberships.as_slice() {
+        match self.sides.as_slice() {
             [] => Err(Refusal::new(
                 ErrorClass::Unavailable,
                 codes::common::UNAVAILABLE,
@@ -795,7 +891,7 @@ impl HostApi {
             .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
         match space {
             Some(space) => self
-                .memberships
+                .sides
                 .iter()
                 .find(|side| *side.space.identifier() == space)
                 .map(AsRef::as_ref)
@@ -827,7 +923,7 @@ impl HostApi {
 
     /// Every membership side of this Host, in the order of their plane ids.
     pub(super) fn sides(&self) -> impl Iterator<Item = &MembershipService> {
-        self.memberships.iter().map(AsRef::as_ref)
+        self.sides.iter().map(AsRef::as_ref)
     }
 
     /// Every membership side of this Host, each as its store holds it now.
@@ -912,7 +1008,7 @@ impl HostApi {
         following: &str,
         id: &str,
     ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
-        let on_host = self.authorization.authorize(
+        let on_host = self.host.authorization().authorize(
             actor,
             following,
             &permguard_core::authz::Resource::host(),
@@ -928,9 +1024,10 @@ impl HostApi {
             };
             let admitted = match held.role {
                 Role::Coordinator => {
-                    self.admit_selector(actor, coordinating, &held.request.selector)
+                    self.host
+                        .admit_selector(actor, coordinating, &held.request.selector)
                 }
-                Role::Member => self.admit(actor, following),
+                Role::Member => self.host.admit(actor, following),
             };
             match admitted {
                 Ok(admitted) => return Ok((admitted, side)),
@@ -950,14 +1047,19 @@ impl HostApi {
         Viewing {
             appraisal: &memberships.appraisal,
             coordinator: self
+                .host
                 .host_identity()
                 .ok()
                 .map(crate::identity::Identity::host_id),
-            now: self.time.now_secs(),
+            now: self.host.time().now_secs(),
             store: &memberships.store,
             ignored: memberships.store.ignored(),
             drift: memberships.store.authority_drift(),
-            boot_id: self.host_identity().ok().map(|identity| identity.boot_id()),
+            boot_id: self
+                .host
+                .host_identity()
+                .ok()
+                .map(|identity| identity.boot_id()),
         }
     }
 
@@ -973,7 +1075,7 @@ impl HostApi {
         membership_id: &str,
         reason: &str,
     ) -> Result<(), Failure<Refusal>> {
-        let mutations = self.mutations().map_err(Failure::Refused)?;
+        let mutations = self.host.mutations().map_err(Failure::Refused)?;
         let operation_id = applying.operation_id();
         let facts = [("reason", Fact::Text(reason))];
         mutations
@@ -1008,7 +1110,7 @@ impl HostApi {
         if approvals.is_empty() {
             return Ok(());
         }
-        let mutations = self.mutations().map_err(Failure::Refused)?;
+        let mutations = self.host.mutations().map_err(Failure::Refused)?;
         let operation_id = applying.operation_id();
         for approval in approvals {
             let target = Uuid::from_bytes(approval.membership_id).to_string();
@@ -1061,7 +1163,7 @@ impl HostApi {
         manifest: &Manifest,
         reason: &str,
     ) -> Result<(), Failure<Refusal>> {
-        let mutations = self.mutations().map_err(Failure::Refused)?;
+        let mutations = self.host.mutations().map_err(Failure::Refused)?;
         let operation_id = applying.operation_id();
         let target = Uuid::from_bytes(manifest.membership_id).to_string();
         let controls = manifest
@@ -1118,13 +1220,14 @@ impl HostApi {
         // under `membership.read` on the Host.
         let read = operations::MEMBERSHIP_READ;
         let on_host = self
-            .authorization
+            .host
+            .authorization()
             .authorize(actor, read, &permguard_core::authz::Resource::host())
             .is_ok();
         if !on_host {
             self.holds_anywhere(actor, read)?;
         }
-        let _permit = self.bounds.admit(&actor.principal()?)?;
+        let _permit = self.host.bounds().admit(&actor.principal()?)?;
         let status = status
             .map(|text| {
                 text.parse::<Status>()
@@ -1146,7 +1249,8 @@ impl HostApi {
             .filter(|(_, held)| status.is_none_or(|status| held.status == status))
             .filter(|(_, held)| match held.role {
                 Role::Coordinator => self
-                    .authorization
+                    .host
+                    .authorization()
                     .authorize_selector(actor, read, &held.request.selector)
                     .is_ok(),
                 Role::Member => on_host,
@@ -1350,7 +1454,7 @@ impl HostApi {
             .store
             .membership(&membership_id)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let mut sessions: Vec<SessionView> = memberships
             .live
             .of(&membership_id)
@@ -1447,7 +1551,7 @@ impl HostApi {
             principal: &admitted.principal.to_string(),
             issuer: admitted.principal.issuer(),
         };
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let check = || {
             memberships.store.check_approve(
                 &coordinator,
@@ -1464,7 +1568,7 @@ impl HostApi {
             idempotency: approve.idempotency.clone(),
             expected_revision: Some(approve.expected_revision),
         };
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             APPROVE,
@@ -1579,7 +1683,7 @@ impl HostApi {
         {
             return Err(invalid(REASON_SECRET));
         }
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let check = || {
             memberships.store.check_successor(
                 &coordinator,
@@ -1593,7 +1697,7 @@ impl HostApi {
             idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             operation,
@@ -1646,7 +1750,7 @@ impl HostApi {
         if change.name.is_none() && change.groups.is_none() {
             return Err(invalid("name `name`, `groups` or both"));
         }
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let check = || {
             let held = memberships
                 .store
@@ -1669,7 +1773,7 @@ impl HostApi {
             idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             MEMBER_RECORD,
@@ -1838,7 +1942,7 @@ impl HostApi {
             principal: &admitted.principal.to_string(),
             issuer: admitted.principal.issuer(),
         };
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let check = || {
             memberships.store.check_appraise(
                 &coordinator,
@@ -1853,7 +1957,7 @@ impl HostApi {
             idempotency: appraise.idempotency.clone(),
             expected_revision: Some(appraise.expected_revision),
         };
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             APPRAISE,
@@ -1912,7 +2016,7 @@ impl HostApi {
         if crate::audit::looks_secret(&plan.reason) {
             return Err(invalid(REASON_SECRET));
         }
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let current = || -> Result<u64, Refusal> {
             // A membership this Host holds as a member is revoked by asking its coordinator, or,
             // when it cannot acknowledge, ended here as `orphaned` (BUG-0164): any status not
@@ -1955,7 +2059,7 @@ impl HostApi {
             expected_revision: plan.expected_revision,
         };
         let target = format!("{id}\n{}", plan.reason);
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             REVOKE_PLAN,
@@ -1974,6 +2078,7 @@ impl HostApi {
                     &plan.reason,
                 )?;
                 let issued = self
+                    .host
                     .issue_plan(
                         applying,
                         super::plans::Issue {
@@ -2025,9 +2130,11 @@ impl HostApi {
         let (admitted, memberships) = self.admit_revoke(actor, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let presented = || -> Result<Plan, Refusal> {
-            let plan = self.presented_plan(&admitted.principal, &run.receipt, now)?;
+            let plan = self
+                .host
+                .presented_plan(&admitted.principal, &run.receipt, now)?;
             if plan.operation != REVOKE || plan.target.split('\n').next() != Some(id) {
                 return Err(Refusal::new(
                     ErrorClass::NotFound,
@@ -2059,7 +2166,7 @@ impl HostApi {
             None
         };
         if as_member {
-            return self.transact(
+            return self.host.transact(
                 DOMAIN,
                 &admitted.principal,
                 REVOKE_RUN,
@@ -2109,8 +2216,8 @@ impl HostApi {
                         }
                     }
                     match self
-                        .replay
-                        .consume(applying, &admitted.principal, &plan.plan_id)
+                        .host
+                        .consume_plan(applying, &admitted.principal, &plan.plan_id)
                     {
                         Ok(()) => {}
                         // The coordinator's answer changed nothing inside this operation, so the
@@ -2162,7 +2269,7 @@ impl HostApi {
                 },
             );
         }
-        self.transact(
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             REVOKE_RUN,
@@ -2192,8 +2299,8 @@ impl HostApi {
                     .transition(applying, &coordinator, &manifest, now)
                     .map_err(failure)?;
                 if let Err(error) =
-                    self.replay
-                        .consume(applying, &admitted.principal, &plan.plan_id)
+                    self.host
+                        .consume_plan(applying, &admitted.principal, &plan.plan_id)
                 {
                     tracing::warn!(
                         event.name = "host.plan_unconsumed",
@@ -2297,7 +2404,7 @@ impl HostApi {
             .sides()
             .flat_map(|memberships| memberships.store.authority_drift())
             .collect();
-        let lifecycle = self.health.lifecycle();
+        let lifecycle = self.host.health().lifecycle();
         if drift.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, AUTHORITY_MISMATCH);
             return drift;
@@ -2338,7 +2445,7 @@ impl HostApi {
             .sides()
             .flat_map(|memberships| memberships.store.zone_keys_ambiguous())
             .collect();
-        let lifecycle = self.health.lifecycle();
+        let lifecycle = self.host.health().lifecycle();
         if ignored.is_empty() && ambiguous.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, MEMBERSHIP_CONFLICT);
             return ignored;
@@ -2501,7 +2608,7 @@ impl HostApi {
                     "the Control Plane holds no zone or ledger of this run: it is dropped and \
                      never sent again"
                 );
-                if let Ok(mutations) = self.mutations() {
+                if let Ok(mutations) = self.host.mutations() {
                     crate::membership::member::record_dropped(
                         mutations,
                         &LOCAL_MEMBERSHIP,
@@ -2522,7 +2629,7 @@ impl HostApi {
     /// Registers `wake` with the engine this Host ships from, once: called when an append is
     /// durable (iteration 04, WP-31.1). Answers whether there is an engine to wake it.
     pub fn on_append(&self, wake: crate::composition::Wake) -> bool {
-        let engine = self.shipping().cloned().or_else(|| {
+        let engine = self.host.shipping().cloned().or_else(|| {
             self.local_shipping
                 .as_ref()
                 .map(|local| Arc::clone(local.engine()))
@@ -2536,14 +2643,14 @@ impl HostApi {
         }
     }
 
-    /// Registers the shipper the runtime drives, once: what [`HostApi::wake_shipping`] wakes.
+    /// Registers the shipper the runtime drives, once: what [`MembershipsApi::wake_shipping`] wakes.
     pub fn set_shipper(&self, wake: Arc<dyn Fn(bool) + Send + Sync>) {
         let _ = self.shipper.set(wake);
     }
 
     /// Registers how this facade waits between the shipping passes of a drain it runs itself,
     /// once (iteration 05, decision C10): without it, a drain judges after one pass.
-    pub fn set_pause(&self, pause: super::Pause) {
+    pub fn set_pause(&self, pause: Pause) {
         let _ = self.pause.set(pause);
     }
 
@@ -2561,7 +2668,7 @@ impl HostApi {
 
     /// Whether this Host ships anything: to a coordinator, or to its own Control Plane.
     pub fn ships_anything(&self) -> bool {
-        self.ships_streams() || self.local_shipping.is_some()
+        self.host.ships_streams() || self.local_shipping.is_some()
     }
 
     /// The ship sessions kept open now: a measure (iteration 04, WP-32.1).
@@ -2574,7 +2681,7 @@ impl HostApi {
     /// another Host (BUG-0164), and restores it once none remains (F-08): a refusal never stops
     /// shipping silently. A stream engine that cannot be read leaves the last report standing.
     fn report_refused(&self) {
-        let Some(engine) = self.shipping() else {
+        let Some(engine) = self.host.shipping() else {
             return;
         };
         let refused = match engine.refused() {
@@ -2593,7 +2700,7 @@ impl HostApi {
             .sides()
             .flat_map(|side| side.store.coordinators_changed())
             .collect();
-        let lifecycle = self.health.lifecycle();
+        let lifecycle = self.host.health().lifecycle();
         if refused.is_empty() && changed.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, EVIDENCE_SHIPPING);
             return;
@@ -2732,7 +2839,7 @@ impl HostApi {
         tasks
     }
 
-    /// The `policy.mirror` tasks of [`HostApi::mirror_tasks`] past their offline grace: the
+    /// The `policy.mirror` tasks of [`MembershipsApi::mirror_tasks`] past their offline grace: the
     /// last lease this Host kept for each has expired, and the grace its signed lease policy
     /// gives has run out (BUG-0437). What they mirror is no longer served.
     pub fn lapsed_tasks(&self) -> Vec<LapsedTask> {
@@ -2742,11 +2849,11 @@ impl HostApi {
     }
 
     pub(crate) fn lapsed_tasks_in(&self, memberships: &MembershipService) -> Vec<LapsedTask> {
-        let Ok(identity) = self.host_identity() else {
+        let Ok(identity) = self.host.host_identity() else {
             return Vec::new();
         };
         let boot_id = identity.boot_id();
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         self.mirror_tasks_in(memberships)
             .into_iter()
             .filter_map(|task| {
@@ -2851,7 +2958,7 @@ impl HostApi {
         Ok(Box::new(MirrorHeld {
             task: held,
             ring,
-            time: Arc::clone(&self.time),
+            time: Arc::clone(self.host.time()),
         }))
     }
 
@@ -2903,7 +3010,7 @@ impl HostApi {
         connector: &'a dyn Connector,
     ) -> Result<Member<'a>, Refusal> {
         self.declared
-            .acting_member(memberships, connector, self.mutations()?)
+            .acting_member(memberships, connector, self.host.mutations()?)
     }
 
     /// `POST /host/v1/members/enroll` as a request of its own: an enrollment runs only inside a
@@ -3058,7 +3165,7 @@ impl HostApi {
             .membership(&membership_id)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
         if held.role == Role::Member {
-            if let Some(replayed) = self.replayed(
+            if let Some(replayed) = self.host.replayed(
                 DOMAIN,
                 &admitted.principal,
                 VERIFY,
@@ -3088,7 +3195,7 @@ impl HostApi {
                 .sync(Initiator::of(&admitted.principal), &membership_id)
                 .await
                 .map_err(refusal_of)?;
-            return self.transact(
+            return self.host.transact(
                 DOMAIN,
                 &admitted.principal,
                 VERIFY,
@@ -3099,7 +3206,7 @@ impl HostApi {
                 || Ok(()),
                 |applying| {
                     let value = MemberVerification {
-                        receipt: self.receipt(applying.operation_id(), held.revision),
+                        receipt: self.host.receipt(applying.operation_id(), held.revision),
                         membership_id: id.to_owned(),
                         status: "proved".to_owned(),
                         scheduled_at: None,
@@ -3123,8 +3230,8 @@ impl HostApi {
                 },
             );
         }
-        let now = self.time.now_secs();
-        self.transact(
+        let now = self.host.time().now_secs();
+        self.host.transact(
             DOMAIN,
             &admitted.principal,
             VERIFY,
@@ -3139,7 +3246,7 @@ impl HostApi {
                     .schedule_verification_mutation(applying, &membership_id, now)
                     .map_err(failure)?;
                 let value = MemberVerification {
-                    receipt: self.receipt(applying.operation_id(), held.revision),
+                    receipt: self.host.receipt(applying.operation_id(), held.revision),
                     membership_id: id.to_owned(),
                     status: "scheduled".to_owned(),
                     scheduled_at: Some(rfc3339(scheduled)),
@@ -3165,6 +3272,8 @@ impl HostApi {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -3268,28 +3377,28 @@ fn mirror_refusal(error: crate::membership::MembershipError) -> MemberRefusal {
     }
 }
 
-impl MemberTasks for HostApi {
+impl MemberTasks for MembershipsApi {
     fn tasks(&self) -> Vec<MemberTask> {
-        HostApi::mirror_tasks(self)
+        MembershipsApi::mirror_tasks(self)
     }
 
     fn ended_memberships(&self) -> Vec<String> {
-        HostApi::ended_memberships(self)
+        MembershipsApi::ended_memberships(self)
     }
 
     fn ignored_memberships(&self) -> Vec<String> {
-        HostApi::ignored_memberships(self)
+        MembershipsApi::ignored_memberships(self)
     }
 
     fn lapsed_tasks(&self) -> Vec<LapsedTask> {
-        HostApi::lapsed_tasks(self)
+        MembershipsApi::lapsed_tasks(self)
     }
 
     fn open<'a>(
         &'a self,
         task: &'a MemberTask,
     ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
-        Box::pin(HostApi::open_mirror(self, task))
+        Box::pin(MembershipsApi::open_mirror(self, task))
     }
 
     fn watch<'a>(
@@ -3297,27 +3406,27 @@ impl MemberTasks for HostApi {
         task: &'a MemberTask,
         positions: Vec<(String, u64)>,
     ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
-        Box::pin(HostApi::watch_mirror(self, task, positions))
+        Box::pin(MembershipsApi::watch_mirror(self, task, positions))
     }
 }
 
-impl ServingMembers for HostApi {
+impl ServingMembers for MembershipsApi {
     fn serving_members(
         &self,
         resource: &permguard_core::authz::Resource,
     ) -> Vec<ServingMemberView> {
-        HostApi::serving_members(self, resource)
+        MembershipsApi::serving_members(self, resource)
     }
 
     fn import_origins(
         &self,
         resource: &permguard_core::authz::Resource,
     ) -> Result<OriginSet, String> {
-        HostApi::import_origins(self, resource)
+        MembershipsApi::import_origins(self, resource)
     }
 
     fn member_named(&self, host_id: &HostId) -> Option<MemberName> {
-        HostApi::member_named(self, host_id)
+        MembershipsApi::member_named(self, host_id)
     }
 }
 
@@ -3326,7 +3435,7 @@ impl ServingMembers for HostApi {
 /// answers of that side alone, so two Data Planes of one Host each mirror from their own Control
 /// Plane and two Control Planes each serve their own members.
 pub struct SpaceSide {
-    pub api: Arc<HostApi>,
+    pub api: Arc<MembershipsApi>,
     pub space: permguard_host_core::ids::PlaneId,
 }
 
@@ -3369,7 +3478,7 @@ impl MemberTasks for SpaceSide {
         &'a self,
         task: &'a MemberTask,
     ) -> BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
-        Box::pin(HostApi::open_mirror(&self.api, task))
+        Box::pin(MembershipsApi::open_mirror(&self.api, task))
     }
 
     fn watch<'a>(
@@ -3377,7 +3486,7 @@ impl MemberTasks for SpaceSide {
         task: &'a MemberTask,
         positions: Vec<(String, u64)>,
     ) -> BoxFuture<'a, Result<Box<dyn MemberWatch>, MemberRefusal>> {
-        Box::pin(HostApi::watch_mirror(&self.api, task, positions))
+        Box::pin(MembershipsApi::watch_mirror(&self.api, task, positions))
     }
 }
 

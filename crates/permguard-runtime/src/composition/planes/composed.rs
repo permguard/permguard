@@ -120,9 +120,9 @@ pub(super) fn composed(
     if let Some(api) = &prepared.memberships.api {
         host = host
             // The garbage-collection jobs the Planes provide to the Operations API (WP-7.11b).
-            .gc_jobs(api.gc_jobs())
+            .gc_jobs(api.host().gc_jobs())
             // The presentation and ring statements a pinning caller reads (iteration 06, D9).
-            .presenter(Arc::clone(api) as Arc<dyn permguard_host::composition::Presenter>);
+            .presenter(Arc::clone(api.host()) as Arc<dyn permguard_host::composition::Presenter>);
     } else {
         // No Operations API listener: the Host is still presented, from the identity and the
         // rings the key registry holds, or no workspace pinning it could pull from this Server.

@@ -33,6 +33,16 @@ const SURFACES: &[Surface] = &[
     },
     Surface {
         sources: &[
+            "crates/permguard-server/src/host_api/http.rs",
+            "crates/permguard-server/src/host_api/grpc.rs",
+            "crates/permguard-server/src/host_api/grpc/evidence.rs",
+            "crates/permguard-server/src/host_api/grpc/members.rs",
+        ],
+        field: "memberships",
+        facade: "MembershipsApi",
+    },
+    Surface {
+        sources: &[
             "crates/permguard-authority-plane-server/src/http.rs",
             "crates/permguard-authority-plane-server/src/grpc.rs",
         ],

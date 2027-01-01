@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::Health;
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_host_core::ids::PlaneId;
 
 /// What the Host reports while a space that follows a Control Plane holds no membership there.
@@ -39,7 +39,7 @@ const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
 /// registering pass, carries the count of spaces it last registered at the Control Planes this Host
 /// follows.
 pub fn drive(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     health: Health,
     registered: Option<tokio::sync::watch::Receiver<usize>>,
 ) -> anyhow::Result<Vec<impl Future<Output = ()> + Send + 'static>> {
@@ -135,7 +135,7 @@ fn report(health: &Health, joined: &Joined, space: PlaneId, outcome: Result<(), 
 
 /// Joins `space`'s Control Plane, then asks again every [`ROUND`], and syncs every membership the
 /// join answered that this side still holds `pending`.
-async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &Joined) {
+async fn join_for_ever(api: &MembershipsApi, space: PlaneId, health: &Health, joined: &Joined) {
     let mut wait = FIRST_RETRY;
     loop {
         // Joined, the round's pace exactly; otherwise each wait is spread (`after_round`).

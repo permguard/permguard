@@ -263,7 +263,7 @@ impl HostApi {
         let source = Source {
             identity,
             rings: self.keys.rings(),
-            peers: Some(self.peers.as_ref()),
+            peers: self.parts().find_map(|part| part.peers.as_deref()),
         };
         let resource = resource.to_string();
         let (built, manifest) = match (&query.frontier, &query.cursor) {

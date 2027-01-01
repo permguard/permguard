@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{Health, PeerSessionsReport, codes};
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
@@ -439,6 +440,7 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_
     let lying = peer_api_of(
         &root.join("lying"),
         &coordinator,
+        SERVED,
         proving_as(&coordinator, &other),
     )
     .await;
@@ -475,7 +477,12 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_
 /// A Peer API in front of `shown`'s Host, its Control Plane's credential shown and its
 /// sessions answered as `sessions` says, its facade otherwise composed of nothing: a replay
 /// journal of its own at `root`.
-async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surface {
+async fn peer_api_of(
+    root: &Path,
+    shown: &Side,
+    report: PeerSessionsReport,
+    sessions: PeerSessions,
+) -> Surface {
     let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
     let (replay, _) = permguard_host::api::replay::files::FileReplay::open(
         &volume,
@@ -500,11 +507,11 @@ async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surfa
         mutations: None,
         identity: Some(Arc::clone(&shown.host.identity)),
         time: Arc::clone(&shown.host.time),
-        peer_sessions: sessions,
+        peer_sessions: report,
         listeners: Vec::new(),
         audit: None,
-        memberships: Vec::new(),
     }));
+    let api = Arc::new(MembershipsApi::new(api, Vec::new(), sessions));
     let listener = members::peer_api(
         api,
         &shown.trusted,
@@ -522,7 +529,6 @@ fn proving_as(side: &Side, proving: &Side) -> PeerSessions {
     let mut space = side.coordinating.clone();
     space.credential = proving.control_credential.signing();
     PeerSessions {
-        report: SERVED,
         context: Some(Context {
             time: Arc::clone(&side.host.time),
             audit: None,
@@ -550,13 +556,11 @@ async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
     let listener = peer_api_of(
         &root.join("disabled"),
         &coordinator,
-        PeerSessions {
-            report: PeerSessionsReport {
-                served: false,
-                reason: Some(PeerSessionsReport::NO_LISTENER),
-            },
-            ..proving_as(&coordinator, &coordinator)
+        PeerSessionsReport {
+            served: false,
+            reason: Some(PeerSessionsReport::NO_LISTENER),
         },
+        proving_as(&coordinator, &coordinator),
     )
     .await;
     let member = side(
@@ -1095,6 +1099,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     let old = member.host.identity.host_id();
     let planned = member
         .api
+        .host()
         .plan_identity_reset(
             &admin(),
             PlanIdentityReset {
@@ -1109,6 +1114,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     assert_eq!(planned.memberships[0].step, "revoke_remote");
     let done = member
         .api
+        .host()
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
@@ -1689,11 +1695,13 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
     };
     let planned = member
         .api
+        .host()
         .plan_identity_reset(&admin(), plan("plan-1", "normal"))
         .await
         .expect("planned");
     let refused = member
         .api
+        .host()
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
@@ -1713,11 +1721,13 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
 
     let planned = member
         .api
+        .host()
         .plan_identity_reset(&admin(), plan("plan-2", "emergency"))
         .await
         .expect("planned");
     let done = member
         .api
+        .host()
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
@@ -2161,6 +2171,7 @@ fn decision_record(seq: u64) -> serde_json::Value {
 /// Whether `side`'s Host is `degraded: evidence`.
 fn evidence_degraded(side: &Side) -> bool {
     side.api
+        .host()
         .status(&admin())
         .expect("the status")
         .degraded
@@ -2276,7 +2287,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
             "records through {through}: no round left anything behind"
         );
     }
-    assert!(!member.api.shipping_behind().expect("read"));
+    assert!(!member.api.host().shipping_behind().expect("read"));
     assert_eq!(
         member.api.ship_sessions_open(),
         1,
@@ -2403,15 +2414,16 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         let api = Arc::clone(&side.api);
         let request_id = format!("rotate-{tag}");
         async move {
-            api.rotate_identity(
-                &admin(),
-                RotateIdentity {
-                    idempotency: permguard_core::idempotency::Idempotency::keyed(request_id),
-                    expected_epoch: 1,
-                },
-            )
-            .await
-            .expect("the identity rotates");
+            api.host()
+                .rotate_identity(
+                    &admin(),
+                    RotateIdentity {
+                        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id),
+                        expected_epoch: 1,
+                    },
+                )
+                .await
+                .expect("the identity rotates");
         }
     };
     // What the server's key maintenance does after a rotation: each ring's binding is issued
@@ -2535,12 +2547,12 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 
     // Before any pass the stream owes nobody it knows of; kept subscriptions make it owed.
     append(&producer, 1);
-    assert!(!member.api.shipping_behind().expect("read"));
+    assert!(!member.api.host().shipping_behind().expect("read"));
     member
         .api
         .register_subscriptions()
         .expect("the subscriptions are kept");
-    assert!(member.api.shipping_behind().expect("read"));
+    assert!(member.api.host().shipping_behind().expect("read"));
 
     // A deadline already passed ships nothing and is never complete: no pass judged anything.
     // The stream behind is still marked, and the reason says the pass never ran (BUG-0222).
@@ -2590,7 +2602,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         truncate_safe: 1_000,
     };
     assert_eq!(
-        member.api.settle_unshipped().expect("settled"),
+        member.api.host().settle_unshipped().expect("settled"),
         vec![marked.clone()]
     );
     assert_eq!(
@@ -2614,7 +2626,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     .await;
     permguard_server::shipping::resume(&member.api, Duration::from_secs(2)).await;
     assert_eq!(
-        member.api.settle_unshipped().expect("settled"),
+        member.api.host().settle_unshipped().expect("settled"),
         vec![marked]
     );
     assert!(evidence_degraded(&member));
@@ -2623,7 +2635,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     // longer degraded, and the coordinator holds the member's report that the stream is shipped.
     coordinator.members.unfence();
     permguard_server::shipping::resume(&member.api, Duration::from_secs(30)).await;
-    let left = member.api.settle_unshipped().expect("settled");
+    let left = member.api.host().settle_unshipped().expect("settled");
     assert!(left.is_empty(), "still marked unshipped: {left:?}");
     assert!(!evidence_degraded(&member));
     let producer = member.producer.clone().expect("a producer");
@@ -3398,7 +3410,9 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
 
     /// A service of the application's own: it hands the test the Operations API the composition
     /// built in process, which no listener serves.
-    struct Probe(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<HostApi>>>>>);
+    struct Probe(
+        std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<Arc<MembershipsApi>>>>>,
+    );
 
     impl permguard_core::Service for Probe {
         fn name(&self) -> &'static str {
@@ -3411,7 +3425,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         ) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
                 if let Some(report) = self.0.lock().ok().and_then(|mut held| held.take()) {
-                    let _ = report.send(context.host_handles::<HostApi>());
+                    let _ = report.send(context.extension::<MembershipsApi>());
                 }
                 Ok(())
             })

@@ -14,6 +14,7 @@ use tracing::info;
 
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::credential::{KeyAt, PeerApiSpaces, Source};
 use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
@@ -102,7 +103,10 @@ impl Service for PeerApiService {
                 );
                 return Ok(());
             };
-            let Some(api) = context.host_handles::<HostApi>() else {
+            let Some((api, memberships)) = context
+                .host_handles::<HostApi>()
+                .zip(context.extension::<MembershipsApi>())
+            else {
                 bail!(
                     "`peer.addr` is {configured} and the composition built no Peer API: it has nothing \
                      to serve"
@@ -116,13 +120,14 @@ impl Service for PeerApiService {
                     .with_context(|| format!("starting the Peer API at {configured}"))?,
             );
             let identifiers = credentials.identifiers();
-            let admission = api.authorization();
+            let admission = Arc::clone(api.authorization());
             let surface = Surface::listener(
                 PEER_COMPONENT,
                 configured,
                 crate::plane::admission::admitted(
                     super::peer_routes(
                         api,
+                        memberships,
                         context.config().error_detail(),
                         permguard_host::blocking::store(
                             permguard_host::blocking::Store::PeerApi,

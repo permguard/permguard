@@ -26,7 +26,7 @@ use permguard_core::authz::{Actor, Principal, operations};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, codes};
 
 use super::{
-    DOMAIN, HostApi, MembershipService, Mutation, REVOKE_RUN, Refusal, failure, invalid,
+    DOMAIN, MembershipService, MembershipsApi, Mutation, REVOKE_RUN, Refusal, failure, invalid,
     member_view, refusal_of,
 };
 use crate::membership::AUDIT_REVOKED;
@@ -189,7 +189,7 @@ fn reason_of(reason: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-impl HostApi {
+impl MembershipsApi {
     /// The side whose coordinator a replace is about: the one of the space `named`, which follows
     /// a Control Plane, or the only one that follows one. A Host has one answer for who may
     /// replace, `membership.admin` on itself, so which of its spaces is meant is in the request
@@ -242,7 +242,7 @@ impl HostApi {
         actor: &Actor,
         replace: ReplaceControl,
     ) -> Result<ControlReplaced, Refusal> {
-        let admitted = self.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
+        let admitted = self.host.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
         let memberships = self.replaced_side(replace.space.as_deref())?;
         let connector = Self::connector_of(memberships)?;
         memberships.store.catch_up();
@@ -455,10 +455,10 @@ impl HostApi {
         })?;
         let orphaned = crate::membership::reset::orphan(
             &side.store,
-            self.mutations()?,
+            self.host.mutations()?,
             &old,
             &crate::operations::journal::Initiator::System("host".to_owned()),
-            self.time.now_secs(),
+            self.host.time().now_secs(),
         )
         .map_err(refusal_of)?;
         let left = ClusterLeft {
@@ -493,7 +493,7 @@ impl HostApi {
         actor: &Actor,
         release: ReleaseControl,
     ) -> Result<ControlReleased, Refusal> {
-        let admitted = self.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
+        let admitted = self.host.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
         let sides = self.sides_now();
         if sides.is_empty() {
             // No store is open: refused as every other membership call is.
@@ -587,12 +587,12 @@ impl HostApi {
             .map(|held| held.request.coordinator.host_id)
             .ok_or_else(gone)?;
         let asked = self.ask_revoke(principal, id).await;
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let mutation = Mutation {
             idempotency: ending_of(idempotency, &text),
             expected_revision: None,
         };
-        let changed = self.transact(
+        let changed = self.host.transact(
             DOMAIN,
             principal,
             REVOKE_RUN,
@@ -676,7 +676,7 @@ impl HostApi {
         self.register_subscriptions().map_err(unavailable)?;
         let deadline = Instant::now() + timeout;
         loop {
-            if !self.identity_retired() {
+            if !self.host.identity_retired() {
                 self.ship_due().await;
             }
             let behind = engine.behind().map_err(unavailable)?;

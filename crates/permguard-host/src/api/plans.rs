@@ -501,7 +501,18 @@ impl HostApi {
             })
     }
 
-    pub(super) fn issue_plan(
+    /// Marks the plan `plan_id` of `principal` consumed, in the operation `applying` names: a plan
+    /// is run once.
+    pub fn consume_plan(
+        &self,
+        applying: &Applying<'_>,
+        principal: &Principal,
+        plan_id: &str,
+    ) -> Result<(), super::replay::ReplayError> {
+        self.replay.consume(applying, principal, plan_id)
+    }
+
+    pub fn issue_plan(
         &self,
         applying: &Applying<'_>,
         issue: Issue<'_>,
@@ -522,7 +533,7 @@ impl HostApi {
 
     /// The plan the receipt `presented` stands for, held for `principal`: the very receipt the
     /// plan step answered, not run, not expired, with every approval it requires.
-    pub(super) fn presented_plan(
+    pub fn presented_plan(
         &self,
         principal: &Principal,
         presented: &str,

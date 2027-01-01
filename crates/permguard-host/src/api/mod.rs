@@ -124,17 +124,28 @@ pub struct Composition {
     pub identity: Option<Arc<crate::identity::Identity>>,
     /// The Host's time guard: grant expiry and the times receipts carry (WP-2.12).
     pub time: Arc<crate::time::TimeGuard>,
-    /// Peer Host sessions on the listener (WP-2.3).
-    pub peer_sessions: sessions::PeerSessions,
+    /// What the configuration amounts to for peer Host sessions on the listener (WP-2.3), as the
+    /// status route publishes it.
+    pub peer_sessions: permguard_core::PeerSessionsReport,
     /// Every listener of the process and what it demands of its clients, as the status route
     /// publishes them (WP-2.11).
     pub listeners: Vec<permguard_core::ListenerReport>,
-    /// The membership side of each space that keeps one (WP-4.1; `req1-iam-community.md` Host
-    /// Space Capabilities, Membership sides); without any the membership routes are
-    /// `unavailable`.
-    pub memberships: Vec<Arc<members::MembershipService>>,
     /// The audit engine (WP-3.7); without it the audit routes are `audit_unavailable`.
     pub audit: Option<Arc<crate::audit::Engine>>,
+}
+
+/// What one capability of the whole Host answers the Host's own operations; what it has nothing to
+/// say of it leaves out.
+#[derive(Default)]
+pub struct Answers {
+    /// What the key bundle projects beside the Host's own keys.
+    pub peers: Option<Arc<dyn crate::keys::bundle::BundledPeers>>,
+    /// How this Host proves another's identity: its one peer client.
+    pub prover: Option<Arc<dyn crate::identity::prover::PeerProver>>,
+    /// What a reset of the identity settles first.
+    pub reset: Option<Arc<dyn reset::ResetPart>>,
+    /// What it serves without, beside what the lifecycle holds.
+    pub degraded: Option<DegradedSource>,
 }
 
 /// The Operations API facade: one instance per process, shared by both transports.
@@ -142,8 +153,6 @@ pub struct HostApi {
     authorization: Arc<Authorization>,
     replay: Replay,
     bounds: Bounds,
-    /// The peer sessions open on this Host, by principal (SEC-009, SEC-014).
-    session_bounds: Arc<crate::session::bounds::SessionBounds>,
     keys: Arc<crate::keys::registry::Registry>,
     health: Health,
     assurance: Assurance,
@@ -152,18 +161,11 @@ pub struct HostApi {
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     identity: Option<Arc<crate::identity::Identity>>,
     time: Arc<crate::time::TimeGuard>,
-    peer_sessions: sessions::PeerSessions,
+    peer_sessions: permguard_core::PeerSessionsReport,
     listeners: Vec<permguard_core::ListenerReport>,
-    memberships: Vec<Arc<members::MembershipService>>,
-    declared: Arc<members::Declared>,
-    /// The memberships the key bundle projects.
-    peers: Arc<dyn crate::keys::bundle::BundledPeers>,
-    /// The Host's one peer client, when it has one.
-    prover: Option<Arc<dyn crate::identity::prover::PeerProver>>,
-    /// What a reset of the identity settles first.
-    reset: Arc<dyn reset::ResetPart>,
-    /// What each capability of the whole Host serves without, beside the lifecycle's.
-    degraded: Vec<status::DegradedSource>,
+    /// What the capabilities of the whole Host answer it, each its own, given once before the
+    /// first listener; without them it answers as a Host that has none.
+    parts: std::sync::OnceLock<Vec<Answers>>,
     audit: Option<Arc<crate::audit::Engine>>,
     /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
     streams: Option<Arc<dyn streams::StreamReads>>,
@@ -180,24 +182,11 @@ pub struct HostApi {
     /// The volume this process claimed and the claim generation it holds, which a drain receipt
     /// names (TD-2).
     volume: Option<([u8; 16], u64)>,
-    /// The local ship tasks of a Host that runs both Planes, given once the server composed them.
-    local_shipping: Option<Arc<crate::membership::local::LocalShipping>>,
-    /// The ship sessions and buckets kept across rounds (iteration 04, WP-31.2).
-    ship_sessions: Arc<crate::membership::shipping::ShipSessions>,
-    /// The shipper's wake, `true` asking it to reconcile, once the runtime drives one
-    /// (iteration 04, WP-31.3).
-    shipper: std::sync::OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
-    /// How this facade waits between the shipping passes of a drain it runs itself, once the
-    /// runtime gives one (iteration 05, decision C10): this library holds no timer of its own.
-    pause: std::sync::OnceLock<Pause>,
     /// How long an approval of a plan stands (BUG-0099).
     approval_ttl: std::time::Duration,
     /// Where an approver's access token stands now; without it an approval made with a token
     /// does not stand (BUG-0099).
     token_standing: Option<Arc<dyn crate::authz::access_tokens::TokenStanding>>,
-    /// The member's imported history, whose gaps an operator accepts (BUG-0128).
-    /// The history each space imports, a Data Plane's own (Host Space Capabilities, Streams).
-    imports: Vec<Arc<dyn crate::composition::StreamImport>>,
     /// Every stream the Host ships, whatever space it lives in: what a drain, a reset and the
     /// shipping watch judge; each side ships its own space's.
     shipping: Option<Arc<dyn crate::composition::StreamShipping>>,
@@ -211,10 +200,6 @@ pub struct HostApi {
     peer_planes: Arc<peer_planes::PeerServedPlanes>,
 }
 
-/// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
-pub type Pause =
-    Arc<dyn Fn(std::time::Duration) -> permguard_core::BoxFuture<'static, ()> + Send + Sync>;
-
 impl std::fmt::Debug for HostApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostApi")
@@ -224,26 +209,12 @@ impl std::fmt::Debug for HostApi {
 }
 
 impl HostApi {
-    /// The Host's authorization, what every route of the Operations API decides with.
-    pub fn authorization(&self) -> Arc<Authorization> {
-        Arc::clone(&self.authorization)
-    }
-
     /// Builds the facade. For composition roots and tests only.
     pub fn new(composition: Composition) -> Self {
-        let declared = Arc::new(members::Declared::new(
-            composition.memberships.clone(),
-            composition.identity.clone(),
-            Arc::clone(&composition.keys),
-            composition.assurance.profile.clone(),
-            Arc::clone(&composition.time),
-        ));
-        let degraded = Arc::clone(&declared);
         Self {
             authorization: composition.authorization,
             replay: composition.replay,
             bounds: Bounds::default(),
-            session_bounds: Arc::default(),
             keys: composition.keys,
             health: composition.health,
             assurance: composition.assurance,
@@ -254,12 +225,7 @@ impl HostApi {
             time: composition.time,
             peer_sessions: composition.peer_sessions,
             listeners: composition.listeners,
-            memberships: composition.memberships,
-            declared: Arc::clone(&declared),
-            peers: Arc::clone(&declared) as _,
-            prover: declared.prover(),
-            reset: Arc::clone(&declared) as _,
-            degraded: vec![Arc::new(move || degraded.degraded())],
+            parts: std::sync::OnceLock::new(),
             audit: composition.audit,
             streams: None,
             spaces: Vec::new(),
@@ -267,18 +233,46 @@ impl HostApi {
             backup_labels: (None, None),
             gc: Arc::default(),
             volume: None,
-            local_shipping: None,
-            ship_sessions: Arc::default(),
-            shipper: std::sync::OnceLock::new(),
-            pause: std::sync::OnceLock::new(),
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
-            imports: Vec::new(),
             shipping: None,
             authority: None,
             credentials: Vec::new(),
             peer_planes: Arc::default(),
         }
+    }
+
+    /// Gives the facade what the capabilities of the whole Host answer it, once, before the first
+    /// listener. Refused, and nothing given, when two of them answer the same, or a second time.
+    pub fn with_parts(&self, parts: Vec<Answers>) -> Result<(), String> {
+        for (what, answering) in [
+            (
+                "the peers of the key bundle",
+                parts.iter().filter(|part| part.peers.is_some()).count(),
+            ),
+            (
+                "how another Host is proved",
+                parts.iter().filter(|part| part.prover.is_some()).count(),
+            ),
+            (
+                "what a reset of the identity settles",
+                parts.iter().filter(|part| part.reset.is_some()).count(),
+            ),
+        ] {
+            if answering > 1 {
+                return Err(format!(
+                    "{answering} capabilities of this Host answer {what}"
+                ));
+            }
+        }
+        self.parts
+            .set(parts)
+            .map_err(|_| "the capabilities of this Host were given already".to_owned())
+    }
+
+    /// What the capabilities of the whole Host answer.
+    fn parts(&self) -> impl Iterator<Item = &Answers> {
+        self.parts.get().into_iter().flatten()
     }
 
     /// The same, its Peer API serving the shared Planes `planes` holds, as each is published.
@@ -305,13 +299,6 @@ impl HostApi {
         self
     }
 
-    /// This facade accepting the gaps of the history `imports` holds too (BUG-0128): one a space
-    /// that imports.
-    pub fn with_imports(mut self, imports: Arc<dyn crate::composition::StreamImport>) -> Self {
-        self.imports.push(imports);
-        self
-    }
-
     /// This facade judging approvals of plans (BUG-0099): each stands for `ttl` and, when made
     /// with an access token, while `tokens` reads that token `VALID`.
     pub fn with_approvals(
@@ -321,16 +308,6 @@ impl HostApi {
     ) -> Self {
         self.approval_ttl = ttl;
         self.token_standing = Some(tokens);
-        self
-    }
-
-    /// This facade shipping its Data Plane's streams to its own Control Plane through `local`
-    /// on every ship pass.
-    pub fn with_local_shipping(
-        mut self,
-        local: Arc<crate::membership::local::LocalShipping>,
-    ) -> Self {
-        self.local_shipping = Some(local);
         self
     }
 
@@ -365,10 +342,45 @@ impl HostApi {
         self
     }
 
+    /// The Host's authorization, which every route of the two APIs decides with.
+    pub fn authorization(&self) -> &Arc<Authorization> {
+        &self.authorization
+    }
+
+    /// The bounds each principal's requests are held to.
+    pub fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// The key rings this process composes.
+    pub fn keys(&self) -> &Arc<crate::keys::registry::Registry> {
+        &self.keys
+    }
+
+    /// The lifecycle the status route reports.
+    pub fn health(&self) -> &Health {
+        &self.health
+    }
+
+    /// The assurance profile the volume runs under.
+    pub fn assurance(&self) -> &Assurance {
+        &self.assurance
+    }
+
+    /// The Host's guarded clock.
+    pub fn time(&self) -> &Arc<crate::time::TimeGuard> {
+        &self.time
+    }
+
+    /// The Host identity open in this process, in force or not; `None` without one.
+    pub fn provisioned_identity(&self) -> Option<&Arc<crate::identity::Identity>> {
+        self.identity.as_ref()
+    }
+
     /// [`Self::admit`] for a call about what is the Host's own, its configuration, keys, identity,
     /// backups and plans: a token, when the caller holds one, is for the Host, `…/host/<host_id>`,
     /// never for one of its spaces (`req1-iam-community.md` APIs).
-    fn admit_host(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
+    pub fn admit_host(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
         self.toward(
             actor,
             |audience| audience.kind() == permguard_core::identifier::Kind::Host,
@@ -435,10 +447,7 @@ impl HostApi {
 
     /// The destination of `actor`'s token: a space of this Host for a call made with `--space`,
     /// the Host for one made with `--host`; `None` for a caller with no token.
-    pub(super) fn token_toward(
-        &self,
-        actor: &Actor,
-    ) -> Option<permguard_core::identifier::PermguardId> {
+    pub fn token_toward(&self, actor: &Actor) -> Option<permguard_core::identifier::PermguardId> {
         let Actor::Authenticated(context) = actor else {
             return None;
         };
@@ -451,7 +460,7 @@ impl HostApi {
     /// Refuses a token whose `aud` is not what the call is about: the operation's right is asked
     /// toward that destination. A caller with no token, the recovery principal or a public grant,
     /// is judged by the authorization alone.
-    fn toward(
+    pub fn toward(
         &self,
         actor: &Actor,
         about: impl Fn(&permguard_core::identifier::PermguardId) -> bool,
@@ -476,7 +485,7 @@ impl HostApi {
 
     /// Whether `actor` may do `operation` on the Host itself, with the principal it acts as.
     /// Every route starts here; the per-principal bounds are charged to the principal it names.
-    fn admit(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
+    pub fn admit(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
         self.admit_on(actor, operation, &Resource::host())
     }
 
@@ -515,7 +524,7 @@ impl HostApi {
     }
 
     /// [`Self::admit`] on `resource`: a grant whose selector covers it (WP-3.4).
-    fn admit_on(
+    pub fn admit_on(
         &self,
         actor: &Actor,
         operation: &str,
@@ -548,7 +557,7 @@ impl HostApi {
 
     /// [`Self::admit`] on everything `selector` covers, whole: what a membership grant asks of its
     /// maker (`req1-iam-community.md` Grants and delegation).
-    pub(super) fn admit_selector(
+    pub fn admit_selector(
         &self,
         actor: &Actor,
         operation: &str,
@@ -605,7 +614,7 @@ impl HostApi {
     }
 
     /// The mutation engine, or the refusal a mutation without one answers.
-    fn mutations(&self) -> Result<&dyn crate::operations::mutation::Engine, Refusal> {
+    pub fn mutations(&self) -> Result<&dyn crate::operations::mutation::Engine, Refusal> {
         self.mutations.as_deref().ok_or_else(|| {
             Refusal::new(
                 ErrorClass::Unavailable,
@@ -619,7 +628,7 @@ impl HostApi {
     /// `security_seq` (`req1-iam-community.md` Restore and clone): a security mutation of the
     /// Host, its outcome record carrying the number. The Host's key rings and its identity are
     /// files of the Host (`host/`), so their mutations are numbered in its space.
-    fn numbered_in_host(
+    pub fn numbered_in_host(
         &self,
         applying: &Applying<'_>,
     ) -> Result<Option<permguard_core::security::SecuritySeq>, Failure<Refusal>> {
@@ -638,7 +647,7 @@ impl HostApi {
     /// Records `mutation`, a security mutation of the Host's own space numbered `seq`, whole, from
     /// inside the operation `applying` names (`req1-iam-community.md` Restore and clone): what
     /// `restore reconcile` replays. An engine that numbers nothing records nothing of its own.
-    fn record_in_host(
+    pub fn record_in_host(
         &self,
         applying: &Applying<'_>,
         principal: &Principal,
@@ -672,7 +681,7 @@ impl HostApi {
     /// the intent; `apply` is the domain mutation; `reconciled` rebuilds the answer of an
     /// operation recovery committed without one, from the domain's state.
     #[allow(clippy::too_many_arguments)]
-    fn transact<T, R>(
+    pub fn transact<T, R>(
         &self,
         domain: &'static str,
         principal: &Principal,
@@ -740,7 +749,7 @@ impl HostApi {
     /// means no completed request exists and the caller may do its preparatory work before
     /// entering [`Self::transact`].
     #[allow(clippy::too_many_arguments)]
-    fn replayed<T, R>(
+    pub fn replayed<T, R>(
         &self,
         domain: &'static str,
         principal: &Principal,
@@ -789,7 +798,7 @@ impl HostApi {
     }
 
     /// Mints the receipt of the operation `operation_id`, which produced `revision`.
-    fn receipt(&self, operation_id: OperationId, revision: u64) -> Receipt {
+    pub fn receipt(&self, operation_id: OperationId, revision: u64) -> Receipt {
         let recorded = self
             .mutations
             .as_ref()
@@ -909,15 +918,16 @@ fn refusal_of_mutation(operation: &str, error: MutationError<Refusal>) -> Refusa
 }
 
 /// An admitted caller: the principal it acts as, holding its concurrency permit.
-pub(super) struct Admitted<'a> {
-    principal: Principal,
+pub struct Admitted<'a> {
+    /// The principal it acts as.
+    pub principal: Principal,
     /// Held for the life of the request; dropping it releases the slot.
     _permit: bounds::Permit<'a>,
 }
 
 /// The refusal of a reconciled operation whose answer cannot be rebuilt: said as applied, so the
 /// caller reads before it retries.
-pub(super) fn unreachable_reconciliation(operation: &str) -> Refusal {
+pub fn unreachable_reconciliation(operation: &str) -> Refusal {
     Refusal::new(
         ErrorClass::Internal,
         codes::host::MUTATION_UNRECORDED,
@@ -937,7 +947,6 @@ pub fn rfc3339(seconds: u64) -> String {
 pub(crate) mod testing {
     //! A facade over a scratch volume, for the tests of every operation.
 
-    use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
     use permguard_host_core::operations::host::{Assurance, Effective};
     use std::sync::Arc;
 
@@ -949,7 +958,6 @@ pub(crate) mod testing {
     use super::*;
     use crate::authz::PublicGrant;
     use crate::operations::mutation::Projection;
-    use permguard_host_core::manifest::Role;
     use permguard_host_core::storage::volume::Volume;
 
     /// One audit record as the facade's tests read it: action, subject, target and phase.
@@ -1177,36 +1185,6 @@ pub(crate) mod testing {
         facade_with(tag, vec![permguard_host_core::rings::HOST_OPERATIONS])
     }
 
-    /// Changes the side `at` of `api`, which the Host then asks as one made with the change.
-    pub(crate) fn change_side(
-        api: &mut HostApi,
-        at: usize,
-        change: impl FnOnce(&mut members::MembershipService),
-    ) {
-        let mut side = api.memberships[at].as_ref().clone();
-        change(&mut side);
-        let mut sides = api.memberships.clone();
-        sides[at] = Arc::new(side);
-        give_sides(api, sides);
-    }
-
-    /// Gives `api` the membership sides `sides`, as one made with them.
-    pub(crate) fn give_sides(api: &mut HostApi, sides: Vec<Arc<members::MembershipService>>) {
-        let declared = Arc::new(members::Declared::new(
-            sides.clone(),
-            api.identity.clone(),
-            Arc::clone(&api.keys),
-            api.assurance.profile.clone(),
-            Arc::clone(&api.time),
-        ));
-        api.memberships = sides;
-        api.declared = Arc::clone(&declared);
-        api.peers = Arc::clone(&declared) as _;
-        api.prover = declared.prover();
-        api.reset = Arc::clone(&declared) as _;
-        api.degraded = vec![Arc::new(move || declared.degraded())];
-    }
-
     /// `receipt` with its signature's last byte changed: the same plan, not the bytes the plan
     /// step answered.
     pub(crate) fn tampered(receipt: &str) -> String {
@@ -1348,15 +1326,6 @@ pub(crate) mod testing {
         mutations
             .recover(&registry)
             .expect("the key mutations recover");
-        let memberships = crate::membership::Store::open(
-            &volume,
-            crate::membership::sides::testing::SPACE,
-            Arc::new(crate::membership::contracts::testing::known()),
-        )
-        .expect("the memberships open");
-        mutations
-            .recover(&crate::membership::Memberships(&memberships))
-            .expect("the membership mutations recover");
         let (replay, _) =
             replay::files::FileReplay::open(&volume, permguard_core::time::unix_now())
                 .expect("the replay journal opens");
@@ -1389,7 +1358,10 @@ pub(crate) mod testing {
             mutations: Some(Arc::clone(&mutations) as _),
             identity: Some(identity),
             time,
-            peer_sessions: sessions::PeerSessions::none(),
+            peer_sessions: permguard_core::PeerSessionsReport {
+                served: false,
+                reason: Some(permguard_core::PeerSessionsReport::NO_LISTENER),
+            },
             listeners: vec![permguard_core::ListenerReport::of(
                 permguard_core::listener::OPERATIONS_LISTENER,
                 permguard_core::ListenerClass::Operations,
@@ -1400,32 +1372,6 @@ pub(crate) mod testing {
                 false,
             )],
             audit: None,
-            memberships: vec![Arc::new(members::MembershipService {
-                space: crate::membership::sides::testing::space(),
-                // The Control Plane the facade's Data Plane follows, `dataPlane.control`.
-                control: Some(permguard_core::planes::settings::FollowedControl {
-                    url: "https://coordinator:7443".to_owned(),
-                    identifier: permguard_core::identifier::PermguardId::parse(
-                        crate::session::testing::CONTROL_PLANE,
-                    )
-                    .expect("an identifier"),
-                }),
-                store: memberships,
-                // The coordinator's Planes consume shipped decisions and events and provide the
-                // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
-                contracts: Arc::new(crate::membership::contracts::testing::acting([
-                    (DECISIONS_SHIP.task_type, Role::Coordinator),
-                    (EVENTS_SHIP.task_type, Role::Coordinator),
-                    (POLICY_MIRROR.task_type, Role::Coordinator),
-                ])),
-                connector: None,
-                // A fixed policy and a verifier that checks its nonce: tasks requiring none of
-                // these controls are untouched (WP-4.2).
-                appraisal: crate::membership::appraisal::tests::appraisal(),
-                live: Arc::default(),
-                shipping: None,
-                importing: None,
-            })],
         });
         // The test's spaces, whose sets a ring of a space names.
         let api = api.with_spaces(crate::keys::ring::testing::spaces());
@@ -1593,6 +1539,54 @@ mod tests {
         );
         assert!(data.expires.as_deref().is_some_and(|at| at.ends_with('Z')));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the capabilities of the whole Host answer is given once, each answer by one of them.
+    #[test]
+    fn the_capabilities_of_the_host_are_given_once_and_never_answer_the_same() {
+        let degraded = || Answers {
+            degraded: Some(Arc::new(|| {
+                vec![permguard_core::lifecycle::Degraded {
+                    capability: "history".to_owned(),
+                    reason: "behind".to_owned(),
+                }]
+            })),
+            ..Answers::default()
+        };
+        let settling = || Answers {
+            reset: Some(Arc::new(reset::NothingHeld)),
+            ..Answers::default()
+        };
+        let api = facade("parts");
+        let refused = api
+            .with_parts(vec![settling(), degraded(), settling()])
+            .expect_err("two settle a reset");
+        assert!(refused.contains("2 capabilities"), "{refused}");
+        // Nothing was given, and each names what it serves without.
+        api.with_parts(vec![degraded(), degraded()]).expect("given");
+        let status = api.status(&admin()).expect("the status");
+        assert_eq!(status.degraded.len(), 2);
+        let again = api.with_parts(Vec::new()).expect_err("given already");
+        assert!(again.contains("already"), "{again}");
+    }
+
+    /// A Host with no capability that holds anything under its identity plans a reset that
+    /// settles nothing.
+    #[tokio::test]
+    async fn a_host_without_capabilities_resets_settling_nothing() {
+        let api = facade("parts-none");
+        let planned = api
+            .plan_identity_reset(
+                &admin(),
+                permguard_host_core::operations::host::PlanIdentityReset {
+                    idempotency: Idempotency::keyed("plan"),
+                    mode: "normal".to_owned(),
+                    reason: "the key is believed compromised".to_owned(),
+                },
+            )
+            .await
+            .expect("planned");
+        assert!(planned.memberships.is_empty());
     }
 
     #[test]

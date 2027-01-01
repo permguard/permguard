@@ -124,13 +124,16 @@ impl HostApi {
         permguard_core::peer::peer_address(&request.address).map_err(|why| {
             Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         })?;
-        let prover = self.prover.as_deref().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::host::PEER_CLIENT_UNCONFIGURED,
-                "this Host has no peer client: it reaches no Peer API",
-            )
-        })?;
+        let prover = self
+            .parts()
+            .find_map(|part| part.prover.as_deref())
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::host::PEER_CLIENT_UNCONFIGURED,
+                    "this Host has no peer client: it reaches no Peer API",
+                )
+            })?;
         let proved = prover
             .prove(request.address, identifier.clone())
             .await
@@ -330,7 +333,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::api::testing::{Recording, actor, admin, change_side, facade, reopen_with, scratch};
+    use crate::api::members;
+    use crate::api::testing::{Recording, actor, admin, facade, reopen_with, scratch};
     use crate::identity::prover::ProvedPeer;
     use crate::membership::member::{Connector, Exchange, Exchanged, Target, TaskOpen, TaskOpened};
     use permguard_core::authz::Actor;
@@ -442,7 +446,7 @@ mod tests {
             "sha256:4444444444444444444444444444444444444444444444444444444444444444";
         const FIRST: &str =
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let mut api = facade("identity-live-proof-binding");
+        let mut api = members::testing::facade("identity-live-proof-binding");
         let request = VerifyIdentity {
             address: "https://peer.example:9443".to_owned(),
             identifier: CONTROL_PLANE.to_owned(),
@@ -451,8 +455,8 @@ mod tests {
             .members(&admin(), None, None, None)
             .expect("members before proof");
 
-        let install = |api: &mut HostApi, peer| {
-            change_side(api, 0, |side| {
+        let install = |api: &mut members::MembershipsApi, peer| {
+            members::testing::change_side(api, 0, |side| {
                 side.connector = Some(std::sync::Arc::new(Proof(peer)))
             });
         };
@@ -469,6 +473,7 @@ mod tests {
             proved_as("permguard://acme.com/global/eu-west-1/platform/control-plane/payments"),
         );
         let another = api
+            .host
             .verify_identity(&admin(), request.clone())
             .await
             .expect_err("another proved Control Plane is refused");
@@ -479,6 +484,7 @@ mod tests {
 
         install(&mut api, proved_as(CONTROL_PLANE));
         let proved = api
+            .host
             .verify_identity(&admin(), request)
             .await
             .expect("the Control Plane named proves the live channel");
@@ -497,6 +503,7 @@ mod tests {
         );
         // An identifier that does not read is refused before anything is sent.
         let malformed = api
+            .host
             .verify_identity(
                 &admin(),
                 VerifyIdentity {

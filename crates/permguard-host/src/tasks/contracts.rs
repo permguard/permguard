@@ -6,9 +6,10 @@
 //!
 //! A contract says what a task is: its name and version, the role that provides it, the kind of
 //! membership a grant of it makes, and where its messages are defined. What its provider signs under
-//! is not said here: a stream names its ring, and a Plane declares the ones it keeps. The capability that serves a task states it, and declares the side it takes with
-//! [`crate::composition::Declaration::task`]; the memberships state those they read in a grant
-//! ([`crate::membership::contracts`]). None is named here.
+//! is not said here: a stream names its ring, and a Plane declares the ones it keeps. The
+//! capability that serves a task states it, and declares the side it takes with
+//! [`crate::composition::Declaration::task`]; the memberships state those they read in a grant.
+//! None is named here.
 //!
 //! [`Contracts`] holds both, built once by the composition. A task no contract states is refused
 //! where it enters, naming it ([`Contracts::known`]): a grant, an approval, a join, and the

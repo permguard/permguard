@@ -2051,7 +2051,10 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
         time: Arc::new(permguard_host::time::TimeGuard::system(
             std::time::Duration::from_secs(30),
         )),
-        peer_sessions: permguard_host::api::sessions::PeerSessions::none(),
+        peer_sessions: permguard_core::PeerSessionsReport {
+            served: false,
+            reason: Some(permguard_core::PeerSessionsReport::NO_LISTENER),
+        },
         listeners: vec![permguard_core::ListenerReport::of(
             "operations-api",
             permguard_core::ListenerClass::Operations,
@@ -2059,8 +2062,12 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             false,
         )],
         audit: None,
-        memberships: Vec::new(),
     }));
+    let memberships = Arc::new(permguard_host::api::members::MembershipsApi::new(
+        Arc::clone(&api),
+        Vec::new(),
+        permguard_host::api::sessions::PeerSessions::none(),
+    ));
     std::mem::forget(volume);
     let settings = TlsSettings::new(&pki.certificate, &pki.key);
     let (bound, address) = std::sync::mpsc::channel();
@@ -2076,6 +2083,7 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(
                     api,
+                    memberships,
                     permguard_core::Disclosure::Full,
                     permguard_host::blocking::for_tests(
                         permguard_host::blocking::Store::OperationsApi,

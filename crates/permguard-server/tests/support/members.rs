@@ -23,7 +23,7 @@ use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
 use permguard_core::identifier::{Kind, PermguardId, Uuid};
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 use permguard_host::authz::testing::{TestAuthority, identity_source};
 use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
 use permguard_host::first_contact::SigningCredential;
@@ -366,7 +366,7 @@ pub fn coordinating(
 
 /// The Peer API of `api` at `address`, showing `credential`, its tokens verified at `trusted`.
 pub async fn peer_api(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     trusted: &Trusted,
     credential: &WorkloadCredential,
     address: &str,
@@ -384,7 +384,7 @@ pub async fn peer_api(
 /// [`peer_api`], its sessions' frames handled in `pool`.
 #[allow(dead_code)]
 pub async fn peer_api_in(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     trusted: &Trusted,
     credential: &WorkloadCredential,
     address: &str,
@@ -404,7 +404,13 @@ pub async fn peer_api_in(
     Surface::listener(
         "peer-api",
         address,
-        permguard_server::host_api::peer_routes(api, Disclosure::Full, pool).into_router(),
+        permguard_server::host_api::peer_routes(
+            Arc::clone(api.host()),
+            api,
+            Disclosure::Full,
+            pool,
+        )
+        .into_router(),
     )
     .credentials(credentials)
     .authenticator(Some(trusted.authenticator()))

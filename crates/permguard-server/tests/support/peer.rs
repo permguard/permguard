@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{Health, PeerSessionsReport};
+use permguard_host::api::members::{MembershipService, MembershipsApi};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
@@ -103,7 +104,7 @@ pub const SERVED: PeerSessionsReport = PeerSessionsReport {
 /// memberships, its facade composes its rings, a mutation journal and an administrator.
 pub struct Side {
     pub host: Host,
-    pub api: Arc<HostApi>,
+    pub api: Arc<MembershipsApi>,
     pub listener: Surface,
     pub members: Arc<permguard_host::membership::Store>,
     pub mutations: Arc<permguard_host::operations::mutation::Mutations>,
@@ -534,6 +535,32 @@ pub async fn side_with(
         Arc::new(trusted.connector(&host_credential, &data_credential))
             as Arc<dyn permguard_host::membership::member::Connector>,
     );
+    let sides = vec![Arc::new(MembershipService {
+        space: data.clone(),
+        control: follows.map(
+            |coordinator| permguard_core::planes::settings::FollowedControl {
+                url: coordinator.peer_url(),
+                identifier: coordinator.control.identifier().clone(),
+            },
+        ),
+        store: Arc::clone(&members),
+        contracts,
+        connector: connector.clone(),
+        appraisal: permguard_host::membership::appraisal::Appraisal::default(),
+        live: Arc::clone(&tasks.live),
+        shipping: served
+            .clone()
+            .map(|served| served as Arc<dyn permguard_host::composition::StreamShipping>),
+        importing: None,
+    })];
+    let sessions = PeerSessions {
+        context: Some(Context {
+            time: Arc::clone(&host.time),
+            audit: None,
+            metrics: permguard_core::Metrics::none(),
+        }),
+        spaces: vec![coordinating.clone()],
+    };
     let api = HostApi::new(Composition {
         // Every route decides with the callers' access tokens alone.
         authorization: Arc::new(Authorization::closed()),
@@ -553,35 +580,9 @@ pub async fn side_with(
         mutations: Some(Arc::clone(&mutations) as _),
         identity: Some(Arc::clone(&host.identity)),
         time: Arc::clone(&host.time),
-        peer_sessions: PeerSessions {
-            report: SERVED,
-            context: Some(Context {
-                time: Arc::clone(&host.time),
-                audit: None,
-                metrics: permguard_core::Metrics::none(),
-            }),
-            spaces: vec![coordinating.clone()],
-        },
+        peer_sessions: SERVED,
         listeners: Vec::new(),
         audit: Some(Arc::clone(&audit)),
-        memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
-            space: data.clone(),
-            control: follows.map(
-                |coordinator| permguard_core::planes::settings::FollowedControl {
-                    url: coordinator.peer_url(),
-                    identifier: coordinator.control.identifier().clone(),
-                },
-            ),
-            store: Arc::clone(&members),
-            contracts,
-            connector: connector.clone(),
-            appraisal: permguard_host::membership::appraisal::Appraisal::default(),
-            live: Arc::clone(&tasks.live),
-            shipping: served
-                .clone()
-                .map(|served| served as Arc<dyn permguard_host::composition::StreamShipping>),
-            importing: None,
-        })],
     });
     // Its Peer API serves the registrations of its coordinating space, as the composition publishes.
     let peer_planes = Arc::new(permguard_host::api::peer_planes::PeerServedPlanes::default());
@@ -599,7 +600,11 @@ pub async fn side_with(
         }
         None => api,
     };
-    let api = Arc::new(api);
+    let host_api = Arc::new(api);
+    let api = Arc::new(MembershipsApi::new(Arc::clone(&host_api), sides, sessions));
+    host_api
+        .with_parts(vec![api.answers()])
+        .expect("the memberships answer alone");
     let listener = members::peer_api(Arc::clone(&api), trusted, &control_credential, address).await;
     // A Data Plane registers at the Control Plane it follows at every start, before any session.
     if let Some(coordinator) = follows {

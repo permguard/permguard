@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use permguard_core::Config;
 use permguard_core::config::Consistency;
-use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 
 /// The shortest pass: each one opens an import session per ledger.
 pub const FLOOR: Duration = Duration::from_secs(2);
@@ -44,7 +44,7 @@ pub fn bound_of<'a>(configs: impl IntoIterator<Item = &'a Config>) -> Option<Dur
 /// for as long as what this answers is polled. A bound the pass cannot meet, below twice the
 /// [`FLOOR`], is said once at start.
 pub fn drive(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     max_staleness: Duration,
 ) -> impl Future<Output = ()> + Send + 'static {
     let every = interval_for(max_staleness);

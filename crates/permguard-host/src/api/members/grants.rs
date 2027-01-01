@@ -23,7 +23,7 @@ use permguard_host_core::operations::membership::{
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::{HostApi, MembershipService, Mutation, Refusal, failure, invalid, profile};
+use super::{MembershipService, MembershipsApi, Mutation, Refusal, failure, invalid, profile};
 use super::{id_of, rfc3339, selector, tasks, time};
 use crate::membership::grants::{GrantChange, HeldGrant, NewGrant};
 use crate::membership::record::{Admits, Approval};
@@ -91,11 +91,11 @@ fn approval_of(text: &str) -> Result<Approval, Refusal> {
         .map_err(|error: permguard_host_core::records::RecordError| invalid(error.0))
 }
 
-impl HostApi {
+impl MembershipsApi {
     /// Refuses, before anything of the request is read, a caller that holds `operation` nowhere on
     /// a Plane's tree a grant may lie in: nobody is answered `401`, a stranger `403`.
     pub(super) fn holds_anywhere(&self, actor: &Actor, operation: &str) -> Result<(), Refusal> {
-        let denied = match self.authorization.may_act_under(
+        let denied = match self.host.authorization().may_act_under(
             actor,
             operation,
             &permguard_core::authz::Resource::plane("control"),
@@ -103,7 +103,8 @@ impl HostApi {
             Ok(()) => return Ok(()),
             Err(denial) => denial,
         };
-        self.authorization
+        self.host
+            .authorization()
             .may_act_under(
                 actor,
                 operation,
@@ -134,7 +135,9 @@ impl HostApi {
         self.holds_anywhere(actor, operations::MEMBERS_GRANT)?;
         let side = self.memberships_now_of(actor)?;
         let selector = selector(&create.selector)?;
-        let admitted = self.admit_selector(actor, operations::MEMBERS_GRANT, &selector)?;
+        let admitted = self
+            .host
+            .admit_selector(actor, operations::MEMBERS_GRANT, &selector)?;
         let principal = admitted.principal.clone();
         let offered = tasks(&create.tasks, &side.contracts)?;
         // `zone.secrets` is offered only by a Host that serves it (BUG-0096): an approval would
@@ -178,8 +181,8 @@ impl HostApi {
             idempotency: create.idempotency.clone(),
             expected_revision: None,
         };
-        let now = self.time.now_secs();
-        self.transact(
+        let now = self.host.time().now_secs();
+        self.host.transact(
             DOMAIN,
             &principal,
             GRANT,
@@ -241,7 +244,7 @@ impl HostApi {
         // `membership.read` on the space's selector (Grants and delegation): held somewhere in
         // its trees, and each grant listed only where its holder reads its whole selector.
         self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
-        let _permit = self.bounds.admit(&actor.principal()?)?;
+        let _permit = self.host.bounds().admit(&actor.principal()?)?;
         let side = self.memberships_now_of(actor)?;
         if let Some(status) = status
             && !["active", "suspended", "revoked", "expired"].contains(&status)
@@ -255,7 +258,7 @@ impl HostApi {
             .filter(|token| !token.is_empty())
             .map(id_of)
             .transpose()?;
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let mut listed: Vec<GrantView> = side
             .store
             .grants()
@@ -263,7 +266,8 @@ impl HostApi {
             .filter(|held| after.is_none_or(|after| held.grant.grant_id > after))
             .filter(|held| status.is_none_or(|status| held.shown(now) == status))
             .filter(|held| {
-                self.authorization
+                self.host
+                    .authorization()
                     .authorize_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)
                     .is_ok()
             })
@@ -291,8 +295,9 @@ impl HostApi {
         let side = self.memberships_now_of(actor)?;
         let held = Self::held_grant(side, &id_of(id)?)?;
         let _admitted =
-            self.admit_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)?;
-        Ok(grant_view(&held, self.time.now_secs()))
+            self.host
+                .admit_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)?;
+        Ok(grant_view(&held, self.host.time().now_secs()))
     }
 
     /// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`, under `members.revoke` on
@@ -311,19 +316,20 @@ impl HostApi {
         let grant_id = id_of(id)?;
         let held = Self::held_grant(side, &grant_id)?;
         let admitted =
-            self.admit_selector(actor, operations::MEMBERS_REVOKE, &held.grant.selector)?;
+            self.host
+                .admit_selector(actor, operations::MEMBERS_REVOKE, &held.grant.selector)?;
         let principal = admitted.principal.clone();
         let (operation, action) = match change {
             GrantChange::Suspend => (GRANT_SUSPEND, AUDIT_GRANT_SUSPENDED),
             GrantChange::Resume => (GRANT_RESUME, AUDIT_GRANT_RESUMED),
             GrantChange::Revoke => (GRANT_REVOKE, AUDIT_GRANT_REVOKED),
         };
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         let mutation = Mutation {
             idempotency: request.idempotency.clone(),
             expected_revision: request.expected_revision,
         };
-        let changed = self.transact(
+        let changed = self.host.transact(
             DOMAIN,
             &principal,
             operation,
@@ -388,7 +394,7 @@ impl HostApi {
             Ok(coordinator) => coordinator,
             Err(_) => return,
         };
-        let now = self.time.now_secs();
+        let now = self.host.time().now_secs();
         for membership in side.store.memberships_under(id) {
             let Some(held) = side.store.membership(&membership) else {
                 continue;
@@ -398,7 +404,7 @@ impl HostApi {
             } else {
                 Status::Revoked
             };
-            let revoked = self.mutations().and_then(|mutations| {
+            let revoked = self.host.mutations().and_then(|mutations| {
                 mutations
                     .run(
                         crate::operations::mutation::Begin {

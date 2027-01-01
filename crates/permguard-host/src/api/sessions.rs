@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use permguard_core::api::ErrorClass;
 use permguard_core::authz::Actor;
-use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsReport, codes};
+use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, codes};
 
+use super::members::MembershipsApi;
 use super::peer_planes::{audience_of, coordinates_nothing};
 use super::{HostApi, Refusal};
 use crate::registration::keys::CredentialKey;
@@ -26,8 +27,6 @@ use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
 /// What the composition hands the facade for membership sessions and registrations.
 #[derive(Clone)]
 pub struct PeerSessions {
-    /// What the configuration amounts to.
-    pub report: PeerSessionsReport,
     /// The time, audit and metrics a session needs; without them, none is served.
     pub context: Option<Context>,
     /// The Control Plane spaces of this Host that coordinate, by their identifier: what a
@@ -36,13 +35,9 @@ pub struct PeerSessions {
 }
 
 impl PeerSessions {
-    /// No peer sessions: no listener serves them.
+    /// No peer sessions.
     pub fn none() -> Self {
         Self {
-            report: PeerSessionsReport {
-                served: false,
-                reason: Some(PeerSessionsReport::NO_LISTENER),
-            },
             context: None,
             spaces: Vec::new(),
         }
@@ -57,12 +52,12 @@ fn unserveable(message: impl Into<String>) -> Refusal {
     )
 }
 
-impl HostApi {
+impl MembershipsApi {
     /// The Control Plane space of this Host `actor`'s token is for: a token for no space that
     /// coordinates is refused `forbidden`, before any space reads anything of the call.
     fn coordinating_space(&self, actor: &Actor) -> Result<&CoordinatingSpace, Refusal> {
         let audience = audience_of(actor)?;
-        self.peer_sessions
+        self.sessions
             .spaces
             .iter()
             .find(|space| space.identifier.to_string() == audience)
@@ -79,7 +74,7 @@ impl HostApi {
         peer: Option<&PeerIdentity>,
         binding: Option<&ChannelBinding>,
     ) -> Result<Responder, Refusal> {
-        let sessions = &self.peer_sessions;
+        let sessions = &self.sessions;
         let refused = |refusal: Refusal| {
             // Refused before any frame is read, and recorded and counted all the same.
             if let (Some(context), Some(error)) = (&sessions.context, refusal.error()) {
@@ -93,10 +88,11 @@ impl HostApi {
             }
             refusal
         };
-        if !sessions.report.served {
+        let listening = self.host.peer_sessions();
+        if !listening.served {
             return Err(refused(unserveable(format!(
                 "this Host serves no peer sessions: {}",
-                sessions.report.reason.unwrap_or("not configured")
+                listening.reason.as_deref().unwrap_or("not configured")
             ))));
         }
         let Some(certificate) = peer.and_then(|peer| peer.chain().first()) else {
@@ -117,7 +113,7 @@ impl HostApi {
                 "no Host identity is open on this process",
             ));
         };
-        self.host_identity()?;
+        self.host.host_identity()?;
         let space = self.coordinating_space(actor).map_err(refused)?;
         // Each principal holds at most its share of the open sessions, every principal together
         // at most the Host's capacity: past the first `principal_bound_exceeded`, past the
@@ -168,7 +164,7 @@ impl HostApi {
         Ok(Responder::new(
             context.clone(),
             space.clone(),
-            Arc::clone(&self.keys),
+            Arc::clone(self.host.keys()),
             actor.clone(),
             credential,
             *binding.exporter(),
@@ -184,10 +180,12 @@ impl HostApi {
              never as separate requests",
         )
     }
+}
 
+impl HostApi {
     /// Whether the listener serves peer sessions.
     pub fn peer_sessions(&self) -> PeerSessionsView {
-        self.peer_sessions.report.into()
+        self.peer_sessions.into()
     }
 }
 

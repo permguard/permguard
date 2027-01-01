@@ -199,8 +199,8 @@ pub(super) fn watch_the_storage(
             shipping: memberships
                 .api
                 .as_ref()
-                .filter(|api| api.ships_streams())
-                .map(Arc::clone),
+                .map(|api| Arc::clone(api.host()))
+                .filter(|api| api.ships_streams()),
             audit: Some(Arc::clone(&capabilities.shipped.lag)),
             // Not in force on an unfederated Host, which has no audit target yet: published as
             // such, never enforced against an Audit Plane it does not have.

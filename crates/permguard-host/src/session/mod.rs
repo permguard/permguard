@@ -17,7 +17,7 @@
 //!
 //! | Rule                                         | Where                                                                  |
 //! | -------------------------------------------- | ---------------------------------------------------------------------- |
-//! | the space reached is the token's `aud`       | [`crate::api::HostApi::peer_responder`], before any frame is read      |
+//! | the space reached is the token's `aud`       | [`crate::api::members::MembershipsApi::peer_responder`], before any frame is read      |
 //! | the member is its token's `sub` and the registration its connection's key proves | [`Responder`], at `open` |
 //! | the token stands, revocations read within `revocation.max_staleness` | at `open`, at every later frame and every watch poll, and in every commit |
 //! | the coordinator proves `control.identifier`  | its first-contact proof over the member's challenge, checked by [`check_proved`] |

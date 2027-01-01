@@ -22,6 +22,7 @@ use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::{Principal, Resource, Selector, operations};
 use permguard_core::identifier::HostId;
 use permguard_core::{Disclosure, Health, PeerSessionsReport, TlsSettings};
+use permguard_host::api::members::{MembershipService, MembershipsApi};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
@@ -223,7 +224,7 @@ struct Endpoint {
     control: permguard_core::identifier::PermguardId,
     registrations: Arc<permguard_host::membership::registrations::ControlRegistrations>,
     /// Its facade and the Data Plane it runs: what its join at start asks.
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     data: permguard_host_core::ids::PlaneId,
 }
 
@@ -414,7 +415,31 @@ fn launch_host(
                 as Arc<dyn permguard_host::membership::member::Connector>;
             let settings = TlsSettings::new(&certificate, &key)
                 .with_client_auth(permguard_core::ClientAuth::Credential);
-            let api = Arc::new(
+            let sides = vec![Arc::new(MembershipService {
+                space: data.clone(),
+                control: follows.as_ref().map(|follows| {
+                    permguard_core::planes::settings::FollowedControl {
+                        url: follows.url.clone(),
+                        identifier: follows.control.clone(),
+                    }
+                }),
+                store: members,
+                contracts,
+                connector: Some(connector),
+                appraisal: golden_appraisal(),
+                live: Arc::clone(&tasks.live),
+                shipping: None,
+                importing: None,
+            })];
+            let sessions = PeerSessions {
+                context: Some(Context {
+                    time: Arc::clone(&time),
+                    audit: None,
+                    metrics: permguard_core::Metrics::none(),
+                }),
+                spaces: vec![coordinating],
+            };
+            let host_api = Arc::new(
                 HostApi::new(Composition {
                     authorization: Arc::new(Authorization::closed()),
                     replay,
@@ -447,33 +472,9 @@ fn launch_host(
                     mutations: Some(Arc::clone(&mutations) as _),
                     identity: Some(Arc::clone(&identity)),
                     time: Arc::clone(&time),
-                    peer_sessions: PeerSessions {
-                        report: SERVED,
-                        context: Some(Context {
-                            time,
-                            audit: None,
-                            metrics: permguard_core::Metrics::none(),
-                        }),
-                        spaces: vec![coordinating],
-                    },
+                    peer_sessions: SERVED,
                     listeners: Vec::new(),
                     audit: Some(audit),
-                    memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
-                        space: data.clone(),
-                        control: follows.as_ref().map(|follows| {
-                            permguard_core::planes::settings::FollowedControl {
-                                url: follows.url.clone(),
-                                identifier: follows.control.clone(),
-                            }
-                        }),
-                        store: members,
-                        contracts,
-                        connector: Some(connector),
-                        appraisal: golden_appraisal(),
-                        live: Arc::clone(&tasks.live),
-                        shipping: None,
-                        importing: None,
-                    })],
                 })
                 .with_streams(Arc::new(FixedStreams))
                 // The spaces whose sets this Host holds.
@@ -508,8 +509,13 @@ fn launch_host(
                     None,
                 ),
             );
+            let api = Arc::new(MembershipsApi::new(Arc::clone(&host_api), sides, sessions));
+            host_api
+                .with_parts(vec![api.answers()])
+                .expect("the memberships answer alone");
             // The Control Plane's object sweep, answering what it was asked (TC-4).
-            api.gc_jobs()
+            host_api
+                .gc_jobs()
                 .provide(
                     permguard_host::gc::OBJECTS,
                     "control",
@@ -521,6 +527,7 @@ fn launch_host(
                 "operations-api",
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(
+                    host_api,
                     Arc::clone(&api),
                     Disclosure::Full,
                     permguard_host::blocking::for_tests(

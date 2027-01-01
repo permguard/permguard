@@ -26,6 +26,7 @@ use anyhow::{Result, anyhow};
 
 use permguard_core::Drained;
 use permguard_host::api::HostApi;
+use permguard_host::api::members::MembershipsApi;
 
 /// How long a drain waits before asking a coordinator again that took nothing.
 const RETRY: Duration = Duration::from_millis(250);
@@ -121,14 +122,14 @@ const COMPONENT: &str = "host";
 /// Ships until no stream is behind its required subscriptions or `deadline`; a stream still
 /// behind is marked `unshipped` and the drain is incomplete. A drain that cannot read or mark its
 /// streams fails: it is never reported complete.
-pub async fn drain(api: &HostApi, deadline: Instant) -> Result<Drained> {
-    if !api.ships_streams() {
+pub async fn drain(api: &MembershipsApi, deadline: Instant) -> Result<Drained> {
+    if !api.host().ships_streams() {
         return Ok(Drained::Complete);
     }
     // An identity reset retired the rings that ship (BUG-0163): nothing is shipped, but what is
     // behind is marked, so the next start, under the new identity, reports it.
-    if api.identity_retired() {
-        return mark_behind(api, true);
+    if api.host().identity_retired() {
+        return mark_behind(api.host(), true);
     }
     // A subscription is kept by the first pass that ships to it: every live membership's are
     // kept now, and one pass runs, before a stream is judged shipped (after the review).
@@ -137,10 +138,12 @@ pub async fn drain(api: &HostApi, deadline: Instant) -> Result<Drained> {
     let mut passed = false;
     loop {
         let behind = api
+            .host()
             .shipping_behind()
             .map_err(|error| anyhow!("reading the streams to ship: {error}"))?;
         if passed && !behind {
-            api.settle_unshipped()
+            api.host()
+                .settle_unshipped()
                 .map_err(|error| anyhow!("settling the unshipped marks: {error}"))?;
             return Ok(Drained::Complete);
         }
@@ -159,7 +162,7 @@ pub async fn drain(api: &HostApi, deadline: Instant) -> Result<Drained> {
     }
     // A deadline the listeners' drain already spent still marks what is behind, so the next
     // process recovers it (BUG-0222): only the shipping pass is skipped, never the marks.
-    mark_behind(api, passed)
+    mark_behind(api.host(), passed)
 }
 
 /// Marks every stream still behind `unshipped`: the drain is incomplete when one is. `passed`
@@ -258,9 +261,9 @@ fn state_retired(api: &HostApi) {
 /// Resumes shipping the streams an incomplete drain marked, while the Host is in Load: one pass
 /// within `budget`. A mark that remains keeps the Host `degraded: evidence`, and the periodic
 /// passes go on.
-pub async fn resume(api: &HostApi, budget: Duration) {
-    state_retired(api);
-    let marked = match api.settle_unshipped() {
+pub async fn resume(api: &MembershipsApi, budget: Duration) {
+    state_retired(api.host());
+    let marked = match api.host().settle_unshipped() {
         Ok(marked) => marked,
         Err(error) => {
             tracing::error!(
@@ -282,7 +285,7 @@ pub async fn resume(api: &HostApi, budget: Duration) {
         "resuming the streams an incomplete drain left"
     );
     let _ = tokio::time::timeout(budget, api.ship_due()).await;
-    match api.settle_unshipped() {
+    match api.host().settle_unshipped() {
         Ok(remaining) if remaining.is_empty() => tracing::info!(
             event.name = "host.stream_resumed",
             component = COMPONENT,
@@ -308,7 +311,7 @@ pub async fn resume(api: &HostApi, budget: Duration) {
 /// left something behind goes again after a wait from 250 ms doubling to 5 s, or as soon as a
 /// task's bucket has a token. `None` when the Host ships nothing.
 pub fn drive(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     linger: Duration,
 ) -> Option<impl Future<Output = ()> + Send + 'static> {
     drive_observed(api, linger, None)
@@ -317,7 +320,7 @@ pub fn drive(
 /// [`drive`], reporting to `observing`: the freshness histogram, the sessions held, the rounds, and
 /// `degraded: freshness` while the p99 of the last five minutes passes `evidence_freshness`.
 pub fn drive_observed(
-    api: Arc<HostApi>,
+    api: Arc<MembershipsApi>,
     linger: Duration,
     observing: Option<Observing>,
 ) -> Option<impl Future<Output = ()> + Send + 'static> {
@@ -395,7 +398,7 @@ pub fn drive_observed(
             }
             // Behind: a bucket empty, a deferral, a session lost. The round goes again when the
             // bucket refills, or after a wait that grows while nothing moves.
-            let behind = round.behind || api.shipping_behind().unwrap_or(false);
+            let behind = round.behind || api.host().shipping_behind().unwrap_or(false);
             if let Some(observing) = &observing {
                 observe_round(&observing.metrics, &round, behind, api.ship_sessions_open());
             }
@@ -494,7 +497,7 @@ impl permguard_core::Service for EvidenceDrain {
         deadline: Instant,
     ) -> permguard_core::BoxFuture<'a, Result<Drained>> {
         Box::pin(async move {
-            match context.host_handles::<HostApi>() {
+            match context.extension::<MembershipsApi>() {
                 // No membership side, so nothing is owed anybody.
                 None => Ok(Drained::Complete),
                 Some(api) => drain(&api, deadline).await,

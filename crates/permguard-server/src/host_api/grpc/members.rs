@@ -316,7 +316,7 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .blocking(move |api| {
+            .on_memberships(move |api| {
                 api.members(
                     &actor,
                     blank(asked.status).as_deref(),
@@ -342,7 +342,7 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let view = self
-            .blocking(move |api| api.member(&actor, &asked.membership_id))
+            .on_memberships(move |api| api.member(&actor, &asked.membership_id))
             .await?;
         Ok(Response::new(v1::GetMemberResponse {
             member: Some(member_out(view)?),
@@ -360,7 +360,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.approve_member(
                     &actor,
                     &asked.membership_id,
@@ -411,7 +411,9 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .awaited(move |api| async move { api.reject_member(&actor, &id, change).await })
+            .awaited_on_memberships(move |api| async move {
+                api.reject_member(&actor, &id, change).await
+            })
             .await?;
         let Changed {
             answer,
@@ -444,7 +446,9 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .awaited(move |api| async move { api.suspend_member(&actor, &id, change).await })
+            .awaited_on_memberships(move |api| async move {
+                api.suspend_member(&actor, &id, change).await
+            })
             .await?;
         let Changed {
             answer,
@@ -477,7 +481,9 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .awaited(move |api| async move { api.resume_member(&actor, &id, change).await })
+            .awaited_on_memberships(move |api| async move {
+                api.resume_member(&actor, &id, change).await
+            })
             .await?;
         let Changed {
             answer,
@@ -510,7 +516,9 @@ impl MembershipService for Served {
             asked.reason,
         );
         let answer = self
-            .awaited(move |api| async move { api.fence_member(&actor, &id, change).await })
+            .awaited_on_memberships(move |api| async move {
+                api.fence_member(&actor, &id, change).await
+            })
             .await?;
         let Changed {
             answer,
@@ -537,7 +545,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.accept_import_gaps(
                     &actor,
                     permguard_host_core::operations::membership::AcceptImportGaps {
@@ -568,7 +576,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.change_member_record(
                     &actor,
                     &asked.membership_id,
@@ -607,7 +615,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.appraise_member(
                     &actor,
                     &asked.membership_id,
@@ -649,7 +657,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let planned = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.plan_member_revoke(
                     &actor,
                     &asked.membership_id,
@@ -683,7 +691,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let answer = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.run_member_revoke(
                     &actor,
                     &asked.membership_id,
@@ -716,7 +724,7 @@ impl MembershipService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .blocking(move |api| api.member_sessions(&actor, &asked.membership_id))
+            .on_memberships(move |api| api.member_sessions(&actor, &asked.membership_id))
             .await?;
         Ok(Response::new(v1::ListMemberSessionsResponse {
             sessions: listed
@@ -745,7 +753,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let replaced = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.replace_control(
                     &actor,
                     ReplaceControl {
@@ -790,7 +798,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let released = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.release_control(
                     &actor,
                     ReleaseControl {
@@ -817,7 +825,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let view = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.sync_membership(&actor, &asked.membership_id, SyncMembership { idempotency })
                     .await
             })
@@ -838,7 +846,7 @@ impl MembershipService for Served {
         );
         let asked = request.into_inner();
         let verified = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.verify_member(&actor, &asked.membership_id, VerifyMember { idempotency })
                     .await
             })
@@ -909,7 +917,7 @@ impl Served {
         );
         let asked = request.into_inner();
         let changed = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.change_grant(
                     &actor,
                     &asked.grant_id,
@@ -941,7 +949,7 @@ impl GrantService for Served {
         );
         let asked = request.into_inner();
         let created = self
-            .awaited(move |api| async move {
+            .awaited_on_memberships(move |api| async move {
                 api.create_grant(
                     &actor,
                     CreateGrant {
@@ -971,7 +979,7 @@ impl GrantService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
-            .blocking(move |api| {
+            .on_memberships(move |api| {
                 api.grants(
                     &actor,
                     blank(asked.status).as_deref(),
@@ -992,7 +1000,7 @@ impl GrantService for Served {
     ) -> Answer<v1::GetGrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let grant = self
-            .blocking(move |api| api.grant(&actor, &request.get_ref().grant_id))
+            .on_memberships(move |api| api.grant(&actor, &request.get_ref().grant_id))
             .await?;
         Ok(Response::new(v1::GetGrantResponse {
             grant: Some(grant_out(grant)),

@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::planes::settings::FollowedControl;
+use permguard_host::api::members::{MembershipService, MembershipsApi};
+use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{HostApi, Replay};
 use permguard_host::backend::Shared;
 use permguard_host::composition::{ArrivalsRelayed, Backend, Declaration, StreamShipping};
@@ -37,10 +39,10 @@ use crate::task_slots::TaskSlots;
 
 /// The memberships of this Host, served.
 pub(in crate::composition) struct Served {
-    /// The Operations API facade (WP-2.5), which serves a ledger under this Host's memberships for
+    /// The memberships over the Operations API facade (WP-2.5), which serve a ledger under them for
     /// the Plane that provides `policy.mirror` (WP-4.4); `None` on a Host that has no listener for
     /// it and follows no Control Plane.
-    pub(in crate::composition) api: Option<Arc<HostApi>>,
+    pub(in crate::composition) api: Option<Arc<MembershipsApi>>,
     /// The coordinating sides, whose silent members the dormancy pass suspends (WP-4.6).
     pub(in crate::composition) coordinating: Vec<Arc<Coordinating>>,
     /// The open task sessions of each Control Plane's space: what its registrar reads to tell
@@ -221,7 +223,7 @@ fn operations_api(
     identified: &Identified,
     capabilities: &Capabilities,
     routes: TaskRoutes<'_>,
-) -> Result<(HostApi, Coordinated)> {
+) -> Result<(MembershipsApi, Coordinated)> {
     let (time, config) = (&storage.time, &identified.config);
     let memberships = &capabilities.memberships;
     let (trails, trust) = (&identified.trails, &context.authority.trust);
@@ -302,14 +304,9 @@ fn operations_api(
         mutations: Some(Arc::clone(&identified.mutations)),
         identity: Some(Arc::clone(&identified.identity)),
         time: Arc::clone(time),
-        // Membership sessions: what the listener's configuration amounts to, the
-        // PeerChannel refusing when it serves none, and the Control Plane spaces a
-        // session reaches by its token's `aud`.
-        peer_sessions: permguard_host::api::sessions::PeerSessions {
-            report: config.peer_sessions(),
-            context: Some(session_context),
-            spaces,
-        },
+        // What the listener's configuration amounts to for membership sessions, the PeerChannel
+        // refusing when it serves none.
+        peer_sessions: config.peer_sessions(),
         // Every listener and what it demands of its clients (WP-2.11), as discovery
         // publishes them.
         listeners: match &composition.listeners {
@@ -317,44 +314,6 @@ fn operations_api(
             None => Vec::new(),
         },
         audit: Some(Arc::clone(trails)),
-        // The membership side of each space: a Control Plane's coordinates, a Data
-        // Plane's follows its Control Plane (Host Space Capabilities, Membership sides).
-        memberships: memberships
-            .sides
-            .iter()
-            .map(|side| {
-                let plane_id = side.space.plane_id();
-                let served = host_streams.of_space(&plane_id);
-                Ok(Arc::new(permguard_host::api::members::MembershipService {
-                    space: side.space.clone(),
-                    // The Control Plane a Data Plane's side follows and joins.
-                    control: followed_of(identified, &side.space)?,
-                    store: Arc::clone(&side.store),
-                    contracts: Arc::clone(&approving.contracts),
-                    connector: connector.clone(),
-                    appraisal: approving.appraisal.clone(),
-                    live: coordinated.live.get(&plane_id).cloned().unwrap_or_default(),
-                    // The batches its ship tasks deliver (WP-5.4).
-                    shipping: served.map(|engine| Arc::clone(engine) as Arc<dyn StreamShipping>),
-                    // The origins' history its `events.import` tasks deliver, into this
-                    // space's event consumer, for the ledgers a shared consistency mode
-                    // names (WP-6.2c2a).
-                    importing: served
-                        .and_then(|served| served.imported())
-                        .zip(slots.import_receipts.get(&plane_id))
-                        .and_then(|(imported, receipts)| {
-                            imported.ledgers.clone().map(|ledgers| {
-                                Arc::new(permguard_host::membership::member::import::Importing {
-                                    engine: Arc::clone(&imported.engine),
-                                    ledgers,
-                                    receipt: Arc::clone(receipts)
-                                        as Arc<dyn permguard_host::composition::RunReceipt>,
-                                })
-                            })
-                        }),
-                }))
-            })
-            .collect::<Result<_>>()?,
     });
     let streams = &capabilities.planes.all;
     let api = match streams {
@@ -375,13 +334,6 @@ fn operations_api(
         Some(streams) => api.with_shipping(Arc::clone(streams) as Arc<dyn StreamShipping>),
         None => api,
     };
-    // The gaps of the history each space imports, which an operator accepts (BUG-0128).
-    let api = host_streams
-        .by_space()
-        .filter_map(|(_, served)| served.imported())
-        .fold(api, |api, imported| {
-            api.with_imports(Arc::clone(&imported.engine))
-        });
     // The volume a drain receipt names (TD-2).
     let api = match storage.backend.open() {
         Backend::Volume(volume) => api.with_volume(volume.id(), volume.generation()),
@@ -405,11 +357,66 @@ fn operations_api(
         ),
         None => api,
     };
-    let api = match local_shipping(identified, capabilities, &approving.contracts) {
-        Some(local) => api.with_local_shipping(local),
-        None => api,
+    let api = Arc::new(api);
+    // The membership side of each space: a Control Plane's coordinates, a Data
+    // Plane's follows its Control Plane (Host Space Capabilities, Membership sides).
+    let sides = memberships
+        .sides
+        .iter()
+        .map(|side| {
+            let plane_id = side.space.plane_id();
+            let served = host_streams.of_space(&plane_id);
+            Ok(Arc::new(MembershipService {
+                space: side.space.clone(),
+                // The Control Plane a Data Plane's side follows and joins.
+                control: followed_of(identified, &side.space)?,
+                store: Arc::clone(&side.store),
+                contracts: Arc::clone(&approving.contracts),
+                connector: connector.clone(),
+                appraisal: approving.appraisal.clone(),
+                live: coordinated.live.get(&plane_id).cloned().unwrap_or_default(),
+                // The batches its ship tasks deliver (WP-5.4).
+                shipping: served.map(|engine| Arc::clone(engine) as Arc<dyn StreamShipping>),
+                // The origins' history its `events.import` tasks deliver, into this
+                // space's event consumer, for the ledgers a shared consistency mode
+                // names (WP-6.2c2a).
+                importing: served
+                    .and_then(|served| served.imported())
+                    .zip(slots.import_receipts.get(&plane_id))
+                    .and_then(|(imported, receipts)| {
+                        imported.ledgers.clone().map(|ledgers| {
+                            Arc::new(permguard_host::membership::member::import::Importing {
+                                engine: Arc::clone(&imported.engine),
+                                ledgers,
+                                receipt: Arc::clone(receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>,
+                            })
+                        })
+                    }),
+            }))
+        })
+        .collect::<Result<_>>()?;
+    // Membership sessions: the Control Plane spaces a session reaches by its token's `aud`.
+    let sessions = PeerSessions {
+        context: Some(session_context),
+        spaces,
     };
-    Ok((api, coordinated))
+    let memberships = MembershipsApi::new(Arc::clone(&api), sides, sessions);
+    // The gaps of the history each space imports, which an operator accepts (BUG-0128).
+    let memberships = host_streams
+        .by_space()
+        .filter_map(|(_, served)| served.imported())
+        .fold(memberships, |api, imported| {
+            api.with_imports(Arc::clone(&imported.engine))
+        });
+    let memberships = match local_shipping(identified, capabilities, &approving.contracts) {
+        Some(local) => memberships.with_local_shipping(local),
+        None => memberships,
+    };
+    // What the Host asks its memberships, held before anything serves it.
+    api.with_parts(vec![memberships.answers()])
+        .map_err(anyhow::Error::msg)?;
+    Ok((memberships, coordinated))
 }
 
 /// The replay journal, its plans recovered.

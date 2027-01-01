@@ -145,7 +145,67 @@ pub trait ResetFence: Send + Sync {
     fn release(&self);
 }
 
+/// A Host none of whose capabilities holds anything under the identity: a reset settles nothing.
+pub(super) struct NothingHeld;
+
+impl ResetPart for NothingHeld {
+    fn catch_up(&self) {}
+
+    fn planned(&self) -> ResetPlanned {
+        ResetPlanned {
+            memberships: Vec::new(),
+            digest: String::new(),
+        }
+    }
+
+    fn fence(&self) -> Result<Box<dyn ResetFence + '_>, Refusal> {
+        Ok(Box::new(Self))
+    }
+}
+
+impl ResetFence for NothingHeld {
+    fn plan(&mut self) -> String {
+        String::new()
+    }
+
+    fn preflight(&self, _now: u64) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn holds(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn revoke_remote<'a>(
+        &'a mut self,
+        _mutations: &'a dyn Engine,
+        _initiator: &'a Initiator,
+    ) -> BoxFuture<'a, Result<Vec<ResetOrphaned>, Refusal>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn hold(&mut self) {}
+
+    fn end(
+        &mut self,
+        _mutations: &dyn Engine,
+        _initiator: &Initiator,
+        _now: u64,
+    ) -> Result<(Vec<ResetEnded>, Vec<ResetOrphaned>), Refusal> {
+        Ok((Vec::new(), Vec::new()))
+    }
+
+    fn release(&self) {}
+}
+
 impl HostApi {
+    /// What a reset settles before the identity goes.
+    fn settled(&self) -> &dyn ResetPart {
+        self.parts()
+            .find_map(|part| part.reset.as_deref())
+            .unwrap_or(&NothingHeld)
+    }
+
     /// `POST /host/v1/identity/reset/plan`.
     pub async fn plan_identity_reset(
         &self,
@@ -165,7 +225,7 @@ impl HostApi {
         {
             return Err(invalid("`reason` is printable text of 1 to 256 bytes"));
         }
-        self.reset.catch_up();
+        self.settled().catch_up();
         let now = self.time.now_secs();
         let mutation = Mutation {
             idempotency: plan.idempotency.clone(),
@@ -185,7 +245,7 @@ impl HostApi {
                 let ResetPlanned {
                     memberships,
                     digest: bound,
-                } = self.reset.planned();
+                } = self.settled().planned();
                 let held = format!("{}\n{bound}", mode.as_str());
                 let revision = identity.epoch();
                 let issued = self
@@ -257,13 +317,13 @@ impl HostApi {
         if !identity.can_reset() {
             return Err(unprovisioned());
         }
-        self.reset.catch_up();
+        self.settled().catch_up();
         // The checkpoint the reset requires must be possible before anything is taken or changed.
         self.sealing_audit()?;
         // From here nothing new is taken under this identity, before what it holds is enumerated
         // (WP-4.9): what the plan bound is all there is. The fence is lifted when the run ends
         // before anything irreversible, held once it revokes or ends.
-        let mut fence = self.reset.fence()?;
+        let mut fence = self.settled().fence()?;
         let now = self.time.now_secs();
         let plan = self.presented_plan(&admitted.principal, &run.receipt, now)?;
         if plan.operation != RESET {

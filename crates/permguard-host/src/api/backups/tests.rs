@@ -101,25 +101,21 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     )
 }
 
-/// A membership grant: a mutation of the Host.
+/// A key's revocation planned: a mutation of the Host, which changes no key.
 async fn mutate(
     api: &HostApi,
     request_id: &str,
-) -> Result<permguard_host_core::operations::membership::GrantChanged, Refusal> {
-    api.create_grant(
+) -> Result<permguard_host_core::operations::host::Planned, Refusal> {
+    let keys = api.ring(HOST_OPERATIONS)?.keys;
+    api.plan_key_revoke(
         &admin(),
-        permguard_host_core::operations::membership::CreateGrant {
+        HOST_OPERATIONS,
+        permguard_host_core::operations::host::PlanKeyRevoke {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
-            parent: None,
-            prefix: "permguard://cluster.local/global/local-region/platform/data-plane/".to_owned(),
-            selector: "plane/data/*".to_owned(),
-            tasks: vec![crate::api::members::tests::task_view()],
-            approval: "manual".to_owned(),
-            auto_approve_limit: None,
-            max_instances: None,
-            max_depth: None,
-            expires: None,
-            min_assurance: None,
+            kid: keys.first().expect("a key").kid.clone(),
+            reason: "a drill".to_owned(),
+            compromised_at: None,
+            expected_epoch: None,
         },
     )
     .await
@@ -604,6 +600,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             segment(b"token-1"),
         ),
         (
+            "spaces/24242424-2424-2424-2424-242424242424/members/FORMAT",
+            1u64.to_be_bytes().to_vec(),
+        ),
+        (
             "spaces/0198f2aa-0000-7000-8000-000000000004/data/trust/published/journal/seg-0.pgj",
             segment(b"published-1"),
         ),
@@ -881,7 +881,18 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
         },
     )
     .expect("finalized");
-    mutate(&api, "outside").await.expect("a mutation after it");
+    // A mutation after it, of a store the barrier holds: a ring rotated.
+    let ring = crate::keys::ring::testing::DATA_ATTEST;
+    api.rotate_ring(
+        &crate::api::testing::toward_ring(&admin(), ring),
+        ring,
+        permguard_host_core::operations::host::RotateRing {
+            idempotency: permguard_core::idempotency::Idempotency::keyed("outside".to_owned()),
+            expected_epoch: 1,
+        },
+    )
+    .await
+    .expect("a mutation after it");
     let outside = scratch("backup-verify-outside");
     copy(&root, &outside);
     let (manifest, _) = manifest_of(&prepared);

@@ -7,7 +7,8 @@ use permguard_host_core::operations::host::PeerSessionsView;
 use std::sync::Arc;
 
 use super::*;
-use crate::api::testing::{facade, reopen, scratch};
+use crate::api::members::testing::{facade, host_mut, reopen};
+use crate::api::testing::scratch;
 use crate::membership::tests::protocol::Side;
 use crate::session::testing::space_token;
 
@@ -31,7 +32,7 @@ fn now() -> u64 {
 fn a_listener_that_serves_no_peer_sessions_refuses_the_channel_and_says_why() {
     let api = facade("sessions-none");
     assert_eq!(
-        api.peer_sessions(),
+        api.host.peer_sessions(),
         PeerSessionsView {
             served: false,
             reason: Some("no_listener".to_owned())
@@ -67,11 +68,11 @@ fn sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for() {
     let c = Side::new("sessions-served-c", true);
     let member = crate::membership::tests::Host::new("sessions-served-m");
     let certificate = member.certificate("data");
-    api.peer_sessions = PeerSessions {
-        report: PeerSessionsReport {
-            served: true,
-            reason: None,
-        },
+    host_mut(&mut api).peer_sessions = permguard_core::PeerSessionsReport {
+        served: true,
+        reason: None,
+    };
+    api.sessions = PeerSessions {
         context: Some(c.context.clone()),
         spaces: vec![c.coordinating().clone()],
     };
@@ -135,7 +136,7 @@ fn sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for() {
             codes::host::PEER_SESSIONS_UNSERVEABLE
         );
     }
-    api.peer_sessions.context = None;
+    api.sessions.context = None;
     assert_eq!(
         refused_with(
             api.peer_responder(
@@ -191,14 +192,14 @@ fn bounded(
     per_principal: u32,
     capacity: u32,
     counted: &Arc<Counted>,
-) -> (HostApi, permguard_host_core::storage::volume::Volume) {
+) -> (MembershipsApi, permguard_host_core::storage::volume::Volume) {
     let root = scratch(tag);
     let (mut api, _, volume) = reopen(&root, Vec::new());
-    api.peer_sessions = PeerSessions {
-        report: PeerSessionsReport {
-            served: true,
-            reason: None,
-        },
+    host_mut(&mut api).peer_sessions = permguard_core::PeerSessionsReport {
+        served: true,
+        reason: None,
+    };
+    api.sessions = PeerSessions {
         context: Some(Context {
             metrics: permguard_core::metrics::Metrics::new(
                 Arc::clone(counted) as Arc<dyn permguard_core::Recorder>
