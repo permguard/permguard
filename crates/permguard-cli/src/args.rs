@@ -3705,7 +3705,7 @@ pub enum RevocationsAction {
     List,
     /// Revoke a compromised Host: its tokens revoked, and none for it again.
     #[command(
-        after_help = "Nothing undoes it, and it asks no confirmation: a Host revoked never gets a token again. The Planes that hold its registrations refuse every key it registered and report them, and they are denied too. A Host revoked already is refused `conflict`.\n\nExamples:\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
+        after_help = "Nothing undoes it, and it asks no confirmation: a Host revoked never gets a token again. The Planes that hold its registrations refuse every key it registered and report them, and they are denied too. A Host revoked already is answered as such and changes nothing: after a lost answer, run it again.\n\nExamples:\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
     )]
     RevokeHost {
         /// The Host's identifier, `…/host/<host_id>`.

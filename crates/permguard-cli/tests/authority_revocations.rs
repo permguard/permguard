@@ -3,8 +3,9 @@
 
 //! `permguard authority revocations …` against a real Authority Plane (`req1-iam-community.md`
 //! Revocation, Host compromised): the administrator revokes a Host and lists what is revoked, for a
-//! person and as JSON; a second revocation, an identifier that is no Host's and a caller without
-//! the permission are refused, and change nothing.
+//! person and as JSON; a Host revoked already is answered as such, which is what a call run again
+//! after a lost answer meets; an identifier that is no Host's and a caller without the permission
+//! are refused. None of them changes anything.
 
 #![allow(clippy::expect_used)]
 
@@ -80,6 +81,20 @@ fn a_host_is_revoked_and_listed_and_every_other_call_is_refused() {
         );
     }
 
+    // Run again, as after an answer that was lost: the Host is revoked, and that is its success.
+    let again = ["authority", "revocations", "revoke-host", &first];
+    assert_eq!(
+        answered(&run(&again)),
+        serde_json::json!({
+            "answer": { "state": "unchanged" },
+            "revocation": { "revoked": "host", "identifier": first },
+        })
+    );
+    assert_eq!(
+        terminal(&again),
+        format!("host {first} revoked already; nothing changed\n")
+    );
+
     // A caller admitted, whose permissions give neither.
     let auditor = workload("auditor");
     answered(&run(&[
@@ -115,10 +130,6 @@ fn a_host_is_revoked_and_listed_and_every_other_call_is_refused() {
     }
 
     for (args, code) in [
-        (
-            ["authority", "revocations", "revoke-host", &first],
-            "conflict",
-        ),
         (
             ["authority", "revocations", "revoke-host", AUTHORITY_PLANE],
             "invalid_argument",

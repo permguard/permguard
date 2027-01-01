@@ -629,11 +629,14 @@ permguard authority revocations list
 **Nothing undoes `revoke-host`, and it asks no confirmation.**
 The Host never gets a token again, and every token it had is revoked; the Planes that hold its registrations refuse every key it registered and report them, and the Authority Plane denies those too.
 A Host that takes its place needs an identity and keys of its own.
-It prints one line, and a Host revoked already is refused `conflict`:
+It prints one line:
 
 ```text
 host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf revoked; revision 46; tokens revoked: 3
 ```
+
+A Host revoked already is answered as such, `host … revoked already; nothing changed`, and the command exits `0`: after an answer that was lost, run it again.
+With `-o json`, `answer.state` is then `unchanged`.
 
 `list` prints a line for each Host and each key, and `no revocations` when there are none:
 

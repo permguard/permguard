@@ -7,9 +7,11 @@
 
 use std::process::ExitCode;
 
+use permguard_core::codes;
+
 use super::{authority, every_page, failed, shown};
 use crate::args::{Globals, RevocationsAction};
-use crate::authority_out::{HostRevokedView, RevocationTable};
+use crate::authority_out::{AlreadyRevoked, HostRevokedView, RevocationTable};
 use crate::commands::host::idempotency_key;
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -34,10 +36,18 @@ pub(super) fn run(
             )?;
         }
         RevocationsAction::RevokeHost { identifier } => {
-            let revoked = authority
-                .revoke_host(&idempotency_key(), &identifier)
-                .map_err(failed)?;
-            shown(&revoked, HostRevokedView(revoked.clone()), globals, trace)?;
+            match authority.revoke_host(&idempotency_key(), &identifier) {
+                Ok(revoked) => {
+                    shown(&revoked, HostRevokedView(revoked.clone()), globals, trace)?;
+                }
+                // The one conflict this call meets: the Host is revoked. Whoever runs it again
+                // after a lost answer has what was asked.
+                Err(refused) if refused.reason == codes::common::CONFLICT => {
+                    let already = AlreadyRevoked::host(identifier);
+                    shown(&already, already.clone(), globals, trace)?;
+                }
+                Err(refused) => return Err(failed(refused)),
+            }
         }
     }
     Ok(ExitCode::from(EXIT_READY))

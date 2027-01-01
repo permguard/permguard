@@ -22,6 +22,7 @@ is cut.
 - **`permguard authority revocations list` and `revoke-host`.**
   The first prints the Hosts revoked and the keys denied, each with its cause and when; the second revokes a compromised Host, until now a call to the API alone.
   Nothing undoes it, and it asks no confirmation.
+  A Host revoked already is answered as such, exit `0`: after a lost answer, run it again.
   They ask `tokens.read` and `tokens.revoke` on `plane/authority`, as the API does.
 - **For Rust callers, the Authority Plane's client reads the revocations and revokes a Host.**
   `permguard_client::authority::Management` has `revocations` and `revoke_host`, over REST and gRPC; a type of yours that implements the trait adds the two.

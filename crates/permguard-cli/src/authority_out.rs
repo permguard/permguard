@@ -1118,6 +1118,47 @@ impl Terminal for HostRevokedView {
     }
 }
 
+/// `revocations revoke-host` of a Host revoked already, which changed nothing: its JSON has
+/// `answer.state` and `revocation.identifier` where the answer of a change has them.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AlreadyRevoked {
+    answer: Unchanged,
+    revocation: RevokedHost,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Unchanged {
+    state: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RevokedHost {
+    revoked: &'static str,
+    identifier: String,
+}
+
+impl AlreadyRevoked {
+    pub(crate) fn host(identifier: String) -> Self {
+        Self {
+            answer: Unchanged { state: "unchanged" },
+            revocation: RevokedHost {
+                revoked: "host",
+                identifier,
+            },
+        }
+    }
+}
+
+impl Terminal for AlreadyRevoked {
+    fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        writeln!(
+            out,
+            "host {} revoked already; nothing changed",
+            printable(&self.revocation.identifier)
+        )
+    }
+}
+
 /// A line the terminal prints as it is: what a local command did.
 pub(crate) struct Said(pub(crate) String);
 
