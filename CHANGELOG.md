@@ -199,6 +199,9 @@ is cut.
   Who gains: a token for the Host with `membership.admin`, and the Host's recovery certificate, end one membership their Host holds as a member, of any kind; neither ends one the Host coordinates.
   Who loses: a caller without a credential, where `host.authz.public[]` grants `members.revoke` on `host`. Only the `development` profile accepts such a grant; it let anybody end the memberships this Host follows and allows nothing now, so a server configured with it, or with `members.revoke` on any selector outside `plane/control` and `plane/data`, is refused at start with a message that says why: remove it.
   On a Host that holds both sides of one membership, the side a call is about is the one its caller may act on, whatever order its spaces are in.
+- **A server of several spaces names on its health each membership whose Control Plane changed identity.**
+  `host status` and `/health` name, under `degraded: evidence_shipping`, the memberships that ship nothing because their Control Plane answers as another Host; on a server with more than one space that keeps memberships they named none.
+  They now name those of every space.
 
 ## [0.4.4] - 2026-12-30
 

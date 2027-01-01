@@ -421,8 +421,9 @@ impl HostApi {
     }
 
     /// `POST /host/v1/memberships/control/release`: ends every `control` membership this Host
-    /// holds as a member, of every side that follows a coordinator, its coordinator asked, `orphaned` when it does not acknowledge
-    /// (iteration 05, decision C10). Nothing recorded is deleted.
+    /// holds as a member, of every side that follows a coordinator, its coordinator asked,
+    /// `orphaned` when it does not acknowledge (iteration 05, decision C10). Nothing recorded is
+    /// deleted.
     pub async fn release_control(
         &self,
         actor: &Actor,
@@ -557,9 +558,10 @@ impl HostApi {
 
     /// Ships until no stream of the side `memberships` is behind its required subscriptions or
     /// `timeout` passed: those still behind. Another space's streams go to another coordinator,
-    /// which this replace leaves in force: they neither hold it back nor are abandoned by it. A Host whose identity a reset retired ships nothing, so every
-    /// stream behind stays so. Without the runtime's pause it judges after one pass, so a
-    /// stream behind then refuses the replace rather than waiting on nothing.
+    /// which this replace leaves in force: they neither hold it back nor are abandoned by it. A
+    /// Host whose identity a reset retired ships nothing, so every stream behind stays so. Without
+    /// the runtime's pause it judges after one pass, so a stream behind then refuses the replace
+    /// rather than waiting on nothing.
     pub(super) async fn drain_shipping(
         &self,
         memberships: &MembershipService,

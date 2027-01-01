@@ -3235,10 +3235,10 @@ impl HostApi {
                 return;
             }
         };
-        let changed = self
-            .memberships()
-            .map(|memberships| memberships.store.coordinators_changed())
-            .unwrap_or_default();
+        let changed: Vec<_> = self
+            .sides()
+            .flat_map(|side| side.store.coordinators_changed())
+            .collect();
         let lifecycle = self.health.lifecycle();
         if refused.is_empty() && changed.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, EVIDENCE_SHIPPING);

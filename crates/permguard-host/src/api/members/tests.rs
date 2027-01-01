@@ -2599,6 +2599,83 @@ async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_heal
     assert!(degraded(&api).is_none(), "restored once it answers again");
 }
 
+/// BUG-0164, on a Host where two spaces each follow their own Control Plane: the health names the
+/// membership whose coordinator answers as another Host whichever space holds it, both when both
+/// do, and is restored once neither does.
+#[tokio::test]
+async fn a_changed_coordinator_is_named_on_health_for_every_space_of_the_host() {
+    const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
+
+    let root = scratch("members-changed-sides");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let engine = Arc::new(Refusing::default()) as Arc<dyn crate::composition::StreamShipping>;
+    let data = Arc::clone(&api.memberships[0]);
+    let now = permguard_core::time::unix_now();
+    let held: Vec<(Host, [u8; 16])> = [0x44, 0x45]
+        .into_iter()
+        .map(|id| {
+            let coordinator = Host::new(&format!("members-changed-sides-c{id}"));
+            let member = Host::new(&format!("members-changed-sides-m{id}"));
+            let pending = crate::membership::tests::pending_of(
+                id,
+                &coordinator,
+                &member,
+                vec![decisions("plane/data/*")],
+            );
+            member
+                .store
+                .join(&Applying::for_tests(id), &pending, now)
+                .expect("joined");
+            (member, pending.membership_id)
+        })
+        .collect();
+    api.memberships = held
+        .iter()
+        .zip([(0x31, crate::api::testing::DATA_PLANE), (0x32, SHOP)])
+        .map(|((member, _), (plane, identifier))| {
+            Arc::new(MembershipService {
+                space: crate::spaces::Space::new(
+                    permguard_host_core::ids::PlaneId::from_bytes([plane; 16]),
+                    permguard_core::identifier::PermguardId::parse(identifier)
+                        .expect("an identifier"),
+                )
+                .expect("a space"),
+                store: Arc::clone(&member.store),
+                contracts: Arc::clone(&data.contracts),
+                connector: None,
+                control: None,
+                appraisal: crate::membership::appraisal::tests::appraisal(),
+                live: Arc::default(),
+                shipping: Some(Arc::clone(&engine)),
+                importing: None,
+            })
+        })
+        .collect();
+    api.shipping = Some(engine);
+
+    for changed in [[false, true], [true, true], [true, false], [false, false]] {
+        for ((member, id), changed) in held.iter().zip(changed) {
+            member.store.note_coordinator_changed(id, changed);
+        }
+        api.ship_due().await;
+        let reason = api
+            .status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == EVIDENCE_SHIPPING)
+            .map(|held| held.reason)
+            .unwrap_or_default();
+        for ((_, id), changed) in held.iter().zip(changed) {
+            assert_eq!(
+                reason.contains(&Uuid::from_bytes(*id).to_string()),
+                changed,
+                "{changed}: {reason}"
+            );
+        }
+    }
+}
+
 /// Iteration 05, decision C6: a `control` membership the Host ignores is named on health with
 /// its coordinator, `degraded: membership_conflict`, and its mirrors are said to end; a Host
 /// running a Control Plane names every remote one; restored once none is held.
