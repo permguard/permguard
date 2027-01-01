@@ -11,6 +11,7 @@
 //! | `tenant_revision`        | the revision of the tenant                                  |
 //! | `all`, `of_tenant`, `get` | its items, by `<tenant>/<name>`                            |
 //! | `change`                 | one change of it, inside the operation `applying` names     |
+//! | `past_one_change`        | what it takes at once: on a volume, one frame of a journal  |
 //! | `operation`              | the revision an operation produced, for recovery            |
 
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::OperationId;
 
 use super::{IdentitySource, SourceRef};
-use crate::ports::{BackendError, IdentitySourceRegistry, IdentitySourcesChange};
+use crate::ports::{BackendError, Heavy, IdentitySourceRegistry, IdentitySourcesChange};
 use crate::state::{Table, Written};
 
 /// The sources in a table of the Authority Plane's state.
@@ -33,6 +34,20 @@ impl LocalSources {
     pub fn new(table: Arc<dyn Table<IdentitySource>>) -> Self {
         Self { table }
     }
+}
+
+/// What `change` writes of the table.
+fn items(change: IdentitySourcesChange) -> Vec<Written<IdentitySource>> {
+    let removed = change
+        .removed
+        .into_iter()
+        .map(|source| Written::removed(source.key(), Some(source.tenant)));
+    change
+        .written
+        .into_iter()
+        .map(Written::put)
+        .chain(removed)
+        .collect()
 }
 
 impl IdentitySourceRegistry for LocalSources {
@@ -65,17 +80,18 @@ impl IdentitySourceRegistry for LocalSources {
         by: &str,
         now: u64,
     ) -> Result<u64, BackendError> {
-        let mut items: Vec<Written<IdentitySource>> =
-            change.written.into_iter().map(Written::put).collect();
-        items.extend(
-            change
-                .removed
-                .into_iter()
-                .map(|source| Written::removed(source.key(), Some(source.tenant))),
-        );
         self.table
-            .change(applying, items, by, now)
+            .change(applying, items(change), by, now)
             .map(|revised| revised.revision)
+            .map_err(BackendError::from)
+    }
+
+    fn past_one_change(
+        &self,
+        change: &IdentitySourcesChange,
+    ) -> Result<Option<Heavy>, BackendError> {
+        self.table
+            .past_one_change(&items(change.clone()))
             .map_err(BackendError::from)
     }
 

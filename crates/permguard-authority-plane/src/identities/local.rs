@@ -11,6 +11,7 @@
 //! | `covering`          | by the terms of every key that could cover the identifier, [`subject::candidates`] |
 //! | `of_tenant`         | the items filed under the tenant                                               |
 //! | a tenant's revision | the table's revision of the tenant                                             |
+//! | `past_one_change`   | what the table takes at once: on a volume, one frame of a journal              |
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::OperationId;
 
 use super::{Identity, IdentityRef};
-use crate::ports::{BackendError, IdentitiesChange, IdentityDirectory};
+use crate::ports::{BackendError, Heavy, IdentitiesChange, IdentityDirectory};
 use crate::state::{Table, Written};
 use crate::subject;
 
@@ -33,6 +34,20 @@ impl LocalDirectory {
     pub fn new(table: Arc<dyn Table<Identity>>) -> Self {
         Self { table }
     }
+}
+
+/// What `change` writes of the table.
+fn items(change: IdentitiesChange) -> Vec<Written<Identity>> {
+    let removed = change
+        .removed
+        .into_iter()
+        .map(|removed| Written::removed(removed.to_string(), Some(removed.tenant)));
+    change
+        .written
+        .into_iter()
+        .map(Written::put)
+        .chain(removed)
+        .collect()
 }
 
 impl IdentityDirectory for LocalDirectory {
@@ -76,18 +91,17 @@ impl IdentityDirectory for LocalDirectory {
         by: &str,
         now: u64,
     ) -> Result<u64, BackendError> {
-        let mut items: Vec<Written<Identity>> =
-            change.written.into_iter().map(Written::put).collect();
-        items.extend(
-            change
-                .removed
-                .into_iter()
-                .map(|removed| Written::removed(removed.to_string(), Some(removed.tenant))),
-        );
+        let items = items(change);
         if items.is_empty() {
             return self.revision();
         }
         Ok(self.table.change(applying, items, by, now)?.revision)
+    }
+
+    fn past_one_change(&self, change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError> {
+        self.table
+            .past_one_change(&items(change.clone()))
+            .map_err(BackendError::from)
     }
 
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {

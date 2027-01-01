@@ -46,6 +46,7 @@ use permguard_objects::cbor::Value;
 
 use super::{Item, Revised, StateError, Table, Written, applied, named, placed, tenants};
 use crate::cbor::{self, RecordError};
+use crate::ports::Heavy;
 use crate::tenants::{TenantJournals, merge};
 
 const JOURNAL: &str = "journal";
@@ -60,6 +61,10 @@ impl From<RecordError> for StateError {
         Self::Unavailable(error.to_string())
     }
 }
+
+/// The bytes of a frame around its items at most: its revision, its time, its operation and who
+/// made it, an identifier.
+const AROUND_ITEMS: usize = 1024;
 
 impl From<permguard_host_core::storage::StorageError> for StateError {
     fn from(error: permguard_host_core::storage::StorageError) -> Self {
@@ -420,6 +425,22 @@ impl<T: Item> FileTable<T> {
     }
 }
 
+/// A change of `bytes` bytes, past what one frame takes.
+fn heavy(bytes: usize) -> Heavy {
+    Heavy {
+        bytes,
+        most: cbor::MAX_RECORD_BYTES,
+    }
+}
+
+/// The items of `items` that are `tenant`'s.
+fn of<T>(items: &[Written<T>], tenant: Tenant) -> Vec<&Written<T>> {
+    items
+        .iter()
+        .filter(|written| written.tenant == Some(tenant))
+        .collect()
+}
+
 /// The value of each item of `items`, as a frame keeps it.
 fn encoded<T: Item>(items: &[&Written<T>]) -> Result<Vec<Framed>, StateError> {
     items
@@ -507,26 +528,30 @@ impl<T: Item> Table<T> for FileTable<T> {
         state.drawn = revision;
         let touched = tenants(&items);
         let frame = |of: &[&Written<T>]| -> Result<Vec<u8>, StateError> {
-            Ok(Change {
+            let change = Change {
                 revision,
                 at: now,
                 by: by.to_owned(),
                 operation_id,
                 items: encoded(of)?,
-            }
-            .encode()?)
+            };
+            change.encode().map_err(|error| match error {
+                // Refused, never in doubt: no frame of the change is appended before each encodes.
+                RecordError::TooLarge(bytes) => StateError::Invalid(heavy(bytes).to_string()),
+                error => error.into(),
+            })
         };
         match &mut *journals {
             Journals::Space(journal) => {
                 journal.append(FRAME_CHANGE, &frame(&items.iter().collect::<Vec<_>>())?)?;
             }
             Journals::Tenants { tenants, commits } => {
-                for tenant in &touched {
-                    let of: Vec<&Written<T>> = items
-                        .iter()
-                        .filter(|written| written.tenant == Some(*tenant))
-                        .collect();
-                    tenants.append(*tenant, FRAME_CHANGE, &frame(&of)?)?;
+                let frames = touched
+                    .iter()
+                    .map(|tenant| Ok((*tenant, frame(&of(&items, *tenant))?)))
+                    .collect::<Result<Vec<_>, StateError>>()?;
+                for (tenant, frame) in frames {
+                    tenants.append(tenant, FRAME_CHANGE, &frame)?;
                 }
                 commits.append(
                     FRAME_COMMIT,
@@ -542,6 +567,32 @@ impl<T: Item> Table<T> for FileTable<T> {
         Ok(Revised {
             revision: state.revision,
         })
+    }
+
+    fn past_one_change(&self, items: &[Written<T>]) -> Result<Option<Heavy>, StateError> {
+        let parts: Vec<Vec<&Written<T>>> =
+            match &*self.journals.lock().unwrap_or_else(PoisonError::into_inner) {
+                Journals::Space(_) => vec![items.iter().collect()],
+                Journals::Tenants { .. } => tenants(items)
+                    .into_iter()
+                    .map(|tenant| of(items, tenant))
+                    .collect(),
+            };
+        for part in parts {
+            let change = Change {
+                revision: 0,
+                at: 0,
+                by: "-".repeat(AROUND_ITEMS),
+                operation_id: None,
+                items: encoded(&part)?,
+            };
+            match change.encode() {
+                Ok(_) => {}
+                Err(RecordError::TooLarge(bytes)) => return Ok(Some(heavy(bytes))),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
     }
 
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, StateError> {
@@ -689,6 +740,39 @@ mod tests {
             )
             .expect("written");
         assert_eq!(revised.revision, 3);
+    }
+
+    /// D-050: a change past what one frame takes is refused, never in doubt, whichever tenant's part
+    /// is the heavy one: no frame of it is appended, and the table says so before it is asked.
+    #[test]
+    fn a_change_past_one_frame_is_refused_and_appends_nothing() {
+        let dir = scratch("past-one-frame");
+        let (table, _) =
+            FileTable::<Thing>::of_tenants(&dir, "things", Options::default()).expect("opens");
+        let heavy = "x".repeat(cbor::MAX_RECORD_BYTES);
+        let light = || Written::put(Thing::new("a", Some(Tenant::Platform), &[]));
+        let change = || {
+            vec![
+                light(),
+                Written::put(Thing::new("b", Some(crate::test_account()), &[&heavy])),
+            ]
+        };
+        assert_eq!(table.past_one_change(&[light()]).expect("read"), None);
+        let past = table
+            .past_one_change(&change())
+            .expect("read")
+            .expect("past it");
+        assert!(past.bytes > past.most && past.most == cbor::MAX_RECORD_BYTES);
+        let refused = table.change(None, change(), "t", 1);
+        assert!(
+            matches!(&refused, Err(StateError::Invalid(why)) if why.contains("in two")),
+            "{refused:?}"
+        );
+        assert_eq!(table.revision().expect("read"), 0);
+        drop(table);
+        let (journals, _) =
+            TenantJournals::open(&dir, "things", Options::default()).expect("opens");
+        assert!(journals.frames().expect("read").is_empty());
     }
 
     /// A change a crash interrupted, its items in a tenant's journal and no commit, is never

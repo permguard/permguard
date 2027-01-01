@@ -466,6 +466,24 @@ fn governing(identity: &Identity) -> (&Subject, &Vec<SourceRef>, IdentityState, 
     )
 }
 
+/// What the identities `after` write and remove of those `before`.
+fn between(before: &[Identity], after: &[Identity]) -> IdentitiesChange {
+    let was = identities::by_reference(before);
+    let is = identities::by_reference(after);
+    IdentitiesChange {
+        written: is
+            .iter()
+            .filter(|(reference, identity)| was.get(*reference) != Some(*identity))
+            .map(|(_, identity)| (*identity).clone())
+            .collect(),
+        removed: was
+            .keys()
+            .filter(|reference| !is.contains_key(*reference))
+            .cloned()
+            .collect(),
+    }
+}
+
 impl Authority {
     // ---- who and what ----------------------------------------------------------------------
 
@@ -747,6 +765,10 @@ impl Authority {
         .map_err(refusal)?;
         self.fits_published((&sources, before), (&sources, after))
             .map_err(ChangeError::Invalid)?;
+        // Before anything of the change is written: on a volume, one frame of the tenant's journal.
+        if let Some(heavy) = self.identities.past_one_change(&between(before, after))? {
+            return Err(ChangeError::Invalid(heavy.to_string()));
+        }
         Ok(checked)
     }
 
@@ -2389,18 +2411,7 @@ impl Authority {
     ) -> Result<Wrote, Failure<ChangeError>> {
         let was = identities::by_reference(before);
         let is = identities::by_reference(&plan.after);
-        let mut written: Vec<Identity> = Vec::new();
-        let mut removed: Vec<IdentityRef> = Vec::new();
-        for (reference, identity) in &is {
-            if was.get(reference) != Some(identity) {
-                written.push((*identity).clone());
-            }
-        }
-        for reference in was.keys() {
-            if !is.contains_key(reference) {
-                removed.push(reference.clone());
-            }
-        }
+        let IdentitiesChange { written, removed } = between(before, &plan.after);
         // A change that changes nothing writes nothing, takes no number and revokes nothing.
         if written.is_empty()
             && removed.is_empty()

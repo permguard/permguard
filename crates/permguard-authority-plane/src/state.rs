@@ -40,6 +40,8 @@ use permguard_host_core::ids::OperationId;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::ports::Heavy;
+
 pub mod files;
 pub mod postgres;
 #[cfg(any(test, feature = "test-support"))]
@@ -167,6 +169,13 @@ pub trait Table<T: Item>: Send + Sync + std::fmt::Debug {
         by: &str,
         now: u64,
     ) -> Result<Revised, StateError>;
+
+    /// Whether the table takes `items` in one change: none, or what they weigh and the most it
+    /// takes. Only a volume bounds one, by the frame it journals.
+    fn past_one_change(&self, items: &[Written<T>]) -> Result<Option<Heavy>, StateError> {
+        let _ = items;
+        Ok(None)
+    }
 
     /// The revision `operation_id` produced and what it named, when the table holds it: what
     /// recovery of the mutation journal reads.

@@ -28,6 +28,8 @@ pub(crate) mod revocations;
 #[cfg(test)]
 mod spiffe;
 #[cfg(test)]
+mod weights;
+#[cfg(test)]
 mod witnessed;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

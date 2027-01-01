@@ -1127,6 +1127,8 @@ impl Authority {
                 changes,
             });
         }
+        // No plan is made, nor spent, for a change the store would not take.
+        self.fits_one_change(&written).map_err(super::refusal_of)?;
         let approved = self.dual_controlled(
             actor,
             Controlled {
@@ -1342,6 +1344,7 @@ impl Authority {
             }
             after.insert(source.reference().key(), source.clone());
         }
+        self.fits_one_change(written)?;
         let after: Vec<IdentitySource> = after.into_values().collect();
         check::one_source_each(written, &after, &self.kinds, readable).map_err(invalid_source)?;
         let held_by_tenant = after
@@ -1389,6 +1392,18 @@ impl Authority {
             after,
             tenant_revision,
         })
+    }
+
+    /// Refuses a change that writes more of the sources than the store takes at once, before
+    /// anything of it is written: on a volume, one frame of the tenant's journal.
+    fn fits_one_change(&self, written: &[IdentitySource]) -> Result<(), ChangeError> {
+        let heavy = self
+            .identity_sources
+            .past_one_change(&IdentitySourcesChange {
+                written: written.to_vec(),
+                removed: Vec::new(),
+            })?;
+        heavy.map_or(Ok(()), |heavy| Err(ChangeError::Invalid(heavy.to_string())))
     }
 
     /// Checks that `source`, an `oidc` source whose `tls.anchor` this change gives or changes

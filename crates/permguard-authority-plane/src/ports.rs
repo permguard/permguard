@@ -61,6 +61,24 @@ impl std::fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
+/// What a change weighs, in a backend that takes no more than `most` bytes at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heavy {
+    pub bytes: usize,
+    pub most: usize,
+}
+
+impl std::fmt::Display for Heavy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the change weighs {} bytes in the store, past the {} bytes it takes at once: make it \
+             in two, each writing a part of it",
+            self.bytes, self.most
+        )
+    }
+}
+
 /// The local store's refusals are the local backends' own.
 impl From<crate::state::StateError> for BackendError {
     fn from(error: crate::state::StateError) -> Self {
@@ -120,6 +138,14 @@ pub trait IdentityDirectory: Send + Sync {
         now: u64,
     ) -> Result<u64, BackendError>;
 
+    /// Whether the backend takes `change` at once: none, or what it weighs and the most it takes,
+    /// read before anything of the change is written, so a change past it is refused whole. A
+    /// backend that bounds no change keeps this answer.
+    fn past_one_change(&self, change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError> {
+        let _ = change;
+        Ok(None)
+    }
+
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError>;
@@ -158,6 +184,17 @@ pub trait IdentitySourceRegistry: Send + Sync {
         by: &str,
         now: u64,
     ) -> Result<u64, BackendError>;
+
+    /// Whether the backend takes `change` at once: none, or what it weighs and the most it takes,
+    /// read before anything of the change is written, so a change past it is refused whole, and an
+    /// export its `apply` would not write. A backend that bounds no change keeps this answer.
+    fn past_one_change(
+        &self,
+        change: &IdentitySourcesChange,
+    ) -> Result<Option<Heavy>, BackendError> {
+        let _ = change;
+        Ok(None)
+    }
 
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.
