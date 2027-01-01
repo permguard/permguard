@@ -5177,3 +5177,98 @@ fn a_chain_without_its_certificate_is_refused() {
         stderr(&output)
     );
 }
+
+/// An object that could be written in part, or only up to its flush, fails the command and says so
+/// on the diagnostics (ISO-013); one written whole is, byte for byte, what it was. A pipe its reader
+/// closed is no failure: it had what it wanted.
+#[cfg(unix)]
+#[test]
+fn iso_013_an_object_written_in_part_or_never_flushed_fails_the_command() {
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
+
+    let dir = scratch("objects-partial-output");
+    write_sources(&dir);
+    // Longer than a socket holds unread, so its first bytes are written before one is refused.
+    let values: Vec<String> = (0..9_000)
+        .map(|n| format!("  \"{n}-{}\"", "x".repeat(100)))
+        .collect();
+    let long = format!(
+        "@alias(\"long\")\npermit(principal, action, resource)\nwhen {{ [\n{}\n].contains(context.a) }};",
+        values.join(",\n")
+    );
+    std::fs::write(dir.join("app/long.cedar"), long).expect("the policy writes");
+    // Shorter than what the output buffers, with no line end: only its flush writes it.
+    let short = "@alias(\"short\") permit(principal, action == Action::\"s\", resource);";
+    std::fs::write(dir.join("app/short.cedar"), short).expect("the policy writes");
+    assert!(run(&dir, &["init", "cli-test"]).status.success());
+    let refreshed = run(&dir, &["refresh"]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    let list = run(&dir, &["-o", "json", "objects", "list"]);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
+    let labelled = |label: &str| {
+        let objects = parsed["objects"].as_array().expect("objects");
+        let object = objects.iter().find(|object| object["label"] == label);
+        let digest = object.expect("the policy's blob")["digest"].as_str();
+        digest.expect("a digest").to_owned()
+    };
+    let long_blob = labelled("app/long.cedar (long)");
+    let short_blob = labelled("app/short.cedar (short)");
+    assert_eq!(
+        run(&dir, &["objects", "cat", &short_blob, "--content"]).stdout,
+        short.as_bytes(),
+        "written whole, byte for byte"
+    );
+
+    let cat = |blob: &str, view: &str, output: std::os::fd::OwnedFd| {
+        permguard()
+            .arg("-w")
+            .arg(&dir)
+            .args(["objects", "cat", blob, view])
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .env("NO_COLOR", "1")
+            .stdout(std::process::Stdio::from(output))
+            .output()
+            .expect("runs")
+    };
+    // A socket nobody reads that never waits: it takes what it has room for, then refuses.
+    let unread = || {
+        let (reader, output) = UnixStream::pair().expect("a pair");
+        output.set_nonblocking(true).expect("never waits");
+        (reader, output)
+    };
+    let failed = |output: &Output, what: &str| {
+        assert_eq!(output.status.code(), Some(70), "{what}: {}", stderr(output));
+        assert!(
+            stderr(output).contains("writing the output"),
+            "{what}: {}",
+            stderr(output)
+        );
+    };
+    for view in ["--raw", "--content", "--human"] {
+        let whole = run(&dir, &["objects", "cat", &long_blob, view]).stdout;
+        let (mut reader, output) = unread();
+        failed(&cat(&long_blob, view, output.into()), view);
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).expect("what it took");
+        assert!(
+            !taken.is_empty() && taken.len() < whole.len() && whole.starts_with(&taken),
+            "{view}: {} bytes of {} were taken",
+            taken.len(),
+            whole.len()
+        );
+
+        let (reader, closed) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let output = cat(&long_blob, view, closed.into());
+        assert!(output.status.success(), "{view}: {}", stderr(&output));
+        assert_eq!(stderr(&output), "", "{view}: nothing to say");
+    }
+
+    // Full before the command starts, so the flush of what it buffered is refused.
+    let (_reader, output) = unread();
+    let mut filling = output.try_clone().expect("the same socket");
+    while std::io::Write::write(&mut filling, &[0; 1024]).is_ok() {}
+    while std::io::Write::write(&mut filling, &[0; 1]).is_ok() {}
+    failed(&cat(&short_blob, "--content", output.into()), "the flush");
+}
