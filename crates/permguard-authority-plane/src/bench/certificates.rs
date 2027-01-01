@@ -9,7 +9,9 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+use super::revocations::{fact_uint, replayed};
 use super::*;
+use crate::identity_sources::settings::MAX_CRL_BYTES;
 use crate::revocations::Revoked;
 use crate::tokens::{Listed, SeenCertificate};
 use permguard_host_core::x509;
@@ -921,91 +923,174 @@ fn sec_008_a_crl_written_beside_an_issue_denies_the_key_of_its_certificate() {
     assert_eq!(valid_tokens(&bench, DP), 0, "its token ends");
 }
 
-/// A thousand keys denied by one CRL, in one change: one number of the space's `security_seq`, a
-/// record each and the source's; the time it takes is printed.
+/// `at` as a CRL lists a serial: the shortest octets DER writes it in, lower-case hex, the sign
+/// octet before a first bit set.
+fn serial_of(at: u64) -> String {
+    let bytes: Vec<u8> = at
+        .to_be_bytes()
+        .into_iter()
+        .skip_while(|byte| *byte == 0)
+        .collect();
+    let sign = if bytes[0] >= 0x80 { "00" } else { "" };
+    format!("{sign}{}", permguard_core::encoding::hex(&bytes))
+}
+
+/// The certificates numbered 1 to `count` of `ca`, each of its own key, recorded under the source
+/// `source` of `platform`.
+fn recorded_of(ca: &Ca, source: &str, count: u64) -> Vec<SeenCertificate> {
+    let (model, _) = ca.issue(DP);
+    let proof = proof_of(&model, ca);
+    let issuer_key = &proof.path[0].issuer_key;
+    (1..=count)
+        .map(|at| SeenCertificate {
+            source: format!("platform/{source}"),
+            certificate: format!("x5t-{issuer_key}-{at}"),
+            issuer_key: issuer_key.clone(),
+            serial: serial_of(at),
+            // As long as a thumbprint is.
+            key: Some(format!("{at:0>43}").replacen("000000", &issuer_key[..6], 1)),
+            until: proof.not_after,
+        })
+        .collect()
+}
+
+/// A thousand keys denied by one CRL, in one change: one number of the space's `security_seq`, and
+/// a record for as many keys as one carries, which a replay reads back whole; the time it takes is
+/// printed.
 #[test]
 fn sec_008_a_crl_of_a_thousand_certificates_denies_their_keys_in_one_change() {
     const KEYS: u64 = 1_000;
 
     let bench = bench("crl-thousand");
-    let (model, _) = bench.ca.issue(DP);
-    let proof = proof_of(&model, &bench.ca);
-    for at in 1..=KEYS {
-        // A serial as DER writes it: the sign octet before a first bit set.
-        let bytes: Vec<u8> = at
-            .to_be_bytes()
-            .into_iter()
-            .skip_while(|byte| *byte == 0)
-            .collect();
-        let mut serial = permguard_core::encoding::hex(&bytes);
-        if bytes[0] >= 0x80 {
-            serial.insert_str(0, "00");
-        }
-        bench
-            .tokens
-            .issue(
-                crate::tokens::TokenDraft {
-                    details: vec![AuthorizationDetail::own_identity(None)],
-                    expires_at: now() + 600,
-                    seen: Some(SeenCertificate {
-                        source: "platform/acme-ca".to_owned(),
-                        certificate: format!("x5t-{at}"),
-                        issuer_key: proof.path[0].issuer_key.clone(),
-                        serial,
-                        key: Some(format!("jkt-{at}")),
-                        until: proof.not_after,
-                    }),
-                    ..crate::tokens::TokenDraft::default()
-                },
-                now(),
-            )
-            .expect("recorded");
-    }
+    let recorded = recorded_of(&bench.ca, "acme-ca", KEYS);
+    bench.tokens.seed(recorded.clone());
     let crl = serde_json::json!([{ "pem": bench.ca.crl_pem_listing(KEYS) }]);
     let started = std::time::Instant::now();
     rewrite(&bench, "acme-ca", holding(&[&bench.ca], Some(crl)));
     println!("{KEYS} keys denied by one CRL in {:?}", started.elapsed());
     assert_eq!(denied(&bench).len() as u64, KEYS);
 
-    let records = |action: &str| {
-        let mut found = Vec::new();
-        let mut after = None;
-        loop {
-            let page = bench
-                .trail
-                .read(
-                    permguard_host::audit::Class::Security,
-                    "plane/authority",
-                    &permguard_host::audit::query::Query {
-                        cursor: after,
-                        ..Default::default()
-                    },
-                )
-                .expect("read");
-            found.extend(
-                page.records
-                    .into_iter()
-                    .filter(|record| record.action == action),
-            );
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return found,
-            }
-        }
-    };
-    let numbers: std::collections::BTreeSet<u64> =
-        records(crate::authority::actions::REVOCATION_RECORDED)
-            .iter()
-            .map(|record| match record.facts.get("security_number") {
-                Some(permguard_host::audit::record::FactValue::Uint(number)) => *number,
-                other => panic!("a number: {other:?}"),
-            })
-            .collect();
-    assert_eq!(numbers.len(), 1, "one change");
+    let records = bench.recorded(
+        "plane/authority",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
     assert_eq!(
-        records(crate::authority::actions::REVOCATION_RECORDED).len() as u64,
-        KEYS,
-        "a record each"
+        records.len(),
+        1_000_usize.div_ceil(crate::revocations::KEYS_A_RECORD),
+        "not one a key"
+    );
+    let numbers: std::collections::BTreeSet<u64> = records
+        .iter()
+        .map(|record| fact_uint(record, "security_number"))
+        .collect();
+    assert_eq!(numbers.len(), 1, "one change");
+    let parts: Vec<(u64, u64)> = records
+        .iter()
+        .map(|record| (fact_uint(record, "part"), fact_uint(record, "parts")))
+        .collect();
+    assert_eq!(parts, [(2, 5), (3, 5), (4, 5), (5, 5)], "past the source's");
+    let carried: std::collections::BTreeSet<String> = records
+        .iter()
+        .flat_map(|record| replayed(record).revoked())
+        .map(|revoked| match revoked {
+            Revoked::Key { thumbprint, .. } => thumbprint,
+            other => panic!("a key: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        carried,
+        recorded.into_iter().filter_map(|seen| seen.key).collect(),
+        "every key, and no other"
+    );
+}
+
+/// No CRL is refused for how many keys it denies: a source whose sixteen CRLs, each as large as
+/// one may be, deny more than one frame of a volume's journal holds, sixteen mebibytes, is written,
+/// and every key is denied. How long the change takes, a `/token` asked beside it waits, and one
+/// takes once the CRLs are held, on a certificate of another CA and of one of theirs, is printed.
+#[test]
+fn sec_008_crls_that_deny_more_than_a_frame_holds_are_written() {
+    const CAS: usize = 16;
+    /// What one CRL lists: as many entries as 256 KiB hold.
+    const LISTED: u64 = 12_470;
+    /// Of those, the certificates that got a token.
+    const EACH: u64 = 6_000;
+    // As long a name as a source may have: each key denied names it.
+    let name = format!("corporate-{}", "a".repeat(53));
+
+    let bench = bench("crl-past-a-frame");
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    // One the source admits that is no Plane's: the sources of those are published, in a document
+    // of one mebibyte.
+    let workload =
+        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
+    bench.seed(identity_admitting(
+        workload,
+        &name,
+        &[(
+            DP,
+            &["evaluator@plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*"],
+        )],
+    ));
+    let asked = Bench::certified(&bench.ca, DP, Some(CP));
+    let cas: Vec<Ca> = (0..CAS)
+        .map(|at| Ca::new(&format!("corporate CA {at}"), None))
+        .collect();
+    let of: Vec<&Ca> = cas.iter().collect();
+    bench.trust(&x509_source(Tenant::Platform, &name, &cas[0]));
+    for ca in &cas {
+        bench.tokens.seed(recorded_of(ca, &name, EACH));
+    }
+    let listings: Vec<String> = cas.iter().map(|ca| ca.crl_pem_listing(LISTED)).collect();
+    let octets = permguard_host_core::x509::pem_crl(&listings[0])
+        .expect("a CRL")
+        .len();
+    assert!(
+        (MAX_CRL_BYTES - 2_048..=MAX_CRL_BYTES).contains(&octets),
+        "a CRL of {octets} octets is not a full one"
+    );
+    let crls: serde_json::Value = listings
+        .iter()
+        .map(|pem| serde_json::json!({ "pem": pem }))
+        .collect();
+
+    let timed = |asked: &TokenRequest| {
+        let started = std::time::Instant::now();
+        bench.issue(asked).expect("issued");
+        started.elapsed()
+    };
+    let before = timed(&asked);
+    let (took, waited) = std::thread::scope(|scope| {
+        let change = scope.spawn(|| {
+            let started = std::time::Instant::now();
+            rewrite(&bench, &name, holding(&of, Some(crls)));
+            started.elapsed()
+        });
+        // Asked once the change is under way.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let waited = timed(&asked);
+        (change.join().expect("the change ends"), waited)
+    });
+    println!(
+        "{} keys denied by {CAS} CRLs of {LISTED} entries in {took:?}; a /token took {before:?} \
+         before, {waited:?} beside it, {:?} after it and {:?} on one of their certificates",
+        CAS as u64 * EACH,
+        timed(&asked),
+        timed(&Bench::certified(&cas[0], workload, Some(DP)))
+    );
+
+    let held = bench.authority.revocations().all().expect("read");
+    assert_eq!(held.len() as u64, CAS as u64 * EACH);
+    let bytes: usize = held
+        .iter()
+        .map(|revoked| serde_json::to_string(revoked).expect("JSON").len())
+        .sum();
+    assert!(
+        bytes > crate::cbor::MAX_RECORD_BYTES,
+        "{bytes} bytes fit one frame: the test proves nothing"
     );
 }
 
@@ -1197,6 +1282,14 @@ mod sec_042_on_postgresql {
         super::super::on_postgresql(
             "sec_008_a_crl_of_a_thousand_certificates_denies_their_keys_in_one_change_on_postgresql",
             super::sec_008_a_crl_of_a_thousand_certificates_denies_their_keys_in_one_change,
+        );
+    }
+
+    #[test]
+    fn sec_008_crls_that_deny_more_than_a_frame_holds_are_written_on_postgresql() {
+        super::super::on_postgresql(
+            "sec_008_crls_that_deny_more_than_a_frame_holds_are_written_on_postgresql",
+            super::sec_008_crls_that_deny_more_than_a_frame_holds_are_written,
         );
     }
 

@@ -102,18 +102,9 @@ fn of(name: &str) -> impl Fn(&IssuedToken) -> bool {
 /// given is one the engine built, a new operation at every call.
 pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&Applying<'_>));
 
-/// How a backend fills a source with certificates, as a suite asks it: each differs from the one
-/// given by its `certificate` and its `serial` alone, and they are as many as the number says. A
-/// token each would take the suite minutes.
-pub type Fill<'a, S> = &'a dyn Fn(&S, &SeenCertificate, usize);
-
 /// Runs every case, each on a store `make` has just made empty; `operate` runs what it is given
-/// inside one operation of the tokens' domain, and `fill` fills a source with certificates.
-pub fn run<S: TokenStore + ?Sized>(
-    make: &dyn Fn() -> Arc<S>,
-    operate: Operate<'_>,
-    fill: Fill<'_, S>,
-) {
+/// inside one operation of the tokens' domain.
+pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'_>) {
     an_operation_is_found(&*make(), operate);
     an_empty_store(&*make());
     a_token_draws_an_entry(&*make());
@@ -128,7 +119,7 @@ pub fn run<S: TokenStore + ?Sized>(
     a_certificate_is_kept_once(&*make());
     a_certificate_is_forgotten_at_its_end(&*make());
     a_certificate_outlives_the_tenant_and_the_lists(&*make());
-    a_full_source_refuses_a_new_certificate_alone(&*make(), fill);
+    a_full_source_refuses_a_new_certificate_alone(&*make());
 }
 
 /// The source, and the SHA-256 of the public key of the CA, the certificates of a case are of.
@@ -307,15 +298,20 @@ fn a_certificate_outlives_the_tenant_and_the_lists<S: TokenStore + ?Sized>(store
 /// A source that records as many certificates as it may gives a token on one recorded already, and
 /// refuses a new one with nothing written, while another source records; once its records end it
 /// records again.
-fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(
-    store: &S,
-    fill: Fill<'_, S>,
-) {
+fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(store: &S) {
     let recorded = seen(ACME_CA, "05");
     store
         .issue(certified("billing", &recorded), NOW)
         .expect("issued");
-    fill(store, &recorded, MAX_CERTIFICATES_PER_SOURCE - 2);
+    store.seed(
+        (0..MAX_CERTIFICATES_PER_SOURCE - 2)
+            .map(|at| SeenCertificate {
+                certificate: format!("filled-{at}"),
+                serial: format!("f{at:x}"),
+                ..recorded.clone()
+            })
+            .collect(),
+    );
     store
         .issue(certified("billing", &seen(ACME_CA, "06")), NOW)
         .expect("the last one it may record");

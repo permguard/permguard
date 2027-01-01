@@ -312,13 +312,14 @@ pub const REGISTRY: &[ActionSchema] = &[
         root: AUTHORITY,
         facts: &[
             ("revocation", FactType::Text(16)),
-            ("after", FactType::Text(4 * 1024)),
+            // The keys of one source's CRL, many a record.
+            ("after", FactType::Text(30 * 1024)),
             ("security_epoch", FactType::Uint),
             ("security_number", FactType::Uint),
             ("part", FactType::Uint),
             ("parts", FactType::Uint),
         ],
-        max_bytes: 16 * 1024,
+        max_bytes: 64 * 1024,
         phases: true,
     },
     ActionSchema {

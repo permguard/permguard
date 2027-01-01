@@ -133,14 +133,11 @@ impl Authority {
                 .certificate
                 .as_ref()
                 .map_or(&[][..], |certificate| &certificate.path);
-            if !path.is_empty() {
-                let of_tenant = held.iter().filter(|other| other.tenant == source.tenant);
-                if HeldCrls::of(of_tenant).revoke(source.tenant, path) {
-                    first.get_or_insert(refused(
-                        "a CRL held by a source of its tenant revokes a certificate of the chain",
-                    ));
-                    continue;
-                }
+            if HeldCrls::revoke(&held, source.tenant, path) {
+                first.get_or_insert(refused(
+                    "a CRL held by a source of its tenant revokes a certificate of the chain",
+                ));
+                continue;
             }
             // A JWT's `jti` is spent once its issuer's, whichever source admits it, and counted in
             // the bound of the source that admits it (step 8).

@@ -63,6 +63,10 @@ use crate::revocations::{Revocation, Revoked, Standing};
 use crate::tokens::IssuedToken;
 use permguard_host_core::spiffe;
 
+/// How many keys one change of the revocations denies: on a volume a change is one frame of its
+/// journal, which this many stay far below the bound of.
+const KEYS_A_CHANGE: usize = 10_000;
+
 /// The source of a change as the change's plan and its idempotency digest bind it: its `name`
 /// written even when the request gave none, which an answer leaves out. A plan held and a request
 /// made before a restart so stay the ones their caller asked.
@@ -1436,9 +1440,14 @@ impl Authority {
     }
 
     /// Writes the sources of `recorded`, each before and after, inside the change `applying`
-    /// names, `after` every source once it applies: the keys a CRL of `after` denies, each source's record whole before anything is
-    /// written, the change itself, then every token the state now revokes. Answers the sources'
-    /// revision and the tokens revoked.
+    /// names; `after` is every source of the Plane as the change leaves it. In order:
+    ///
+    /// 1. the record of each source, whole, and of the keys denied;
+    /// 2. the keys that a CRL of `after` denies;
+    /// 3. the sources themselves;
+    /// 4. the tokens the state now revokes.
+    ///
+    /// Answers the sources' revision and the tokens revoked.
     pub(super) fn write_sources(
         &self,
         applying: &Applying<'_>,
@@ -1503,7 +1512,9 @@ impl Authority {
 
     /// Writes the keys `denied`, inside the change `applying` names, before the sources it
     /// changes: a crash between the two leaves a key denied that the CRL revoked, never a CRL in
-    /// force whose key is not.
+    /// force whose key is not. They are written by [`KEYS_A_CHANGE`], so no CRL is refused for how
+    /// many keys it denies; a crash between two of those leaves the first ones denied, and the
+    /// change made again denies the rest.
     pub(super) fn deny_keys(
         &self,
         applying: &Applying<'_>,
@@ -1511,27 +1522,26 @@ impl Authority {
         by: &str,
         now: u64,
     ) -> Result<(), Failure<ChangeError>> {
-        if denied.is_empty() {
-            return Ok(());
+        for (at, keys) in denied.chunks(KEYS_A_CHANGE).enumerate() {
+            self.revocations
+                .change(
+                    // One operation names its first change: what recovery observes.
+                    (at == 0).then_some(applying),
+                    keys.iter()
+                        .cloned()
+                        .map(crate::state::Written::put)
+                        .collect(),
+                    by,
+                    now,
+                )
+                .map_err(state_failure)?;
         }
-        self.revocations
-            .change(
-                Some(applying),
-                denied
-                    .iter()
-                    .cloned()
-                    .map(crate::state::Written::put)
-                    .collect(),
-                by,
-                now,
-            )
-            .map(|_| ())
-            .map_err(state_failure)
+        Ok(())
     }
 
     /// Records each source a change writes, whole before and after, its certificates whole, and
-    /// each key its CRL denies, with the space's next `security_seq`, in the trail of the source's
-    /// tenant, before the change writes anything: a replay rebuilds it.
+    /// the keys its CRLs deny, many a record, with the space's next `security_seq`, in the trail of
+    /// the source's tenant, before the change writes anything: a replay rebuilds it.
     pub(super) fn record_sources(
         &self,
         applying: &Applying<'_>,
@@ -1541,6 +1551,7 @@ impl Authority {
         denied: &[Revoked],
     ) -> Result<(), Failure<ChangeError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
+        let denied = Revocation::of(denied);
         let parts = (changes.len() + denied.len()) as u64;
         for (part, (before, after)) in changes.iter().enumerate() {
             let encode = |source: &IdentitySource| {
@@ -1577,12 +1588,12 @@ impl Authority {
                 &facts,
             )?;
         }
-        for (part, revoked) in denied.iter().enumerate() {
+        for (part, revocation) in denied.iter().enumerate() {
             self.record_revocation(
                 applying,
                 principal,
                 &resource(),
-                &Revocation::from(revoked),
+                revocation,
                 taken,
                 (changes.len() + part) as u64 + 1,
                 parts,

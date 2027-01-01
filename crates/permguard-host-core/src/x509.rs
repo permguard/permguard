@@ -253,6 +253,13 @@ fn public_key_sha256(certificate: &X509Certificate<'_>) -> String {
     sha256_hex(certificate.public_key().raw)
 }
 
+/// Which CA the certificate `der` is of ([`IssuedCertificate::issuer_key`] of what it signed), when
+/// it reads.
+pub fn ca_key(der: &[u8]) -> Option<String> {
+    let (_, certificate) = X509Certificate::from_der(der).ok()?;
+    Some(public_key_sha256(&certificate))
+}
+
 /// What the CRL `crl` revokes, in the hands of a source that holds `anchors`, and `intermediate`
 /// when it says which CA below them signs it: what refuses a certificate at `/token`, marks the
 /// tokens given on it and denies its key (`req1-iam-community.md` Revocation). `None` for a CRL

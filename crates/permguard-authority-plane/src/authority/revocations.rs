@@ -297,7 +297,10 @@ impl Authority {
                     applying,
                     &principal,
                     &super::resource(),
-                    &Revocation::from(&item),
+                    &Revocation::Host {
+                        identifier: identifier.clone(),
+                        at: now,
+                    },
                 )?;
                 let revision = self
                     .revocations
@@ -413,18 +416,18 @@ impl Authority {
                         });
                     }
                 }
-                let parts = u64::try_from(written.len()).unwrap_or(u64::MAX);
                 if !written.is_empty() {
                     let taken = self.counter.next(applying).map_err(state_failure)?;
-                    for (part, item) in (1..).zip(&written) {
+                    let records = Revocation::of(&written);
+                    for (part, record) in (1..).zip(&records) {
                         self.record_revocation(
                             applying,
                             &principal,
                             &super::resource(),
-                            &Revocation::from(item),
+                            record,
                             taken,
                             part,
-                            parts,
+                            records.len() as u64,
                         )?;
                     }
                 }

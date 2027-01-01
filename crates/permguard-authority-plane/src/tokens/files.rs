@@ -21,9 +21,9 @@
 //! | 3     | `at`           | uint, seconds | every transition                            |
 //! | 4     | `by`           | text          | every transition: who made it               |
 //! | 5     | `operation_id` | bytes, 16     | optional: the security mutation that made it |
-//! | 6     | `list_id`      | bytes, 16     | every transition                            |
-//! | 7     | `index`        | uint          | `list.draw`, `token.issue`, `token.status`: the entry of the list |
-//! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`, `token.status`  |
+//! | 6     | `list_id`      | bytes, 16     | `list.open`, `list.draw`, `list.retire`, `token.issue` |
+//! | 7     | `index`        | uint          | `list.draw`, `token.issue`: the entry of the list |
+//! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`                  |
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
 //! | 10    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
 //! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`, `certificate.seen`: when it is forgotten |
@@ -37,6 +37,7 @@
 //! | 19    | `source_subject` | `{1 form, 2 value}`, optional | `token.issue`: the subject its Identity Source vouched for, its form `spiffe`, `uri`, `dns` or `subject` |
 //! | 20    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
 //! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`; `certificate.seen`: the SHA-256 of the public key of the CA that signed it, hex |
+//! | 22    | `entries`      | array of `{1 list_id, 2 index, 3 jti}` | `token.status`: every entry it marks, each with the token that drew it |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
@@ -140,13 +141,47 @@ pub struct TokenTransition {
     pub source_subject: Option<Subject>,
     pub assertion: Option<String>,
     pub issuer: Option<String>,
+    /// The entries a change marks, each with its token's `jti`.
+    pub entries: Option<Vec<Entry>>,
 }
+
+/// An entry of a list, and the token that drew it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    pub list_id: [u8; 16],
+    pub index: u64,
+    pub jti: [u8; 16],
+}
+
+/// How many entries one `token.status` marks: its frame is then far below the journal's bound, so
+/// a change that ends many tokens is written in few frames, each flushed once.
+const ENTRIES_A_TRANSITION: usize = 10_000;
 
 fn scope_value(scope: &AuthorizationDetail) -> Value {
     cbor::map(vec![
         (1, Some(cbor::texts(scope.actions.iter()))),
         (2, Some(Value::Text(scope.selector.to_string()))),
     ])
+}
+
+fn entry_value(entry: &Entry) -> Result<Value, RecordError> {
+    Ok(cbor::map(vec![
+        (1, Some(Value::Bytes(entry.list_id.to_vec()))),
+        (2, Some(cbor::uint(entry.index)?)),
+        (3, Some(Value::Bytes(entry.jti.to_vec()))),
+    ]))
+}
+
+fn entry_of(value: Value) -> Result<Entry, RecordError> {
+    let mut read = cbor::Labelled::new(value, 3)?;
+    let missing = |what: &str| RecordError::Malformed(format!("an entry names no {what}"));
+    let entry = Entry {
+        list_id: read.optional_id(1)?.ok_or_else(|| missing("list"))?,
+        index: read.uint(2)?,
+        jti: read.optional_id(3)?.ok_or_else(|| missing("token"))?,
+    };
+    read.finish()?;
+    Ok(entry)
 }
 
 fn scope_of(value: Value) -> Result<AuthorizationDetail, RecordError> {
@@ -216,11 +251,19 @@ impl TokenTransition {
             (19, self.source_subject.as_ref().map(subject_value)),
             (20, self.assertion.clone().map(Value::Text)),
             (21, self.issuer.clone().map(Value::Text)),
+            (
+                22,
+                self.entries
+                    .as_ref()
+                    .map(|entries| entries.iter().map(entry_value).collect::<Result<_, _>>())
+                    .transpose()?
+                    .map(Value::Array),
+            ),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 21)?;
+        let mut read = cbor::decode(bytes, 22)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -245,6 +288,9 @@ impl TokenTransition {
             source_subject: read.optional(19, subject_of)?,
             assertion: read.optional_text(20)?,
             issuer: read.optional_text(21)?,
+            entries: read
+                .optional_array(22, entry_of)?
+                .filter(|entries| !entries.is_empty()),
         };
         read.finish()?;
         Ok(transition)
@@ -637,6 +683,14 @@ impl TokenStore for FileTokens {
         Ok(self.read().spent.spending(source, issuer, jti, now))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn seed(&self, certificates: Vec<SeenCertificate>) {
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        for seen in certificates {
+            state.certificates.insert(seen);
+        }
+    }
+
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
         Ok(self
             .read()
@@ -661,7 +715,7 @@ impl TokenStore for FileTokens {
     ) -> Result<usize, TokenError> {
         let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let transitions: Vec<TokenTransition> = state
+        let entries: Vec<Entry> = state
             .tokens
             .values()
             .filter(|token| {
@@ -671,14 +725,20 @@ impl TokenStore for FileTokens {
                     && token.status != status::INVALID
                     && matches(token)
             })
+            .map(|token| Entry {
+                list_id: token.list_id,
+                index: token.index,
+                jti: token.jti,
+            })
+            .collect();
+        let transitions: Vec<TokenTransition> = entries
+            .chunks(ENTRIES_A_TRANSITION)
             .enumerate()
-            .map(|(position, token)| {
+            .map(|(position, entries)| {
                 let mut transition = TokenTransition::new(kinds::TOKEN_STATUS);
                 transition.at = now;
                 transition.by = by.to_owned();
-                transition.list_id = Some(token.list_id);
-                transition.index = Some(token.index);
-                transition.jti = Some(token.jti);
+                transition.entries = Some(entries.to_vec());
                 transition.status = Some(u64::from(status::INVALID));
                 // One operation names its first transition: what recovery observes.
                 if position == 0 {
@@ -687,11 +747,10 @@ impl TokenStore for FileTokens {
                 transition
             })
             .collect();
-        let changed = transitions.len();
-        if changed > 0 {
+        if !transitions.is_empty() {
             self.write(&mut journals, &mut state, transitions)?;
         }
-        Ok(changed)
+        Ok(entries.len())
     }
 
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError> {
@@ -893,6 +952,9 @@ fn on_lists(
     if transition.kind == kinds::CERTIFICATE_SEEN {
         return seen_of(state, transition);
     }
+    if transition.kind == kinds::TOKEN_STATUS {
+        return status_of(state, transition);
+    }
     let list_id = transition
         .list_id
         .ok_or_else(|| corrupt(format!("a `{}` names no list", transition.kind)))?;
@@ -943,52 +1005,64 @@ fn on_lists(
             list.latest_expiry = list.latest_expiry.max(expires_at);
             Uuid::from_bytes(list_id).to_string()
         }
-        kinds::TOKEN_STATUS => {
-            let jti = transition
-                .jti
-                .ok_or_else(|| corrupt("a status names no token".to_owned()))?;
-            let index = transition
-                .index
-                .and_then(|index| usize::try_from(index).ok())
-                .ok_or_else(|| corrupt("a status names no entry".to_owned()))?;
-            let value = transition
-                .status
-                .and_then(|value| u8::try_from(value).ok())
-                .filter(|value| matches!(*value, status::VALID | status::INVALID))
-                .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
-            let list = state.lists.get_mut(&list_id).ok_or_else(|| {
-                corrupt(format!(
-                    "the list {} is not held",
-                    Uuid::from_bytes(list_id)
-                ))
-            })?;
-            if index >= list.count {
-                return Err(corrupt(format!("the entry {index} was never drawn")));
-            }
-            if list
-                .list
-                .get(index)
-                .map_err(|error| corrupt(error.to_string()))?
-                == status::INVALID
-            {
-                return Err(corrupt(format!(
-                    "the token {} is invalid, which is terminal",
-                    Uuid::from_bytes(jti)
-                )));
-            }
-            list.list
-                .set(index, value)
-                .map_err(|error| corrupt(error.to_string()))?;
-            list.changed_at = at;
-            if let Some(token) = state.tokens.get_mut(&jti) {
-                token.status = value;
-            }
-            Uuid::from_bytes(jti).to_string()
-        }
         other => return Err(corrupt(format!("`{other}` is not a list transition"))),
     };
     if let Some(operation_id) = transition.operation_id {
         state.operations.insert(operation_id, (at, named));
+    }
+    Ok(())
+}
+
+/// Marks the entries one `token.status` names: each drawn, and not `INVALID` already, which is
+/// terminal. An operation names the first of them.
+fn status_of(state: &mut State, transition: &TokenTransition) -> Result<(), TokenError> {
+    let at = transition.revision;
+    let corrupt = |detail: String| {
+        TokenError::Invalid(format!("the lists' journal at revision {at}: {detail}"))
+    };
+    let value = transition
+        .status
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| matches!(*value, status::VALID | status::INVALID))
+        .ok_or_else(|| corrupt("a status names no value".to_owned()))?;
+    let entries = transition
+        .entries
+        .as_deref()
+        .ok_or_else(|| corrupt("a status names no entry".to_owned()))?;
+    for entry in entries {
+        let list = state.lists.get_mut(&entry.list_id).ok_or_else(|| {
+            corrupt(format!(
+                "the list {} is not held",
+                Uuid::from_bytes(entry.list_id)
+            ))
+        })?;
+        let index = usize::try_from(entry.index)
+            .ok()
+            .filter(|index| *index < list.count)
+            .ok_or_else(|| corrupt(format!("the entry {} was never drawn", entry.index)))?;
+        if list
+            .list
+            .get(index)
+            .map_err(|error| corrupt(error.to_string()))?
+            == status::INVALID
+        {
+            return Err(corrupt(format!(
+                "the token {} is invalid, which is terminal",
+                Uuid::from_bytes(entry.jti)
+            )));
+        }
+        list.list
+            .set(index, value)
+            .map_err(|error| corrupt(error.to_string()))?;
+        list.changed_at = at;
+        if let Some(token) = state.tokens.get_mut(&entry.jti) {
+            token.status = value;
+        }
+    }
+    if let (Some(operation_id), Some(first)) = (transition.operation_id, entries.first()) {
+        state
+            .operations
+            .insert(operation_id, (at, Uuid::from_bytes(first.jti).to_string()));
     }
     Ok(())
 }
@@ -1488,12 +1562,12 @@ mod tests {
             (2, Some(Value::Int(0))),
             (3, Some(Value::Int(0))),
             (4, Some(Value::Text("authority".to_owned()))),
-            (22, Some(Value::Text("jti".to_owned()))),
+            (23, Some(Value::Text("jti".to_owned()))),
         ]);
         let refused = TokenTransition::decode(&cbor::encode(&bytes).expect("encoded"))
-            .expect_err("label 22 is no label of a transition");
+            .expect_err("label 23 is no label of a transition");
         assert!(
-            refused.to_string().contains("unknown label 22"),
+            refused.to_string().contains("unknown label 23"),
             "{refused}"
         );
         assert_eq!(
@@ -1515,16 +1589,6 @@ mod tests {
                 tokens
             },
             &|work| operating.run(super::super::DOMAIN, work),
-            &|tokens, one, count| {
-                let mut state = tokens.state.write().unwrap_or_else(PoisonError::into_inner);
-                for at in 0..count {
-                    state.certificates.insert(SeenCertificate {
-                        certificate: format!("filled-{at}"),
-                        serial: format!("f{at:x}"),
-                        ..one.clone()
-                    });
-                }
-            },
         );
     }
 
@@ -1573,6 +1637,36 @@ mod tests {
                     .kind
             })
             .collect()
+    }
+
+    /// What one change revokes is one frame, flushed once, however many tokens it ends and lists
+    /// hold them: a CRL that denies thousands of keys does not hold `/token` a flush for each.
+    /// Every token it named is INVALID after a restart, and no other.
+    #[test]
+    fn what_one_change_revokes_is_one_frame() {
+        let dir = scratch("one-frame");
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
+        for _ in 0..40 {
+            store.issue(draft("billing"), NOW).expect("issued");
+        }
+        let kept = store.issue(draft("payroll"), NOW).expect("issued");
+        assert!(store.list_ids().expect("read").len() > 1, "several lists");
+        let before = journaled(&store).len();
+        let billing = crate::tokens::test_id("billing");
+        let revoked = store
+            .invalidate(None, &|token| token.subject == billing, "t", NOW)
+            .expect("invalidated");
+        assert_eq!(revoked, 40);
+        assert_eq!(journaled(&store)[before..], [kinds::TOKEN_STATUS]);
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        for token in store.live_tokens(NOW).expect("read") {
+            assert_eq!(
+                token.status == status::INVALID,
+                token.jti != kept.jti,
+                "{token:?}"
+            );
+        }
     }
 
     /// SEC-008 on a volume: a certificate costs one frame more with its first token, ahead of it,

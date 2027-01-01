@@ -651,7 +651,7 @@ fn authority_samples() -> Vec<Sample> {
     use permguard_authority_contract::published::RuleForm;
     use permguard_authority_plane::identity_sources::Subject;
     use permguard_authority_plane::state::files::{Change, Commit};
-    use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
+    use permguard_authority_plane::tokens::files::{Entry, TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_core::identifier::Tenant;
     use permguard_host_core::ids::OperationId;
@@ -702,7 +702,11 @@ fn authority_samples() -> Vec<Sample> {
         value: "spiffe://acme.com/ns/orders/sa/orders".to_owned(),
     });
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
-    revoked.jti = Some(SCOPE_ID);
+    revoked.entries = Some(vec![Entry {
+        list_id: *ZONE_ID.as_bytes(),
+        index: 424_242,
+        jti: SCOPE_ID,
+    }]);
     revoked.status = Some(1);
     revoked.operation_id = Some(OperationId::from_bytes(*HOST_ID.as_bytes()));
     let mut retired = at(TokenTransition::new(kinds::LIST_RETIRE), 4);
@@ -772,7 +776,7 @@ fn authority_samples() -> Vec<Sample> {
             "token_transition",
             encoded(&revoked),
             &[
-                "token_transition.jti",
+                "token_transition.entries",
                 "token_transition.status",
                 "token_transition.operation_id",
             ],

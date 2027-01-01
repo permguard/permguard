@@ -124,11 +124,11 @@ pub enum Revocation {
         identifier: PermguardId,
         at: u64,
     },
-    /// A key denied, as [`Revoked::Key`].
-    Key {
-        thumbprint: String,
+    /// The keys the CRLs of one Identity Source deny, at most [`KEYS_A_RECORD`], each as
+    /// [`Revoked::Key`].
+    Keys {
         identity_source: String,
-        serial: String,
+        keys: Vec<DeniedKey>,
         at: u64,
     },
     /// A key reported, as [`Revoked::Reported`].
@@ -142,40 +142,102 @@ pub enum Revocation {
     Token { jti: String },
 }
 
-impl From<&Revoked> for Revocation {
-    fn from(revoked: &Revoked) -> Self {
-        match revoked.clone() {
-            Revoked::Host { identifier, at } => Self::Host { identifier, at },
-            Revoked::Key {
-                thumbprint,
-                identity_source,
-                serial,
-                at,
-            } => Self::Key {
-                thumbprint,
-                identity_source,
-                serial,
-                at,
-            },
-            Revoked::Reported {
-                thumbprint,
-                host,
-                at,
-            } => Self::Reported {
-                thumbprint,
-                host,
-                at,
-            },
-        }
-    }
+/// A key a CRL denies, and the certificate of it the CRL revokes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeniedKey {
+    /// The key's RFC 7638 thumbprint.
+    pub thumbprint: String,
+    /// The certificate's serial number, lower-case hex.
+    pub serial: String,
 }
 
+/// How many keys one record of the trail carries: as many as its `after` holds, a CRL of thousands
+/// of certificates costing tens of records and not one a key.
+pub const KEYS_A_RECORD: usize = 250;
+
 impl Revocation {
+    /// The records that carry `revoked` whole, in order: one for each Host and each key reported,
+    /// and the keys denied by one source's CRLs together, [`KEYS_A_RECORD`] at most in each.
+    pub fn of(revoked: &[Revoked]) -> Vec<Self> {
+        let mut records = Vec::new();
+        let mut denied: BTreeMap<(&str, u64), Vec<DeniedKey>> = BTreeMap::new();
+        for item in revoked {
+            match item {
+                Revoked::Host { identifier, at } => records.push(Self::Host {
+                    identifier: identifier.clone(),
+                    at: *at,
+                }),
+                Revoked::Reported {
+                    thumbprint,
+                    host,
+                    at,
+                } => records.push(Self::Reported {
+                    thumbprint: thumbprint.clone(),
+                    host: host.clone(),
+                    at: *at,
+                }),
+                Revoked::Key {
+                    thumbprint,
+                    identity_source,
+                    serial,
+                    at,
+                } => denied
+                    .entry((identity_source, *at))
+                    .or_default()
+                    .push(DeniedKey {
+                        thumbprint: thumbprint.clone(),
+                        serial: serial.clone(),
+                    }),
+            }
+        }
+        for ((identity_source, at), keys) in denied {
+            records.extend(keys.chunks(KEYS_A_RECORD).map(|keys| Self::Keys {
+                identity_source: identity_source.to_owned(),
+                keys: keys.to_vec(),
+                at,
+            }));
+        }
+        records
+    }
+
+    /// What a replay writes of it: none for one token's.
+    pub fn revoked(self) -> Vec<Revoked> {
+        match self {
+            Self::Host { identifier, at } => vec![Revoked::Host { identifier, at }],
+            Self::Keys {
+                identity_source,
+                keys,
+                at,
+            } => keys
+                .into_iter()
+                .map(|key| Revoked::Key {
+                    thumbprint: key.thumbprint,
+                    identity_source: identity_source.clone(),
+                    serial: key.serial,
+                    at,
+                })
+                .collect(),
+            Self::Reported {
+                thumbprint,
+                host,
+                at,
+            } => vec![Revoked::Reported {
+                thumbprint,
+                host,
+                at,
+            }],
+            // A `dr` retired the `tokens` key set and every status list: a token issued before the
+            // restore verifies nowhere, so its revocation has nothing left to do.
+            Self::Token { .. } => Vec::new(),
+        }
+    }
+
     /// What it records under: its kind, as the record's `revocation` fact names it.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Host { .. } => "host",
-            Self::Key { .. } => "key",
+            Self::Keys { .. } => "keys",
             Self::Reported { .. } => "reported",
             Self::Token { .. } => "token",
         }
@@ -211,9 +273,11 @@ pub struct Standing {
     keys: BTreeSet<String>,
 }
 
-/// What the CRLs `source` holds revoke, whatever its state: a source disabled or retired proves no
-/// credential, and what its CA revoked stays revoked.
-fn listed_by(source: &IdentitySource) -> Listed {
+/// What the CRLs `source` holds of the CAs that `of` takes, by their public key, revoke, whatever
+/// its state: a source disabled or retired proves no credential, and what its CA revoked stays
+/// revoked. A CRL that no such CA can have signed is not read: one is up to 256 KiB, and a source
+/// holds sixteen.
+fn listed_by(source: &IdentitySource, of: &dyn Fn(&str) -> bool) -> Listed {
     let mut listed = Listed::new();
     if source.kind != X509 {
         return listed;
@@ -224,8 +288,19 @@ fn listed_by(source: &IdentitySource) -> Listed {
     ) else {
         return listed;
     };
-    let anchors = held.anchor.der().unwrap_or_default();
+    let taken = |ca: &Vec<u8>| x509::ca_key(ca).is_some_and(|key| of(&key));
+    let mut anchors = held.anchor.der().unwrap_or_default();
+    anchors.retain(taken);
     for crl in &held.crl {
+        let intermediate = crl
+            .issuer
+            .as_ref()
+            .and_then(|issuer| x509::pem_certificates(&issuer.pem).ok())
+            .and_then(|chain| chain.into_iter().next())
+            .filter(taken);
+        if anchors.is_empty() && intermediate.is_none() {
+            continue;
+        }
         let pem = crl
             .pem
             .as_ref()
@@ -233,11 +308,6 @@ fn listed_by(source: &IdentitySource) -> Listed {
         let Some(der) = pem.and_then(|pem| x509::pem_crl(pem).ok()) else {
             continue;
         };
-        let intermediate = crl
-            .issuer
-            .as_ref()
-            .and_then(|issuer| x509::pem_certificates(&issuer.pem).ok())
-            .and_then(|chain| chain.into_iter().next());
         if let Some(listing) = x509::listing(&der, &anchors, intermediate.as_deref()) {
             listed
                 .entry(listing.issuer_key)
@@ -255,11 +325,19 @@ pub struct HeldCrls(Vec<(SourceRef, Listed)>);
 
 impl HeldCrls {
     /// The CRLs `sources` hold.
-    pub fn of<'a>(sources: impl IntoIterator<Item = &'a IdentitySource>) -> Self {
+    fn of(sources: &[IdentitySource]) -> Self {
+        Self::signed_by(sources, &|_| true)
+    }
+
+    /// The CRLs `sources` hold of the CAs that `of` takes, by their public key.
+    fn signed_by<'a>(
+        sources: impl IntoIterator<Item = &'a IdentitySource>,
+        of: &dyn Fn(&str) -> bool,
+    ) -> Self {
         Self(
             sources
                 .into_iter()
-                .map(|source| (source.reference(), listed_by(source)))
+                .map(|source| (source.reference(), listed_by(source, of)))
                 .filter(|(_, listed)| !listed.is_empty())
                 .collect(),
         )
@@ -284,12 +362,17 @@ impl HeldCrls {
             .map(|(source, _)| source)
     }
 
-    /// Whether a CRL of a source of `tenant` revokes one of `path`, a chain's certificates: what
-    /// `/token` refuses, whichever source proves the chain.
-    pub fn revoke(&self, tenant: Tenant, path: &[IssuedCertificate]) -> bool {
+    /// Whether a CRL of a source of `tenant`, among `sources`, revokes one of `path`, a chain's
+    /// certificates: what `/token` refuses, whichever source proves the chain. It reads the CRLs
+    /// of the CAs of that chain alone.
+    pub fn revoke(sources: &[IdentitySource], tenant: Tenant, path: &[IssuedCertificate]) -> bool {
+        let of_tenant = sources.iter().filter(|source| source.tenant == tenant);
+        let held = Self::signed_by(of_tenant, &|key| {
+            path.iter().any(|issued| issued.issuer_key == key)
+        });
         let tenant = tenant.to_string();
         path.iter().any(|issued| {
-            self.revoking(&tenant, &issued.issuer_key, &issued.serial)
+            held.revoking(&tenant, &issued.issuer_key, &issued.serial)
                 .next()
                 .is_some()
         })
@@ -406,7 +489,7 @@ impl Standing {
         let Some(proved_by) = &token.identity_source else {
             return false;
         };
-        let Some(source) = self.sources.get(proved_by).cloned() else {
+        let Some(source) = self.sources.get(proved_by) else {
             return true;
         };
         if source.state != SourceState::Active {
@@ -419,7 +502,7 @@ impl Standing {
             (Some(None), None) => true,
             _ => false,
         };
-        !anchored || !still_mapped(&source, token)
+        !anchored || !still_mapped(source, token)
     }
 
     /// The keys to deny at `now`: the key of every certificate given a token that a CRL revokes,
@@ -464,6 +547,38 @@ mod tests {
     const HOST: &str =
         "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
+    /// The keys one record carries fit what the trail admits of it, each certificate's serial as
+    /// long as one may be and the source's name too: no CRL is refused for what it lists.
+    #[test]
+    fn the_keys_of_one_record_fit_it() {
+        let schema = permguard_host::audit::REGISTRY
+            .iter()
+            .find(|schema| schema.action == crate::authority::actions::REVOCATION_RECORDED)
+            .expect("the record's schema");
+        let most = schema
+            .facts
+            .iter()
+            .find_map(|(name, fact)| match fact {
+                permguard_host::audit::FactType::Text(most) if *name == "after" => Some(*most),
+                _ => None,
+            })
+            .expect("its `after`");
+        let denied: Vec<Revoked> = (0..=KEYS_A_RECORD)
+            .map(|at| Revoked::Key {
+                thumbprint: format!("{at:0>43}"),
+                identity_source: format!("4048293746102938/{}", "a".repeat(63)),
+                serial: "ab".repeat(permguard_host_core::x509::MAX_SERIAL_BYTES),
+                at: u64::MAX,
+            })
+            .collect();
+        let records = Revocation::of(&denied);
+        assert_eq!(records.len(), 2, "one key past what one carries");
+        let text = serde_json::to_string(&records[0]).expect("encoded");
+        assert!(text.len() <= most, "{} bytes of {most}", text.len());
+        let replayed: Vec<Revoked> = records.into_iter().flat_map(Revocation::revoked).collect();
+        assert_eq!(replayed, denied);
+    }
+
     #[test]
     fn a_revocation_reads_back_whole_and_nothing_else() {
         let host = Revoked::Host {
@@ -477,7 +592,7 @@ mod tests {
             serde_json::from_str::<Revoked>(&text).expect("decoded"),
             host
         );
-        let record = Revocation::from(&host);
+        let record = Revocation::of(std::slice::from_ref(&host)).remove(0);
         let text = serde_json::to_string(&record).expect("encoded");
         assert_eq!(
             serde_json::from_str::<Revocation>(&text).expect("decoded"),

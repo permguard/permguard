@@ -132,7 +132,7 @@ fn revoke(identifier: &str) -> RevokeHost {
     }
 }
 
-fn fact_uint(record: &AuditRecord, name: &str) -> u64 {
+pub(super) fn fact_uint(record: &AuditRecord, name: &str) -> u64 {
     match record.facts.get(name) {
         Some(FactValue::Uint(value)) => *value,
         other => panic!("{name}: {other:?}"),
@@ -147,7 +147,7 @@ fn fact_text<'a>(record: &'a AuditRecord, name: &str) -> &'a str {
 }
 
 /// The revocation a record carries, as `restore reconcile` replays it.
-fn replayed(record: &AuditRecord) -> Revocation {
+pub(super) fn replayed(record: &AuditRecord) -> Revocation {
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
     match registry
@@ -550,7 +550,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         ),
         (2, 2)
     );
-    assert!(matches!(replayed(&key_record[0]), Revocation::Key { .. }));
+    assert!(matches!(replayed(&key_record[0]), Revocation::Keys { .. }));
 }
 
 /// The status `jti` holds in the list every Plane reads.

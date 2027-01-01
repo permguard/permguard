@@ -309,6 +309,7 @@ is cut.
   A CRL counts for the certificates of the CA that signed it, which is its public key: a CA of the same name is another, and one renewed with its key is the same, whichever source of the tenant holds either.
   Every CRL a source of the tenant holds counts, for a new token as for the denial, those of a source disabled or retired included: an operator who moves a CA to another source and retires the old one keeps what its CRL revoked.
   `DELETE` of a retired source removes its CRLs with it.
+  Every key a CRL denies is denied in one change, however many they are; a record of the trail, `authority.revocation.recorded`, carries up to 250 of them, all under one `security_number`.
   A CA that revokes the old certificate at each renewal, and renews with the same key, now locks its workload out: renew with a new key.
 
 ### Fixed

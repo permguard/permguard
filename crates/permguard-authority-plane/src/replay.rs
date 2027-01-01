@@ -43,7 +43,7 @@ use crate::identity_sources::{IdentitySource, SourceState};
 use crate::ports::{
     IdentitiesChange, IdentityDirectory, IdentitySourceRegistry, IdentitySourcesChange,
 };
-use crate::revocations::{Revocation, Revoked};
+use crate::revocations::Revoked;
 use crate::security::Mutation;
 use crate::state::{Table, Written};
 use crate::subject::Subject;
@@ -149,35 +149,13 @@ pub fn apply(state: &State, mutation: Mutation, now: u64) -> Result<(), String> 
                 .map_err(|error| failed("an Identity Source", &error))?;
         }
         Mutation::Revocation(revocation) => {
-            let revoked = match revocation {
-                Revocation::Host { identifier, at } => Revoked::Host { identifier, at },
-                Revocation::Key {
-                    thumbprint,
-                    identity_source,
-                    serial,
-                    at,
-                } => Revoked::Key {
-                    thumbprint,
-                    identity_source,
-                    serial,
-                    at,
-                },
-                Revocation::Reported {
-                    thumbprint,
-                    host,
-                    at,
-                } => Revoked::Reported {
-                    thumbprint,
-                    host,
-                    at,
-                },
-                // A `dr` retired the `tokens` key set and every status list: a token issued
-                // before the restore verifies nowhere, so its revocation has nothing left to do.
-                Revocation::Token { .. } => return Ok(()),
-            };
+            let written: Vec<_> = revocation.revoked().into_iter().map(Written::put).collect();
+            if written.is_empty() {
+                return Ok(());
+            }
             state
                 .revocations
-                .change(None, vec![Written::put(revoked)], BY, now)
+                .change(None, written, BY, now)
                 .map_err(|error| failed("a revocation", &error))?;
         }
         Mutation::Succession(held) => {
@@ -569,6 +547,7 @@ mod tests {
     use super::*;
     use crate::identities::{self, Assignment};
     use crate::identity_sources::{OIDC, Settings, SourceRef};
+    use crate::revocations::Revocation;
 
     const POOL: &str = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default";
     const CONTROL: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/default";

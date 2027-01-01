@@ -375,6 +375,11 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<Spending, TokenError>;
 
+    /// Records `certificates` beside no token, unjudged: as many as a test needs, where a token
+    /// each would take it minutes. On a volume they are in memory alone.
+    #[cfg(any(test, feature = "test-support"))]
+    fn seed(&self, certificates: Vec<SeenCertificate>);
+
     /// The certificates recorded that `listed` names, by their CA and their serial, and that have
     /// not ended at `now`: each once, by source and certificate. Whose CRL may revoke them is the
     /// caller's to judge.

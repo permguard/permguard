@@ -22,6 +22,7 @@
 //! Inside a unit of work of its thread, the token's transaction or an operation's, every call is
 //! part of it.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use permguard_core::identifier::Tenant;
@@ -232,9 +233,7 @@ impl<T: Item> PostgresTable<T> {
                 placed(&written, matches!(self.rows, Rows::Tenants(_)))
                     .map_err(Failure::Refused)?;
             }
-            for written in &written {
-                self.put(unit, written, "import", 0)?;
-            }
+            self.put(unit, &written, "import", 0)?;
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
                     "INSERT INTO permguard_authority_state_operations
@@ -253,79 +252,119 @@ impl<T: Item> PostgresTable<T> {
         })
     }
 
-    /// Replaces the item under `written`'s key by what it writes, or removes it: an item held
-    /// under another tenant refuses.
+    /// Replaces the item under each key of `items` by what it writes, or removes it, in their
+    /// order.
     fn put(
         &self,
         unit: &Unit,
-        written: &Written<T>,
+        items: &[Written<T>],
+        by: &str,
+        at: i64,
+    ) -> Result<(), Failure<StateError>> {
+        match self.rows {
+            Rows::Space => self.put_in_space(unit, items, by, at),
+            Rows::Tenants(table) => items
+                .iter()
+                .try_for_each(|written| self.put_in_tenant(unit, table, written, by, at)),
+        }
+    }
+
+    /// The items of the space's own state, written together: a CRL denies thousands of keys in one
+    /// change. Of two items of one key the last counts, as written one after the other.
+    fn put_in_space(
+        &self,
+        unit: &Unit,
+        items: &[Written<T>],
         by: &str,
         at: i64,
     ) -> Result<(), Failure<StateError>> {
         let plane = self.plane();
-        let value = written
-            .item
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| refused(error.to_string()))?;
-        let terms = written.item.as_ref().map(Item::terms).unwrap_or_default();
-        match (self.rows, written.tenant) {
-            (Rows::Tenants(table), Some(tenant)) => {
-                let tenant = tenant.to_string();
-                let held = unit.query(
-                    &format!(
-                        "DELETE FROM {table} WHERE plane_id = $1 AND key = $2 RETURNING tenant"
-                    ),
-                    &[&plane, &written.key],
-                )?;
-                if held.iter().any(|row| row.get::<_, String>(0) != tenant) {
-                    return Err(refused(format!(
-                        "`{}` is held under another tenant: an item never moves to another",
-                        written.key
-                    )));
-                }
-                if let Some(value) = value {
-                    unit.execute(
-                        &format!(
-                            "INSERT INTO {table}
-                                 (plane_id, tenant, key, value, terms, updated_by, updated_at)
-                             VALUES ($1, $2, $3, $4, $5, $6, $7)"
-                        ),
-                        &[&plane, &tenant, &written.key, &value, &terms, &by, &at],
-                    )?;
-                }
-            }
-            (Rows::Space, None) => {
-                unit.execute(
-                    "DELETE FROM permguard_authority_state
-                     WHERE plane_id = $3 AND store = $1 AND key = $2",
-                    &[&self.store, &written.key, &plane],
-                )?;
-                if let Some(value) = value {
-                    unit.execute(
-                        "INSERT INTO permguard_authority_state
-                             (store, key, value, updated_by, updated_at, plane_id)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
-                        &[&self.store, &written.key, &value, &by, &at, &plane],
-                    )?;
-                    for term in &terms {
-                        unit.execute(
-                            "INSERT INTO permguard_authority_state_terms
-                                 (store, term, key, plane_id)
-                             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-                            &[&self.store, term, &written.key, &plane],
-                        )?;
-                    }
-                }
-            }
-            _ => {
-                return Err(refused(format!(
-                    "`{}` is not of the kind of item this table holds",
-                    written.key
-                )));
+        let last: BTreeMap<&str, Option<&T>> = items
+            .iter()
+            .map(|written| (written.key.as_str(), written.item.as_ref()))
+            .collect();
+        let replaced: Vec<&str> = last.keys().copied().collect();
+        unit.execute(
+            "DELETE FROM permguard_authority_state
+             WHERE plane_id = $3 AND store = $1 AND key = ANY($2)",
+            &[&self.store, &replaced, &plane],
+        )?;
+        let (mut keys, mut values) = (Vec::new(), Vec::new());
+        let (mut terms, mut named) = (Vec::new(), Vec::new());
+        for (key, item) in last {
+            let Some(item) = item else {
+                continue;
+            };
+            keys.push(key);
+            values.push(serde_json::to_string(item).map_err(|error| refused(error.to_string()))?);
+            for term in item.terms() {
+                terms.push(term);
+                named.push(key);
             }
         }
+        unit.execute(
+            "INSERT INTO permguard_authority_state
+                 (store, key, value, updated_by, updated_at, plane_id)
+             SELECT $1, item.key, item.value, $4, $5, $6
+             FROM unnest($2::text[], $3::text[]) AS item(key, value)",
+            &[&self.store, &keys, &values, &by, &at, &plane],
+        )?;
+        unit.execute(
+            "INSERT INTO permguard_authority_state_terms (store, term, key, plane_id)
+             SELECT $1, item.term, item.key, $4
+             FROM unnest($2::text[], $3::text[]) AS item(term, key)
+             ON CONFLICT DO NOTHING",
+            &[&self.store, &terms, &named, &plane],
+        )?;
+        Ok(())
+    }
+
+    /// An item of a tenant's: one held under another tenant refuses.
+    fn put_in_tenant(
+        &self,
+        unit: &Unit,
+        table: &str,
+        written: &Written<T>,
+        by: &str,
+        at: i64,
+    ) -> Result<(), Failure<StateError>> {
+        let Some(tenant) = written.tenant else {
+            return Err(refused(format!(
+                "`{}` is not of the kind of item this table holds",
+                written.key
+            )));
+        };
+        let plane = self.plane();
+        let tenant = tenant.to_string();
+        let held = unit.query(
+            &format!("DELETE FROM {table} WHERE plane_id = $1 AND key = $2 RETURNING tenant"),
+            &[&plane, &written.key],
+        )?;
+        if held.iter().any(|row| row.get::<_, String>(0) != tenant) {
+            return Err(refused(format!(
+                "`{}` is held under another tenant: an item never moves to another",
+                written.key
+            )));
+        }
+        let Some(item) = &written.item else {
+            return Ok(());
+        };
+        let value = serde_json::to_string(item).map_err(|error| refused(error.to_string()))?;
+        unit.execute(
+            &format!(
+                "INSERT INTO {table} (plane_id, tenant, key, value, terms, updated_by, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)"
+            ),
+            &[
+                &plane,
+                &tenant,
+                &written.key,
+                &value,
+                &item.terms(),
+                &by,
+                &at,
+            ],
+        )?;
         Ok(())
     }
 }
@@ -411,9 +450,7 @@ impl<T: Item> Table<T> for PostgresTable<T> {
                     &[&self.store, &tenant.to_string(), &plane],
                 )?;
             }
-            for written in &items {
-                self.put(unit, written, by, at)?;
-            }
+            self.put(unit, &items, by, at)?;
             if let Some(applying) = applying {
                 unit.execute(
                     "INSERT INTO permguard_authority_state_operations

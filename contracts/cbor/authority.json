@@ -10,6 +10,14 @@
         { "label": 2, "name": "selector", "type": "text", "occurs": "required", "note": "a selector of the resource tree" }
       ]
     },
+    "entry": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "list_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes: the list, a UUIDv7" },
+        { "label": 2, "name": "index", "type": "uint", "occurs": "required", "note": "the entry, below 2^20" },
+        { "label": 3, "name": "jti", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes: the token that drew it, a UUIDv7" }
+      ]
+    },
     "subject": {
       "keys": "int",
       "fields": [
@@ -49,9 +57,9 @@
         { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds UTC" },
         { "label": 4, "name": "by", "type": "text", "occurs": "required", "note": "who made it" },
         { "label": 5, "name": "operation_id", "type": "bytes", "occurs": "optional", "note": "exactly 16 bytes: the security mutation that made it" },
-        { "label": 6, "name": "list_id", "type": "bytes", "occurs": "optional", "note": "every transition but assertion.spend and certificate.seen: a UUIDv7" },
-        { "label": 7, "name": "index", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, token.status: the entry, below 2^20" },
-        { "label": 8, "name": "jti", "type": "bytes", "occurs": "optional", "note": "list.draw, token.issue, token.status: a UUIDv7" },
+        { "label": 6, "name": "list_id", "type": "bytes", "occurs": "optional", "note": "list.open, list.draw, list.retire, token.issue: a UUIDv7" },
+        { "label": 7, "name": "index", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue: the entry, below 2^20" },
+        { "label": 8, "name": "jti", "type": "bytes", "occurs": "optional", "note": "list.draw, token.issue: a UUIDv7" },
         { "label": 9, "name": "subject", "type": "text", "occurs": "optional", "note": "token.issue: its sub, the identifier it was issued to" },
         { "label": 10, "name": "details", "type": "array<map:detail>", "occurs": "optional", "note": "token.issue: the authorization_details it carries, 1 to 64" },
         { "label": 11, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, assertion.spend: seconds UTC; certificate.seen: the certificate's notAfter and the clock skew, when it is forgotten" },
@@ -64,7 +72,8 @@
         { "label": 18, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what a CRL of its CA names; certificate.seen: that of the certificate" },
         { "label": 19, "name": "source_subject", "type": "map:subject", "occurs": "optional", "note": "token.issue: the subject its Identity Source vouched for, which the source's rules mapped to its sub" },
         { "label": 20, "name": "assertion", "type": "text", "occurs": "optional", "note": "assertion.spend: the jti of a JWT, spent with the token it obtained, its issuer in issuer, kept until expires_at" },
-        { "label": 21, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it, and counts in the bound of the source in identity_source; certificate.seen: the SHA-256 of the DER of the public key of the CA that signed the certificate, hex: with serial, how a CRL names it" }
+        { "label": 21, "name": "issuer", "type": "text", "occurs": "optional", "note": "assertion.spend: the iss of the JWT whose jti it spends: a jti is spent once an issuer, whichever source admits it, and counts in the bound of the source in identity_source; certificate.seen: the SHA-256 of the DER of the public key of the CA that signed the certificate, hex: with serial, how a CRL names it" },
+        { "label": 22, "name": "entries", "type": "array<map:entry>", "occurs": "optional", "note": "token.status: every entry it marks, at least one; a change that marks many writes them together" }
       ]
     }
   },

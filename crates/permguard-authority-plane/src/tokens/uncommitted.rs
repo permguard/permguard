@@ -78,6 +78,10 @@ impl TokenStore for Uncommitted {
         self.store.spending(source, issuer, jti, now)
     }
 
+    fn seed(&self, certificates: Vec<SeenCertificate>) {
+        self.store.seed(certificates);
+    }
+
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
         self.store.certificates(listed, now)
     }

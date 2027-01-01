@@ -27,7 +27,7 @@
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_authority_contract::published::RuleForm;
 use permguard_authority_contract::status::BITS;
@@ -564,6 +564,42 @@ impl TokenStore for PostgresTokens {
         self.within(|unit| spending_in(unit, self.plane(), source, issuer, jti, now))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::panic)]
+    fn seed(&self, certificates: Vec<SeenCertificate>) {
+        let column = |of: fn(&SeenCertificate) -> &String| -> Vec<String> {
+            certificates.iter().map(|seen| of(seen).clone()).collect()
+        };
+        let keys: Vec<Option<String>> = certificates.iter().map(|seen| seen.key.clone()).collect();
+        let ends: Vec<i64> = certificates.iter().map(|seen| seen.until as i64).collect();
+        let sources = column(|seen| &seen.source);
+        let thumbprints = column(|seen| &seen.certificate);
+        let issuers = column(|seen| &seen.issuer_key);
+        let serials = column(|seen| &seen.serial);
+        self.within(|unit| {
+            unit.execute(
+                "INSERT INTO permguard_authority_certificates
+                     (plane_id, source, certificate, issuer_key, serial, key, until)
+                 SELECT $1, c.source, c.certificate, c.issuer_key, c.serial, c.key, c.until
+                 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+                             $7::bigint[])
+                      AS c(source, certificate, issuer_key, serial, key, until)
+                 ON CONFLICT (plane_id, source, certificate) DO UPDATE SET until = EXCLUDED.until",
+                &[
+                    &self.plane(),
+                    &sources,
+                    &thumbprints,
+                    &issuers,
+                    &serials,
+                    &keys,
+                    &ends,
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("seeded: {error}"));
+    }
+
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
         self.within(|unit| {
             let mut found = Vec::new();
@@ -617,39 +653,48 @@ impl TokenStore for PostgresTokens {
                 "t.expires_at + $2 > $3 AND t.status <> $4",
                 &[&plane, &kept(CLOCK_SKEW)?, &kept(now)?, &invalid],
             )?;
-            let mut changed = 0usize;
             // Oldest first, as the file backend's journal orders them.
-            for token in candidates.iter().rev().filter(|token| matches(token)) {
-                let revision = raise(unit, plane)?;
+            let marked: Vec<&IssuedToken> = candidates
+                .iter()
+                .rev()
+                .filter(|token| matches(token))
+                .collect();
+            let Some(first) = marked.first() else {
+                return Ok(0);
+            };
+            let revision = raise(unit, plane)?;
+            let jtis: Vec<&[u8]> = marked.iter().map(|token| token.jti.as_slice()).collect();
+            unit.execute(
+                "UPDATE permguard_authority_tokens SET status = $2
+                 WHERE plane_id = $3 AND jti = ANY($1) AND status <> $2",
+                &[&jtis, &invalid, &plane],
+            )?;
+            let lists: Vec<&[u8]> = marked
+                .iter()
+                .map(|token| token.list_id.as_slice())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            unit.execute(
+                "UPDATE permguard_authority_lists SET changed_at = $2
+                 WHERE plane_id = $3 AND list_id = ANY($1)",
+                &[&lists, &revision, &plane],
+            )?;
+            // One operation names its first token: what recovery observes.
+            if let Some(applying) = applying {
                 unit.execute(
-                    "UPDATE permguard_authority_tokens SET status = $2
-                     WHERE plane_id = $3 AND jti = $1 AND status <> $2",
-                    &[&token.jti.as_slice(), &invalid, &plane],
+                    "INSERT INTO permguard_authority_token_operations
+                         (operation_id, revision, named, plane_id)
+                     VALUES ($1, $2, $3, $4)",
+                    &[
+                        &applying.operation_id().as_bytes().as_slice(),
+                        &revision,
+                        &Uuid::from_bytes(first.jti).to_string(),
+                        &plane,
+                    ],
                 )?;
-                unit.execute(
-                    "UPDATE permguard_authority_lists SET changed_at = $2
-                     WHERE plane_id = $3 AND list_id = $1",
-                    &[&token.list_id.as_slice(), &revision, &plane],
-                )?;
-                // One operation names its first transition: what recovery observes.
-                if changed == 0
-                    && let Some(applying) = applying
-                {
-                    unit.execute(
-                        "INSERT INTO permguard_authority_token_operations
-                             (operation_id, revision, named, plane_id)
-                         VALUES ($1, $2, $3, $4)",
-                        &[
-                            &applying.operation_id().as_bytes().as_slice(),
-                            &revision,
-                            &Uuid::from_bytes(token.jti).to_string(),
-                            &plane,
-                        ],
-                    )?;
-                }
-                changed += 1;
             }
-            Ok(changed)
+            Ok(marked.len())
         })
     }
 
@@ -914,33 +959,7 @@ mod tests {
             let plane = crate::state::postgres::space(&database);
             Arc::new(PostgresTokens::new(database, plane))
         };
-        crate::tokens::suite::run(
-            &fresh,
-            &|work| cases.operate(crate::tokens::DOMAIN, work),
-            &|tokens, one, count| {
-                tokens
-                    .database
-                    .write(|unit| {
-                        unit.execute(
-                            "INSERT INTO permguard_authority_certificates
-                                 (plane_id, source, certificate, issuer_key, serial, key, until)
-                             SELECT $1::bytea, $2::text, 'filled-' || n, $3::text,
-                                    'f' || to_hex(n), $4::text, $5::bigint
-                             FROM generate_series(1, $6::bigint) AS n",
-                            &[
-                                &tokens.plane(),
-                                &one.source,
-                                &one.issuer_key,
-                                &one.key,
-                                &i64::try_from(one.until).expect("a time"),
-                                &i64::try_from(count).expect("a count"),
-                            ],
-                        )
-                        .map(|_| ())
-                    })
-                    .expect("filled");
-            },
-        );
+        crate::tokens::suite::run(&fresh, &|work| cases.operate(crate::tokens::DOMAIN, work));
     }
 
     /// SEC-064 between replicas: one JWT presented to two instances over one database at once is
