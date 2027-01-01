@@ -9,12 +9,13 @@ the values say there. Each renders nothing, or refuses and names the value.
 */}}
 
 {{/*
-Whether a workload's Host can keep its state in the shared `postgresql-s3` store: one that holds
-no Data Plane, which stays on its volume, and whose server carries the backend. Takes the
-workload's label; answers "true" or nothing.
+Whether a workload's Host can keep its state in the shared `postgresql-s3` store: one whose server
+carries the backend and runs no Data Plane, which stays on its volume. The Platform Plane's server
+carries none, and the chart's all-in-one runs a Data Plane. Takes the workload's label; answers
+"true" or nothing.
 */}}
 {{- define "permguard.takesSharedStore" -}}
-{{- if has . (list "controlPlane") }}true{{ end -}}
+{{- if has . (list "controlPlane" "auditPlane" "inventoryPlane") }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -43,14 +44,30 @@ volume and the `identity` init container follow that value, while the server tak
 `extraConfig.storage.backend` over it and `PERMGUARD_STORAGE_BACKEND` over both: another backend
 stated there would run the process on a backend this chart did not shape it for.
 */ -}}
-{{- if include "permguard.takesSharedStore" $label }}
 {{- $configured := toString (dig "storage" "backend" "" ($plane.extraConfig | default dict)) }}
+{{- if include "permguard.takesSharedStore" $label }}
 {{- if and $configured (ne $configured $stated) }}
 {{- fail (printf "%s.extraConfig.storage.backend is %s and %s.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in %s.storage.backend." $label $configured $label $stated $label) }}
 {{- end }}
 {{- range $e := ($plane.extraEnv | default list) }}
 {{- if and (eq (toString $e.name) "PERMGUARD_STORAGE_BACKEND") (ne (trim (toString ($e.value | default ""))) $stated) }}
 {{- fail (printf "%s.extraEnv sets PERMGUARD_STORAGE_BACKEND to %q and %s.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in %s.storage.backend." $label (toString ($e.value | default "")) $label $stated $label) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- $elsewhere := dict "storage.backend" (toString (dig "storage" "backend" "" $plane)) }}
+{{- /* An all-in-one whose `runtime.planes` names no Data Plane may run on the shared store: its server judges it. */ -}}
+{{- if or (ne $label "allInOne") (has "data" (include "permguard.allInOnePlanes" .root | fromJson).planes) }}
+{{- $_ := set $elsewhere "extraConfig.storage.backend" $configured }}
+{{- range $e := ($plane.extraEnv | default list) }}
+{{- if eq (toString $e.name) "PERMGUARD_STORAGE_BACKEND" }}
+{{- $_ := set $elsewhere "extraEnv PERMGUARD_STORAGE_BACKEND" (trim (toString ($e.value | default ""))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $where, $backend := $elsewhere }}
+{{- if not (has $backend (list "" "files")) }}
+{{- fail (printf "%s.%s is %s, and %s: its state is on its volume. Remove it, and keep the volume with %s.persistence.enabled." $label $where $backend (ternary "the all-in-one runs a Data Plane, which has no other backend than `files`" "the Platform Plane's server has no other backend than `files`" (eq $label "allInOne")) $label) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -65,7 +82,10 @@ They come from one Secret mounted in every instance.
 {{- if not $shared }}
 {{- $authority := "a control plane's catalog, refs and key ring have one maintaining process: replicas either fight over one volume or diverge behind one Service. Keep it at 1, or keep its state on `postgresql-s3` (controlPlane.storage.backend)." }}
 {{- if gt (int $plane.replicaCount) 1 }}
+{{- if has $label (list "controlPlane" "allInOne") }}
 {{- fail (printf "%s.replicaCount=%v: %s" $label $plane.replicaCount $authority) }}
+{{- end }}
+{{- fail (printf "%s.replicaCount=%v on a volume: a volume has one writer. Keep it at 1, or keep its state on postgresql-s3 (%s.storage.backend)." $label $plane.replicaCount $label) }}
 {{- end }}
 {{- if and $autoscaling.enabled (gt (int $autoscaling.maxReplicas) 1) }}
 {{- fail (printf "%s.autoscaling scales to %v replicas: %s" $label $autoscaling.maxReplicas $authority) }}

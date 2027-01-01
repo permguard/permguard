@@ -310,7 +310,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
       {{- $image := dict "root" . "repository" .Values.allInOne.repository "digest" .Values.allInOne.digest }}
-      {{- $credentials := dict "credentials" .Values.allInOne.credentials "spaces" (list "host" "platform" "authority" "audit" "inventory" "control" "data") }}
+      {{- $credentials := dict "credentials" .Values.allInOne.credentials "spaces" (ternary (list "host" "platform" "authority" "audit" "inventory" "control" "data") (list "host" "platform" "audit" "inventory" "control" "data") .Values.authorityPlane.enabled) }}
       {{- $persists := include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
       {{- $provisions := include "permguard.provisionsIdentity" (dict "assurance" .Values.allInOne.assurance) }}
       {{- if or $persists $provisions .Values.imageVerification.enabled }}
@@ -344,7 +344,7 @@ spec:
             - name: PERMGUARD_WORKING_DIR
               value: /var/lib/permguard/volume
             - name: PERMGUARD_RUNTIME_PLANES
-              value: "platform,authority,audit,control,data,inventory"
+              value: {{ join "," (include "permguard.allInOnePlanes" . | fromJson).planes | quote }}
             {{- with (.Values.allInOne.identity | default dict).witness }}
             # The witness the `identity` container printed, kept by the operator (TS-10).
             - name: PERMGUARD_HOST_IDENTITY_WITNESS

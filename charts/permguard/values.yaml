@@ -867,7 +867,9 @@ auditPlane:
   credentials:
     host: { secretName: "", key: "" }
     audit: { secretName: "", key: "" }
-  # `files` (its volume, `persistence`) or `postgresql-s3`, as for the control plane.
+  # `files` (its volume, `persistence`) or `postgresql-s3`, stated whole as for the control plane,
+  # `controlPlane.storage`, with its secret store and its key custody: the chart refuses the same of
+  # both. The Inventory Plane's below is the same.
   storage:
     backend: files
     postgresql: { host: "", port: 5432, database: "", user: "", passwordRef: "", schema: "", ca: "" }
@@ -990,21 +992,25 @@ securityContext:
   capabilities:
     drop: ["ALL"]
 
-# Where the control plane and the all-in-one keep generated keys and their audit trail. Data plane
-# groups state their own storage under `dataPlane.groupDefaults.persistence`, and take `size` and
-# `storageClass` from here when they leave them empty.
+# Where every single workload, the Control, Platform, Audit and Inventory Plane and the all-in-one,
+# keeps its keys, its state and its trail: one claim each. A Control, Audit or Inventory Plane on
+# `storage.backend: postgresql-s3` keeps none, and states `persistence: { enabled: false }`. From
+# `production` a workload keeps one or the other, since the identity its Host makes offline must
+# outlive its Pod, and the chart refuses an `emptyDir` there. Data plane groups state their own
+# storage under `dataPlane.groupDefaults.persistence`, and take `size` and `storageClass` from here
+# when they leave them empty.
 #
 # `emptyDir` by default, and that is a real decision rather than a placeholder: with `autogenerate`
 # on, a pod that loses this directory mints itself a new signing key on restart, which is fine for a
 # test environment and wrong for anything issuing tokens somebody else verifies.
 persistence:
-  # The default for the control plane and the all-in-one; each may override it with its own
+  # The default for every single workload; each may override it with its own
   # `persistence: { enabled: … }`.
   enabled: false
-  # A StatefulSet with a claim template instead of one PersistentVolumeClaim, for the control
-  # plane. Switching it on an existing release changes the workload kind, and Kubernetes does not
-  # convert a Deployment into a StatefulSet: the old workload has to be deleted first. That is why
-  # it is opted into rather than deduced.
+  # A StatefulSet with a claim template instead of one PersistentVolumeClaim, for the single
+  # workloads but the all-in-one. Switching it on an existing release changes the workload kind, and
+  # Kubernetes does not convert a Deployment into a StatefulSet: the old workload has to be deleted
+  # first. That is why it is opted into rather than deduced.
   perReplica: false
   storageClass: ""
   accessModes: ["ReadWriteOnce"]

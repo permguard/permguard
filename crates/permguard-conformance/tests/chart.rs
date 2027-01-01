@@ -1024,7 +1024,12 @@ fn workloads() -> [String; 4] {
     [
         format!("persistence: {{ enabled: true }}\n{SHARED_PLANES}"),
         format!(
-            "persistence: {{ enabled: false }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\n{SHARED_PLANES}"
+            "persistence: {{ enabled: false }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\n{}",
+            // Under `production` an identity on an `emptyDir` is refused, in every workload.
+            SHARED_PLANES.replace(
+                "  enabled: true\n",
+                "  enabled: true\n  assurance: { profile: development }\n"
+            )
         ),
         ALL_IN_ONE
             .replace("PERSISTS", "true")
@@ -4392,6 +4397,17 @@ fn d17_a_release_pointed_at_an_external_authority_plane_runs_none() {
         json!(["platform", "audit", "control", "data", "inventory"])
     );
     assert!(config.get("authorityPlane").is_none(), "{config:#}");
+    assert_eq!(
+        all_in_one.get("Deployment", "permguard-all-in-one")["spec"]["template"]["spec"]["containers"]
+            [0]["env"]
+            .as_array()
+            .expect("the environment")
+            .iter()
+            .find(|variable| variable["name"] == "PERMGUARD_RUNTIME_PLANES")
+            .expect("the Planes in the environment")["value"],
+        "platform,audit,control,data,inventory",
+        "the environment names what the configuration names"
+    );
     assert!(config["credential"].is_object());
     assert_eq!(
         config["platformPlane"]["authority"]["url"],
@@ -4766,6 +4782,298 @@ fn a_control_plane_backend_stated_twice_is_refused() {
         rendered.get("Deployment", "permguard-control-plane")["spec"]["replicas"],
         3
     );
+}
+
+/// Every single workload whose Host may keep its state on `postgresql-s3`, by its key in the
+/// values, its Plane's space and its component.
+const SHARED_STORES: [(&str, &str, &str); 3] = [
+    ("controlPlane", "control", "control-plane"),
+    ("auditPlane", "audit", "audit-plane"),
+    ("inventoryPlane", "inventory", "inventory-plane"),
+];
+
+/// [`SHARED_BACKEND`] of the workload `plane`, on and with the TLS and the credentials it needs.
+fn on_shared_backend(plane: &str, space: &str) -> String {
+    SHARED_BACKEND.replacen(
+        "controlPlane:\n",
+        &format!(
+            "{plane}:\n  enabled: true\n  tls: {{ secretName: {space}-tls }}\n  credentials: {{ host: {{ secretName: {space}-host, key: \"pkcs11:{space}-host\" }}, {space}: {{ secretName: {space}, key: \"pkcs11:{space}\" }} }}\n"
+        ),
+        1,
+    )
+}
+
+/// [`SHARED_PLANES`], with `stated` among the values of `plane`.
+fn beside(plane: &str, stated: &str) -> String {
+    let key = format!("{plane}:\n");
+    if SHARED_PLANES.contains(&key) {
+        SHARED_PLANES.replace(&key, &format!("{key}  {stated}\n"))
+    } else {
+        format!("{SHARED_PLANES}{key}  {stated}\n")
+    }
+}
+
+/// D-010: on `postgresql-s3` every workload states its database and its bucket, keeps no volume and
+/// keeps no key in the clear, each refused naming the workload, as the Control Plane's are.
+#[test]
+fn every_plane_on_postgresql_s3_states_its_database_and_its_bucket() {
+    for (plane, space, component) in SHARED_STORES {
+        let values = on_shared_backend(plane, space);
+        let rendered = render(&values);
+        let storage = &rendered.config(&format!("permguard-{component}"))["storage"];
+        assert_eq!(storage["backend"], "postgresql-s3", "{plane}");
+        assert_eq!(storage["postgresql"]["host"], "db.internal", "{plane}");
+        assert!(
+            !rendered.has("PersistentVolumeClaim", &format!("permguard-{component}")),
+            "{plane} keeps no volume"
+        );
+        for (stated, missing) in [
+            ("host: db.internal, ", "postgresql.host"),
+            ("database: permguard, ", "postgresql.database"),
+            ("user: permguard, ", "postgresql.user"),
+            ("endpoint: \"https://s3.internal:9000\", ", "s3.endpoint"),
+            ("region: eu-west-1, ", "s3.region"),
+            ("bucket: permguard, ", "s3.bucket"),
+            ("accessKey: AKIA, ", "s3.accessKey"),
+            (", secretRef: s3-secret", "s3.secretRef"),
+        ] {
+            assert!(values.contains(stated), "{stated}");
+            refused(
+                &values.replace(stated, ""),
+                &format!("{plane}.storage.backend=postgresql-s3 needs {plane}.storage.{missing}."),
+            );
+        }
+        refused(
+            &values.replace(
+                "persistence: { enabled: false }",
+                "persistence: { enabled: true }",
+            ),
+            &format!("set {plane}.persistence.enabled=false"),
+        );
+        refused(
+            &values.replace("https://s3.internal:9000", "http://s3.internal:9000"),
+            &format!("{plane}.storage.s3.endpoint is \"http://s3.internal:9000\""),
+        );
+        refused(
+            &values.replace(
+                "      secrets: { provider: directory, directory: /etc/permguard-storage }\n",
+                "",
+            ),
+            &format!("set {plane}.extraConfig.operations.secrets"),
+        );
+        refused(
+            &values.replace(", custody: { provider: file }", ""),
+            &format!("on {plane}.storage.backend=postgresql-s3 no key is kept in the clear"),
+        );
+        refused(
+            &format!("autogenerate: true\n{values}  replicaCount: 2\n"),
+            &format!("{plane} on postgresql-s3 with several replicas and autogenerate=true"),
+        );
+        // Several replicas behind one Service, on what arbitrates; one on a volume.
+        let several = render(&format!("{values}  replicaCount: 2\n"));
+        assert_eq!(
+            several.get("Deployment", &format!("permguard-{component}"))["spec"]["replicas"],
+            2,
+            "{plane}"
+        );
+    }
+}
+
+/// D-010: a backend that is none is refused of every workload, and the shared store of a workload
+/// that cannot keep its state there: the Platform Plane, whose server has no such backend, and the
+/// all-in-one, which runs a Data Plane. A backend is never stated for every Host at once.
+#[test]
+fn a_backend_that_is_none_is_refused_for_every_plane() {
+    for (plane, space, _) in SHARED_STORES {
+        refused(
+            &on_shared_backend(plane, space).replace("backend: postgresql-s3", "backend: postgres"),
+            &format!("{plane}.storage.backend=postgres is no backend"),
+        );
+    }
+    let all_in_one = |stated: &str| {
+        ALL_IN_ONE
+            .replace("PERSISTS", "true")
+            .replace("PROFILE", "production")
+            .replace(
+                "allInOne: { enabled: true,",
+                &format!("allInOne: {{ {stated}, enabled: true,"),
+            )
+    };
+    render(&beside("platformPlane", "storage: { backend: files }"));
+    render(&all_in_one("storage: { backend: files }"));
+    for (stated, at) in [
+        ("storage: { backend: postgresql-s3 }", "storage.backend"),
+        (
+            "extraConfig: { storage: { backend: postgresql-s3 } }",
+            "extraConfig.storage.backend",
+        ),
+        (
+            "extraEnv: [{ name: PERMGUARD_STORAGE_BACKEND, value: postgresql-s3 }]",
+            "extraEnv PERMGUARD_STORAGE_BACKEND",
+        ),
+    ] {
+        refused(
+            &beside("platformPlane", stated),
+            &format!("platformPlane.{at} is postgresql-s3, and the Platform Plane's server"),
+        );
+        refused(
+            &all_in_one(stated),
+            &format!("allInOne.{at} is postgresql-s3, and the all-in-one runs a Data Plane"),
+        );
+    }
+    for (key, value) in [
+        ("backend", "postgresql-s3"),
+        ("postgresql", "{ schema: shared }"),
+        ("s3", "{ prefix: shared/ }"),
+    ] {
+        refused(
+            &format!("hostControls: {{ storage: {{ {key}: {value} }} }}\n"),
+            &format!("hostControls.storage.{key} is not what every Host declares alike"),
+        );
+    }
+}
+
+/// D-010: the backend is stated once in every workload, as in the Control Plane's
+/// ([`a_control_plane_backend_stated_twice_is_refused`]).
+#[test]
+fn the_backend_is_stated_once_in_every_workload() {
+    for (plane, space, _) in SHARED_STORES {
+        let values = on_shared_backend(plane, space);
+        refused(
+            &values.replace(
+                "  extraConfig:\n",
+                "  extraConfig:\n    storage: { backend: files }\n",
+            ),
+            &format!(
+                "{plane}.extraConfig.storage.backend is files and {plane}.storage.backend is postgresql-s3"
+            ),
+        );
+        refused(
+            &format!("{values}  extraEnv: [{{ name: PERMGUARD_STORAGE_BACKEND, value: files }}]\n"),
+            &format!(
+                "{plane}.extraEnv sets PERMGUARD_STORAGE_BACKEND to \"files\" and {plane}.storage.backend is postgresql-s3"
+            ),
+        );
+        render(&format!(
+            "{values}  extraEnv: [{{ name: PERMGUARD_STORAGE_BACKEND, value: postgresql-s3 }}]\n"
+        ));
+    }
+}
+
+/// TS-10, D-010: from `production` an identity made offline outlives its Pod, in every workload:
+/// one on an `emptyDir` would be made again in every Pod, and its witness with it.
+#[test]
+fn an_identity_made_offline_outlives_its_pod_in_every_workload() {
+    for plane in [
+        "controlPlane",
+        "platformPlane",
+        "auditPlane",
+        "inventoryPlane",
+    ] {
+        let values = beside(plane, "persistence: { enabled: false }");
+        refused(
+            &values,
+            &format!(
+                "{plane}: from `production` the Host starts only on the witness of an identity made offline"
+            ),
+        );
+    }
+    refused(
+        &ALL_IN_ONE
+            .replace("PERSISTS", "false")
+            .replace("PROFILE", "production"),
+        "allInOne: from `production` the Host starts only on the witness of an identity made offline",
+    );
+}
+
+/// TD-2, D-010: the Operations API serves mutual TLS from its Secret, which every workload names;
+/// what the configuration says of it beside the values is judged by the workload's own listener.
+#[test]
+fn the_operations_api_names_its_secret_in_every_workload() {
+    for plane in ["controlPlane", "dataPlane", "auditPlane", "inventoryPlane"] {
+        refused(
+            &beside(plane, "hostListener: { enabled: true }"),
+            &format!("{plane}.hostListener is enabled and names no tls.secretName"),
+        );
+        refused(
+            &beside(plane, "hostListener: { allow: [a] }"),
+            &format!("{plane}.hostListener.allow is gone"),
+        );
+    }
+    for plane in ["controlPlane", "auditPlane", "inventoryPlane"] {
+        refused(
+            &beside(
+                plane,
+                "hostListener: { enabled: true, tls: { secretName: host-tls } }, extraConfig: { admin: { addr: \"0.0.0.0:5444\" } }",
+            )
+            .replace(" }, extraConfig", " }\n  extraConfig"),
+            &format!("{plane}: extraConfig states `admin` and hostListener is enabled"),
+        );
+    }
+    // The Data Plane's listener says nothing of another workload's.
+    let other = "dataPlane: { hostListener: { enabled: true, tls: { secretName: host-tls } } }\n";
+    render(&format!(
+        "{}{other}",
+        beside(
+            "auditPlane",
+            "extraConfig: { admin: { addr: \"127.0.0.1:5444\" } }"
+        )
+    ));
+}
+
+/// D-010: the all-in-one's environment names the Planes its configuration names, and its Pod mounts
+/// the credentials of those alone: `authorityPlane.enabled: false` runs no Authority Plane, and
+/// `extraConfig.runtime.planes` is what the server reads.
+#[test]
+fn the_all_in_one_runs_the_planes_its_configuration_names() {
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    let external = "authorityPlane: { enabled: false }\nplatformPlane: { authority: { url: \"https://ap.other.example:8443\" } }\n";
+    let stated = all_in_one.replace(
+        "allInOne: { enabled: true,",
+        "allInOne: { extraConfig: { runtime: { planes: [platform, authority, control, data] } }, enabled: true,",
+    );
+    for (values, planes, authority) in [
+        (
+            all_in_one.clone(),
+            "platform,authority,audit,control,data,inventory",
+            true,
+        ),
+        (
+            format!("{all_in_one}{external}"),
+            "platform,audit,control,data,inventory",
+            false,
+        ),
+        (stated, "platform,authority,control,data", true),
+    ] {
+        let rendered = render(&values);
+        let named: Vec<String> = planes.split(',').map(str::to_owned).collect();
+        assert_eq!(
+            rendered.config("permguard-all-in-one")["runtime"]["planes"],
+            json!(named)
+        );
+        let spec = &rendered.get("Deployment", "permguard-all-in-one")["spec"]["template"]["spec"];
+        let environment = spec["containers"][0]["env"]
+            .as_array()
+            .expect("the environment")
+            .iter()
+            .find(|variable| variable["name"] == "PERMGUARD_RUNTIME_PLANES")
+            .expect("the Planes in the environment");
+        assert_eq!(environment["value"], planes);
+        let mounted = |list: &Value| {
+            list.as_array()
+                .expect("a list")
+                .iter()
+                .any(|item| item["name"] == "credential-authority")
+        };
+        assert_eq!(mounted(&spec["volumes"]), authority, "{planes}");
+        assert_eq!(
+            mounted(&spec["containers"][0]["volumeMounts"]),
+            authority,
+            "{planes}"
+        );
+    }
 }
 
 /// Iteration 06, D13: behind a terminator the chart names the proxies the client is read from,

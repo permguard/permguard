@@ -136,12 +136,6 @@ Platform Plane refuses them at start.
 {{- end }}
 {{- end }}
 
-{{- range $values, $plane := dict "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if and $plane.enabled (gt (int $plane.replicaCount) 1) (ne (toString (dig "backend" "files" ($plane.storage | default dict))) "postgresql-s3") }}
-{{- fail (printf "%s.replicaCount=%v on a volume: a volume has one writer. Keep it at 1, or keep its state on postgresql-s3 (%s.storage.backend)." $values $plane.replicaCount $values) }}
-{{- end }}
-{{- end }}
-
 {{- /*
 The Control Plane each group follows (`req1-iam-community.md` Run a Plane with its credential):
 where to connect, over https, and who must answer there, a Control Plane of the Host's own org and
@@ -184,20 +178,29 @@ WP-28.6): its replicas serve one catalog, one identity and one set of membership
 Service, its single jobs under leases, so it may run several and autoscale. An all-in-one runs a
 data plane, which stays on its volume, and stays at one.
 */ -}}
-{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane }}
+{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
 {{- if $plane.enabled }}
 {{- include "permguard.checkWriters" (dict "root" $ "label" $label "plane" $plane) }}
 {{- end }}
 {{- end }}
 {{- /*
+What every Host declares alike says nothing of where one Host keeps its state: a backend, or a
+database or a bucket, stated for all would put every Host of the release on one.
+*/ -}}
+{{- range $key := list "backend" "postgresql" "s3" }}
+{{- if hasKey (($.Values.hostControls | default dict).storage | default dict) $key }}
+{{- fail (printf "hostControls.storage.%s is not what every Host declares alike: where a Host keeps its state is its own. State it in the workload's storage.%s, controlPlane.storage.%s for the Control Plane." $key $key $key) }}
+{{- end }}
+{{- end }}
+{{- /*
 `perReplica` without anything to keep per replica is a values file that says something it does not
-mean (data plane groups keep a volume per replica whenever they keep one, so it is the control
-plane's switch), and the workload it produces — a StatefulSet whose pods share nothing — is not what the person
+mean (data plane groups keep a volume per replica whenever they keep one, so it is the single
+workloads' switch), and the workload it produces — a StatefulSet whose pods share nothing — is not what the person
 who set it was asking for.
 */ -}}
 {{- if .Values.persistence.perReplica }}
 {{- $keeps := false }}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "all-in-one" .Values.allInOne }}
+{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
 {{- if and $plane.enabled (include "permguard.persists" (dict "root" $ "plane" $plane)) }}
 {{- $keeps = true }}
 {{- end }}
@@ -627,7 +630,7 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- fail (printf "%s: the `development` custody keeps private keys in plaintext files, which the `%s` profile refuses: use `file` (envelope-encrypted) or, better, `pkcs11` or `kms`." $label $profile) }}
 {{- end }}
 {{- /* On `postgresql-s3` a key in the `development` custody would be a row of the database, read by every instance and every backup of it: the server refuses it at every profile (BUG-0385). */ -}}
-{{- if and (eq (toString $unit.kind) "controlPlane") (eq $unit.backend "postgresql-s3") (has "development" $custodies) }}
+{{- if and (eq $unit.backend "postgresql-s3") (has "development" $custodies) }}
 {{- fail (printf "%s: on %s.storage.backend=postgresql-s3 no key is kept in the clear, and the `development` custody, the default under the `development` profile, keeps it so: state assurance.custody.provider `file`, with operations.keys.kek_ref in extraConfig, or `pkcs11` or `kms`." $label $label) }}
 {{- end }}
 {{- /* Two sources of the same custody: the assurance values and the configuration. */ -}}
@@ -737,17 +740,17 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- /*
 The Operations API (`admin`, TD-2): mutual TLS from a Secret, and one source for it.
 */ -}}
-{{- range $label, $plane := dict "controlPlane" .Values.controlPlane "dataPlane" .Values.dataPlane "allInOne" .Values.allInOne }}
-{{- if and $plane.enabled $plane.hostListener $plane.hostListener.enabled (not $plane.hostListener.tls.secretName) }}
+{{- range $label, $plane := dict "controlPlane" .Values.controlPlane "dataPlane" .Values.dataPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
+{{- $listener := $plane.hostListener | default dict }}
+{{- if and $plane.enabled $listener.enabled (not ($listener.tls | default dict).secretName) }}
 {{- fail (printf "%s.hostListener is enabled and names no tls.secretName: the Operations API (`admin`) serves mutual TLS only, from a kubernetes.io/tls Secret with ca.crt." $label) }}
 {{- end }}
 {{- end }}
 {{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
-{{- $listener := (ternary $.Values.controlPlane.hostListener (ternary $.Values.allInOne.hostListener $.Values.dataPlane.hostListener (eq $unit.kind "allInOne")) (eq $unit.kind "controlPlane")) }}
 {{- if hasKey ($unit.extraConfig | default dict) "telemetry" }}
 {{- fail (printf "%s: extraConfig states `telemetry`, the older spelling of the `host` section the chart renders: write it as `host`, or the server sees the section twice." $unit.label) }}
 {{- end }}
-{{- if and $listener.enabled (hasKey ($unit.extraConfig | default dict) "admin") }}
+{{- if and $unit.hostListener.enabled (hasKey ($unit.extraConfig | default dict) "admin") }}
 {{- fail (printf "%s: extraConfig states `admin` and hostListener is enabled, two sources of the Operations API (`admin`): state it in hostListener." $unit.label) }}
 {{- end }}
 {{- end }}
@@ -756,7 +759,7 @@ The Operations API (`admin`, TD-2): mutual TLS from a Secret, and one source for
 An Operations API (`admin`) names no operators' certificates any more: callers present the Authority Plane's
 tokens, peer Hosts their membership's certificates.
 */ -}}
-{{- range $unit := list "controlPlane" "dataPlane" "allInOne" }}
+{{- range $unit := list "controlPlane" "dataPlane" "allInOne" "platformPlane" "auditPlane" "inventoryPlane" }}
 {{- if (dig "hostListener" "allow" nil (get $.Values $unit)) }}
 {{- fail (printf "%s.hostListener.allow is gone: an operator presents the Authority Plane's token, not a certificate the listener names; remove it and give the operator an identity at the Authority Plane." $unit) }}
 {{- end }}
@@ -808,7 +811,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 Where a workload keeps its state, a volume or the shared `postgresql-s3` store, and that an identity
 made offline outlives its Pod (`permguard.checkState`).
 */ -}}
-{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane }}
+{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
 {{- if $plane.enabled }}
 {{- include "permguard.checkState" (dict "root" $ "label" $label "plane" $plane) }}
 {{- end }}

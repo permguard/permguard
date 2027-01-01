@@ -132,13 +132,11 @@ data:
           "host" (dict "addr" (printf "0.0.0.0:%d" (int $aio.ports.telemetry)))
     }}
     {{- /* Permguard's Authority Plane among them, unless the partition's is elsewhere. */ -}}
-    {{- $planes := list "platform" "audit" "control" "data" "inventory" }}
     {{- $spaces := list "host" "platform" "audit" "inventory" "control" "data" }}
     {{- if .Values.authorityPlane.enabled }}
-    {{- $planes = list "platform" "authority" "audit" "control" "data" "inventory" }}
     {{- $spaces = list "host" "platform" "authority" "audit" "inventory" "control" "data" }}
     {{- end }}
-    {{- $_ := set $config "runtime" (dict "planes" $planes) }}
+    {{- $_ := set $config "runtime" (dict "planes" (include "permguard.allInOnePlanes" . | fromJson).planes) }}
     {{- range $section, $port := dict "controlPlane" $aio.ports.controlHttp "dataPlane" $aio.ports.dataHttp "auditPlane" $aio.ports.audit "inventoryPlane" $aio.ports.inventory }}
     {{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $port)) }}

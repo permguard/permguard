@@ -28,6 +28,15 @@ is cut.
   The start also fails, naming the operation, when a document the Plane brings states no credential for it, one the server does not know, or a Plane other than its own.
   A gRPC service is known at the start by its name alone: it starts when a document states one of its methods, and a method no document states is answered `UNIMPLEMENTED` whoever calls it.
   A custom method, `{name}:verb`, that a handler reads and no document states cannot be seen: it is asked under what the document states of `{name}`.
+- **The Helm chart checks the Platform, Audit and Inventory Plane as it checks the Control Plane.**
+  Before, a wrong value of theirs rendered, and the Pod restarted for ever or lost its identity with its `emptyDir`.
+  An Audit or Inventory Plane on `postgresql-s3` is refused at render without its database, its bucket, its secret store or a custody that seals its keys, with a volume beside it, and under a backend that is none.
+  From `production` the Platform, Audit and Inventory Plane are refused without a volume: set `persistence.enabled`, or `<plane>.persistence.enabled`.
+  `<plane>.hostListener.enabled` asks for its Secret in every workload, and a backend is stated in `<workload>.storage.backend` alone.
+  The Platform Plane and an all-in-one that runs a Data Plane keep their state on their volume, so another backend than `files` stated for them is refused.
+  `hostControls.storage.backend`, `.postgresql` and `.s3` are refused: they stated one store for every Host of the release.
+- **The Helm chart's all-in-one runs the Planes its configuration names.**
+  Its environment named all six, so `authorityPlane.enabled: false` published the Authority Plane elsewhere and still ran one, and `allInOne.extraConfig.runtime.planes` was not read.
 - **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
   Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**

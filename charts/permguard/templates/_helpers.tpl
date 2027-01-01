@@ -671,6 +671,30 @@ development. A unit's `extraConfig` is merged over it.
 {{- end -}}
 
 {{/*
+The Planes the all-in-one runs, `runtime.planes`, as its server reads them: its `extraEnv`'s
+`PERMGUARD_RUNTIME_PLANES` over `extraConfig.runtime.planes`, over every Plane, Permguard's
+Authority Plane among them unless the partition's is elsewhere. Its ConfigMap and its environment
+both name these. Answers `{"planes": […]}` as JSON.
+*/}}
+{{- define "permguard.allInOnePlanes" -}}
+{{- $planes := list "platform" "audit" "control" "data" "inventory" -}}
+{{- if .Values.authorityPlane.enabled -}}
+{{- $planes = list "platform" "authority" "audit" "control" "data" "inventory" -}}
+{{- end -}}
+{{- $stated := dig "runtime" "planes" "" (.Values.allInOne.extraConfig | default dict) -}}
+{{- range $e := (.Values.allInOne.extraEnv | default list) -}}
+{{- if and (eq (toString $e.name) "PERMGUARD_RUNTIME_PLANES") $e.value }}{{ $stated = $e.value }}{{ end -}}
+{{- end -}}
+{{- if $stated -}}
+{{- $planes = list -}}
+{{- range $name := splitList "," (ternary (join "," $stated) (toString $stated) (kindIs "slice" $stated)) -}}
+{{- with trim $name }}{{ $planes = append $planes . }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "planes" $planes | toJson -}}
+{{- end -}}
+
+{{/*
 Whether this release runs the partition's Platform Plane: its own workload, or the all-in-one's.
 */}}
 {{- define "permguard.runsPlatform" -}}
