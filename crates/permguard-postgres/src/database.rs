@@ -761,23 +761,25 @@ impl Unit {
     /// Undoes everything since [`Unit::mark`] of `name`; the unit goes on, a statement that
     /// failed since the mark undone with the rest. A unit the database could not serialize does
     /// not go on: nothing of it can be kept, whatever it goes back to.
+    /// Neither does one whose connection is lost: it answers what lost it.
     pub fn back_to(&self, name: &str) -> Result<(), SqlError> {
-        let failed = self
-            .failed
+        if let Some(failure) = self.failure()
+            && (again(&failure) || self.lost())
+        {
+            return Err(failure);
+        }
+        *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.batch_execute(&format!("ROLLBACK TO SAVEPOINT {name}"))
+    }
+
+    /// Whether nothing more can be asked on the unit's connection.
+    fn lost(&self) -> bool {
+        self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((code, detail)) = failed {
-            let failure = SqlError::Failed { code, detail };
-            if again(&failure) {
-                if let SqlError::Failed { code, detail } = &failure {
-                    *self.failed.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some((code.clone(), detail.clone()));
-                }
-                return Err(failure);
-            }
-        }
-        self.batch_execute(&format!("ROLLBACK TO SAVEPOINT {name}"))
+            .client
+            .as_ref()
+            .is_none_or(Client::is_closed)
     }
 
     /// What the first statement that failed in the unit was answered, when one did.

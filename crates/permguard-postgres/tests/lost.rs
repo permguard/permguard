@@ -13,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use permguard_postgres::testing::unanswering::{Answers, Server};
-use permguard_postgres::{Database, DbError, SqlError, Tls, Unit};
+use permguard_postgres::{Database, DbError, Failure, SqlError, Tls, Unit};
 
 const WAIT: Duration = Duration::from_secs(1);
 /// Past it, what was asked is never answered. Wide: the machine may be at other work.
@@ -213,4 +213,48 @@ fn a_connection_the_server_ends_as_a_unit_begins_leaves_the_pool() {
         database.begin().expect_err("the connection was lost");
         the_next_unit_has_another_connection(&server, &database);
     }
+}
+
+/// Work that joins `database`'s open unit, makes its change, and refuses for a reason of its own
+/// whatever the change was answered.
+fn joined(database: &Database) -> Result<Result<(), &'static str>, DbError> {
+    let unit = database.begin().expect("a unit begins");
+    let _inside = database.enter(&unit);
+    let refused = database.transaction::<(), _>(|unit| {
+        let _ = unit.batch_execute(CHANGE);
+        Err(Failure::Refused("the rule"))
+    })?;
+    unit.commit()?;
+    Ok(refused)
+}
+
+/// Joined work that refuses takes its unit back to where it began. On a connection lost before
+/// that, nothing takes it back, and the caller is told what lost it.
+#[test]
+fn joined_work_that_refuses_on_a_lost_connection_is_told_what_lost_it() {
+    for loss in LOSSES {
+        let (server, database) = losing(loss, 2);
+        let working = database.clone();
+        let refused = lost(&server, loss, move || joined(&working).map(|_| ()));
+        let said = said(refused);
+        assert!(
+            said.starts_with("a statement of the unit of work failed: "),
+            "{loss:?}: {said}"
+        );
+        assert!(
+            !matches!(loss, Loss::Ended | Loss::Ending) || said.ends_with(ENDED),
+            "{said}"
+        );
+        assert_eq!(server.asked(LOST).last().map(String::as_str), Some(CHANGE));
+        the_next_unit_has_another_connection(&server, &database);
+    }
+
+    // A change refused on a connection that goes on is undone, and the unit is kept without it.
+    let server = Server::new(&[Answers::Statements(1), Answers::Refused(2)]);
+    let database = Database::connect(server.config(Tls::Disabled, WAIT)).expect("connected");
+    assert_eq!(joined(&database).expect("kept"), Err("the rule"));
+    assert_eq!(
+        server.asked(LOST)[2..],
+        [CHANGE, "ROLLBACK TO SAVEPOINT permguard_joined", "COMMIT"]
+    );
 }
