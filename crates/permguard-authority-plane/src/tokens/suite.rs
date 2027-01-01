@@ -19,6 +19,10 @@
 //! | `the_newest_token_reads_first`  | live tokens newest first; a key's last use                 |
 //! | `an_operation_is_found`         | a status changed in an operation is found by it            |
 //! | `a_jti_is_spent_once`           | a JWT's `jti` spent with its token, once a source, until its end |
+//! | `a_certificate_is_kept_once`    | a certificate recorded with its first token, once a source, past its tokens, found by its CA and its serial |
+//! | `a_certificate_is_forgotten_at_its_end` | and no earlier                                     |
+//! | `a_certificate_outlives_the_tenant_and_the_lists` | neither a tenant deleted nor the lists retired forget one |
+//! | `a_full_source_refuses_a_new_certificate_alone` | a recorded one and another source are served |
 //!
 //! The suite does not retire a closed list: closing one takes every entry of a list drawn.
 
@@ -34,7 +38,10 @@ use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::OperationId;
 use permguard_objects::status_list::ENTRIES;
 
-use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status, test_id};
+use super::{
+    IssuedToken, Listed, MAX_CERTIFICATES_PER_SOURCE, SeenCertificate, Spending, Spent, TokenDraft,
+    TokenError, TokenStore, status, test_id,
+};
 use crate::identity_sources::Subject;
 
 const NOW: u64 = 1_800_000_000;
@@ -60,6 +67,7 @@ fn draft(name: &str) -> TokenDraft {
         }),
         expires_at: NOW + 3_600,
         spent: None,
+        seen: None,
     }
 }
 
@@ -94,9 +102,18 @@ fn of(name: &str) -> impl Fn(&IssuedToken) -> bool {
 /// given is one the engine built, a new operation at every call.
 pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&Applying<'_>));
 
+/// How a backend fills a source with certificates, as a suite asks it: each differs from the one
+/// given by its `certificate` and its `serial` alone, and they are as many as the number says. A
+/// token each would take the suite minutes.
+pub type Fill<'a, S> = &'a dyn Fn(&S, &SeenCertificate, usize);
+
 /// Runs every case, each on a store `make` has just made empty; `operate` runs what it is given
-/// inside one operation of the tokens' domain.
-pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'_>) {
+/// inside one operation of the tokens' domain, and `fill` fills a source with certificates.
+pub fn run<S: TokenStore + ?Sized>(
+    make: &dyn Fn() -> Arc<S>,
+    operate: Operate<'_>,
+    fill: Fill<'_, S>,
+) {
     an_operation_is_found(&*make(), operate);
     an_empty_store(&*make());
     a_token_draws_an_entry(&*make());
@@ -108,6 +125,237 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     a_dr_retires_every_list(&*make());
     a_deleted_tenant_is_forgotten(&*make());
     a_jti_is_spent_once(&*make());
+    a_certificate_is_kept_once(&*make());
+    a_certificate_is_forgotten_at_its_end(&*make());
+    a_certificate_outlives_the_tenant_and_the_lists(&*make());
+    a_full_source_refuses_a_new_certificate_alone(&*make(), fill);
+}
+
+/// The source, and the SHA-256 of the name of the CA, the certificates of a case are of.
+const ACME_CA: &str = "platform/acme-ca";
+const ACME_NAME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+
+/// The certificate numbered `serial` of `acme-ca`, which ends in ninety days.
+fn seen(source: &str, serial: &str) -> SeenCertificate {
+    SeenCertificate {
+        source: source.to_owned(),
+        certificate: format!("x5t-{serial}"),
+        issuer: ACME_NAME.to_owned(),
+        serial: serial.to_owned(),
+        anchor: "ab".repeat(32),
+        key: Some(format!("jkt-{serial}")),
+        until: NOW + 90 * 86_400,
+    }
+}
+
+fn certified(name: &str, seen: &SeenCertificate) -> TokenDraft {
+    TokenDraft {
+        identity_source: Some(seen.source.clone()),
+        anchor: Some(seen.anchor.clone()),
+        certificate: Some(seen.certificate.clone()),
+        key: seen.key.clone(),
+        serial: Some(seen.serial.clone()),
+        seen: Some(seen.clone()),
+        ..draft(name)
+    }
+}
+
+/// What a CRL of the CA named `issuer` that lists `serials` finds in `store` at `now`.
+fn found<S: TokenStore + ?Sized>(
+    store: &S,
+    issuer: &str,
+    serials: &[&str],
+    now: u64,
+) -> Vec<SeenCertificate> {
+    let listed = Listed::from([(
+        issuer.to_owned(),
+        serials.iter().map(|serial| (*serial).to_owned()).collect(),
+    )]);
+    store
+        .certificates(&listed, now)
+        .expect("the certificates read")
+}
+
+/// A certificate is recorded with the first token given on it, and no other with the next ones; a
+/// second source that proves it records it too. It is found by its CA's name and its serial, never
+/// by one of the two, and it stays when its tokens are revoked and when they expire. A token
+/// obtained with no certificate a CRL may revoke records none.
+fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
+    let theirs = "1048293746102938/acme-ca";
+    let first = seen(ACME_CA, "05");
+    store
+        .issue(certified("billing", &first), NOW)
+        .expect("issued");
+    store
+        .issue(certified("billing", &first), NOW + 1)
+        .expect("issued");
+    assert_eq!(
+        found(store, ACME_NAME, &["05"], NOW),
+        vec![first.clone()],
+        "one record, whole"
+    );
+    let second = seen(theirs, "05");
+    store
+        .issue(certified("payroll", &second), NOW)
+        .expect("issued");
+    assert_eq!(
+        found(store, ACME_NAME, &["04", "05"], NOW),
+        vec![second.clone(), first.clone()],
+        "a source each"
+    );
+    let other_ca = "b2".repeat(32);
+    assert!(found(store, &other_ca, &["05"], NOW).is_empty());
+    assert!(found(store, ACME_NAME, &["5", "06"], NOW).is_empty());
+    assert!(
+        store
+            .certificates(&Listed::new(), NOW)
+            .expect("the certificates read")
+            .is_empty()
+    );
+
+    let of_other_ca = SeenCertificate {
+        issuer: other_ca.clone(),
+        certificate: "x5t-other".to_owned(),
+        key: None,
+        ..first.clone()
+    };
+    store
+        .issue(certified("billing", &of_other_ca), NOW)
+        .expect("issued");
+    assert_eq!(found(store, &other_ca, &["05"], NOW), vec![of_other_ca]);
+
+    store.issue(draft("lucia"), NOW).expect("issued");
+    assert!(
+        found(store, ACME_NAME, &["0a1b2c"], NOW).is_empty(),
+        "no CRL may revoke it"
+    );
+
+    store
+        .invalidate(None, &|_| true, "t", NOW)
+        .expect("revoked");
+    let later = NOW + 30 * 86_400;
+    store.retire_expired("t", later).expect("retired");
+    assert!(store.live_tokens(later).expect("read").is_empty());
+    assert_eq!(
+        found(store, ACME_NAME, &["05"], later),
+        vec![second, first],
+        "past its tokens"
+    );
+}
+
+/// A certificate is recorded until its end, and found by no CRL from it; it is forgotten then, and
+/// not at the pass before.
+fn a_certificate_is_forgotten_at_its_end<S: TokenStore + ?Sized>(store: &S) {
+    let ending = SeenCertificate {
+        until: NOW + 3_600 + CLOCK_SKEW,
+        ..seen(ACME_CA, "05")
+    };
+    let staying = seen(ACME_CA, "06");
+    store
+        .issue(certified("billing", &ending), NOW)
+        .expect("issued");
+    store
+        .issue(certified("billing", &staying), NOW)
+        .expect("issued");
+    let both = ["05", "06"];
+    let end = ending.until;
+    assert_eq!(
+        found(store, ACME_NAME, &both, end - 1),
+        vec![ending.clone(), staying.clone()]
+    );
+    assert_eq!(found(store, ACME_NAME, &both, end), vec![staying.clone()]);
+    store.retire_expired("t", end - 1).expect("retired");
+    assert_eq!(
+        found(store, ACME_NAME, &both, NOW),
+        vec![ending, staying.clone()],
+        "not before its end"
+    );
+    store.retire_expired("t", end).expect("retired");
+    assert_eq!(
+        found(store, ACME_NAME, &both, NOW),
+        vec![staying],
+        "no longer held"
+    );
+}
+
+/// The certificates are the space's own: a tenant deleted, and every list retired as a `dr` does,
+/// forget the tokens and no certificate.
+fn a_certificate_outlives_the_tenant_and_the_lists<S: TokenStore + ?Sized>(store: &S) {
+    let tenant = "5048293746102938";
+    let theirs = seen(&format!("{tenant}/acme-ca"), "05");
+    let token = store
+        .issue(
+            certified(
+                &format!(
+                    "permguard://acme.com/global/eu-west-1/{tenant}/identity-pool/default/workload/payroll"
+                ),
+                &theirs,
+            ),
+            NOW,
+        )
+        .expect("issued");
+    let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
+    assert_eq!(
+        store
+            .remove_tenant(gone, token.expires_at)
+            .expect("forgotten"),
+        1
+    );
+    assert_eq!(found(store, ACME_NAME, &["05"], NOW), vec![theirs.clone()]);
+    store.retire_every_list("restore", NOW).expect("retired");
+    assert_eq!(found(store, ACME_NAME, &["05"], NOW), vec![theirs]);
+}
+
+/// A source that records as many certificates as it may gives a token on one recorded already, and
+/// refuses a new one with nothing written, while another source records; once its records end it
+/// records again.
+fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(
+    store: &S,
+    fill: Fill<'_, S>,
+) {
+    let recorded = seen(ACME_CA, "05");
+    store
+        .issue(certified("billing", &recorded), NOW)
+        .expect("issued");
+    fill(store, &recorded, MAX_CERTIFICATES_PER_SOURCE - 2);
+    store
+        .issue(certified("billing", &seen(ACME_CA, "06")), NOW)
+        .expect("the last one it may record");
+    let held = (revision(store), store.live_tokens(NOW).expect("read").len());
+    let new = seen(ACME_CA, "07");
+    assert!(matches!(
+        store.issue(certified("billing", &new), NOW),
+        Err(TokenError::CertificatesSaturated)
+    ));
+    assert_eq!(
+        (revision(store), store.live_tokens(NOW).expect("read").len()),
+        held,
+        "nothing written"
+    );
+    assert!(found(store, ACME_NAME, &["07"], NOW).is_empty());
+    store
+        .issue(certified("billing", &recorded), NOW)
+        .expect("one recorded already is served");
+    let elsewhere = seen("1048293746102938/acme-ca", "07");
+    store
+        .issue(certified("payroll", &elsewhere), NOW)
+        .expect("another source is not touched");
+    assert_eq!(found(store, ACME_NAME, &["07"], NOW), vec![elsewhere]);
+    let after = recorded.until;
+    let renewed = SeenCertificate {
+        until: after + 3_600,
+        ..new
+    };
+    store
+        .issue(
+            TokenDraft {
+                expires_at: after + 600,
+                ..certified("billing", &renewed)
+            },
+            after,
+        )
+        .expect("once its records end");
+    assert_eq!(found(store, ACME_NAME, &["07"], after), vec![renewed]);
 }
 
 /// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, by its

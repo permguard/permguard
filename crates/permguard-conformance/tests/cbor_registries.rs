@@ -712,6 +712,14 @@ fn authority_samples() -> Vec<Sample> {
     spent.issuer = Some("https://idp.acme.com".to_owned());
     spent.assertion = Some("jti-0198f2aa".to_owned());
     spent.expires_at = Some(1_800_000_360);
+    let mut seen = at(TokenTransition::new(kinds::CERTIFICATE_SEEN), 7);
+    seen.identity_source = Some("platform/acme-ca".to_owned());
+    seen.certificate = Some(THUMBPRINT_A.to_owned());
+    seen.issuer = Some("9a2e".repeat(16));
+    seen.serial = Some("0a1b2c3d".to_owned());
+    seen.anchor = Some("4f1c".repeat(16));
+    seen.key = Some(THUMBPRINT_B.to_owned());
+    seen.expires_at = Some(1_807_776_030);
     let token_decoder = || -> Option<Decoder> {
         Some(Box::new(|bytes: &[u8]| {
             verdict(TokenTransition::decode(bytes))
@@ -784,6 +792,20 @@ fn authority_samples() -> Vec<Sample> {
             &[
                 "token_transition.issuer",
                 "token_transition.assertion",
+                "token_transition.expires_at",
+            ],
+            token_decoder(),
+        ),
+        sample(
+            "token_transition",
+            encoded(&seen),
+            &[
+                "token_transition.identity_source",
+                "token_transition.certificate",
+                "token_transition.issuer",
+                "token_transition.serial",
+                "token_transition.anchor",
+                "token_transition.key",
                 "token_transition.expires_at",
             ],
             token_decoder(),

@@ -256,8 +256,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     .roots()
     .expect("minted");
 
-    // The Authority Plane's state, in its space of the Host's registry, laid out at version 1 as
-    // its first start does.
+    // The Authority Plane's state, in its space of the Host's registry, laid out as its
+    // first start does.
     permguard_host_core::storage::layout::Layout::open(
         &volume,
         permguard_authority_plane::layout::SUBSYSTEM,
@@ -272,6 +272,15 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         permguard_host_core::storage::journal::Options::default(),
     )
     .expect("opens");
+    let seen = permguard_authority_plane::tokens::SeenCertificate {
+        source: "platform/acme-ca".to_owned(),
+        certificate: "x5t".to_owned(),
+        issuer: "a1".repeat(32),
+        serial: "05".to_owned(),
+        anchor: "ab".repeat(32),
+        key: Some("jkt".to_owned()),
+        until: NOW + 90 * 86_400,
+    };
     let issued = tokens
         .issue(
             TokenDraft {
@@ -295,6 +304,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
                 source_subject: None,
                 expires_at: NOW + 3_600,
                 spent: None,
+                seen: Some(seen.clone()),
             },
             NOW,
         )
@@ -405,6 +415,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         ("ledger objects", 1),
         ("cursor roots", 1),
         ("tokens", 1),
+        ("certificates given a token", 1),
         ("stream consumers", 1),
         ("registries", 1),
         ("host registrations", 1),
@@ -540,6 +551,17 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     assert_eq!(
         authority.tokens.token(&issued.jti).expect("read"),
         tokens.token(&issued.jti).expect("read")
+    );
+    assert_eq!(
+        authority
+            .tokens
+            .certificates(
+                &[(seen.issuer.clone(), [seen.serial.clone()].into())].into(),
+                NOW
+            )
+            .expect("read"),
+        vec![seen],
+        "the certificates given a token come with them"
     );
     let kept: (Vec<u8>, String) = connected
         .database

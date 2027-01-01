@@ -22,7 +22,7 @@ use permguard_core::codes;
 use permguard_core::extension::{Presented, Unproved};
 use permguard_core::identifier::{Tenant, TenantType};
 
-use super::{Authority, TokenRefusal};
+use super::{ASSERTIONS_HELD, Authority, TokenRefusal};
 use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
 use crate::subject::Subject;
 use crate::tokens::Spending;
@@ -154,7 +154,7 @@ impl Authority {
                             "an Identity Source holds as many unexpired jtis as it may: the JWTs \
                              it admits are refused until entries expire"
                         );
-                        first.get_or_insert(TokenRefusal::RateLimited);
+                        first.get_or_insert(TokenRefusal::RateLimited(ASSERTIONS_HELD));
                         continue;
                     }
                 }

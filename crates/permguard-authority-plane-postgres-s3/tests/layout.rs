@@ -92,9 +92,26 @@ fn says_to_recreate(said: &str) {
 /// anything is migrated or read, and the refusal says to recreate the store.
 #[test]
 fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
-    let Some((_cases, connected)) =
-        connected("sec_055_a_database_of_another_release_is_refused_at_start_and_s3")
-    else {
+    refused_at_start(
+        "sec_055_a_database_of_another_release_is_refused_at_start_and_s3",
+        "the checksum of another release's 0001",
+    );
+}
+
+/// SEC-055: a database of version 2, its `0001` the one version 2 shipped, which records no
+/// certificate given a token, is one of another release too.
+#[test]
+fn sec_055_a_database_of_version_2_is_refused_at_start_and_s3() {
+    refused_at_start(
+        "sec_055_a_database_of_version_2_is_refused_at_start_and_s3",
+        "ab135225906281e6bda67c181ac0e0400341e922f274ee841ddeb8fd60dd02be",
+    );
+}
+
+/// The backend refuses to open on a database whose Authority Plane's `0001` is recorded with
+/// `checksum`, saying to recreate the store and naming no table.
+fn refused_at_start(test: &str, checksum: &str) {
+    let Some((_cases, connected)) = connected(test) else {
         return;
     };
     connected
@@ -102,7 +119,7 @@ fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
         .write(|unit| {
             unit.execute(
                 "UPDATE schema_migrations SET checksum = $1 WHERE scope = 'authority' AND version = 1",
-                &[&"the checksum of another release's 0001"],
+                &[&checksum],
             )
             .map(|_| ())
         })
@@ -131,11 +148,11 @@ fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
 }
 
 /// The first start of an empty store writes the manifest before anything else, and every later
-/// start serves the store at version 1, its stores opened through the Authority Plane's own
+/// start serves the store at version 3, its stores opened through the Authority Plane's own
 /// composition.
 #[test]
-fn an_empty_store_is_laid_out_at_version_1_and_s3() {
-    let Some((_cases, connected)) = connected("an_empty_store_is_laid_out_at_version_1_and_s3")
+fn an_empty_store_is_laid_out_at_version_3_and_s3() {
+    let Some((_cases, connected)) = connected("an_empty_store_is_laid_out_at_version_3_and_s3")
     else {
         return;
     };
@@ -143,7 +160,7 @@ fn an_empty_store_is_laid_out_at_version_1_and_s3() {
     let backend = shared(&connected, &[PLANE]).expect("composed");
     assert_eq!(manifest(&connected), None);
     serve_layout(&connected, SPACE, NOW).expect("laid out");
-    assert_eq!(manifest(&connected), Some(layout::VERSION));
+    assert_eq!(manifest(&connected), Some(3));
     state_of_before(&connected);
     serve_layout(&connected, SPACE, NOW + 1).expect("served again");
     let stores = backend
@@ -155,7 +172,7 @@ fn an_empty_store_is_laid_out_at_version_1_and_s3() {
 
 /// SEC-055: a bucket of another release, the Authority Plane's state in the database and no
 /// manifest, is refused at start, through the stores the composition opens, and nothing is
-/// written; a manifest of another version is refused as well.
+/// written; a manifest of another version, 2 among them, is refused as well.
 #[test]
 fn sec_055_a_bucket_of_another_layout_is_refused_and_s3() {
     let Some((_cases, connected)) =
@@ -177,20 +194,57 @@ fn sec_055_a_bucket_of_another_layout_is_refused_and_s3() {
     says_to_recreate(&refused.to_string());
     assert_eq!(manifest(&connected), None, "no manifest is written over it");
 
-    let Some((_cases, connected)) =
-        self::connected("sec_055_a_bucket_of_another_layout_is_refused_and_s3")
-    else {
-        return;
-    };
-    let _backend = shared(&connected, &[PLANE]).expect("composed");
-    let later = LayoutManifest {
-        subsystem: layout::SUBSYSTEM.to_owned(),
-        version: layout::VERSION + 1,
-        declared_at: NOW,
-    };
-    connected
-        .bucket
-        .put_new(&manifest_key(), &later.encode().expect("encodes"))
-        .expect("written");
-    assert_eq!(serve_layout(&connected, SPACE, NOW), Err(Unserved::Refused));
+    for version in [2, layout::VERSION + 1] {
+        let Some((_cases, connected)) =
+            self::connected("sec_055_a_bucket_of_another_layout_is_refused_and_s3")
+        else {
+            return;
+        };
+        let _backend = shared(&connected, &[PLANE]).expect("composed");
+        let other = LayoutManifest {
+            subsystem: layout::SUBSYSTEM.to_owned(),
+            version,
+            declared_at: NOW,
+        };
+        connected
+            .bucket
+            .put_new(&manifest_key(), &other.encode().expect("encodes"))
+            .expect("written");
+        assert_eq!(
+            serve_layout(&connected, SPACE, NOW),
+            Err(Unserved::Refused),
+            "version {version}"
+        );
+        assert_eq!(manifest(&connected), Some(version), "left as it was");
+    }
+}
+
+/// Each table the barrier of a backup does not pause is one of the schema, so that a table added
+/// or renamed is named here too: the barrier pauses, and refuses, what it does not know.
+#[test]
+fn a_backup_names_tables_the_schema_holds() {
+    let statements: String = PLANE
+        .schema
+        .migrations
+        .iter()
+        .map(|migration| migration.statements)
+        .collect();
+    for table in PLANE
+        .unpaused
+        .started
+        .iter()
+        .chain(PLANE.unpaused.refreshed)
+    {
+        assert!(
+            statements.contains(&format!("CREATE TABLE {table} (")),
+            "{table}"
+        );
+    }
+    assert!(
+        PLANE
+            .unpaused
+            .started
+            .contains(&"permguard_authority_certificates"),
+        "a token issued past the barrier records its certificate"
+    );
 }

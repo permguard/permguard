@@ -19,8 +19,8 @@ use permguard_s3::Put;
 
 /// The Authority Plane, as the backend of a Host composes it.
 ///
-/// Its tables a backup's barrier does not pause: the tokens it issues and the JWTs' `jti`s they
-/// spend are added past the prepare, and the status lists and their signing marks are replaced with
+/// Its tables a backup's barrier does not pause: the tokens it issues, the JWTs' `jti`s they spend
+/// and the certificates they are given on are added past the prepare, and the status lists and their signing marks are replaced with
 /// a later value (BUG-0206).
 pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
@@ -37,8 +37,8 @@ pub const PLANE: Owner = Owner {
             "permguard_authority_tokens",
             "permguard_authority_token_details",
             "permguard_authority_token_operations",
-            "permguard_authority_token_scopes",
             "permguard_authority_assertions",
+            "permguard_authority_certificates",
         ],
         refreshed: &["permguard_authority_lists", "permguard_authority_marks"],
         left_out: &[],

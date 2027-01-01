@@ -213,7 +213,11 @@ pub struct CertificateProof {
     pub key: Option<String>,
     /// The SHA-256 of the anchor the chain ends at, lower-case hex.
     pub anchor: String,
-    /// The end entity's serial number, lower-case hex, as its anchor's CRL names it.
+    /// The SHA-256 of the DER of its issuer's name, lower-case hex, from a kind whose sources hold
+    /// CRLs: a CRL names a certificate by its CA and its serial (RFC 5280), so the Authority Plane
+    /// keeps the certificate until it ends. `None` from a kind without CRLs.
+    pub issuer: Option<String>,
+    /// The end entity's serial number, lower-case hex, as its CA's CRL names it.
     pub serial: String,
 }
 

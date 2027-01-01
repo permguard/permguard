@@ -527,7 +527,7 @@ fn token_status(refusal: &TokenRefusal) -> Status {
         TokenRefusal::TenantForbidden(_)
         | TokenRefusal::TenantFenced
         | TokenRefusal::Admission(_) => Status::permission_denied(message),
-        TokenRefusal::SlowDown(_) | TokenRefusal::RateLimited => {
+        TokenRefusal::SlowDown(_) | TokenRefusal::RateLimited(_) => {
             Status::resource_exhausted(message)
         }
         TokenRefusal::Unavailable(_) => Status::unavailable(message),

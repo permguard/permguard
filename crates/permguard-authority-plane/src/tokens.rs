@@ -23,6 +23,9 @@
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
 //! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
+//! | a certificate that a CRL may revoke is kept with the first token given on it, once a source, until it and the clock skew end, whatever becomes of its tokens, [`MAX_CERTIFICATES_PER_SOURCE`] a source at most | [`TokenStore::issue`], [`TokenStore::certificates`] |
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::{PermguardId, Tenant, Uuid};
@@ -48,6 +51,10 @@ pub const DOMAIN: &str = "authority.tokens";
 /// refused `rate_limited` until entries expire, and no other source is touched, of its issuer or
 /// another (SEC-064).
 pub const MAX_SPENT_PER_SOURCE: usize = 100_000;
+/// The most certificates one Identity Source holds recorded and not ended: past it, a certificate
+/// not recorded yet is refused `rate_limited` until records end. One recorded already is served,
+/// and no other source is touched.
+pub const MAX_CERTIFICATES_PER_SOURCE: usize = 100_000;
 
 /// The entry values the Authority Plane writes (`2-security/9` The list): a token is valid until
 /// it is revoked, and a revocation is terminal. A suspended identity's tokens are revoked like any
@@ -99,6 +106,9 @@ pub enum TokenError {
     /// The source that admits a JWT holds [`MAX_SPENT_PER_SOURCE`] unexpired `jti`s: nothing is
     /// written.
     Saturated,
+    /// The source that proved a certificate holds [`MAX_CERTIFICATES_PER_SOURCE`] not ended, and
+    /// not this one: nothing is written.
+    CertificatesSaturated,
 }
 
 impl std::fmt::Display for TokenError {
@@ -111,6 +121,9 @@ impl std::fmt::Display for TokenError {
             Self::Replayed => f.write_str("the JWT's jti was spent before"),
             Self::Saturated => f.write_str(
                 "the Identity Source that admits the JWT holds as many unexpired jtis as it may",
+            ),
+            Self::CertificatesSaturated => f.write_str(
+                "the Identity Source that proved the certificate records as many as it may",
             ),
         }
     }
@@ -145,6 +158,8 @@ pub struct TokenDraft {
     pub expires_at: u64,
     /// The `jti` of the JWT it was obtained with, spent with it; none for any other credential.
     pub spent: Option<Spent>,
+    /// The certificate it was obtained with, recorded with it when a CRL may revoke it.
+    pub seen: Option<SeenCertificate>,
 }
 
 impl TokenDraft {
@@ -162,6 +177,7 @@ impl TokenDraft {
             source_subject: None,
             expires_at: 0,
             spent: None,
+            seen: None,
         }
     }
 }
@@ -204,6 +220,31 @@ pub struct Spent {
     /// When it is forgotten: its JWT's `exp` and the leeway, past which the JWT is refused anyway.
     pub until: u64,
 }
+
+/// A certificate a token was given on, kept until it ends, past the token: what a CRL read later
+/// denies the key of (`req1-iam-community.md` Revocation). Its CA's name and its serial are how a
+/// CRL names it (RFC 5280, 4.1.2.2 and 5.1.2.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenCertificate {
+    /// The Identity Source that proved it, `<tenant>/<name>`: whose bound it counts in.
+    pub source: String,
+    /// Its `x5t#S256`.
+    pub certificate: String,
+    /// The SHA-256 of the DER of its issuer's name, lower-case hex.
+    pub issuer: String,
+    /// Its serial number, lower-case hex.
+    pub serial: String,
+    /// The SHA-256 of the anchor its chain ended at, lower-case hex.
+    pub anchor: String,
+    /// The RFC 7638 thumbprint of its key; none for a key of a type without one.
+    pub key: Option<String>,
+    /// When it is forgotten: its `notAfter` and the clock skew, past every token given on it.
+    pub until: u64,
+}
+
+/// What CRLs list: the serials, lower-case hex, by the SHA-256 of the DER of the name of the CA
+/// whose CRL lists them.
+pub type Listed = BTreeMap<String, BTreeSet<String>>;
 
 /// Whether a JWT's `jti` may be spent now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +342,8 @@ pub struct Exported {
     pub operations: Vec<(OperationId, u64, String)>,
     /// The JWTs' `jti`s spent, so that none is admitted again past an import.
     pub spent: Vec<Spent>,
+    /// The certificates given a token, so that a CRL read past an import still denies their keys.
+    pub certificates: Vec<SeenCertificate>,
 }
 
 /// The tokens of one Authority Plane and their lists: the only way its code records, reads and
@@ -319,7 +362,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// side by side. A draft obtained with a JWT spends its `jti` in the same change, once
     /// across every replica: [`TokenError::Replayed`] when it is spent and unexpired,
     /// [`TokenError::Saturated`] when its source holds [`MAX_SPENT_PER_SOURCE`], and nothing is
-    /// written.
+    /// written. A draft obtained with a certificate a CRL may revoke records it in the same
+    /// change, unless its source holds it: [`TokenError::CertificatesSaturated`] when the source
+    /// holds [`MAX_CERTIFICATES_PER_SOURCE`] others, and nothing is written.
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError>;
 
     /// Whether the `jti` of a JWT of `issuer` may be spent at `now` through `source`, the Identity
@@ -332,6 +377,11 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<Spending, TokenError>;
 
+    /// The certificates recorded that `listed` names, by their CA's name and their serial, and
+    /// that have not ended at `now`: each once, by source and certificate. Whose CRL may revoke
+    /// them is the caller's to judge.
+    fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError>;
+
     /// Marks every live token `matches` selects `INVALID` at `now`, inside the operation
     /// `applying` names when one does. Answers how many changed: one `INVALID` already is left.
     fn invalidate(
@@ -343,7 +393,8 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     ) -> Result<usize, TokenError>;
 
     /// Retires every list whose entries are all drawn and whose tokens have all expired at
-    /// `now`, forgetting them. Answers the lists retired.
+    /// `now`, forgetting them, and forgets the certificates that have ended. Answers the lists
+    /// retired.
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
     /// Retires every list, open or not, at `now`, and forgets the tokens they hold: what a `dr`
@@ -352,6 +403,7 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// is drawn twice). The Host lost may have drawn entries of the snapshot's open lists after
     /// it, so none of them is drawn from again, and the next token opens a new list; their tokens
     /// no longer verify, the restore having retired the `tokens` key set that signed them.
+    /// The certificates recorded stay: a CRL read past the restore still denies their keys.
     /// Answers how many it retired: none when run again.
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
@@ -360,8 +412,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// tenant (`req1-iam-community.md` Tenants on the volume; D-885). Until then it forgets
     /// nothing, since a revoked token's row is what its status list entry is read from on
     /// PostgreSQL, and the same on a volume. Refused while a token of the tenant is neither
-    /// revoked `INVALID` nor expired: a credential is revoked before it is forgotten. Answers how
-    /// many it forgot.
+    /// revoked `INVALID` nor expired: a credential is revoked before it is forgotten. The
+    /// certificates recorded are the space's own, and stay until they end. Answers how many
+    /// tokens it forgot.
     fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError>;
 
     /// The token `jti` names, while the store holds it.

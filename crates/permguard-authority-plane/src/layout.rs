@@ -1,12 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Authority Plane's store at version 2 (`req1-iam-community.md` Configuration and runtime
+//! The Authority Plane's store at version 3 (`req1-iam-community.md` Configuration and runtime
 //! state, Files on the volume, Tenants on the volume): the same names on every backend.
 //!
 //! ```text
-//! host/layout/authority/MANIFEST                  the layout, at version 2
-//! spaces/<plane_id>/data/lists/                   the space's own state: the status lists
+//! host/layout/authority/MANIFEST                  the layout, at version 3
+//! spaces/<plane_id>/data/lists/                   the space's own state: the status lists, the
+//!                                                 `jti`s spent and the certificates given a token
 //! spaces/<plane_id>/data/trust/                   the published document, revocations, plans, and
 //!                                                 the commits of each table of the tenants' data
 //! spaces/<plane_id>/data/tenants/<tenant>/        `platform`, or an Account ID
@@ -15,7 +16,7 @@
 //!     tokens/                                     the tokens issued to its identities
 //! ```
 //!
-//! | Backend    | Version 2                                                                                                   |
+//! | Backend    | Version 3                                                                                                   |
 //! | ---------- | ----------------------------------------------------------------------------------------------------------- |
 //! | A volume   | the tree above, and the manifest through the Host's `storage::layout`                                       |
 //! | S3         | the same names under `…/<plane_id>/tenants/<tenant>/`; the manifest below the Host's prefix, read first     |
@@ -34,9 +35,11 @@
 //! | on PostgreSQL, `0001` of another release | refused by `permguard-database`, `Changed` |
 //!
 //! The refusal says to recreate the store and names nothing it found there: nothing converts such
-//! a store, and nothing reads it as a fallback. Version 2 files every tenant's data under
-//! `platform` or an Account ID and holds each identity and source with its type; a store of
-//! version 1, under the tenants `administration` and `application`, is one of another version.
+//! a store, and nothing reads it as a fallback. Version 3 records, among the lists, each
+//! certificate given a token until it ends, which a CRL read later denies the key of. A store of
+//! version 2 holds none, so served it would deny nothing of what it gave before, in silence; one
+//! of version 1 is under the tenants `administration` and `application`. Both are of another
+//! version.
 
 use permguard_host_core::storage::Dir;
 use permguard_host_core::storage::layout::Layout;
@@ -44,9 +47,10 @@ use permguard_host_core::storage::layout::Layout;
 /// The subsystem the layout manifest names, `host/layout/authority/MANIFEST`.
 pub const SUBSYSTEM: &str = "authority";
 /// The layout this build lays out and reads.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
-/// The space's status lists, below `spaces/<plane_id>/data/`.
+/// The space's status lists, the `jti`s spent and the certificates given a token, below
+/// `spaces/<plane_id>/data/`.
 pub const LISTS: &str = "lists";
 /// The space's published document, revocations, plans and successions, and the commits of each
 /// table of the tenants' data, below `spaces/<plane_id>/data/`.
@@ -159,14 +163,14 @@ mod tests {
 
     /// An empty store is laid out at its first start, the manifest first, and served after it.
     #[test]
-    fn an_empty_store_is_laid_out_at_version_2() {
+    fn an_empty_store_is_laid_out_at_version_3() {
         let (root, volume) = volume("empty");
         let layout = Layout::open(&volume, SUBSYSTEM).expect("opens");
         on_volume(&layout, &data(&root), 7).expect("served");
         let manifest = layout.manifest().expect("reads").expect("written");
         assert_eq!(
             (manifest.subsystem.as_str(), manifest.version),
-            ("authority", 2)
+            ("authority", 3)
         );
         assert!(root.join("host/layout/authority/MANIFEST").is_file());
         std::fs::create_dir_all(
@@ -213,6 +217,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// SEC-055: a volume of version 2, which records no certificate, is refused and left as it
+    /// was: served, a CRL would deny no key of the certificates used before, in silence.
+    #[test]
+    fn sec_055_a_volume_of_version_2_is_refused() {
+        let (root, volume) = volume("version-2");
+        let layout = Layout::open(&volume, SUBSYSTEM).expect("opens");
+        layout.declare(2, 7).expect("declared");
+        let space = root.join("spaces/0198f2aa-0000-7000-8000-000000000004/data");
+        std::fs::create_dir_all(space.join("lists/journal")).expect("its lists");
+        assert_eq!(on_volume(&layout, &data(&root), 8), Err(Unserved::Refused));
+        assert_eq!(
+            layout.manifest().expect("reads").expect("kept").version,
+            2,
+            "nothing written"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn the_rule_serves_this_version_lays_out_nothing_and_refuses_the_rest() {
         assert_eq!(judge(Some(VERSION), true), Ok(Judged::Served));
@@ -223,6 +245,9 @@ mod tests {
         // Version 1, under the tenants `administration` and `application`, is never served.
         assert_eq!(judge(Some(1), true), Err(Unserved::Refused));
         assert_eq!(judge(Some(1), false), Err(Unserved::Refused));
-        assert_eq!(judge(Some(3), true), Err(Unserved::Refused));
+        // Version 2, which records no certificate given a token, neither.
+        assert_eq!(judge(Some(2), true), Err(Unserved::Refused));
+        assert_eq!(judge(Some(2), false), Err(Unserved::Refused));
+        assert_eq!(judge(Some(4), true), Err(Unserved::Refused));
     }
 }

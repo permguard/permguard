@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! spaces/<plane_id>/data/lists/journal/                      list.open, list.draw, token.status, list.retire;
-//!                                                            assertion.spend: one per JWT's jti spent
+//!                                                            assertion.spend: one per JWT's jti spent;
+//!                                                            certificate.seen: one per certificate given a token
 //! spaces/<plane_id>/data/tenants/<tenant>/tokens/journal/    token.issue: one frame per token of the tenant
 //! ```
 //!
@@ -25,17 +26,17 @@
 //! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`, `token.status`  |
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
 //! | 10    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
-//! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`: when it is forgotten |
+//! | 11    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`; `assertion.spend`, `certificate.seen`: when it is forgotten |
 //! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid |
 //! | 13    | `audience`     | text          | `token.issue`: its `aud`                    |
-//! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it; `assertion.spend`: of the one that admitted the JWT, whose bound it counts in |
-//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
-//! | 16    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
-//! | 17    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
-//! | 18    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
+//! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it; `assertion.spend`, `certificate.seen`: of the one that admitted the JWT, or proved the certificate, whose bound it counts in |
+//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT; `certificate.seen`: the anchor its chain ended at |
+//! | 16    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate; `certificate.seen`: its own |
+//! | 17    | `key`          | text, optional | `token.issue`, `certificate.seen`: the RFC 7638 thumbprint of its key |
+//! | 18    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex; `certificate.seen`: its own |
 //! | 19    | `source_subject` | `{1 form, 2 value}`, optional | `token.issue`: the subject its Identity Source vouched for, its form `spiffe`, `uri`, `dns` or `subject` |
 //! | 20    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
-//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`           |
+//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`; `certificate.seen`: the SHA-256 of the DER of its CA's name, hex |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
@@ -44,7 +45,9 @@
 //! by its issuer at the root, the space's own, whichever tenant's source admitted it, so removing
 //! a tenant forgets none. It counts in the bound of that source. It is spent before the token it
 //! obtains is drawn: a crash between the two leaves the JWT spent and no token, and the caller
-//! presents a new one. Up to [`OPEN_LISTS`] lists are open, each until every entry is drawn; a
+//! presents a new one. A certificate given a token is recorded (`certificate.seen`) at the root
+//! too, once a source and ahead of its first token, so that a CRL read after its tokens ended still
+//! finds its key: what stops between the two leaves it recorded and no token. Up to [`OPEN_LISTS`] lists are open, each until every entry is drawn; a
 //! list retires once every entry is drawn and every token it holds has expired, and its tokens
 //! are forgotten with it. `INVALID` is terminal. A token is drawn at
 //! the root first, then filed under its tenant: a crash between the two leaves an entry drawn and
@@ -73,8 +76,8 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::rand::SecureRandom as _;
 
 use super::{
-    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
-    TokenError, TokenStore, status,
+    IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE, MAX_SPENT_PER_SOURCE, OPEN_LISTS,
+    SeenCertificate, Spending, Spent, TokenDraft, TokenError, TokenStore, status,
 };
 use crate::cbor::{self, RecordError};
 use crate::identity_sources::Subject;
@@ -97,6 +100,8 @@ pub mod kinds {
     pub const TOKEN_STATUS: &str = "token.status";
     /// A JWT's `jti` spent, by its issuer: at the root, before the token it obtains.
     pub const ASSERTION_SPEND: &str = "assertion.spend";
+    /// A certificate recorded with the first token given on it: at the root, before that token.
+    pub const CERTIFICATE_SEEN: &str = "certificate.seen";
 }
 
 impl From<StorageError> for TokenError {
@@ -284,6 +289,51 @@ struct State {
     operations: BTreeMap<OperationId, (u64, String)>,
     /// The JWTs' `jti`s spent.
     spent: SpentJtis,
+    /// The certificates given a token.
+    certificates: SeenCertificates,
+}
+
+/// The certificates given a token, by the source that proved each and by their `x5t#S256`.
+#[derive(Clone, Default)]
+struct SeenCertificates(BTreeMap<String, BTreeMap<String, SeenCertificate>>);
+
+impl SeenCertificates {
+    /// Whether `seen` is to be recorded at `now`: not when its source holds it; refused when the
+    /// source holds [`MAX_CERTIFICATES_PER_SOURCE`] others that have not ended.
+    fn is_new(&mut self, seen: &SeenCertificate, now: u64) -> Result<bool, TokenError> {
+        let Some(held) = self.0.get_mut(&seen.source) else {
+            return Ok(true);
+        };
+        if held.contains_key(&seen.certificate) {
+            return Ok(false);
+        }
+        if held.len() >= MAX_CERTIFICATES_PER_SOURCE {
+            held.retain(|_, certificate| certificate.until > now);
+        }
+        if held.len() >= MAX_CERTIFICATES_PER_SOURCE {
+            return Err(TokenError::CertificatesSaturated);
+        }
+        Ok(true)
+    }
+
+    /// Forgets every certificate that has ended at `now`.
+    fn expire(&mut self, now: u64) {
+        self.0.retain(|_, held| {
+            held.retain(|_, certificate| certificate.until > now);
+            !held.is_empty()
+        });
+    }
+
+    fn all(&self) -> impl Iterator<Item = &SeenCertificate> {
+        self.0.values().flat_map(BTreeMap::values)
+    }
+
+    fn insert(&mut self, seen: SeenCertificate) {
+        self.0
+            .entry(seen.source.clone())
+            .or_default()
+            .insert(seen.certificate.clone(), seen);
+    }
 }
 
 /// The JWTs' `jti`s spent: each by its issuer and `jti`, with when it is forgotten and the source
@@ -468,6 +518,7 @@ impl FileTokens {
                     until: *until,
                 })
                 .collect(),
+            certificates: state.certificates.all().cloned().collect(),
         }
     }
 }
@@ -490,6 +541,21 @@ impl TokenStore for FileTokens {
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let mut transitions = Vec::new();
         let by = draft.subject.to_string();
+        if let Some(seen) = draft.seen
+            && state.certificates.is_new(&seen, now)?
+        {
+            let mut recorded = TokenTransition::new(kinds::CERTIFICATE_SEEN);
+            recorded.at = now;
+            recorded.by.clone_from(&by);
+            recorded.identity_source = Some(seen.source);
+            recorded.certificate = Some(seen.certificate);
+            recorded.issuer = Some(seen.issuer);
+            recorded.serial = Some(seen.serial);
+            recorded.anchor = Some(seen.anchor);
+            recorded.key = seen.key;
+            recorded.expires_at = Some(seen.until);
+            transitions.push(recorded);
+        }
         if let Some(spent) = &draft.spent {
             state.spent.expire(&spent.source, now);
             match state
@@ -572,6 +638,21 @@ impl TokenStore for FileTokens {
         Ok(self.read().spent.spending(source, issuer, jti, now))
     }
 
+    fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
+        Ok(self
+            .read()
+            .certificates
+            .all()
+            .filter(|seen| {
+                seen.until > now
+                    && listed
+                        .get(&seen.issuer)
+                        .is_some_and(|serials| serials.contains(&seen.serial))
+            })
+            .cloned()
+            .collect())
+    }
+
     fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,
@@ -638,6 +719,7 @@ impl TokenStore for FileTokens {
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {
         let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        state.certificates.expire(now);
         let transitions: Vec<TokenTransition> = state
             .lists
             .iter()
@@ -809,6 +891,9 @@ fn on_lists(
     if transition.kind == kinds::ASSERTION_SPEND {
         return spend_of(state, transition);
     }
+    if transition.kind == kinds::CERTIFICATE_SEEN {
+        return seen_of(state, transition);
+    }
     let list_id = transition
         .list_id
         .ok_or_else(|| corrupt(format!("a `{}` names no list", transition.kind)))?;
@@ -941,6 +1026,31 @@ fn spend_of(state: &mut State, transition: &TokenTransition) -> Result<(), Token
     Ok(())
 }
 
+/// Keeps the certificate one `certificate.seen` names, counted in its source's bound.
+fn seen_of(state: &mut State, transition: &TokenTransition) -> Result<(), TokenError> {
+    let named = |member: &Option<String>, what: &str| {
+        member.clone().ok_or_else(|| missing(transition, what))
+    };
+    fn missing(transition: &TokenTransition, what: &str) -> TokenError {
+        TokenError::Invalid(format!(
+            "the lists' journal at revision {}: a certificate recorded names no {what}",
+            transition.revision
+        ))
+    }
+    state.certificates.insert(SeenCertificate {
+        source: named(&transition.identity_source, "Identity Source")?,
+        certificate: named(&transition.certificate, "thumbprint")?,
+        issuer: named(&transition.issuer, "issuer")?,
+        serial: named(&transition.serial, "serial")?,
+        anchor: named(&transition.anchor, "anchor")?,
+        key: transition.key.clone(),
+        until: transition
+            .expires_at
+            .ok_or_else(|| missing(transition, "end"))?,
+    });
+    Ok(())
+}
+
 /// Files the token one `token.issue` names: its entry drawn before it, its status the entry's. A
 /// token of a list `retired` is forgotten with it; one naming a list never opened, or an entry
 /// never drawn, is refused.
@@ -999,6 +1109,7 @@ fn issue_of(
         source_subject: transition.source_subject.clone(),
         expires_at,
         spent: None,
+        seen: None,
     };
     let mut token = IssuedToken::of(draft, jti, list_id, index, transition.at);
     token.status = entry;
@@ -1406,6 +1517,160 @@ mod tests {
                 tokens
             },
             &|work| operating.run(super::super::DOMAIN, work),
+            &|tokens, one, count| {
+                let mut state = tokens.state.write().unwrap_or_else(PoisonError::into_inner);
+                for at in 0..count {
+                    state.certificates.insert(SeenCertificate {
+                        certificate: format!("filled-{at}"),
+                        serial: format!("f{at:x}"),
+                        ..one.clone()
+                    });
+                }
+            },
         );
+    }
+
+    /// The certificate `billing` presents to `acme-ca`, which ends in ninety days.
+    fn seen() -> SeenCertificate {
+        SeenCertificate {
+            source: "platform/acme-ca".to_owned(),
+            certificate: "x5t".to_owned(),
+            issuer: "a1".repeat(32),
+            serial: "05".to_owned(),
+            anchor: "ab".repeat(32),
+            key: Some("jkt".to_owned()),
+            until: NOW + 90 * 86_400,
+        }
+    }
+
+    fn certified() -> TokenDraft {
+        TokenDraft {
+            seen: Some(seen()),
+            ..draft("billing")
+        }
+    }
+
+    /// What a CRL of its CA that lists the certificate of [`seen`] finds.
+    fn listed(store: &FileTokens) -> Vec<SeenCertificate> {
+        store
+            .certificates(
+                &Listed::from([("a1".repeat(32), ["05".to_owned()].into())]),
+                NOW,
+            )
+            .expect("read")
+    }
+
+    /// The kinds of the lists' journal, in order.
+    fn journaled(store: &FileTokens) -> Vec<String> {
+        store
+            .journals
+            .lock()
+            .expect("locked")
+            .lists
+            .frames()
+            .expect("read")
+            .into_iter()
+            .map(|frame| {
+                TokenTransition::decode(&frame.payload)
+                    .expect("decoded")
+                    .kind
+            })
+            .collect()
+    }
+
+    /// SEC-008 on a volume: a certificate costs one frame more with its first token, ahead of it,
+    /// and none with the next; it is read back after a restart, and after every list is retired.
+    #[test]
+    fn sec_008_a_certificate_is_journaled_once_and_survives_a_restart() {
+        let dir = scratch("seen");
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
+        store.issue(certified(), NOW).expect("issued");
+        assert_eq!(
+            journaled(&store),
+            [kinds::CERTIFICATE_SEEN, kinds::LIST_OPEN, kinds::LIST_DRAW]
+        );
+        store.issue(certified(), NOW).expect("issued");
+        assert_eq!(
+            journaled(&store)[3..],
+            [kinds::LIST_OPEN, kinds::LIST_DRAW],
+            "no second frame"
+        );
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        assert_eq!(listed(&store), vec![seen()]);
+        store.issue(certified(), NOW).expect("issued");
+        assert_eq!(
+            journaled(&store)
+                .iter()
+                .filter(|kind| *kind == kinds::CERTIFICATE_SEEN)
+                .count(),
+            1,
+            "a restart knows it"
+        );
+        store.retire_every_list("restore", NOW).expect("retired");
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        assert_eq!(listed(&store), vec![seen()], "past its lists");
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    /// SEC-008 on a volume: the certificate is written before its token, so what stops between the
+    /// two leaves a certificate recorded and no token, never a token whose key no CRL would deny.
+    #[test]
+    fn sec_008_a_crash_after_the_certificate_leaves_it_recorded_and_no_token() {
+        use permguard_core::fault::{self, Fault};
+
+        let dir = scratch("seen-crash");
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("opened");
+        {
+            let _stopped =
+                fault::inject(dir.path().join(crate::layout::TENANTS), Fault::WriteFails);
+            assert!(matches!(
+                store.issue(certified(), NOW),
+                Err(TokenError::Unavailable(_))
+            ));
+        }
+        assert!(store.live_tokens(NOW).expect("read").is_empty());
+        assert_eq!(listed(&store), vec![seen()], "read again from the journals");
+        drop(store);
+        let (store, _) = FileTokens::open(&dir, Options::default()).expect("reopened");
+        assert!(store.live_tokens(NOW).expect("read").is_empty());
+        assert_eq!(listed(&store), vec![seen()]);
+        store.issue(certified(), NOW).expect("asked again");
+        assert_eq!(store.live_tokens(NOW).expect("read").len(), 1);
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    /// A `certificate.seen` without one of its members is refused, as any transition the replay
+    /// cannot apply; the key alone may be absent, for a type without a thumbprint.
+    #[test]
+    fn a_certificate_that_names_not_all_it_holds_is_refused() {
+        let mut whole = TokenTransition::new(kinds::CERTIFICATE_SEEN);
+        whole.revision = 1;
+        whole.identity_source = Some("platform/acme-ca".to_owned());
+        whole.certificate = Some("x5t".to_owned());
+        whole.issuer = Some("a1".repeat(32));
+        whole.serial = Some("05".to_owned());
+        whole.anchor = Some("ab".repeat(32));
+        whole.expires_at = Some(NOW);
+        let applied = |transition: &TokenTransition| {
+            on_lists(&mut State::default(), &mut BTreeSet::new(), transition)
+        };
+        applied(&whole).expect("a key of a type without a thumbprint");
+        type Taken = fn(&mut TokenTransition);
+        let without: [(&str, Taken); 6] = [
+            ("Identity Source", |t| t.identity_source = None),
+            ("thumbprint", |t| t.certificate = None),
+            ("issuer", |t| t.issuer = None),
+            ("serial", |t| t.serial = None),
+            ("anchor", |t| t.anchor = None),
+            ("end", |t| t.expires_at = None),
+        ];
+        for (what, take) in without {
+            let mut short = whole.clone();
+            take(&mut short);
+            let refused = applied(&short).expect_err(what).to_string();
+            assert!(refused.contains(what), "{what}: {refused}");
+        }
     }
 }

@@ -12,14 +12,18 @@ use permguard_core::identifier::Tenant;
 use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::OperationId;
 
-use super::{IssuedToken, ListView, Spending, TokenDraft, TokenError, TokenStore};
+use super::{
+    IssuedToken, ListView, Listed, SeenCertificate, Spending, TokenDraft, TokenError, TokenStore,
+};
 
 /// `store`, its issues and status changes refused before anything is written while
-/// [`Uncommitted::fail`] holds: the transaction that would make them true does not commit.
+/// [`Uncommitted::fail`] holds: the transaction that would make them true does not commit. While
+/// [`Uncommitted::fill`] holds, every source records as many certificates as it may.
 #[derive(Debug)]
 pub struct Uncommitted {
     store: Arc<dyn TokenStore>,
     failing: AtomicBool,
+    full: AtomicBool,
 }
 
 impl Uncommitted {
@@ -27,12 +31,18 @@ impl Uncommitted {
         Self {
             store,
             failing: AtomicBool::new(false),
+            full: AtomicBool::new(false),
         }
     }
 
     /// While `failing`, no issue and no status change commits.
     pub fn fail(&self, failing: bool) {
         self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// While `full`, an issue on a certificate a CRL may revoke is refused.
+    pub fn fill(&self, full: bool) {
+        self.full.store(full, Ordering::SeqCst);
     }
 
     fn commits(&self) -> Result<(), TokenError> {
@@ -52,6 +62,9 @@ impl TokenStore for Uncommitted {
 
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError> {
         self.commits()?;
+        if draft.seen.is_some() && self.full.load(Ordering::SeqCst) {
+            return Err(TokenError::CertificatesSaturated);
+        }
         self.store.issue(draft, now)
     }
 
@@ -63,6 +76,10 @@ impl TokenStore for Uncommitted {
         now: u64,
     ) -> Result<Spending, TokenError> {
         self.store.spending(source, issuer, jti, now)
+    }
+
+    fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
+        self.store.certificates(listed, now)
     }
 
     fn invalidate(

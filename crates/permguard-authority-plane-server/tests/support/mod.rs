@@ -419,6 +419,7 @@ impl IdentitySourceKind for Example {
                 thumbprint: proof.certificate,
                 key: proof.key,
                 anchor: proof.anchor,
+                issuer: None,
                 serial: proof.serial,
             }),
             not_after: Some(proof.not_after),

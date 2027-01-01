@@ -239,6 +239,12 @@ impl std::fmt::Debug for TokenRequest {
     }
 }
 
+/// What a caller is told when the source of its JWT holds as many spent `jti`s as it may.
+pub const ASSERTIONS_HELD: &str = "too many client assertions are held unexpired: ask again later";
+/// What a caller is told when the source of its certificate records as many as it may.
+pub const CERTIFICATES_HELD: &str =
+    "too many certificates are recorded until they end: ask again later";
+
 /// Why a token request was refused (RFC 6749 §5.2, RFC 8707, RFC 9396): a refusal says which rule
 /// failed, never which key or source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,9 +255,10 @@ pub enum TokenRefusal {
     /// and the log record the reason, its code (`req1-iam-community.md` Present the JWT at
     /// `/token`, SEC-063).
     Assertion(&'static str),
-    /// The source of a JWT holds as many spent `jti`s as it may: refused until entries expire,
-    /// never admitted unchecked (SEC-064).
-    RateLimited,
+    /// The source of a credential holds as many entries as it may, a JWT's spent `jti`s (SEC-064)
+    /// or the certificates given a token: refused until entries end, never admitted unrecorded.
+    /// Carries what the caller is told, [`ASSERTIONS_HELD`] or [`CERTIFICATES_HELD`].
+    RateLimited(&'static str),
     InvalidScope(String),
     /// A `resource` the caller may not have (RFC 8707).
     InvalidTarget(String),
@@ -280,7 +287,7 @@ impl TokenRefusal {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
             Self::InvalidClient | Self::Assertion(_) => codes::iam::INVALID_CLIENT,
-            Self::RateLimited => codes::host::RATE_LIMITED,
+            Self::RateLimited(_) => codes::host::RATE_LIMITED,
             Self::InvalidScope(_) => codes::iam::INVALID_SCOPE,
             Self::InvalidTarget(_) => codes::iam::INVALID_TARGET,
             Self::InvalidAuthorizationDetails(_) => codes::iam::INVALID_AUTHORIZATION_DETAILS,
@@ -300,7 +307,7 @@ impl TokenRefusal {
         match self {
             Self::InvalidClient | Self::Assertion(_) => 401,
             Self::TenantForbidden(_) | Self::TenantFenced | Self::Admission(_) => 403,
-            Self::SlowDown(_) | Self::RateLimited => 429,
+            Self::SlowDown(_) | Self::RateLimited(_) => 429,
             Self::Unavailable(_) => 503,
             _ => 400,
         }
@@ -329,9 +336,7 @@ impl TokenRefusal {
             Self::InvalidClient | Self::Assertion(_) => {
                 "the client could not be authenticated".to_owned()
             }
-            Self::RateLimited => {
-                "too many client assertions are held unexpired: ask again later".to_owned()
-            }
+            Self::RateLimited(held) => (*held).to_owned(),
             Self::Dpop(refusal) => refusal.sentence().to_owned(),
             Self::TenantFenced => "the caller's tenant is fenced: it gets no token".to_owned(),
             Self::SlowDown(_) => "too many token requests: slow down".to_owned(),

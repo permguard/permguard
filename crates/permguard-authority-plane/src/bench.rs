@@ -12,6 +12,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]
+mod certificates;
+#[cfg(test)]
 mod committed;
 #[cfg(test)]
 mod fetch_failed;
@@ -3967,6 +3969,7 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
         source_subject: None,
         expires_at: now() + 600,
         spent: None,
+        seen: None,
     };
     use crate::tokens;
     let registry = bench.authority.registry();

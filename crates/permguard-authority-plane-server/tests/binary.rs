@@ -248,7 +248,7 @@ fn start(dir: &std::path::Path) -> (Child, String) {
     (child, seen)
 }
 
-/// SEC-055: the first start lays the store out at version 1, the manifest first; a volume of
+/// SEC-055: the first start lays the store out at version 3, the manifest first; a volume of
 /// another release, its Authority Plane's state there and no manifest, is refused at start with
 /// the refusal that says to recreate the store, and nothing of it is read or changed.
 #[test]

@@ -37,7 +37,7 @@ The reason, the client and the address go to the log, where your security toolin
 | `invalid_dpop_proof`            |  400 | the DPoP proof does not verify, or a request proves no key: no token is issued without one                                  |
 | `dpop_proof_replayed`           |  400 | a DPoP proof this replica has already seen                                                                                  |
 | `slow_down`                     |  429 | too many requests from one client this minute                                                                               |
-| `rate_limited`                  |  429 | an `oidc` source holds too many client assertions unexpired: ask again later                                                |
+| `rate_limited`                  |  429 | an `oidc` source holds too many client assertions unexpired, or an `x509` source too many certificates: ask again later     |
 | `temporarily_unavailable`       |  503 | the Authority Plane cannot issue now                                                                                        |
 
 A Plane answers a DPoP proof it refuses with `401`, the same codes, and a `WWW-Authenticate: DPoP` challenge; on `use_dpop_nonce` it also gives a fresh `DPoP-Nonce`, and the client signs again with it, once.

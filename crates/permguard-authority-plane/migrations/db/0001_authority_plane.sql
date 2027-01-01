@@ -95,6 +95,21 @@ CREATE TABLE permguard_authority_assertions (
 );
 CREATE INDEX permguard_authority_assertions_source
     ON permguard_authority_assertions (plane_id, source, until);
+CREATE TABLE permguard_authority_certificates (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    source text NOT NULL,
+    certificate text NOT NULL,
+    issuer text NOT NULL,
+    serial text NOT NULL,
+    anchor text NOT NULL,
+    key text,
+    until bigint NOT NULL,
+    PRIMARY KEY (plane_id, source, certificate)
+);
+CREATE INDEX permguard_authority_certificates_serial
+    ON permguard_authority_certificates (plane_id, issuer, serial);
+CREATE INDEX permguard_authority_certificates_until
+    ON permguard_authority_certificates (plane_id, source, until);
 CREATE TABLE permguard_authority_token_operations (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
     operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),

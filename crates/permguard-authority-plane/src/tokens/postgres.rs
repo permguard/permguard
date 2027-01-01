@@ -15,6 +15,7 @@
 //! | a list's tokens are forgotten with it             | the tokens' foreign key                        |
 //! | the revision rises with every change              | one row, raised in the transaction of a change |
 //! | a JWT's `jti` is spent once an issuer, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | a row each, the space's own, keyed by its issuer and its `jti` and naming its source, written in the token's transaction under a lock of its issuer's and one of its source's |
+//! | a certificate that a CRL may revoke is kept once a source, [`MAX_CERTIFICATES_PER_SOURCE`] a source at most | a row each, the space's own, written in the transaction of its first token under a lock of its source's; the next tokens read it and write none |
 //!
 //! A list is not kept as its bits: it is the status of the tokens that drew its entries, read
 //! when the list is asked for. Every change of a status raises the tokens' revision row, so those
@@ -40,8 +41,8 @@ use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::files::random;
 use super::{
-    IssuedToken, ListView, MAX_SPENT_PER_SOURCE, OPEN_LISTS, Spending, Spent, TokenDraft,
-    TokenError, TokenStore, status,
+    IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE, MAX_SPENT_PER_SOURCE, OPEN_LISTS,
+    SeenCertificate, Spending, Spent, TokenDraft, TokenError, TokenStore, status,
 };
 use crate::identity_sources::Subject;
 
@@ -133,6 +134,7 @@ fn tokens(
                 source_subject: source_subject(row.get(15), row.get(16))?,
                 expires_at: unsigned(row.get(10), "a time")?,
                 spent: None,
+                seen: None,
             };
             let mut token = IssuedToken::of(
                 draft,
@@ -257,12 +259,12 @@ fn spending_in(
     })
 }
 
-/// Takes the lock of `what` in the space `plane`, held until the unit ends.
-fn lock(unit: &Unit, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
+/// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends.
+fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         &[&format!(
-            "permguard_authority_assertions {} {what}",
+            "{table} {} {what}",
             permguard_core::encoding::hex(plane),
         )],
     )?;
@@ -275,8 +277,9 @@ fn lock(unit: &Unit, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>
 /// expired row of the same `jti` takes its new end and source; the others are forgotten with the
 /// lists that expire ([`TokenStore::retire_expired`]).
 fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
-    lock(unit, plane, &format!("issuer {}", spent.issuer))?;
-    lock(unit, plane, &format!("source {}", spent.source))?;
+    let table = "permguard_authority_assertions";
+    lock(unit, table, plane, &format!("issuer {}", spent.issuer))?;
+    lock(unit, table, plane, &format!("source {}", spent.source))?;
     match spending_in(unit, plane, &spent.source, &spent.issuer, &spent.jti, now)? {
         Spending::Unspent => {}
         Spending::Spent => return Err(Failure::Refused(TokenError::Replayed)),
@@ -293,6 +296,67 @@ fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failu
             &spent.jti,
             &kept(spent.until)?,
             &spent.source,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records `seen` at `now` in `unit`, unless its source holds it, which one read by its key says
+/// and writes nothing. A new one is counted and written under a lock of its source's, held until
+/// the unit ends, so that two replicas never take a source past its bound.
+fn record(
+    unit: &Unit,
+    plane: &[u8],
+    seen: &SeenCertificate,
+    now: u64,
+) -> Result<(), Failure<TokenError>> {
+    let held = unit.query_opt(
+        "SELECT 1 FROM permguard_authority_certificates
+         WHERE plane_id = $1 AND source = $2 AND certificate = $3",
+        &[&plane, &seen.source, &seen.certificate],
+    )?;
+    if held.is_some() {
+        return Ok(());
+    }
+    lock(
+        unit,
+        "permguard_authority_certificates",
+        plane,
+        &format!("source {}", seen.source),
+    )?;
+    let others: i64 = unit
+        .query_one(
+            "SELECT count(*) FROM permguard_authority_certificates
+             WHERE plane_id = $1 AND source = $2 AND until > $3",
+            &[&plane, &seen.source, &kept(now)?],
+        )?
+        .get(0);
+    if usize::try_from(others).unwrap_or(usize::MAX) >= MAX_CERTIFICATES_PER_SOURCE {
+        return Err(Failure::Refused(TokenError::CertificatesSaturated));
+    }
+    insert_certificate(unit, plane, seen)
+}
+
+/// Writes the row of `seen`, unless another transaction wrote it first.
+fn insert_certificate(
+    unit: &Unit,
+    plane: &[u8],
+    seen: &SeenCertificate,
+) -> Result<(), Failure<TokenError>> {
+    unit.execute(
+        "INSERT INTO permguard_authority_certificates
+             (plane_id, source, certificate, issuer, serial, anchor, key, until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (plane_id, source, certificate) DO NOTHING",
+        &[
+            &plane,
+            &seen.source,
+            &seen.certificate,
+            &seen.issuer,
+            &seen.serial,
+            &seen.anchor,
+            &seen.key,
+            &kept(seen.until)?,
         ],
     )?;
     Ok(())
@@ -361,6 +425,9 @@ impl PostgresTokens {
                     ],
                 )?;
             }
+            for seen in &exported.certificates {
+                insert_certificate(unit, plane, seen)?;
+            }
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
                     "INSERT INTO permguard_authority_token_operations
@@ -416,6 +483,9 @@ impl TokenStore for PostgresTokens {
         }
         let plane = self.plane();
         self.within(|unit| {
+            if let Some(seen) = &draft.seen {
+                record(unit, plane, seen, now)?;
+            }
             if let Some(spent) = &draft.spent {
                 spend(unit, plane, spent, now)?;
             }
@@ -493,6 +563,36 @@ impl TokenStore for PostgresTokens {
         now: u64,
     ) -> Result<Spending, TokenError> {
         self.within(|unit| spending_in(unit, self.plane(), source, issuer, jti, now))
+    }
+
+    fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
+        self.within(|unit| {
+            let mut found = Vec::new();
+            for (issuer, serials) in listed {
+                let serials: Vec<&str> = serials.iter().map(String::as_str).collect();
+                for row in unit.query(
+                    "SELECT source, certificate, serial, anchor, key, until
+                     FROM permguard_authority_certificates
+                     WHERE plane_id = $1 AND issuer = $2 AND serial = ANY($3) AND until > $4",
+                    &[&self.plane(), issuer, &serials, &kept(now)?],
+                )? {
+                    found.push(SeenCertificate {
+                        source: row.get(0),
+                        certificate: row.get(1),
+                        issuer: issuer.clone(),
+                        serial: row.get(2),
+                        anchor: row.get(3),
+                        key: row.get(4),
+                        until: unsigned(row.get(5), "a time")?,
+                    });
+                }
+            }
+            // In the file backend's order, whatever the database's collation.
+            found.sort_by(|one, other| {
+                (&one.source, &one.certificate).cmp(&(&other.source, &other.certificate))
+            });
+            Ok(found)
+        })
     }
 
     fn invalidate(
@@ -573,6 +673,11 @@ impl TokenStore for PostgresTokens {
             // The JWTs' `jti`s past their end: refused at `/token` by their `exp` whatever is kept.
             unit.execute(
                 "DELETE FROM permguard_authority_assertions WHERE plane_id = $1 AND until <= $2",
+                &[&plane, &kept(now)?],
+            )?;
+            // The certificates past their end: refused at `/token` by their `notAfter`.
+            unit.execute(
+                "DELETE FROM permguard_authority_certificates WHERE plane_id = $1 AND until <= $2",
                 &[&plane, &kept(now)?],
             )?;
             Ok(expired.len())
@@ -811,7 +916,34 @@ mod tests {
             let plane = crate::state::postgres::space(&database);
             Arc::new(PostgresTokens::new(database, plane))
         };
-        crate::tokens::suite::run(&fresh, &|work| cases.operate(crate::tokens::DOMAIN, work));
+        crate::tokens::suite::run(
+            &fresh,
+            &|work| cases.operate(crate::tokens::DOMAIN, work),
+            &|tokens, one, count| {
+                tokens
+                    .database
+                    .write(|unit| {
+                        unit.execute(
+                            "INSERT INTO permguard_authority_certificates
+                                 (plane_id, source, certificate, issuer, serial, anchor, key, until)
+                             SELECT $1::bytea, $2::text, 'filled-' || n, $3::text,
+                                    'f' || to_hex(n), $4::text, $5::text, $6::bigint
+                             FROM generate_series(1, $7::bigint) AS n",
+                            &[
+                                &tokens.plane(),
+                                &one.source,
+                                &one.issuer,
+                                &one.anchor,
+                                &one.key,
+                                &i64::try_from(one.until).expect("a time"),
+                                &i64::try_from(count).expect("a count"),
+                            ],
+                        )
+                        .map(|_| ())
+                    })
+                    .expect("filled");
+            },
+        );
     }
 
     /// SEC-064 between replicas: one JWT presented to two instances over one database at once is
@@ -1240,7 +1372,24 @@ mod tests {
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         };
-        let first = files.issue(draft("billing"), NOW).expect("issued");
+        let seen = SeenCertificate {
+            source: "platform/acme-ca".to_owned(),
+            certificate: "x5t".to_owned(),
+            issuer: "a1".repeat(32),
+            serial: "05".to_owned(),
+            anchor: "ab".repeat(32),
+            key: Some("jkt".to_owned()),
+            until: NOW + 90 * 86_400,
+        };
+        let first = files
+            .issue(
+                TokenDraft {
+                    seen: Some(seen.clone()),
+                    ..draft("billing")
+                },
+                NOW,
+            )
+            .expect("issued");
         let second = files.issue(draft("payroll"), NOW + 1).expect("issued");
         let operating = crate::bench::Operating::new("tokens-import");
         operating.run(crate::tokens::DOMAIN, &mut |applying| {
@@ -1271,6 +1420,16 @@ mod tests {
         assert_eq!(
             target.revision().expect("read"),
             files.revision().expect("read")
+        );
+        assert_eq!(
+            target
+                .certificates(
+                    &Listed::from([(seen.issuer.clone(), [seen.serial.clone()].into())]),
+                    NOW
+                )
+                .expect("read"),
+            vec![seen],
+            "a CRL read past the import still finds it"
         );
         for jti in [first.jti, second.jti] {
             assert_eq!(

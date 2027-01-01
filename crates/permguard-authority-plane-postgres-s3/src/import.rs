@@ -11,7 +11,8 @@ use permguard_postgres as pg;
 
 use crate::serve_layout;
 
-/// The Authority Plane's identities, tokens, marks and Identity Sources, from its directory of
+/// The Authority Plane's identities, tokens, the certificates they were given on, marks and
+/// Identity Sources, from its directory of
 /// the volume, which is read only at this build's layout: the backend is laid out first, its
 /// manifest written before any store (SEC-055). An offline mark stays where it is: a file of the
 /// instance, beside its configuration (decision X105).
@@ -74,6 +75,7 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
         .map_err(said)
         .context("importing the tokens")?;
     imported.carried("tokens", tokens.tokens.len());
+    imported.carried("certificates given a token", tokens.certificates.len());
     let marks = permguard_authority_plane::marks::files::FileMarks::new(dir).held();
     permguard_authority_plane::tokens::postgres::PostgresMarks::new(database.clone(), space)
         .keep(&marks)

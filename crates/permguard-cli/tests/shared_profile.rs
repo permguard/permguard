@@ -127,6 +127,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
                 source_subject: None,
                 expires_at: NOW + 600,
                 spent: None,
+                seen: None,
             },
             NOW,
         )

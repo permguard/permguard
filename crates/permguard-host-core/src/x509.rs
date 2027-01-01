@@ -431,6 +431,9 @@ pub struct Proof {
     pub key: Option<String>,
     /// The SHA-256 of the anchor the chain ends at, lower-case hex.
     pub anchor: String,
+    /// The SHA-256 of the DER of the end entity's issuer's name, lower-case hex: with the serial,
+    /// what names one certificate (RFC 5280, 4.1.2.2).
+    pub issuer: String,
     /// The end entity's serial number, lower-case hex.
     pub serial: String,
     /// The end entity's `notAfter`, seconds since the epoch.
@@ -462,6 +465,7 @@ struct Chained {
     certificate: String,
     key: Option<String>,
     anchor: String,
+    issuer: String,
     serial: String,
     not_after: u64,
 }
@@ -472,6 +476,7 @@ impl Chained {
             certificate: self.certificate.clone(),
             key: self.key.clone(),
             anchor: self.anchor.clone(),
+            issuer: self.issuer.clone(),
             serial: self.serial.clone(),
             not_after: self.not_after,
         }
@@ -578,6 +583,7 @@ fn verify_end(
                 certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
                 key: key_thumbprint(&leaf),
                 anchor: sha256_hex(anchor_der),
+                issuer: sha256_hex(leaf.issuer().as_raw()),
                 serial: permguard_core::encoding::hex(leaf.raw_serial()),
                 not_after: u64::try_from(leaf.validity().not_after.timestamp()).unwrap_or(0),
             });

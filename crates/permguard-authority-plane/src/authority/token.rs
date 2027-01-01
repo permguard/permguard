@@ -29,16 +29,17 @@ use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{AdmissionRequest, Presented, TenantState};
 use permguard_core::identifier::{Kind, ObjectKind, PermguardId, Tenant, TenantType};
+use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
 use super::{
-    Authority, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenRefusal, TokenRequest,
-    max_lifetime, source_key,
+    ASSERTIONS_HELD, Authority, CERTIFICATES_HELD, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE,
+    TokenRefusal, TokenRequest, max_lifetime, source_key,
 };
 use crate::identities::{self, Identity, IdentityState, check::privileged};
 use crate::identity_sources::{Proved, SPIFFE, SourceState};
-use crate::tokens::{IssuedToken, Spent, TokenDraft, TokenError};
+use crate::tokens::{IssuedToken, SeenCertificate, Spent, TokenDraft, TokenError};
 
 /// A workload's token: ten minutes, never past its credential's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
@@ -68,6 +69,33 @@ fn destination(own: &PermguardId, resource: Option<&str>) -> Result<PermguardId,
         )));
     }
     Ok(identifier)
+}
+
+/// The certificate `proved` names, to record with its token, when its source's kind reads CRLs:
+/// one read after the token ended still denies its key (Revocation). `None` for a JWT, and for a
+/// certificate of a kind without CRLs.
+fn seen(proved: &Proved) -> Result<Option<SeenCertificate>, TokenRefusal> {
+    let Some(certificate) = &proved.certificate else {
+        return Ok(None);
+    };
+    let Some(issuer) = &certificate.issuer else {
+        return Ok(None);
+    };
+    let Some(not_after) = proved.not_after else {
+        return Err(TokenRefusal::Unavailable(format!(
+            "the kind of {} names the CA of a certificate and not when the certificate ends",
+            proved.source
+        )));
+    };
+    Ok(Some(SeenCertificate {
+        source: proved.source.key(),
+        certificate: certificate.thumbprint.clone(),
+        issuer: issuer.clone(),
+        serial: certificate.serial.clone(),
+        anchor: certificate.anchor.clone(),
+        key: certificate.key.clone(),
+        until: not_after.saturating_add(CLOCK_SKEW),
+    }))
 }
 
 /// The elements `granted` gives that the request asks: the operations of `scope`, when it names
@@ -596,6 +624,7 @@ impl Authority {
                         jti: asserted.jti.clone(),
                         until: asserted.spent_until,
                     }),
+                    seen: seen(proved)?,
                 },
                 now,
             )
@@ -604,7 +633,17 @@ impl Authority {
                 TokenError::Replayed => {
                     TokenRefusal::Assertion(permguard_core::codes::iam::ASSERTION_REPLAYED)
                 }
-                TokenError::Saturated => TokenRefusal::RateLimited,
+                TokenError::Saturated => TokenRefusal::RateLimited(ASSERTIONS_HELD),
+                TokenError::CertificatesSaturated => {
+                    tracing::warn!(
+                        event.name = "authority.certificates_saturated",
+                        component = crate::COMPONENT,
+                        identity_source = %proved.source,
+                        "an Identity Source records as many certificates as it may: one not \
+                         recorded yet gets no token until records end"
+                    );
+                    TokenRefusal::RateLimited(CERTIFICATES_HELD)
+                }
                 other => TokenRefusal::Unavailable(other.to_string()),
             })?;
         // The subject the source's rules mapped, when it is not `sub`.
@@ -899,6 +938,62 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    /// What is recorded of a credential: the certificate of a kind that reads CRLs, until it ends
+    /// and the clock skew; nothing of a certificate of another kind, nor of a JWT. A kind that
+    /// names the CA and no end is refused, never recorded for ever nor left out in silence.
+    #[test]
+    fn a_certificate_a_crl_may_revoke_is_what_a_token_records() {
+        let certificate = permguard_core::extension::CertificateProof {
+            thumbprint: "x5t".to_owned(),
+            key: Some("jkt".to_owned()),
+            anchor: "ab".repeat(32),
+            issuer: Some("a1".repeat(32)),
+            serial: "05".to_owned(),
+        };
+        let proved = Proved {
+            source: crate::identity_sources::SourceRef {
+                tenant: Tenant::Platform,
+                name: "acme-ca".to_owned(),
+            },
+            method: crate::identity_sources::kinds::TLS_CLIENT_AUTH,
+            subject: crate::identity_sources::Subject {
+                form: permguard_authority_contract::published::RuleForm::Uri,
+                value: "billing".to_owned(),
+            },
+            identifier: crate::tokens::test_id("billing"),
+            certificate: Some(certificate.clone()),
+            not_after: Some(1_000),
+            asserted: None,
+        };
+        assert_eq!(
+            seen(&proved).expect("recorded"),
+            Some(SeenCertificate {
+                source: "platform/acme-ca".to_owned(),
+                certificate: "x5t".to_owned(),
+                issuer: "a1".repeat(32),
+                serial: "05".to_owned(),
+                anchor: "ab".repeat(32),
+                key: Some("jkt".to_owned()),
+                until: 1_000 + CLOCK_SKEW,
+            })
+        );
+        let of = |certificate, not_after| Proved {
+            certificate,
+            not_after,
+            ..proved.clone()
+        };
+        let without = permguard_core::extension::CertificateProof {
+            issuer: None,
+            ..certificate.clone()
+        };
+        assert_eq!(seen(&of(Some(without), Some(1_000))).expect("read"), None);
+        assert_eq!(seen(&of(None, Some(1_000))).expect("read"), None);
+        assert!(matches!(
+            seen(&of(Some(certificate), None)),
+            Err(TokenRefusal::Unavailable(_))
+        ));
     }
 
     #[test]
