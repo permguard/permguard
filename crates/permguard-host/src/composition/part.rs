@@ -100,8 +100,9 @@ pub trait DrivenPart: Send + Sync {
         driving: PartDriving<'a>,
     ) -> BoxFuture<'a, anyhow::Result<Handover>>;
 
-    /// Ships what it owes before the Host stops, until `deadline`, beside every other part, and is
-    /// cut soon after: what is left behind makes the stop incomplete, and says why.
+    /// Ships what it owes before the Host stops, until `deadline`, in a task of its own beside every
+    /// other part's, which is ended soon after: what is left behind makes the stop incomplete, and
+    /// says why.
     fn drain(&self, _deadline: Instant) -> BoxFuture<'_, anyhow::Result<Drained>> {
         ready(Ok(Drained::Complete))
     }

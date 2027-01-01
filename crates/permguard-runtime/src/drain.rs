@@ -4,14 +4,15 @@
 //! What a Host does of its evidence as it stops: its parts ship what they owe, and a recovery
 //! drain that completed prints its receipt (WP-5.8, TD-2).
 
-use std::future::{Future, poll_fn};
-use std::task::Poll;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use permguard_core::Drained;
 use permguard_host::api::HostApi;
 use permguard_host::composition::DrivenPart;
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::timeout_at;
 
 /// The component the drain logs as.
 const COMPONENT: &str = "host";
@@ -19,6 +20,9 @@ const COMPONENT: &str = "host";
 /// How long past the drain deadline a part that cuts its own work is waited for, so that it says
 /// what it left: within what the host waits a service for.
 const PART_CUT_MARGIN: Duration = Duration::from_millis(250);
+
+/// How long a part that was cut is given to end, at its next turn: within the same.
+const PART_END: Duration = Duration::from_millis(100);
 
 /// Prints the drain receipt of a recovery drain that completed (TD-2): one JSON line on standard
 /// output, `{"drain_receipt": {"receipt", "bundle"}}`, which the drain controller reads from the
@@ -45,11 +49,16 @@ pub fn print_receipt(api: &HostApi) -> Result<()> {
 
 /// What the parts of a Host run, each by its name, which its services alone reach as it stops,
 /// `ServerContext::host_handles`.
-pub struct DrivenParts(Vec<(&'static str, Box<dyn DrivenPart>)>);
+pub struct DrivenParts(Vec<(&'static str, Arc<dyn DrivenPart>)>);
 
 impl DrivenParts {
     pub(crate) fn new(parts: Vec<(&'static str, Box<dyn DrivenPart>)>) -> Self {
-        Self(parts)
+        Self(
+            parts
+                .into_iter()
+                .map(|(name, part)| (name, Arc::from(part)))
+                .collect(),
+        )
     }
 
     /// Each of them, in the order they run.
@@ -57,22 +66,68 @@ impl DrivenParts {
         self.0.iter().map(|(_, part)| part.as_ref())
     }
 
-    /// Ships what each owes, all at once until `deadline`, so none takes the time of another: one
-    /// that did not finish by then is cut. The stop says every error and everything left behind.
+    /// Ships what each owes, each in a task of its own until `deadline`, so none takes the time of
+    /// another, nor the others down with it: one that panics failed, and one that did not finish by
+    /// then is cut. The stop says every error and everything left behind.
+    ///
+    /// Nothing of them runs once this answers, or is dropped, but what an abort cannot end: a call
+    /// that holds its thread, which the stop says, and work given to a blocking thread. On a runtime
+    /// of one thread the first holds the others, and the stop itself.
     pub async fn drain(&self, deadline: Instant) -> Result<Drained> {
         let cut = tokio::time::Instant::now()
             + deadline.saturating_duration_since(Instant::now())
             + PART_CUT_MARGIN;
-        let parts = self.0.iter().map(|(name, part)| async move {
-            match tokio::time::timeout_at(cut, part.drain(deadline)).await {
-                Ok(drained) => drained.map_err(|error| anyhow!("{name}: {error:#}")),
-                Err(_) => Err(anyhow!(
-                    "{name}: the drain deadline passed before it finished"
-                )),
-            }
-        });
+        let mut draining: Vec<_> = self
+            .0
+            .iter()
+            .map(|(name, part)| {
+                let part = Arc::clone(part);
+                let mut task = JoinSet::new();
+                task.spawn(async move { part.drain(deadline).await });
+                (name, task)
+            })
+            .collect();
 
-        together(all(parts).await)
+        let mut answers = Vec::new();
+        for (_, task) in &mut draining {
+            answers.push(timeout_at(cut, task.join_next()).await.ok().flatten());
+        }
+        for (_, task) in &mut draining {
+            task.abort_all();
+        }
+        let end = tokio::time::Instant::now() + PART_END;
+
+        let mut drained = Vec::new();
+        for ((name, mut task), answer) in draining.into_iter().zip(answers) {
+            let one = match answer {
+                Some(Ok(answered)) => answered,
+                Some(Err(failed)) => Err(anyhow!("its drain {}", said(failed))),
+                None if timeout_at(end, task.join_next()).await.is_ok() => {
+                    Err(anyhow!("the drain deadline passed before it finished"))
+                }
+                None => Err(anyhow!(
+                    "the drain deadline passed before it finished, and it holds its thread"
+                )),
+            };
+            drained.push(one.map_err(|error| anyhow!("{name}: {error:#}")));
+        }
+        together(drained)
+    }
+}
+
+/// How a task that answered nothing ended.
+fn said(failed: JoinError) -> String {
+    let panic = match failed.try_into_panic() {
+        Ok(panic) => panic,
+        Err(failed) => return format!("ended: {failed}"),
+    };
+    let message = panic
+        .downcast_ref::<&'static str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned());
+    match message {
+        Some(message) => format!("panicked: {message}"),
+        None => "panicked".to_owned(),
     }
 }
 
@@ -98,33 +153,6 @@ pub fn together(drained: impl IntoIterator<Item = Result<Drained>>) -> Result<Dr
     } else {
         Drained::Incomplete(left.join("; "))
     })
-}
-
-/// What each of `work` answers, in their order, all of it run at once.
-async fn all<T>(work: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
-    let mut running: Vec<_> = work.map(|one| (Box::pin(one), None)).collect();
-    poll_fn(|context| {
-        let mut pending = false;
-        for (one, answer) in &mut running {
-            if answer.is_none() {
-                match one.as_mut().poll(context) {
-                    Poll::Ready(answered) => *answer = Some(answered),
-                    Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-
-    running
-        .into_iter()
-        .filter_map(|(_, answer)| answer)
-        .collect()
 }
 
 /// The evidence drained at shutdown for a Host with no listener: the producers ship to their
@@ -181,7 +209,10 @@ mod tests {
         Shipped(Duration),
         Left(&'static str),
         Failed(&'static str),
+        Panicked(&'static str),
         Never,
+        /// With everything shipped, its thread held for `.0`.
+        Holding(Duration),
     }
 
     impl DrivenPart for Ends {
@@ -202,7 +233,12 @@ mod tests {
                     }
                     Self::Left(what) => Ok(Drained::Incomplete(what.to_owned())),
                     Self::Failed(why) => bail!(why),
+                    Self::Panicked(why) => panic!("{why}"),
                     Self::Never => std::future::pending().await,
+                    Self::Holding(held) => {
+                        std::thread::sleep(held);
+                        Ok(Drained::Complete)
+                    }
                 }
             })
         }
@@ -269,5 +305,63 @@ mod tests {
             (BUDGET..BUDGET + Duration::from_millis(500)).contains(&took),
             "{took:?}"
         );
+    }
+
+    /// A part that panics is an error of its own, by its name, and every other part ships what it
+    /// owes.
+    #[tokio::test(start_paused = true)]
+    async fn a_part_that_panics_takes_no_other_with_it() {
+        let (drained, took) = stopped(&[
+            ("panicking", Ends::Panicked("its store is gone")),
+            ("slow", Ends::Shipped(Duration::from_secs(1))),
+            ("behind", Ends::Left("a stream")),
+        ])
+        .await;
+
+        assert_eq!(
+            format!("{:#}", drained.expect_err("one panicked")),
+            "panicking: its drain panicked: its store is gone; a stream"
+        );
+        assert_eq!(took, Duration::from_secs(1), "the others ended their own");
+    }
+
+    /// A part that holds its thread past the bound holds neither the others nor the stop, which
+    /// names it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_part_that_holds_its_thread_holds_no_other() {
+        let held = Duration::from_secs(3);
+        let parts: Vec<(&'static str, Box<dyn DrivenPart>)> = vec![
+            ("holding", Box::new(Ends::Holding(held))),
+            ("slow", Box::new(Ends::Shipped(Duration::from_millis(50)))),
+            ("behind", Box::new(Ends::Left("a stream"))),
+        ];
+        let from = Instant::now();
+        let drained = DrivenParts::new(parts)
+            .drain(from + Duration::from_millis(200))
+            .await;
+
+        assert_eq!(
+            format!("{:#}", drained.expect_err("one was cut")),
+            "holding: the drain deadline passed before it finished, and it holds its thread; \
+             a stream"
+        );
+        assert!(from.elapsed() < held, "{:?}", from.elapsed());
+    }
+
+    /// Nothing of a part runs once the stop answered, nor once it was given up.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_of_a_part_runs_past_the_stop() {
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let before = runtime.num_alive_tasks();
+        let (cut, _) = stopped(&[("hanging", Ends::Never)]).await;
+        cut.expect_err("it was cut");
+        assert_eq!(runtime.num_alive_tasks(), before);
+
+        let parts = DrivenParts::new(vec![("hanging", Box::new(Ends::Never) as _)]);
+        let given_up =
+            tokio::time::timeout(Duration::from_secs(1), parts.drain(Instant::now() + BUDGET));
+        given_up.await.expect_err("given up first");
+        tokio::task::yield_now().await;
+        assert_eq!(runtime.num_alive_tasks(), before);
     }
 }
