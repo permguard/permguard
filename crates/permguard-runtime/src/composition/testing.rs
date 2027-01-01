@@ -7,6 +7,7 @@
 //! | What a start may leave      | Looked for with                 |
 //! | --------------------------- | ------------------------------- |
 //! | somebody waiting for a stop | [`TestHost::stops_listened_to`] |
+//! | the claim on the volume     | [`TestHost::claimed`]           |
 
 #![allow(clippy::expect_used)]
 
@@ -17,6 +18,7 @@ use anyhow::Result;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, ProductIdentity, ServerContext, ServerHost,
 };
+use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
@@ -140,6 +142,14 @@ impl TestHost {
         composition
             .config_from(Some(&self.file()), settings)
             .expect("the configuration")
+    }
+
+    /// The volume, claimed as another process would: refused while a start still holds it.
+    pub(super) fn claimed(&self) -> permguard_host_core::storage::Result<Volume> {
+        Volume::claim(
+            &self.volume(),
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
     }
 
     /// How many futures wait for this Host's stop.

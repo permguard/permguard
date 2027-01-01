@@ -1105,9 +1105,16 @@
         "control planes": 4,
         "data plane": 1,
         "mirror": 12,
-        "mirrors": 6,
+        "mirrors": 3,
         "policy mirror": 1,
         "zone secrets": 1
+      }
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition/storage.rs",
+      "until": "WP-05",
+      "names": {
+        "mirrors": 3
       }
     },
     {

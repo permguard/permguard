@@ -1409,7 +1409,8 @@ sections:
       - crates/permguard-host-core/src/storage/mod.rs
       - crates/permguard-conformance/src/dal.rs
       - crates/permguard-core/src/volume.rs
-      - crates/permguard-runtime/src/composition.rs
+      - crates/permguard-runtime/src/composition/admission.rs
+      - crates/permguard-runtime/src/composition/storage.rs
       - crates/permguard-server/src/app/cli.rs
       - crates/permguard-host/src/api/backups.rs
     tests:

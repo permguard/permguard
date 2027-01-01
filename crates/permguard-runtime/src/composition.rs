@@ -29,6 +29,7 @@
 //! | Phase       | What it does                                                                 |
 //! | ----------- | ---------------------------------------------------------------------------- |
 //! | `admission` | chooses the backend, listens for the stop, judges process and volume private |
+//! | `storage`   | claims the volume or opens the shared backend; the clock, the secrets        |
 
 use std::env;
 use std::io::Write;
@@ -53,6 +54,7 @@ use crate::task_slots::TaskSlots;
 use crate::tasks::Tasks;
 
 mod admission;
+mod storage;
 #[cfg(test)]
 mod testing;
 
@@ -923,92 +925,6 @@ impl Composition {
     /// `development` profile, refused otherwise until `permguard host identity provision` ran
     /// (owner decision of 2026-10-08); matched to `host.identity.witness`, which the
     /// `production` profile and above require. Answers whether this start provisioned it.
-    /// What the file backend judges of the volume it claimed before anything opens on it: a
-    /// restore it must not serve, the clock's high-water mark it keeps, the filesystem's probe
-    /// and the tuple's qualification, the Host's quota, and the layouts this build reads.
-    fn opened_volume(
-        &self,
-        config: &Config,
-        volume: &permguard_host_core::storage::volume::Volume,
-        storage: &permguard_core::volume::VolumeConfig,
-    ) -> Result<(
-        Arc<permguard_host::time::TimeGuard>,
-        permguard_host_core::storage::qualify::Standing,
-        permguard_host_core::storage::quota::Quota,
-    )> {
-        // A volume restored for forensics is never served, nor one a `clone` run left under way
-        // (D-1166); another restore is logged (WP-7.9).
-        if let Some(reason) = permguard_host::restore::serving_refused(volume)
-            .with_context(|| format!("reading the restore of {}", config.working_dir().display()))?
-        {
-            bail!("{reason}");
-        }
-        if let Some(restored) = permguard_host::restore::marked(volume)
-            .with_context(|| format!("reading the restore of {}", config.working_dir().display()))?
-        {
-            tracing::info!(
-                event.name = "volume.restored",
-                mode = restored.mode.as_str(),
-                generation = restored.generation,
-                "this volume was restored: every remote task opens its session for a fresh lease"
-            );
-        }
-
-        // The Host's one time service (WP-2.12), opened against the high-water mark the volume
-        // keeps: a clock set back across a restart is in anomaly from here on.
-        let mark = permguard_host::time::files::FileClockMark::open(volume).with_context(|| {
-            format!(
-                "opening the clock's high-water mark on {}",
-                volume.host().path().display()
-            )
-        })?;
-        let time = time_guard(config, Arc::new(mark)).with_context(|| {
-            format!(
-                "opening the clock's high-water mark on {}",
-                volume.host().path().display()
-            )
-        })?;
-
-        // The filesystem prerequisites probed and the volume's tuple qualified (WP-1.3, TS-5): a
-        // failed probe is refused under every profile, an unqualified, incomplete or stale record
-        // from `production`. Discovery publishes the qualification and its evidence id only.
-        let standing = qualify_volume(volume, storage, config.assurance().profile(), time.now())
-            .with_context(|| {
-                format!(
-                    "qualifying the volume at {} for the `{}` profile",
-                    config.working_dir().display(),
-                    config.assurance().profile()
-                )
-            })?;
-
-        // The Host's quota and emergency floor (BUG-0062): the volume measured now when the Host has
-        // a quota, and judged by a pass once the Host serves.
-        let host_quota = crate::storage_quota::for_volume(volume, storage).with_context(|| {
-            format!(
-                "opening the storage quota of the volume at {}",
-                config.working_dir().display()
-            )
-        })?;
-        // Every write of this volume through the storage primitives is charged to it from here
-        // on, whichever crate writes (BUG-0062).
-        permguard_host_core::storage::gate::install(volume.root(), host_quota.clone());
-
-        // No layout this build does not read is served at all (WP-1.9): the rings' own, which
-        // this build lays out (WP-3.1), and those of the Planes it runs, each at the one version
-        // it reads, and no other subsystem.
-        let mut layouts = permguard_host::keys::home::layouts();
-        layouts.extend(
-            self.plane_declarations
-                .iter()
-                .filter_map(|declare| declare(config))
-                .flat_map(|(_, _, declaration)| declaration.own_layouts().to_vec()),
-        );
-        permguard_host_core::storage::layout::check_servable(volume, &layouts).with_context(
-            || format!("checking the layouts on {}", config.working_dir().display()),
-        )?;
-        Ok((time, standing, host_quota))
-    }
-
     fn host_identity_for(
         &self,
         config: &Config,
@@ -1736,182 +1652,13 @@ impl Composition {
         out: &mut dyn Write,
     ) -> Result<()> {
         let admission::Admitted { shutdown, declared } = self.admit(config)?;
-        let on_volume = config.storage_backend().has_volume();
-
-        // The volume is claimed before anything writes to it — the provisioner, the stores — and
-        // held until this returns: a second process on the same mount fails here instead of writing
-        // beside this one. The configuration states no assurance profile yet (WP-07), so a volume
-        // without a claim is served as under `development`.
-        // On files: the volume is claimed before anything writes to it — the provisioner, the
-        // stores — and held until this returns: a second process on the same mount fails here
-        // instead of writing beside this one. On the shared backend there is no volume: what
-        // follows that judges one is the file backend's own.
-        let storage = self
-            .load(config_file)?
-            .volume()
-            .with_context(|| format!("in the configuration file {}", config_file.display()))?;
-        let mut on_files = None;
-        let config = &if on_volume {
-            let volume = permguard_host_core::storage::volume::Volume::claim(
-                config.working_dir(),
-                config.assurance().profile(),
-            )
-            .with_context(|| {
-                format!("claiming the volume at {}", config.working_dir().display())
-            })?;
-            tracing::info!(
-                event.name = "volume.claimed",
-                volume_id = %volume.id_hex(),
-                generation = volume.generation(),
-                "this process holds the volume"
-            );
-            let (time, standing, host_quota) = self.opened_volume(config, &volume, &storage)?;
-            let config =
-                config
-                    .clone()
-                    .with_storage_report(permguard_core::volume::StorageReport {
-                        qualification: standing.as_str().to_owned(),
-                        evidence: standing.evidence().map(str::to_owned),
-                    });
-            on_files = Some((volume, time, standing, host_quota));
-            config
-        } else {
-            config.clone()
-        };
-
-        if let Some(provisioner) = &self.provisioner {
-            provisioner(config).with_context(|| {
-                format!("preparing the volume at {}", config.working_dir().display())
-            })?;
-        }
-
-        // A value refused from the file is named by its key there, as at load (BUG-0121): the
-        // merged settings say which layer wrote each one, so one the environment or the command
-        // line set keeps its own name (BUG-0379).
-        config
-            .validate()
-            .map_err(|error| {
-                let from_file: Vec<(String, String)> = config
-                    .supplied_settings()
-                    .filter(|(_, _, origin)| *origin == permguard_core::config::SettingOrigin::File)
-                    .map(|(key, value, _)| (key.to_owned(), value.to_owned()))
-                    .collect();
-                named_by_file(error, Some(config_file), &from_file, &[], &[])
-            })
-            .with_context(|| {
-                format!(
-                    "validating the configuration loaded from {}",
-                    config_file.display()
-                )
-            })?;
-
-        // The store is built first: everything that needs a secret needs it to exist, the
-        // key-encryption key of the `file` custody included (WP-3.2).
-        let resolved = self.secrets_for(config)?;
-        let secrets = resolved.as_deref().or(self.secrets.as_deref());
-        // The password of the Authority Plane's egress proxy (`req4-egress-proxy-otlp-tls.md`
-        // Part 2, Credentials): resolved here, once, from the store the storage's passwords come
-        // from, and handed to the Plane below as what it reads, never the store; a reference that
-        // does not resolve refuses the start.
-        let egress_proxy_password =
-            permguard_core::planes::settings::authority_egress_proxy_password(config, secrets)?;
-        // The shared backend opened, once the secrets its connections need resolve: every store
-        // of the Host below comes from it, and the time service from the mark it keeps.
-        let (volume, time, standing, host_quota, shared) = match on_files {
-            Some((volume, time, standing, host_quota)) => {
-                (Some(volume), time, Some(standing), Some(host_quota), None)
-            }
-            None => {
-                let open = self
-                    .shared_backend
-                    .as_ref()
-                    .context("this build registered no adapter for the shared backend")?;
-                let shared = open(config, secrets).with_context(|| {
-                    format!(
-                        "opening the `{}` storage backend",
-                        config.storage_backend().as_str()
-                    )
-                })?;
-                // A shared backend restored for forensics is never served, nor one a `clone`
-                // run left under way, as a volume is not (`req1-iam-community.md` Restore and
-                // clone; D-1166).
-                if let Some(reason) =
-                    permguard_host::restore::refused_start(shared.restore.as_ref())
-                        .map_err(anyhow::Error::msg)
-                        .context("reading the restore of the shared backend")?
-                {
-                    bail!("the `{}` backend: {reason}", shared.backend);
-                }
-                let marker = shared
-                    .restore
-                    .load()
-                    .map_err(anyhow::Error::msg)
-                    .context("reading the restore of the shared backend")?;
-                if let Some(marker) = &marker {
-                    tracing::info!(
-                        event.name = "volume.restored",
-                        mode = marker.mode.as_str(),
-                        generation = marker.generation,
-                        "this backend was restored: every remote task opens its session for a \
-                         fresh lease"
-                    );
-                }
-                let time = time_guard(config, Arc::clone(&shared.clock_mark))
-                    .context("opening the clock's high-water mark in the database")?;
-                (None, time, None, None, Some(shared))
-            }
-        };
-        // The single jobs (WP-28.2): on a volume this process runs them all; on the shared
-        // backend the holder of each job's lease does.
-        let jobs = shared
-            .as_ref()
-            .and_then(|shared| shared.handle::<permguard_host::jobs::Jobs>())
-            .map_or_else(permguard_host::jobs::Jobs::on_volume, |jobs| {
-                permguard_host::jobs::Jobs::clone(&jobs)
-            });
-        // The backups' recovery key (TS-5): resolved, its id its fingerprint, which every snapshot
-        // manifest binds from here on; from `production` the whole backup policy is declared. On
-        // a volume and on `postgresql-s3` alike, whose backups bind it the same way (One
-        // semantics on both backends).
-        let recovery_key_id = permguard_offline::volume::recovery_key_id_from(config, secrets)
-            .context("resolving the backups' recovery key")?;
-        let shortfalls =
-            permguard_offline::volume::backup_policy_shortfalls(config, recovery_key_id.as_deref());
-        if !shortfalls.is_empty() {
-            if config
-                .assurance()
-                .profile()
-                .at_least(permguard_core::assurance::AssuranceProfile::Production)
-            {
-                bail!(
-                    "{}: from the `{}` profile every backup is encrypted under a recovery key and \
-                     kept under a tested retention and destruction policy; declare {}",
-                    permguard_core::codes::storage::BACKUP_POLICY_INCOMPLETE,
-                    config.assurance().profile(),
-                    shortfalls.join(", ")
-                );
-            }
-            tracing::warn!(
-                event.name = "host.backup_policy_incomplete",
-                code = permguard_core::codes::storage::BACKUP_POLICY_INCOMPLETE,
-                missing = %shortfalls.join(", "),
-                "accepted under `development`, refused from `production`"
-            );
-        }
-        let config = &match recovery_key_id {
-            Some(id) => config.clone().with_backup_recovery_key_id(id),
-            None => config.clone(),
-        };
-        // The service objectives (TS-5): bounded whatever the profile; from `production` every one
-        // declared and consistent with the subsystem bounds that act on it.
-        let objectives = self
-            .load(config_file)?
-            .objectives()
-            .with_context(|| format!("in the configuration file {}", config_file.display()))?;
-        let validation = objectives_checked(config, &declared, &objectives, &storage)?;
-        let config = &config
-            .clone()
-            .with_objectives_report(objectives.report(validation));
+        let storage = self.open_storage(config, config_file, &declared)?;
+        let config = &storage.config;
+        let (time, jobs, objectives) = (&storage.time, &storage.jobs, &storage.objectives);
+        let secrets = storage.secrets(self);
+        let claimed = storage.backend.claimed();
+        let volume = claimed.map(|claimed| &claimed.volume);
+        let shared = storage.backend.shared();
         // The identity's witness before the custody writes the key-encryption key's.
         // Each ring's provider, from its custody (WP-3.2): the identity's first.
         let witnesses = match (&volume, &shared) {
@@ -1948,8 +1695,8 @@ impl Composition {
         // The Host identity (WP-2.2), before anything is recorded under it: opened and verified,
         // or provisioned when the profile allows it, and matched to its external witness.
         let (host_identity, provisioned, config, identity_custody) = match (&volume, &shared) {
-            (Some(volume), _) => self.host_identity_for(config, volume, &time, &custodian)?,
-            (None, Some(shared)) => host_identity_shared(config, shared, &time, &custodian)?,
+            (Some(volume), _) => self.host_identity_for(config, volume, time, &custodian)?,
+            (None, Some(shared)) => host_identity_shared(config, shared, time, &custodian)?,
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         let config = &config;
@@ -1960,8 +1707,8 @@ impl Composition {
         let mapped = MappedIdentifiers {
             client: self.svid_client.as_deref(),
             config,
-            volume: volume.as_ref(),
-            shared: shared.as_ref(),
+            volume,
+            shared,
             now: &|| time.now_secs(),
             wait: PUBLISHED_WAIT,
             read: std::sync::OnceLock::new(),
@@ -1980,9 +1727,9 @@ impl Composition {
             (Some(volume), _) => opened_spaces(
                 &permguard_host::spaces::VolumeSpaces::new(volume),
                 &served,
-                &time,
+                time,
             )?,
-            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &served, &time)?,
+            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &served, time)?,
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         // Each Plane under its key and in its space: several of one kind, each in its own.
@@ -2083,14 +1830,14 @@ impl Composition {
             Arc::new(
                 match (&volume, &shared) {
                     (Some(volume), _) => {
-                        Engine::open_with(volume, registry, stamp, Arc::clone(&time), pseudonyms)
+                        Engine::open_with(volume, registry, stamp, Arc::clone(time), pseudonyms)
                     }
                     (None, Some(shared)) => Engine::over_registry(
                         Arc::clone(&shared.trails),
                         Vec::new(),
                         registry,
                         stamp,
-                        Arc::clone(&time),
+                        Arc::clone(time),
                         pseudonyms,
                     ),
                     (None, None) => unreachable!("a process is on a volume or on a shared backend"),
@@ -2161,7 +1908,7 @@ impl Composition {
                 permguard_host::operations::mutation::Mutations::open(
                     volume,
                     Arc::clone(&projection),
-                    Arc::clone(&time),
+                    Arc::clone(time),
                 )
                 .with_context(|| {
                     format!(
@@ -2308,14 +2055,14 @@ impl Composition {
             home: match (&volume, &shared) {
                 (Some(volume), _) => Box::new(permguard_host::keys::home::VolumeHome {
                     volume,
-                    time: Arc::clone(&time),
+                    time: Arc::clone(time),
                 }),
                 (None, Some(shared)) => Box::new(Arc::clone(&shared.rings)),
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
             host_id: host_identity.host_id(),
             custodian: Arc::clone(&custodian),
-            time: Arc::clone(&time),
+            time: Arc::clone(time),
             binder: Some(Arc::clone(&host_identity) as Arc<dyn permguard_host::keys::ring::Binder>),
             recorder: Some(
                 Arc::clone(&audit_engine) as Arc<dyn permguard_host::keys::ring::Recorder>
@@ -2478,7 +2225,7 @@ impl Composition {
                         permguard_host::composition::StreamOpening {
                             identity: &host_identity,
                             operations,
-                            time: &time,
+                            time,
                             retention: &retention,
                             rings: &rings,
                             planes: &running,
@@ -2782,8 +2529,9 @@ impl Composition {
             // The operations the Planes declared of their own, which the Authority Plane in this
             // process lets a scope name (HX-6).
             .with_extension(Arc::new(self.plane_operations(config)));
-        if let Some(password) = egress_proxy_password {
-            context = context.with_extension(Arc::new(password));
+        if let Some(password) = &storage.egress_proxy_password {
+            context = context
+                .with_extension(Arc::clone(password) as Arc<dyn std::any::Any + Send + Sync>);
         }
         // On a shared backend, what the Planes compose their own stores over: the one
         // database and the one bucket of the process.
@@ -2882,7 +2630,7 @@ impl Composition {
                 },
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
-            &time,
+            time,
             &mutations,
         )?;
         context = context.with_authenticator(authenticator);
@@ -2905,8 +2653,7 @@ impl Composition {
             .host_trust()
             .is_federated()
             .then(|| -> Result<_> {
-                let held =
-                    self.platform_record(config, volume.as_ref(), shared.as_ref(), &audit_engine)?;
+                let held = self.platform_record(config, volume, shared, &audit_engine)?;
                 let Some(credentials) = held_credentials else {
                     return Ok(Arc::new(held));
                 };
@@ -3231,7 +2978,7 @@ impl Composition {
                     }
                 };
             let replay = permguard_host::api::Replay::new(replay);
-            let replay = replay.with_time(Arc::clone(&time));
+            let replay = replay.with_time(Arc::clone(time));
             // An approval a crash left open is committed when its frame is durable (WP-3.9).
             mutations
                 .recover(&replay)
@@ -3290,7 +3037,7 @@ impl Composition {
                     handlers = permguard_host::membership::zone::ZoneSecrets {
                         coordinator,
                         store: Arc::clone(&side.store),
-                        time: Arc::clone(&time),
+                        time: Arc::clone(time),
                         fences,
                     }
                     .served_by(handlers)
@@ -3351,7 +3098,7 @@ impl Composition {
                     identity: Arc::clone(&host_identity),
                     keys: Arc::clone(&key_registry),
                     contracts: Arc::clone(&contracts),
-                    time: Arc::clone(&time),
+                    time: Arc::clone(time),
                     tasks,
                 });
                 // The Hosts its Control Plane learns are revoked, suspended here.
@@ -3395,7 +3142,7 @@ impl Composition {
                 coordinating_sides.push(coordinating);
             }
             let session_context = permguard_host::session::Context {
-                time: Arc::clone(&time),
+                time: Arc::clone(time),
                 audit: Some(Arc::clone(&audit_engine)),
                 metrics: context.metrics().clone(),
             };
@@ -3442,7 +3189,7 @@ impl Composition {
                 ),
                 mutations: Some(Arc::clone(&mutations)),
                 identity: Some(Arc::clone(&host_identity)),
-                time: Arc::clone(&time),
+                time: Arc::clone(time),
                 // Membership sessions: what the listener's configuration amounts to, the
                 // PeerChannel refusing when it serves none, and the Control Plane spaces a
                 // session reaches by its token's `aud`.
@@ -3629,7 +3376,7 @@ impl Composition {
             context.health().clone(),
             Some(recorder.clone()),
         )));
-        tasks.spawn("the clock's pass", crate::time::tick(Arc::clone(&time)));
+        tasks.spawn("the clock's pass", crate::time::tick(Arc::clone(time)));
         // The Host's credential and its spaces', warned of near their end and recorded, then
         // recorded once expired.
         tasks.spawn(
@@ -3637,7 +3384,7 @@ impl Composition {
             crate::credential::watch(
                 self.credentials(config)?.metered(context.metrics().clone()),
                 recorder.clone(),
-                Arc::clone(&time),
+                Arc::clone(time),
             ),
         );
         // The Host's work at the Audit and Inventory Plane its platform record names, in this
@@ -3832,7 +3579,7 @@ impl Composition {
                     }),
                 every: config.audit_ship_interval(),
                 report_every: config.inventory_report_interval(),
-                time: Arc::clone(&time),
+                time: Arc::clone(time),
                 at_control_planes,
                 lifecycle: context.health().lifecycle().clone(),
                 metrics: context.metrics().clone(),
@@ -3858,11 +3605,15 @@ impl Composition {
                 metrics: context.metrics().clone(),
                 backups: backups.clone(),
                 spool: declared.iter().find_map(Declaration::spool),
-                time: Arc::clone(&time),
+                time: Arc::clone(time),
                 volume_created: volume
                     .as_ref()
-                    .map_or(time.now_secs(), |volume| volume_created(volume, &time)),
-                qualification_expires_at: match &standing {
+                    .map_or(time.now_secs(), |volume| volume_created(volume, time)),
+                qualification_expires_at: match storage
+                    .backend
+                    .claimed()
+                    .map(|claimed| &claimed.standing)
+                {
                     Some(permguard_host_core::storage::qualify::Standing::Qualified {
                         expires_at,
                         ..
@@ -3891,7 +3642,11 @@ impl Composition {
         tasks.spawn("the objectives' watch", monitoring);
         // Readiness held while free space is at the emergency floor; the quota measured and reported.
         // A backend with no volume measures no free space of its own.
-        if let Some(quota) = host_quota {
+        if let Some(quota) = storage
+            .backend
+            .claimed()
+            .map(|claimed| claimed.quota.clone())
+        {
             tasks.spawn(
                 "the volume's watch",
                 crate::storage_quota::watch(
@@ -3919,7 +3674,7 @@ impl Composition {
             crate::stream_gc::drive(
                 passes,
                 Arc::clone(&audit_engine),
-                Arc::clone(&time),
+                Arc::clone(time),
                 jobs.clone(),
             ),
         );
@@ -3952,7 +3707,7 @@ impl Composition {
                     AuthorityObserving {
                         health: context.health().clone(),
                         metrics: context.metrics().clone(),
-                        time: Arc::clone(&time),
+                        time: Arc::clone(time),
                     },
                 )?
             }),
@@ -4109,7 +3864,7 @@ impl Composition {
         let mut host = permguard_host::composition::Host::builder()
             .audit(recorder)
             .authorization(authorization)
-            .time(Arc::clone(&time))
+            .time(Arc::clone(time))
             .host_id(host_identity.host_id())
             // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
             // Plane's ref updates (WP-7.12).
@@ -4289,7 +4044,7 @@ impl Composition {
                         Arc::clone(&members_joined),
                         Some(Arc::clone(&audit_engine)),
                         context.health().clone(),
-                        Arc::clone(&time),
+                        Arc::clone(time),
                     ));
                     context = context.with_authenticator(
                         Arc::clone(&watch) as Arc<dyn permguard_core::authz::Authenticator>
@@ -4469,78 +4224,6 @@ pub fn record_build(identity: &ProductIdentity, config: &Config, host: &str) {
             "development mode is on: configurations a production profile refuses are accepted"
         );
     }
-}
-
-/// The service objectives judged under the profile (TS-5): missing or inconsistent ones refused
-/// from `production`, reported below. Answers the validation state discovery publishes.
-fn objectives_checked(
-    config: &Config,
-    declared: &[Declaration],
-    objectives: &permguard_core::objectives::Objectives,
-    storage: &permguard_core::volume::VolumeConfig,
-) -> Result<&'static str> {
-    use permguard_core::codes::storage as codes;
-
-    // What a member mirrors of its coordinator.
-    let follows = declared.iter().any(|declaration| {
-        declaration.takes_part_as(permguard_host::membership::record::Role::Member)
-    });
-    let limits = permguard_core::objectives::Limits {
-        mirrors_stale_after: (follows && config.mirrors_enabled())
-            .then(|| config.mirrors_stale_after()),
-        decision_spool_age: declared
-            .iter()
-            .find_map(Declaration::spool)
-            .map(|spool| spool.age),
-        audit_ship_max_lag: config.audit_ship_max_lag(),
-        audit_ship_interval: config.audit_ship_interval(),
-        backup_retention: config.backup_retention(),
-        host_quota_bytes: storage.quotas.host.bytes,
-        ship_linger: Some(config.ship_linger()),
-    };
-    let missing = objectives.missing();
-    let inconsistent = objectives.inconsistencies(&limits);
-    let production = config
-        .assurance()
-        .profile()
-        .at_least(permguard_core::assurance::AssuranceProfile::Production);
-    if production && !missing.is_empty() {
-        bail!(
-            "{}: from the `{}` profile every service objective is declared; add {} to \
-             `objectives`",
-            codes::OBJECTIVES_INCOMPLETE,
-            config.assurance().profile(),
-            missing.join(", ")
-        );
-    }
-    if production && !inconsistent.is_empty() {
-        bail!(
-            "{}: {}",
-            codes::OBJECTIVES_INCONSISTENT,
-            inconsistent.join("; ")
-        );
-    }
-    if !missing.is_empty() {
-        tracing::warn!(
-            event.name = "host.objectives_incomplete",
-            code = codes::OBJECTIVES_INCOMPLETE,
-            missing = %missing.join(", "),
-            "accepted under `development`, refused from `production`"
-        );
-    }
-    for found in &inconsistent {
-        tracing::warn!(
-            event.name = "host.objectives_inconsistent",
-            code = codes::OBJECTIVES_INCONSISTENT,
-            detail = %found,
-            "accepted under `development`, refused from `production`"
-        );
-    }
-    Ok(if missing.is_empty() && inconsistent.is_empty() {
-        "validated"
-    } else {
-        "incomplete"
-    })
 }
 
 /// The key sets `declaration` keeps, refused before one is opened when any is not its Plane's.
@@ -5074,9 +4757,6 @@ fn volume_created(
     .map_or_else(|| time.now_secs(), |since| since.as_secs())
 }
 
-/// Probes the filesystem under the volume's `host/state` and qualifies its tuple for `profile`
-/// (WP-1.3, TS-5) at `now`, the Host's guarded time, logging what was found; the refusal carries
-/// the reason's registered code.
 /// The custody of the Host identity's keys, judged before anything is written to it: a
 /// relaxation of the Host the profile may forbid (owner decision of 2026-10-08). Answers the
 /// configuration with the relaxation it carries.
@@ -5237,63 +4917,6 @@ struct AuthzStores {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
     held: Arc<dyn permguard_host::authz::held::HeldStore>,
     trail: Arc<permguard_host::audit::Engine>,
-}
-
-/// The Host's one time service over `mark`, the high-water mark its backend keeps.
-fn time_guard(
-    config: &Config,
-    mark: Arc<dyn permguard_host::time::ClockMark>,
-) -> Result<Arc<permguard_host::time::TimeGuard>> {
-    Ok(Arc::new(permguard_host::time::TimeGuard::open(
-        mark,
-        Arc::new(permguard_host::time::SystemClock),
-        Arc::new(permguard_host::time::SystemMonotonic::new()),
-        config.time_max_clock_skew(),
-    )?))
-}
-
-fn qualify_volume(
-    volume: &permguard_host_core::storage::volume::Volume,
-    storage: &permguard_core::volume::VolumeConfig,
-    profile: permguard_core::assurance::AssuranceProfile,
-    now: i64,
-) -> Result<permguard_host_core::storage::qualify::Standing> {
-    use permguard_host_core::storage::{probe, qualify};
-
-    let state = volume
-        .host()
-        .subdir("state", true)
-        .context("opening the state directory the probe works in")?;
-    let report = probe::probe(
-        &state,
-        &probe::Request {
-            floors: storage.floors,
-            reserve_bytes: 0,
-        },
-    )?;
-    let tuple = qualify::running_tuple(&report.identity, storage);
-    let standing = qualify::qualify(&report.identity, storage, profile, now)?;
-    tracing::info!(
-        event.name = "volume.qualified",
-        qualification = standing.as_str(),
-        evidence = standing.evidence().unwrap_or(""),
-        storage_class = %tuple.storage_class,
-        driver = %tuple.driver,
-        filesystem = %tuple.filesystem,
-        version = %tuple.version,
-        device = %report.identity.device,
-        "the volume passed the probe"
-    );
-    if !matches!(standing, qualify::Standing::Qualified { .. }) {
-        tracing::warn!(
-            event.name = "volume.unqualified",
-            code = permguard_core::codes::storage::UNQUALIFIED,
-            qualification = standing.as_str(),
-            "the volume is not qualified: accepted below `production`, or under its published \
-             compatibility mode, and never under `regulated`"
-        );
-    }
-    Ok(standing)
 }
 
 /// The most bytes a witness file holds: `sha256:`, 64 hex characters, and room for line ends.
