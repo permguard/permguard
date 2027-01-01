@@ -185,7 +185,7 @@ is cut.
   `ReplaceControl` has a field more, `space`, optional, over REST and gRPC.
 - **Every run an ended membership left behind is carried to the Control Plane, not the latest alone.**
   A stream that ships nothing more begins a run at each revision of its membership, and only the last of them was carried once the membership was revoked: the records of the ones before stayed on the Host.
-  Now each run with records its Control Plane never acknowledged is carried into the run of the membership the space joins next; one wholly acknowledged is not.
+  Now each run with records its Control Plane neither acknowledged nor refused is carried into the run of the membership the space joins next; one wholly acknowledged is not.
   What one revocation leaves is carried the oldest first.
   A second one in the middle of a carry loses no record, but the part its own run had taken by then is carried after what the first had left.
   What is recorded in the run still open after its membership ended, until the space joins again, is carried too, whatever that run had to carry at that moment: before, one acknowledged whole or still empty was left where it was, and only a WARN said so.
