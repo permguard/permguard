@@ -2828,6 +2828,10 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     assert!(marker.awaits(authority_id), "{said}");
     assert!(said.contains("recovery_uncertain"), "{said}");
     assert!(said.contains("security:plane/authority"), "{said}");
+    assert!(
+        !said.contains("not_known_again"),
+        "a space that does not serve yet: {said}"
+    );
     assert_eq!(
         marker
             .settled(control_id)
@@ -2938,6 +2942,25 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     );
     let (settled, said, marker) = reconcile();
     assert!(settled, "{said}");
+    // The Authority Plane serves again, and what it does not know again is said, with what to do.
+    let of_authority = said
+        .find(&authority_id.to_string())
+        .map(|at| &said[at..])
+        .expect("the Authority Plane's space");
+    for told in [
+        "\"not_known_again\"",
+        "first token after the snapshot",
+        "its key is not denied under another certificate",
+        "give a new key to whoever had a certificate revoked since the snapshot",
+        "permguard authority revocations revoke-host",
+    ] {
+        assert!(of_authority.contains(told), "{told}: {said}");
+    }
+    assert_eq!(
+        said.matches("\"not_known_again\"").count(),
+        1,
+        "of the Authority Plane alone: {said}"
+    );
     for (space, what) in [
         (PlaneId::HOST, "the Host's own space"),
         (control_id, "the Control Plane"),

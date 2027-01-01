@@ -312,6 +312,9 @@ is cut.
   `DELETE` of a retired source removes its CRLs with it.
   Every key a CRL denies is denied in one change, however many they are; a record of the trail, `authority.revocation.recorded`, carries up to 250 of them, all under one `security_number`.
   A CA that revokes the old certificate at each renewal, and renews with the same key, now locks its workload out: renew with a new key.
+- **`restore reconcile` says which certificates a restored Authority Plane does not know again.**
+  A certificate that got its first token after the snapshot is not known until it gets another one: a CRL that lists it refuses it as before, and its key is not denied under another certificate.
+  The Authority Plane's space says so in `not_known_again`, with what to do: give a new key to whoever had a certificate revoked since the snapshot, and revoke a Host with `permguard authority revocations revoke-host`.
 
 ### Fixed
 

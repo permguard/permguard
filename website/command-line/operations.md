@@ -1096,6 +1096,13 @@ When the list of the Audit Planes itself cannot be read, none was asked: `not_an
 
 A space is not ready only for what a later run may settle: with the version that wrote the record, or once the cause named is gone.
 
+The Authority Plane's space carries `not_known_again` once it is settled: what neither the snapshot nor the trail holds.
+It is every certificate that got its first token after the snapshot, which the Authority Plane does not know again until that certificate gets another token.
+A CRL that lists such a certificate refuses it as before; its key is not denied under another certificate, so a CA that certifies again a key it revoked would have it admitted.
+
+- Give a new key to whoever had a certificate revoked since the snapshot.
+- Revoke a Host, rather than its certificate alone, with [`permguard authority revocations revoke-host`](./authority#revocations).
+
 `restore run` records what the snapshot knew of each trail, and `reconcile` judges by that: a restore run by a version that did not record it leaves every space `recovery_uncertain`.
 A restored Host started by mistake before `reconcile` serves nothing of these spaces, and neither ships their trails to the Audit Plane nor states them: stop it and run `reconcile`.
 
@@ -1131,7 +1138,8 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
     "identifier": "permguard://cluster.local/global/local-region/platform/authority-plane",
     "state": "reconciled",
     "watermark": "0.9",
-    "replayed": 0
+    "replayed": 0,
+    "not_known_again": "a certificate that got its first token after the snapshot is not known again until it gets another one: a CRL that lists it refuses it as before, but its key is not denied under another certificate; give a new key to whoever had a certificate revoked since the snapshot, and revoke a Host with `permguard authority revocations revoke-host`"
   }
 ]
 ```

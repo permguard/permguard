@@ -99,6 +99,10 @@ struct SpaceReport {
     /// key revoked that the restored Host never held, a deletion applied as a suspension.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unreplayable: Vec<String>,
+    /// Of the Authority Plane's space once it is settled, what neither the snapshot nor the trail
+    /// holds, and what to do about it: [`CERTIFICATES_NOT_KNOWN_AGAIN`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_known_again: Option<&'static str>,
     /// Each Audit Plane asked that did not answer, whatever it leaves of the space's state; none is
     /// when which they are could not be read, and `why` says that.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +118,20 @@ struct SpaceReport {
     /// Who planned it.
     #[serde(skip_serializing_if = "Option::is_none")]
     planned_by: Option<String>,
+}
+
+/// What an Authority Plane restored from a snapshot does not know again, and what to do (D-047).
+/// A record of a certificate is written with its first token, in no trail: of one made after the
+/// snapshot nothing is left to replay, until the certificate gets another token.
+const CERTIFICATES_NOT_KNOWN_AGAIN: &str = "a certificate that got its first token after the \
+    snapshot is not known again until it gets another one: a CRL that lists it refuses it as \
+    before, but its key is not denied under another certificate; give a new key to whoever had a \
+    certificate revoked since the snapshot, and revoke a Host with `permguard authority revocations \
+    revoke-host`";
+
+/// What `space`, settled, does not know again: an Authority Plane's alone.
+fn not_known_again(space: Option<&Space>) -> Option<&'static str> {
+    (space?.kind() == Kind::AuthorityPlane).then_some(CERTIFICATES_NOT_KNOWN_AGAIN)
 }
 
 /// What the Audit Planes hold of the Host's trails.
@@ -928,6 +946,10 @@ impl Restored<'_> {
             trace.say(format!("{}: not replayed: {note}", report.identifier));
         }
         report.unreplayable = written.notes;
+        report.not_known_again = not_known_again(space);
+        if let Some(told) = report.not_known_again {
+            trace.say(format!("{}: {told}", report.identifier));
+        }
         trace.say(format!(
             "{}: {} security mutations replayed, {} to {}",
             report.identifier,
@@ -2192,6 +2214,32 @@ mod tests {
             .expect("an identifier"),
         )
         .expect("a space")
+    }
+
+    /// D-047: the Authority Plane's space says what it does not know again and what to do; no other
+    /// space does, the Host's own among them.
+    #[test]
+    fn an_authority_plane_says_which_certificates_it_does_not_know_again() {
+        let authority_plane = Space::new(
+            PlaneId::from_bytes([8; 16]),
+            PermguardId::parse(
+                "permguard://cluster.local/global/local-region/platform/authority-plane",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let told = not_known_again(Some(&authority_plane)).expect("said");
+        for said in [
+            "its first token after the snapshot",
+            "a CRL that lists it refuses it as before",
+            "its key is not denied under another certificate",
+            "give a new key to whoever had a certificate revoked since the snapshot",
+            "`permguard authority revocations revoke-host`",
+        ] {
+            assert!(told.contains(said), "{said}: {told}");
+        }
+        assert_eq!(not_known_again(Some(&control_plane())), None);
+        assert_eq!(not_known_again(None), None);
     }
 
     fn numbered(records: Vec<AuditRecord>) -> Vec<Numbered> {
