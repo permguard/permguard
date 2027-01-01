@@ -179,6 +179,7 @@ is cut.
   Both are asked under `membership.admin` on the Host, and the command line could only ask for a space's token, which carries nothing on the Host: every token was refused, and only the Host's certificate ran them.
   They now take `--host`, as what is the Host's own does; with neither option the certificate runs them as before.
   `release` ends the `control` memberships of every space of the Host, and refuses `--space` before anything is sent, with status `64`.
+  One it cannot end keeps no other in force: it goes through every space, then is refused with the code of the first that did not end, naming each that is not known to have ended, with its status and why, and each that ended; before, it stopped there and named none.
   `replace` takes `--space` beside `--host`, and needs it when several spaces of the Host follow a Control Plane: without it, or with one that follows none, it is refused `invalid_argument`, naming those that do.
   It waits for the streams of that space alone; before, another space's unshipped records held it.
   `ReplaceControl` has a field more, `space`, optional, over REST and gRPC.

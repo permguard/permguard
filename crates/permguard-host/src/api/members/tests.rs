@@ -3945,22 +3945,36 @@ async fn a_revocation_asks_each_side_its_own_operation() {
     }
 }
 
-/// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two
-/// Data Planes each follow their own Control Plane: the Host's token is what a replace and a
-/// release ask, and a token for a space carries neither. A replace is told which space it is
-/// about, refused `invalid_argument` naming those that follow a coordinator when it is not, and
-/// waits for that space's streams alone; a release ends the coordinators of both.
-#[tokio::test]
-async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_them_all() {
-    use crate::api::testing::{DATA_PLANE, admin_toward, bearer};
-    use permguard_core::authz::{AuthorizationDetail, Resource};
-    const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
-    const IDLE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/idle";
+const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
+const IDLE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/idle";
 
-    let root = scratch("members-control-two-followers");
+/// A Host of three spaces: a Control Plane that follows nobody, and two Data Planes, `DATA_PLANE`
+/// and `SHOP`, that each follow their own Control Plane, under the memberships `71…` and `72…`,
+/// the second with a stream that does not ship.
+struct TwoFollowers {
+    api: HostApi,
+    _volume: permguard_host_core::storage::volume::Volume,
+    /// What keeps the membership `71…`.
+    one: Host,
+    /// What keeps the membership `72…`.
+    two: Host,
+    _coordinators: [Host; 2],
+    stuck: crate::composition::Unshipped,
+}
+
+fn two_followers(tag: &str) -> TwoFollowers {
+    use crate::api::testing::DATA_PLANE;
+
+    let root = scratch(&format!("members-control-{tag}"));
     let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
-    let (first, second) = (Host::new("two-control-c1"), Host::new("two-control-c2"));
-    let (one, two) = (Host::new("two-control-m1"), Host::new("two-control-m2"));
+    let (first, second) = (
+        Host::new(&format!("{tag}-c1")),
+        Host::new(&format!("{tag}-c2")),
+    );
+    let (one, two) = (
+        Host::new(&format!("{tag}-m1")),
+        Host::new(&format!("{tag}-m2")),
+    );
     for (id, coordinator, member) in [(0x71, &first, &one), (0x72, &second, &two)] {
         member
             .store
@@ -4015,6 +4029,34 @@ async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_t
         side(0x32, DATA_PLANE, &one.store, Some(&first), Vec::new()),
         side(0x33, SHOP, &two.store, Some(&second), vec![stuck.clone()]),
     ];
+    TwoFollowers {
+        api,
+        _volume: volume,
+        one,
+        two,
+        _coordinators: [first, second],
+        stuck,
+    }
+}
+
+/// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two
+/// Data Planes each follow their own Control Plane: the Host's token is what a replace and a
+/// release ask, and a token for a space carries neither. A replace is told which space it is
+/// about, refused `invalid_argument` naming those that follow a coordinator when it is not, and
+/// waits for that space's streams alone; a release ends the coordinators of both.
+#[tokio::test]
+async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_them_all() {
+    use crate::api::testing::{DATA_PLANE, admin_toward, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let TwoFollowers {
+        api,
+        _volume,
+        one,
+        two,
+        _coordinators,
+        stuck,
+    } = two_followers("two-control");
 
     // What a token carries: the Host's own operation, toward the Host.
     let operator = bearer(
@@ -4100,5 +4142,71 @@ async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_t
     );
     assert_eq!(status(&one, 0x71), Status::Orphaned);
     assert_eq!(status(&two, 0x72), Status::Orphaned);
-    drop(volume);
+}
+
+/// A release goes through every side of the Host: one whose membership cannot be ended keeps no
+/// other in force, and the refusal names which did not end and which did. Asked again with the
+/// same key, it ends what is left.
+#[tokio::test]
+async fn a_release_ends_what_it_can_and_names_what_it_could_not() {
+    use crate::api::testing::{DATA_PLANE, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let held = two_followers("half-released");
+    let operator = bearer(
+        "half-released-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let release = || ReleaseControl {
+        idempotency: permguard_core::idempotency::Idempotency::keyed("half-release".to_owned()),
+        reason: "decommissioned".to_owned(),
+    };
+    let status = |member: &Host, id: u8| member.store.membership(&[id; 16]).expect("held").status;
+
+    // The end of the first is in flight, asked with the same key: it is refused before anything.
+    let (left, ended) = (
+        Uuid::from_bytes([0x71; 16]).to_string(),
+        Uuid::from_bytes([0x72; 16]).to_string(),
+    );
+    let key = crate::operations::journal::RequestKey::of(
+        &control::ending_of(&release().idempotency, &left),
+        REVOKE_RUN,
+        &(),
+    )
+    .expect("a key")
+    .expect("given");
+    let in_flight = held
+        .api
+        .replay
+        .begin(&operator.principal().expect("known"), &key.request_id)
+        .expect("the first to ask");
+    let refused = held
+        .api
+        .release_control(&operator, release())
+        .await
+        .expect_err("one did not end");
+    assert_eq!(code(&refused), codes::host::REQUEST_IN_FLIGHT);
+    assert_eq!(
+        refused.message(),
+        format!(
+            "1 of 2 `control` memberships are not known to have ended: `{left}` of \
+             `{DATA_PLANE}`, pending, a mutation with this idempotency key is in flight; retry \
+             once it has answered. Ended: `{ended}`, orphaned"
+        )
+    );
+    assert_eq!(status(&held.one, 0x71), Status::Pending);
+    assert_eq!(status(&held.two, 0x72), Status::Orphaned);
+    drop(in_flight);
+
+    let released = held
+        .api
+        .release_control(&operator, release())
+        .await
+        .expect("the rest");
+    assert_eq!(released.ended.len(), 1, "{released:?}");
+    assert_eq!(released.ended[0].membership_id, left);
+    assert_eq!(status(&held.one, 0x71), Status::Orphaned);
 }

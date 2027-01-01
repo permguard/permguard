@@ -656,6 +656,7 @@ A Host that holds the memberships of several spaces refuses `list`, `pending` an
 Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
 `control release` ends the `control` memberships of every space of the Host.
 So is each membership it holds: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
+One it cannot end keeps no other in force: the release is then refused, naming each that is not known to have ended, with its status and why, and each that ended; asked again, it ends what is left.
 At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission ends the other side.
 `control replace` moves one space: on a Host where several follow a Control Plane, `--space` beside `--host` names it, refused `invalid_argument` with their identifiers without it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.

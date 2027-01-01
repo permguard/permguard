@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, operations};
-use permguard_core::{ErrorClass, codes};
+use permguard_core::{AccessDenial, ApiError, ErrorClass, codes};
 
 use super::{
     DOMAIN, HostApi, MemberView, MembershipService, Mutation, REVOKE_RUN, Refusal, failure,
@@ -125,6 +125,94 @@ pub struct ClusterLeft {
     pub orphaned: Vec<String>,
     /// Whether any of their state was there to drop.
     pub dropped: bool,
+}
+
+/// The key `membership_id` ends under: one request per membership, derived from the operator's, so
+/// a replace asked again answers what each step recorded.
+pub(super) fn ending_of(idempotency: &Idempotency, membership_id: &str) -> Idempotency {
+    idempotency.derived(|key| {
+        format!(
+            "control-{}",
+            permguard_core::encoding::hex(
+                &<sha2::Sha256 as sha2::Digest>::digest(format!("{key}\n{membership_id}"))[..16]
+            )
+        )
+    })
+}
+
+/// A `control` membership a release did not end, as far as it knows.
+struct NotEnded {
+    membership_id: String,
+    /// The space that holds it.
+    space: String,
+    /// What it is now: a change that could not be recorded may have been applied.
+    status: &'static str,
+    refusal: Refusal,
+}
+
+/// What a release that left a membership in force is refused with, `None` when each ended: of the
+/// class and code of the first that did not end, naming every one that did not and why, and every
+/// one that did, which the operator would otherwise take for left. What the server alone may know
+/// of each stays internal.
+fn released_in_part(ended: &[ControlEnded], mut failed: Vec<NotEnded>) -> Option<Refusal> {
+    if ended.is_empty() && failed.len() == 1 {
+        return failed.pop().map(|only| only.refusal);
+    }
+    let first = failed.first()?;
+    let listed = |each: Vec<String>| each.join("; ");
+    let message = format!(
+        "{} of {} `control` memberships are not known to have ended: {}. Ended: {}",
+        failed.len(),
+        failed.len() + ended.len(),
+        listed(
+            failed
+                .iter()
+                .map(|left| format!(
+                    "`{}` of `{}`, {}, {}",
+                    left.membership_id,
+                    left.space,
+                    left.status,
+                    left.refusal.message()
+                ))
+                .collect()
+        ),
+        if ended.is_empty() {
+            "none".to_owned()
+        } else {
+            listed(
+                ended
+                    .iter()
+                    .map(|one| format!("`{}`, {}", one.membership_id, one.status))
+                    .collect(),
+            )
+        }
+    );
+    let internal = listed(
+        failed
+            .iter()
+            .filter_map(|left| {
+                let detail = left.refusal.error()?.internal_detail()?;
+                Some(format!("`{}`: {detail}", left.membership_id))
+            })
+            .collect(),
+    );
+    Some(match &first.refusal {
+        Refusal::Denied(AccessDenial::Unavailable { code, .. }) => {
+            Refusal::Denied(AccessDenial::Unavailable { code, message })
+        }
+        Refusal::Denied(denial) => Refusal::Denied(AccessDenial::Forbidden {
+            code: denial.code(),
+            message,
+        }),
+        Refusal::Api(error) | Refusal::Conflict { error, .. } => {
+            let error = ApiError::new(error.class(), error.code(), message);
+            Refusal::Api(if internal.is_empty() {
+                error
+            } else {
+                error.with_internal(internal)
+            })
+        }
+    })
 }
 
 /// A reason as a revocation takes it.
@@ -423,7 +511,8 @@ impl HostApi {
     /// `POST /host/v1/memberships/control/release`: ends every `control` membership this Host
     /// holds as a member, of every side that follows a coordinator, its coordinator asked,
     /// `orphaned` when it does not acknowledge (iteration 05, decision C10). Nothing recorded is
-    /// deleted.
+    /// deleted. One that does not end keeps no other from ending: the release is then refused,
+    /// naming which did not end and which did.
     pub async fn release_control(
         &self,
         actor: &Actor,
@@ -441,21 +530,35 @@ impl HostApi {
         }
         .validated()?;
         reason_of(&release.reason)?;
-        let mut ended = Vec::new();
+        let (mut ended, mut failed) = (Vec::new(), Vec::new());
         for side in sides {
             for id in side.store.live_control().keys() {
-                ended.push(
-                    self.end_control(
+                match self
+                    .end_control(
                         &admitted.principal,
                         &release.idempotency,
                         id,
                         &release.reason,
                     )
-                    .await?,
-                );
+                    .await
+                {
+                    Ok(one) => ended.push(one),
+                    Err(refusal) => failed.push(NotEnded {
+                        membership_id: Uuid::from_bytes(*id).to_string(),
+                        space: side.space.identifier().to_string(),
+                        status: side
+                            .store
+                            .membership(id)
+                            .map_or("no longer held", |held| held.status.as_str()),
+                        refusal,
+                    }),
+                }
             }
         }
-        Ok(ControlReleased { ended })
+        match released_in_part(&ended, failed) {
+            Some(refusal) => Err(refusal),
+            None => Ok(ControlReleased { ended }),
+        }
     }
 
     /// Ends `id`, a `control` membership held as a member, as `revoke/run` does (BUG-0164): its
@@ -483,17 +586,8 @@ impl HostApi {
             .ok_or_else(|| invalid("the membership is no longer held"))?;
         let asked = self.ask_revoke(principal, id).await;
         let now = self.time.now_secs();
-        // One request per membership, derived from the operator's, so a replace asked again
-        // answers what each step recorded.
         let mutation = Mutation {
-            idempotency: idempotency.derived(|key| {
-                format!(
-                    "control-{}",
-                    permguard_core::encoding::hex(
-                        &<sha2::Sha256 as sha2::Digest>::digest(format!("{key}\n{text}"))[..16]
-                    )
-                )
-            }),
+            idempotency: ending_of(idempotency, &text),
             expected_revision: None,
         };
         let changed = self.transact(
