@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use permguard_core::{AuditRecorder, Config, KeyManager, ProductIdentity, ServerContext};
 use permguard_host::api::HostApi;
 use permguard_host::composition::{
-    Backend, Declaration, DrivenPart, Handover, PartDriving, PartServing,
+    Backend, Declaration, DrivenParts, Handover, PartDriving, PartServing,
 };
 
 use super::Composition;
@@ -48,8 +48,6 @@ pub(super) struct Prepared<'a> {
     pub(super) registering: Option<Driven>,
     /// What hands the Planes their own share of each part.
     pub(super) handovers: Vec<Handover>,
-    /// What the parts of this Host run.
-    _driven: Vec<Box<dyn DrivenPart>>,
     /// What reads the Platform Plane's document; `None` on an unfederated Host.
     _platform_client: Option<Box<dyn Any + Send>>,
     /// The facade the Host is operated through; `None` on a Host nobody operates.
@@ -157,6 +155,9 @@ impl Composition {
             }
             driven.extend(part.driven);
         }
+        // What they run, which ships what each owes as the Host stops.
+        let driven = Arc::new(DrivenParts::new(driven));
+        context.server = context.server.with_extension(Arc::clone(&driven) as _);
         let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self
             .registering(
@@ -179,7 +180,7 @@ impl Composition {
         );
         let platform_client = self.read_the_platform(&context, storage, identified)?;
         let mut handovers = Vec::new();
-        for part in &driven {
+        for part in driven.iter() {
             let driving = PartDriving {
                 server: &context.server,
                 registered: registered.clone(),
@@ -194,7 +195,6 @@ impl Composition {
             tasks: std::mem::take(tasks),
             registering,
             handovers,
-            _driven: driven,
             _platform_client: platform_client,
             api,
             _clock_observer: clock_observer,

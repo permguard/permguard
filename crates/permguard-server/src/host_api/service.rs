@@ -14,6 +14,7 @@ use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_host::api::members::MembershipsApi;
+use permguard_host::composition::DrivenParts;
 use permguard_transport::Surface;
 
 use super::COMPONENT;
@@ -182,8 +183,8 @@ impl Service for OperationsApiService {
                     .await?;
             // The evidence after the requests (WP-5.8): the producers ship to their required
             // subscriptions, and a stream left behind makes the drain incomplete.
-            let shipped = match context.extension::<MembershipsApi>() {
-                Some(api) => crate::shipping::drain(&api, deadline).await?,
+            let shipped = match context.extension::<DrivenParts>() {
+                Some(parts) => parts.drain(deadline).await?,
                 None => Drained::Complete,
             };
             if (&surfaces, &shipped) == (&Drained::Complete, &Drained::Complete)

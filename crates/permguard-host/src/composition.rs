@@ -46,8 +46,8 @@ use std::sync::Arc;
 
 pub use opening::{Backend, Open, Opened, Opening, StreamOpening, spaceless_data};
 pub use part::{
-    DrivenPart, Handover, HostPart, HostState, OpenedPart, PartDriving, PartServing, PlacedPlane,
-    ServedPart,
+    DrivenPart, DrivenParts, Handover, HostPart, HostState, OpenedPart, PartDriving, PartServing,
+    PlacedPlane, ServedPart,
 };
 use permguard_core::identifier::HostId;
 #[cfg(test)]

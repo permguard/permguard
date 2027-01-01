@@ -4,9 +4,10 @@
 //! What keeps the memberships of a Host while it runs: each pass is a task beside the server.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
-use permguard_core::BoxFuture;
+use permguard_core::{BoxFuture, Drained};
 use permguard_host::composition::{Backend, DrivenPart, Handover, HostState, PartDriving};
 use permguard_host::secrets::Coordinator;
 
@@ -84,6 +85,16 @@ impl DrivenPart for Served {
             let keys = drive(self, host, driving).await?;
             let handing = Handing::of(self, keys, host);
             Ok(Box::new(move |host| handing.hand(host)) as Handover)
+        })
+    }
+
+    fn drain(&self, deadline: Instant) -> BoxFuture<'_, Result<Drained>> {
+        Box::pin(async move {
+            match &self.api {
+                Some(api) => crate::shipping::drain(api, deadline).await,
+                // No membership side, so nothing is owed anybody.
+                None => Ok(Drained::Complete),
+            }
         })
     }
 }

@@ -1,15 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a Host does of its evidence as it stops: it ships what it owes, and a recovery drain that
-//! completed prints its receipt (WP-5.8, TD-2).
+//! What a Host does of its evidence as it stops: its parts ship what they owe, and a recovery
+//! drain that completed prints its receipt (WP-5.8, TD-2).
 
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use permguard_core::Drained;
 use permguard_host::api::HostApi;
-use permguard_host::api::members::MembershipsApi;
+use permguard_host::composition::DrivenParts;
 
 /// The component the drain logs as.
 const COMPONENT: &str = "host";
@@ -66,10 +66,10 @@ impl permguard_core::Service for EvidenceDrain {
         deadline: Instant,
     ) -> permguard_core::BoxFuture<'a, Result<Drained>> {
         Box::pin(async move {
-            match context.extension::<MembershipsApi>() {
-                // No membership side, so nothing is owed anybody.
+            match context.extension::<DrivenParts>() {
+                // Nothing runs beside the server, so nothing is owed anybody.
                 None => Ok(Drained::Complete),
-                Some(api) => crate::shipping::drain(&api, deadline).await,
+                Some(parts) => parts.drain(deadline).await,
             }
         })
     }
