@@ -387,7 +387,7 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
         importing: None,
     })];
     let memberships = Arc::new(MembershipsApi::new(
-        Arc::clone(&api),
+        permguard_host::api::PartApi::over(Arc::clone(&api)),
         sides,
         PeerSessions::none(),
     ));
@@ -439,7 +439,7 @@ fn grpc_served(
 fn holding<'a>(context: ServerContext<'a>, api: Arc<MembershipsApi>) -> ServerContext<'a> {
     context
         .with_host_handles(Arc::clone(api.host()) as _)
-        .with_extension(api)
+        .with_host_handles(api)
 }
 
 /// A sweep answering one ledger's fixed report (WP-7.11b).

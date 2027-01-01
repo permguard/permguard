@@ -1070,6 +1070,9 @@ pub struct SpaceMembers {
     /// Where its Control Plane hands the Hosts the Authority Plane revoked: the coordinator of the
     /// memberships the space coordinates fills it (Revocation, Host compromised).
     pub revoked_hosts: Option<Arc<RevocationSlot>>,
+    /// Where its Control Plane hands the registrations it opens, as the type the part that serves
+    /// them made it (Key registration).
+    pub registration_slot: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// The keys the member spaces registered with the space, once its Control Plane serves its
     /// registrations (Key registration).
     pub member_keys: Option<Arc<dyn MemberKeys>>,
@@ -1645,6 +1648,7 @@ impl Host {
             zone_keys: None,
             tenant_fences: None,
             revoked_hosts: None,
+            registration_slot: None,
             member_keys: None,
             secrets: None,
             sessions: None,
@@ -1807,6 +1811,10 @@ impl Host {
                 .learns_revoked_hosts
                 .then(|| members.revoked_hosts.clone())
                 .flatten(),
+            registration_slot: declaration
+                .coordinates_registrations
+                .then(|| members.registration_slot.clone())
+                .flatten(),
             member_keys: declaration
                 .coordinates_registrations
                 .then(|| members.member_keys.clone())
@@ -1866,6 +1874,7 @@ pub struct Registration {
     import_receipts: Option<Arc<RunReceipts>>,
     tenant_fences: Option<Arc<FenceGate>>,
     revoked_hosts: Option<Arc<RevocationSlot>>,
+    registration_slot: Option<Arc<dyn std::any::Any + Send + Sync>>,
     member_keys: Option<Arc<dyn MemberKeys>>,
     sessions: Option<Arc<dyn crate::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -2342,6 +2351,14 @@ impl Registration {
     /// Host composes no Peer API slot for it.
     pub fn sessions(&self) -> Option<Arc<dyn crate::registration::registrar::Sessions>> {
         self.sessions.clone()
+    }
+
+    /// Where this Plane hands the registrations its space coordinates, as it declared
+    /// ([`Declaration::coordinates_registrations`]): its own space's alone, as the type the part of
+    /// the Host that serves them made it; `None` when no part of this Host serves any.
+    pub fn registration_slot<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let slot = self.registration_slot.as_ref()?;
+        Arc::clone(slot).downcast::<T>().ok()
     }
 
     /// The keys the members of the Plane's space registered there, once its registrations are
@@ -5514,6 +5531,54 @@ mod tests {
             data.serve_fences(Arc::new(Fenced(FenceState::Open))),
             Ok(false)
         );
+    }
+
+    /// SEC-018: a Plane that coordinates registrations finds the slot of its own space, as the type
+    /// it was made, and no other's; one that does not coordinate finds none, whatever its space
+    /// holds.
+    #[test]
+    fn sec_018_a_plane_finds_the_registration_slot_of_its_own_space_alone() {
+        struct Slot(&'static str);
+
+        let named = |id, name| {
+            let space =
+                format!("permguard://acme.com/global/eu-west-1/platform/control-plane/{name}");
+            space_of(id, &space)
+        };
+        let (billing, payments, silent) = (
+            named(1, "billing"),
+            named(2, "payments"),
+            named(3, "silent"),
+        );
+        let key =
+            |space: &crate::spaces::Space| crate::spaces::qualified("control", space.plane_id());
+        let host = [
+            (&billing, "billing"),
+            (&payments, "payments"),
+            (&silent, "silent"),
+        ]
+        .into_iter()
+        .fold(Host::builder(), |host, (space, name)| {
+            let members = SpaceMembers {
+                registration_slot: Some(Arc::new(Slot(name))),
+                ..SpaceMembers::default()
+            };
+            host.space(key(space), space.clone())
+                .space_members(space.plane_id(), members)
+        })
+        .build();
+        let coordinating = || Declaration::new("control").coordinates_registrations();
+        let held = |space, declaration| {
+            let registration = host
+                .register_in(key(space), declaration)
+                .expect("registered");
+            assert!(registration.registration_slot::<String>().is_none());
+            registration.registration_slot::<Slot>().map(|slot| slot.0)
+        };
+
+        assert_eq!(held(&billing, coordinating()), Some("billing"));
+        assert_eq!(held(&payments, coordinating()), Some("payments"));
+        assert_eq!(held(&silent, Declaration::new("control")), None);
     }
 
     /// Host Space Capabilities, Today and target (`req1-iam-community.md`): several Planes of one

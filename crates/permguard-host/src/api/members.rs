@@ -62,7 +62,7 @@ use super::replay::Plan;
 use super::rfc3339;
 use super::sessions::PeerSessions;
 use super::shipping::UNSHIPPED_NAMED;
-use super::{Answers, HostApi, Mutation, Refusal};
+use super::{Answers, HostApi, Mutation, PartApi, Refusal};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::OperatorApproval;
@@ -130,7 +130,7 @@ pub struct MembershipService {
 /// The memberships on the two APIs: every operation of theirs defined once, over the Host's own
 /// facade, which authorizes, numbers, records and plans for them as for the Host's operations.
 pub struct MembershipsApi {
-    pub(super) host: Arc<HostApi>,
+    pub(super) host: PartApi,
     pub(super) sides: Vec<Arc<MembershipService>>,
     pub(super) declared: Arc<Declared>,
     /// Peer Host sessions on the listener (WP-2.3).
@@ -159,11 +159,7 @@ pub type Pause =
 impl MembershipsApi {
     /// The memberships `sides` keeps, over `host`; their sessions are `sessions`. For composition
     /// roots and tests only.
-    pub fn new(
-        host: Arc<HostApi>,
-        sides: Vec<Arc<MembershipService>>,
-        sessions: PeerSessions,
-    ) -> Self {
+    pub fn new(host: PartApi, sides: Vec<Arc<MembershipService>>, sessions: PeerSessions) -> Self {
         let declared = Arc::new(Declared::new(
             sides.clone(),
             host.provisioned_identity().cloned(),

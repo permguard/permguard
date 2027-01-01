@@ -34,6 +34,7 @@ pub mod identity;
 pub mod imports;
 pub mod keys;
 pub mod members;
+mod part;
 pub mod peer_planes;
 pub mod plans;
 pub mod registrations;
@@ -60,6 +61,7 @@ use crate::operations::mutation::{self, Applying, Begin, Failure, MutationError,
 use permguard_host_core::ids::OperationId;
 
 pub use bounds::Bounds;
+pub use part::PartApi;
 pub use replay::Replay;
 pub use status::DegradedSource;
 
@@ -611,7 +613,7 @@ impl HostApi {
     }
 
     /// The mutation engine, or the refusal a mutation without one answers.
-    pub fn mutations(&self) -> Result<&dyn crate::operations::mutation::Engine, Refusal> {
+    fn mutations(&self) -> Result<&dyn crate::operations::mutation::Engine, Refusal> {
         self.mutations.as_deref().ok_or_else(|| {
             Refusal::new(
                 ErrorClass::Unavailable,
@@ -625,7 +627,7 @@ impl HostApi {
     /// `security_seq` (`req1-iam-community.md` Restore and clone): a security mutation of the
     /// Host, its outcome record carrying the number. The Host's key rings and its identity are
     /// files of the Host (`host/`), so their mutations are numbered in its space.
-    pub fn numbered_in_host(
+    fn numbered_in_host(
         &self,
         applying: &Applying<'_>,
     ) -> Result<Option<permguard_core::security::SecuritySeq>, Failure<Refusal>> {
@@ -644,7 +646,7 @@ impl HostApi {
     /// Records `mutation`, a security mutation of the Host's own space numbered `seq`, whole, from
     /// inside the operation `applying` names (`req1-iam-community.md` Restore and clone): what
     /// `restore reconcile` replays. An engine that numbers nothing records nothing of its own.
-    pub fn record_in_host(
+    fn record_in_host(
         &self,
         applying: &Applying<'_>,
         principal: &Principal,
@@ -678,7 +680,7 @@ impl HostApi {
     /// the intent; `apply` is the domain mutation; `reconciled` rebuilds the answer of an
     /// operation recovery committed without one, from the domain's state.
     #[allow(clippy::too_many_arguments)]
-    pub fn transact<T, R>(
+    fn transact<T, R>(
         &self,
         domain: &'static str,
         principal: &Principal,
@@ -746,7 +748,7 @@ impl HostApi {
     /// means no completed request exists and the caller may do its preparatory work before
     /// entering [`Self::transact`].
     #[allow(clippy::too_many_arguments)]
-    pub fn replayed<T, R>(
+    fn replayed<T, R>(
         &self,
         domain: &'static str,
         principal: &Principal,
@@ -795,7 +797,7 @@ impl HostApi {
     }
 
     /// Mints the receipt of the operation `operation_id`, which produced `revision`.
-    pub fn receipt(&self, operation_id: OperationId, revision: u64) -> Receipt {
+    fn receipt(&self, operation_id: OperationId, revision: u64) -> Receipt {
         let recorded = self
             .mutations
             .as_ref()

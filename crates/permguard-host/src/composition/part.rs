@@ -21,7 +21,7 @@ use permguard_host_core::ids::PlaneId;
 
 use super::{Backend, Declaration, HostBuilder, RingId};
 use crate::api::peer_planes::PeerServedPlanes;
-use crate::api::{Answers, HostApi};
+use crate::api::{Answers, PartApi};
 use crate::audit::ActionSchema;
 use crate::authz::AuthorityTrust;
 use crate::authz::bootstrap::Joined;
@@ -105,7 +105,8 @@ pub trait DrivenPart: Send + Sync {
     }
 }
 
-/// What the parts of a Host run, which its services reach as it stops, `ServerContext::extension`.
+/// What the parts of a Host run, which its services alone reach as it stops,
+/// `ServerContext::host_handles`.
 pub struct DrivenParts(Vec<Box<dyn DrivenPart>>);
 
 impl DrivenParts {
@@ -141,7 +142,8 @@ pub type Handover = Box<dyn Fn(HostBuilder) -> anyhow::Result<HostBuilder> + Sen
 pub struct ServedPart {
     /// What the Host's facade asks it.
     pub answers: Answers,
-    /// What the surfaces and the Planes reach by its type, `PlaneContext::extension`.
+    /// What the services of the Host alone reach by its type, `ServerContext::host_handles`: a Plane
+    /// is handed its own share of the part by its registration ([`Handover`]).
     pub handles: Vec<Arc<dyn Any + Send + Sync>>,
     /// What it runs; `None` for a part that only answers.
     pub driven: Option<Box<dyn DrivenPart>>,
@@ -212,7 +214,7 @@ pub struct PartServing<'a> {
     /// What every Plane and service reads.
     pub server: &'a ServerContext<'a>,
     /// The facade the Host is operated through; `None` on a Host nobody operates.
-    pub api: Option<&'a Arc<HostApi>>,
+    pub api: Option<&'a PartApi>,
     pub trust: &'a Arc<AuthorityTrust>,
     /// The Planes this Host's Peer API serves.
     pub peer_planes: &'a Arc<PeerServedPlanes>,

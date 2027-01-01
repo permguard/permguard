@@ -235,10 +235,11 @@ pub struct ServerContext<'a> {
     /// The Planes' signing rings, the audit recorder and the secret store are reached only through
     /// them (P1).
     plane_handles: std::collections::BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
-    /// What the Host's own listener serves with (WP-2.5), typed by the composition like the Plane
-    /// handles, so the core names no Host type.
-    host_handles: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    /// Further typed handles the composition hands its services, each found by its type.
+    /// What the Host's own services serve and stop with, each found by its type, so the core names
+    /// no Host type. A Plane never reaches one, its context having no accessor.
+    host_handles: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Further typed handles the composition hands its services and every Plane, each found by its
+    /// type.
     extensions: Vec<Arc<dyn std::any::Any + Send + Sync>>,
     /// The Host's credential mapper, which every Plane surface decides its actor with (WP-2.4).
     /// The composition sets it; a Plane never reaches it, its context having no accessor.
@@ -310,7 +311,7 @@ impl<'a> ServerContext<'a> {
             keys: None,
             maintained_rings: Vec::new(),
             plane_handles: std::collections::BTreeMap::new(),
-            host_handles: None,
+            host_handles: Vec::new(),
             extensions: Vec::new(),
             authenticator: None,
             identifiers: std::collections::BTreeMap::new(),
@@ -370,16 +371,18 @@ impl<'a> ServerContext<'a> {
         self
     }
 
-    /// Attaches what the Host's own listener serves with (WP-2.5).
-    /// Hands the services one more typed handle, found with [`ServerContext::extension`].
+    /// Hands the services and every Plane one more typed handle, found with
+    /// [`ServerContext::extension`].
     pub fn with_extension(mut self, extension: Arc<dyn std::any::Any + Send + Sync>) -> Self {
         self.extensions.push(extension);
 
         self
     }
 
+    /// Hands the Host's own services, and no Plane, one more typed handle, found with
+    /// [`ServerContext::host_handles`].
     pub fn with_host_handles(mut self, handles: Arc<dyn std::any::Any + Send + Sync>) -> Self {
-        self.host_handles = Some(handles);
+        self.host_handles.push(handles);
 
         self
     }
@@ -514,8 +517,6 @@ impl<'a> ServerContext<'a> {
             .and_then(|handles| Arc::clone(handles).downcast::<T>().ok())
     }
 
-    /// Returns what the Operations API serves with, as the type the composition stored it as;
-    /// `None` when the composition built none or the type does not match.
     /// The handle of type `T` the composition handed with [`ServerContext::with_extension`].
     pub fn extension<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
         self.extensions
@@ -523,10 +524,12 @@ impl<'a> ServerContext<'a> {
             .find_map(|extension| Arc::clone(extension).downcast::<T>().ok())
     }
 
+    /// The handle of type `T` the composition handed the Host's own services with
+    /// [`ServerContext::with_host_handles`]; `None` when it handed none of it.
     pub fn host_handles<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
         self.host_handles
-            .as_ref()
-            .and_then(|handles| Arc::clone(handles).downcast::<T>().ok())
+            .iter()
+            .find_map(|handles| Arc::clone(handles).downcast::<T>().ok())
     }
 
     /// Returns the services the host is expected to start, in registration order.

@@ -485,8 +485,6 @@ impl HostApi {
         }
     }
 
-    /// Mints a plan inside the plan step's operation: its id, nonce and digest, its receipt
-    /// signed under `host.operations`, the plan kept for its run and its approvals.
     /// The Host a receipt or an approval names: one without an identity signs neither.
     fn receipt_host_id(&self) -> Result<HostId, Refusal> {
         self.identity
@@ -501,18 +499,9 @@ impl HostApi {
             })
     }
 
-    /// Marks the plan `plan_id` of `principal` consumed, in the operation `applying` names: a plan
-    /// is run once.
-    pub fn consume_plan(
-        &self,
-        applying: &Applying<'_>,
-        principal: &Principal,
-        plan_id: &str,
-    ) -> Result<(), super::replay::ReplayError> {
-        self.replay.consume(applying, principal, plan_id)
-    }
-
-    pub fn issue_plan(
+    /// Mints a plan inside the plan step's operation: its id, nonce and digest, its receipt
+    /// signed under `host.operations`, the plan kept for its run and its approvals.
+    pub(super) fn issue_plan(
         &self,
         applying: &Applying<'_>,
         issue: Issue<'_>,
@@ -533,7 +522,7 @@ impl HostApi {
 
     /// The plan the receipt `presented` stands for, held for `principal`: the very receipt the
     /// plan step answered, not run, not expired, with every approval it requires.
-    pub fn presented_plan(
+    pub(super) fn presented_plan(
         &self,
         principal: &Principal,
         presented: &str,

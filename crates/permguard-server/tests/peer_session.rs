@@ -511,7 +511,11 @@ async fn peer_api_of(
         listeners: Vec::new(),
         audit: None,
     }));
-    let api = Arc::new(MembershipsApi::new(api, Vec::new(), sessions));
+    let api = Arc::new(MembershipsApi::new(
+        permguard_host::api::PartApi::over(api),
+        Vec::new(),
+        sessions,
+    ));
     let listener = members::peer_api(
         api,
         &shown.trusted,
@@ -3425,7 +3429,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         ) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
                 if let Some(report) = self.0.lock().ok().and_then(|mut held| held.take()) {
-                    let _ = report.send(context.extension::<MembershipsApi>());
+                    let _ = report.send(context.host_handles::<MembershipsApi>());
                 }
                 Ok(())
             })

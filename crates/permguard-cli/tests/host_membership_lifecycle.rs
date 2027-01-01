@@ -508,7 +508,11 @@ fn launch_host(
                     None,
                 ),
             );
-            let api = Arc::new(MembershipsApi::new(Arc::clone(&host_api), sides, sessions));
+            let api = Arc::new(MembershipsApi::new(
+                permguard_host::api::PartApi::over(Arc::clone(&host_api)),
+                sides,
+                sessions,
+            ));
             host_api
                 .with_parts(vec![
                     permguard_host::api::Answers {

@@ -60,7 +60,7 @@ impl Service for OperationsApiService {
             };
             let Some((api, memberships)) = context
                 .host_handles::<HostApi>()
-                .zip(context.extension::<MembershipsApi>())
+                .zip(context.host_handles::<MembershipsApi>())
             else {
                 bail!(
                     "`admin.addr` is {configured} and the composition built no Operations API: the \
@@ -183,7 +183,7 @@ impl Service for OperationsApiService {
                     .await?;
             // The evidence after the requests (WP-5.8): the producers ship to their required
             // subscriptions, and a stream left behind makes the drain incomplete.
-            let shipped = match context.extension::<DrivenParts>() {
+            let shipped = match context.host_handles::<DrivenParts>() {
                 Some(parts) => parts.drain(deadline).await?,
                 None => Drained::Complete,
             };

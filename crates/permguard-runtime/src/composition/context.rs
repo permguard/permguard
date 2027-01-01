@@ -132,32 +132,36 @@ impl Composition {
         let host = capabilities.host_state(declared, storage, identified);
         let calls_out = capabilities.parts.calls_out(&host)?;
         // Nobody serves the facade yet, and nothing runs over it, until every part answers it.
-        let api = (config.admin_addr().is_some() || config.peer_addr().is_some() || calls_out)
+        let part_api = (config.admin_addr().is_some() || config.peer_addr().is_some() || calls_out)
             .then(|| self.operations_api(&context, storage, identified, capabilities))
             .transpose()?;
         let served = capabilities.parts.serve(
             &host,
             &PartServing {
                 server: &context.server,
-                api: api.as_ref(),
+                api: part_api.as_ref(),
                 trust: &context.authority.trust,
                 peer_planes: &context.exchange.peer_planes,
                 svid_keys: context.exchange.svid_keys.as_ref(),
             },
         )?;
+        let api = part_api.as_deref().cloned();
+        // What the Host's services serve and stop with, which no Plane reaches: a part authorizes
+        // what it is asked through the Host's API, and hands each Plane its own share by its
+        // registration.
         if let Some(api) = &api {
             context.server = context.server.with_host_handles(Arc::clone(api) as _);
         }
         let mut driven = Vec::new();
         for part in served {
             for handle in part.handles {
-                context.server = context.server.with_extension(handle);
+                context.server = context.server.with_host_handles(handle);
             }
             driven.extend(part.driven);
         }
         // What they run, which ships what each owes as the Host stops.
         let driven = Arc::new(DrivenParts::new(driven));
-        context.server = context.server.with_extension(Arc::clone(&driven) as _);
+        context.server = context.server.with_host_handles(Arc::clone(&driven) as _);
         let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self
             .registering(
@@ -448,7 +452,7 @@ mod tests {
             assert!(memberships.receive_zone_keys_of(&space, storage.backend.open()));
             assert_eq!(prepared.handovers.len(), 1);
             assert!(prepared.context.server.authenticator().is_some());
-            let served = prepared.context.server.extension::<MembershipsApi>();
+            let served = prepared.context.server.host_handles::<MembershipsApi>();
             let held = (
                 Arc::downgrade(prepared.api.as_ref().expect("its API")),
                 Arc::downgrade(&served.expect("the memberships' API")),

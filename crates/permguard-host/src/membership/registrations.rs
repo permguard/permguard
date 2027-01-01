@@ -23,7 +23,6 @@
 //! `sub` and its connection's credential key name, and the live sessions of the Control Plane's
 //! side of the memberships are what tells another boot of a space from a clone (SEC-007).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,7 +44,6 @@ use crate::registration::revocations::{Freshness, Learnt, Revoked};
 use crate::session::record::Operation;
 use crate::session::{Admitted, Member};
 use crate::time::TimeGuard;
-use permguard_host_core::ids::PlaneId;
 use permguard_host_core::published::{Presentation, Verified};
 
 /// The operation a Host enrolls under.
@@ -327,7 +325,8 @@ impl ControlRegistrations {
     }
 }
 
-/// The registrations a Control Plane's space coordinates, filled once its Plane opened them: what
+/// The registrations a Control Plane's space coordinates, filled once its Plane opened them, which
+/// finds it by its own registration (`composition::Registration::registration_slot`): what
 /// the Host's Peer API serves the Hosts and spaces that register there (`req1-iam-community.md`
 /// Key registration). Until it is filled, a call there is refused `unavailable`.
 #[derive(Default)]
@@ -379,11 +378,6 @@ impl MemberKeys for RegistrationSlot {
             .map_err(|refusal| refusal.reason)
     }
 }
-
-/// The slots of every space of this Host whose Control Plane serves registrations, by plane id:
-/// what such a Plane finds its own in, through its context.
-#[derive(Default)]
-pub struct RegistrationSlots(pub BTreeMap<PlaneId, Arc<RegistrationSlot>>);
 
 /// A Control Plane of this Host as its Peer API serves its registrations, from before they are
 /// open: a call is refused `unavailable` until they are.

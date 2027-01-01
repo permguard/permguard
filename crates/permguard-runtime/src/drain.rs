@@ -66,7 +66,7 @@ impl permguard_core::Service for EvidenceDrain {
         deadline: Instant,
     ) -> permguard_core::BoxFuture<'a, Result<Drained>> {
         Box::pin(async move {
-            match context.extension::<DrivenParts>() {
+            match context.host_handles::<DrivenParts>() {
                 // Nothing runs beside the server, so nothing is owed anybody.
                 None => Ok(Drained::Complete),
                 Some(parts) => parts.drain(deadline).await,

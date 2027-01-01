@@ -601,7 +601,11 @@ pub async fn side_with(
         None => api,
     };
     let host_api = Arc::new(api);
-    let api = Arc::new(MembershipsApi::new(Arc::clone(&host_api), sides, sessions));
+    let api = Arc::new(MembershipsApi::new(
+        permguard_host::api::PartApi::over(Arc::clone(&host_api)),
+        sides,
+        sessions,
+    ));
     host_api
         .with_parts(vec![api.answers()])
         .expect("the memberships answer alone");

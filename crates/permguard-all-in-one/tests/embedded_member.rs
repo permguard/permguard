@@ -57,7 +57,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         ) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
                 if let Some(report) = self.0.lock().ok().and_then(|mut held| held.take()) {
-                    let _ = report.send(context.extension::<MembershipsApi>());
+                    let _ = report.send(context.host_handles::<MembershipsApi>());
                 }
                 Ok(())
             })

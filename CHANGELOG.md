@@ -59,7 +59,10 @@ is cut.
   A part is a `permguard_host::composition::HostPart`: it opens over what the Planes opened, answers the Host's facade, and runs beside the server.
   `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_runtime::MembershipsPart::reaching`.
   A `PlaneModule` names the parts its Plane brings in `host_parts`; the default brings the memberships and the reads of the streams, as every server had them.
-  The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, which a service reads with `ServerContext::extension`, and no longer `HostApi`'s.
+  The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, and no longer `HostApi`'s.
+  A service of the Host reads it with `ServerContext::host_handles`, where each `with_host_handles` adds one handle more; a Plane reads none of them.
+  A part runs its own mutations through `permguard_host::api::PartApi`, which the composition makes for it alone.
+  A Control Plane finds where it hands its registrations with `Registration::registration_slot`.
   `EvidenceDrain` and `print_receipt` are in `permguard_runtime::drain`.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.

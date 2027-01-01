@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::planes::settings::FollowedControl;
-use permguard_host::api::HostApi;
+use permguard_host::api::PartApi;
 use permguard_host::api::members::{MembershipService, MembershipsApi};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::backend::Shared;
@@ -21,7 +21,7 @@ use permguard_host::keys::ring::Ring;
 use permguard_host::membership::appraisal::Appraisal;
 use permguard_host::membership::contracts::ZONE_SECRETS;
 use permguard_host::membership::local::{LocalKeys, LocalShipping, LocalTask};
-use permguard_host::membership::registrations::{Registering, RegistrationSlots};
+use permguard_host::membership::registrations::Registering;
 use permguard_host::membership::service::Coordinating;
 use permguard_host::membership::task::{LiveSessions, SharedSessions, TaskHandlers, Tasks};
 use permguard_host::session::CoordinatingSpace;
@@ -122,13 +122,9 @@ pub(super) fn serve(
         }
         None => (None, Coordinated::default()),
     };
-    // Where each Control Plane of this Host hands the registrations its space coordinates.
-    let registrations = RegistrationSlots(memberships.slots.registrations.clone());
-    let mut handles: Vec<Arc<dyn Any + Send + Sync>> = vec![Arc::new(registrations)];
-    handles.extend(api.iter().map(|api| Arc::clone(api) as _));
     Ok(ServedPart {
         answers: api.as_ref().map(|api| api.answers()).unwrap_or_default(),
-        handles,
+        handles: api.iter().map(|api| Arc::clone(api) as _).collect(),
         driven: Some(Box::new(Served {
             memberships,
             api,
@@ -184,7 +180,7 @@ fn heard(
 fn memberships_api(
     memberships: &Memberships,
     connector: Option<&ConnectorFactory>,
-    api: &Arc<HostApi>,
+    api: &PartApi,
     host: &HostState<'_>,
     serving: &PartServing<'_>,
 ) -> Result<(MembershipsApi, Coordinated)> {
@@ -270,7 +266,7 @@ fn memberships_api(
         context: Some(session_context),
         spaces,
     };
-    let served = MembershipsApi::new(Arc::clone(api), sides, sessions);
+    let served = MembershipsApi::new(api.clone(), sides, sessions);
     // The gaps of the history each space imports, which an operator accepts (BUG-0128).
     let served = host
         .streams

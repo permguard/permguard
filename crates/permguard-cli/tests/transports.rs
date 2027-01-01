@@ -2064,7 +2064,7 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
         audit: None,
     }));
     let memberships = Arc::new(permguard_host::api::members::MembershipsApi::new(
-        Arc::clone(&api),
+        permguard_host::api::PartApi::over(Arc::clone(&api)),
         Vec::new(),
         permguard_host::api::sessions::PeerSessions::none(),
     ));

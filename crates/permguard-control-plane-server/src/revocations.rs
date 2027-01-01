@@ -31,7 +31,7 @@ use permguard_core::authz::Principal;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::RevokedHosts;
-use permguard_host::membership::registrations::{RegistrationSlot, RegistrationSlots};
+use permguard_host::membership::registrations::RegistrationSlot;
 use permguard_host::registration::report;
 use permguard_host::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
@@ -129,10 +129,7 @@ impl PlaneTask for Revocations {
             let Some(identifier) = context.identifier().cloned() else {
                 return Ok(());
             };
-            let registrations = registration
-                .space()
-                .zip(context.extension::<RegistrationSlots>())
-                .and_then(|(space, slots)| slots.0.get(&space.plane_id()).cloned());
+            let registrations = registration.registration_slot();
             let watching = watch(
                 Parts::of(context),
                 Arc::new(Learns {

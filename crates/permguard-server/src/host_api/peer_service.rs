@@ -105,7 +105,7 @@ impl Service for PeerApiService {
             };
             let Some((api, memberships)) = context
                 .host_handles::<HostApi>()
-                .zip(context.extension::<MembershipsApi>())
+                .zip(context.host_handles::<MembershipsApi>())
             else {
                 bail!(
                     "`peer.addr` is {configured} and the composition built no Peer API: it has nothing \

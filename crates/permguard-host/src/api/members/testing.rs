@@ -11,9 +11,9 @@ use permguard_host_core::manifest::Role;
 use permguard_host_core::storage::volume::Volume;
 
 use super::{MembershipService, MembershipsApi};
-use crate::api::HostApi;
 use crate::api::sessions::PeerSessions;
 use crate::api::testing::{self, Recording};
+use crate::api::{HostApi, PartApi};
 use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
 use crate::operations::mutation::Mutations;
 
@@ -91,7 +91,7 @@ fn over(host: HostApi, mutations: &Mutations, volume: &Volume) -> MembershipsApi
 
 /// The memberships `sides` holds over `host`, which asks them.
 fn served(host: HostApi, sides: Vec<Arc<MembershipService>>) -> MembershipsApi {
-    let api = MembershipsApi::new(Arc::new(host), sides, PeerSessions::none());
+    let api = MembershipsApi::new(PartApi::over(Arc::new(host)), sides, PeerSessions::none());
     api.host()
         .with_parts(vec![api.answers()])
         .expect("the memberships answer alone");
@@ -113,7 +113,7 @@ pub(crate) fn change_side(
 
 /// Gives `api` the membership sides `sides`, as one made with them.
 pub(crate) fn give_sides(api: &mut MembershipsApi, sides: Vec<Arc<MembershipService>>) {
-    let declared = MembershipsApi::new(Arc::clone(&api.host), sides, api.sessions.clone());
+    let declared = MembershipsApi::new(api.host.clone(), sides, api.sessions.clone());
     api.sides = declared.sides;
     api.declared = declared.declared;
     drop(declared.host);
@@ -126,5 +126,5 @@ pub(crate) fn give_sides(api: &mut MembershipsApi, sides: Vec<Arc<MembershipServ
 
 /// The Host's facade beneath `api`, to change what it was made with.
 pub(crate) fn host_mut(api: &mut MembershipsApi) -> &mut HostApi {
-    Arc::get_mut(&mut api.host).expect("nothing else holds the Host's facade")
+    Arc::get_mut(&mut api.host.0).expect("nothing else holds the Host's facade")
 }

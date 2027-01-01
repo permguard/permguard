@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use permguard_host::api::{HostApi, Replay};
+use permguard_host::api::{HostApi, PartApi, Replay};
 use permguard_host::composition::{Backend, StreamShipping};
 use permguard_host_core::operations::host::Assurance;
 
@@ -21,14 +21,15 @@ impl Composition {
     /// The Operations API facade (WP-2.5): the replay journal on the volume, the grant store, every
     /// ring this process composes and the lifecycle, built once and served by both transports. Only
     /// a Host that has who to serve it to makes one: a volume without a listener keeps no replay
-    /// window.
+    /// window. Answered as the Host's parts work over it, which every other reader takes the facade
+    /// out of.
     pub(super) fn operations_api(
         &self,
         context: &HostContext<'_>,
         storage: &OpenedStorage,
         identified: &Identified,
         capabilities: &Capabilities,
-    ) -> Result<Arc<HostApi>> {
+    ) -> Result<PartApi> {
         let (time, config) = (&storage.time, &identified.config);
         let (trails, trust) = (&identified.trails, &context.authority.trust);
         let replay = opened_replay(storage, identified)?;
@@ -109,7 +110,7 @@ impl Composition {
             ),
             None => api,
         };
-        Ok(Arc::new(api))
+        Ok(PartApi::over(Arc::new(api)))
     }
 }
 

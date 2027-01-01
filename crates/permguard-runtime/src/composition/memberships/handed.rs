@@ -128,10 +128,9 @@ impl Handing {
             members.run_receipts = slots.run_receipts.get(&plane_id).cloned();
             members.tenant_fences = slots.fences.get(&plane_id).cloned();
             members.revoked_hosts = slots.revocations.get(&plane_id).cloned();
-            members.member_keys = slots
-                .registrations
-                .get(&plane_id)
-                .map(|slot| Arc::clone(slot) as Arc<dyn MemberKeys>);
+            let registrations = slots.registrations.get(&plane_id);
+            members.registration_slot = registrations.map(|slot| Arc::clone(slot) as _);
+            members.member_keys = registrations.map(|slot| Arc::clone(slot) as Arc<dyn MemberKeys>);
             // Its open task sessions, what its registrar tells a clone by (SEC-007).
             members.sessions = self.live.get(&plane_id).map(|live| {
                 Arc::clone(live) as Arc<dyn permguard_host::registration::registrar::Sessions>
@@ -218,6 +217,12 @@ mod tests {
     use permguard_host::tasks::contracts::ContractRole;
     use permguard_host::tasks::local::LOCAL_TASK;
 
+    use permguard_core::PlaneContext;
+    use permguard_host::api::HostApi;
+    use permguard_host::api::members::MembershipsApi;
+    use permguard_host::composition::DrivenParts;
+    use permguard_host::membership::registrations::RegistrationSlot;
+
     use super::super::super::testing::TestHost;
 
     fn control() -> Declaration {
@@ -300,5 +305,61 @@ mod tests {
             })
             .collect();
         assert_eq!(mirrors, [true, false]);
+    }
+    /// SEC-018: no Plane reaches what a part hands the services of the Host, through which it would
+    /// change a membership, or the space of another Plane, with no authorization.
+    #[tokio::test]
+    async fn no_plane_reaches_what_the_memberships_hand_the_host() {
+        let host = TestHost::new("handed-apart");
+        host.administered();
+        host.signing();
+        let composition = host
+            .composition()
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
+            .with_declared_settings(CONTROL_CREDENTIAL.settings())
+            .with_plane_declaration(|_| Some(("control", true, control())));
+        let (cert, key) = host.credential("control-plane/default");
+        let config = host.config(
+            &composition,
+            &[
+                (CONTROL_CREDENTIAL.cert, cert.as_str()),
+                (CONTROL_CREDENTIAL.key, key.as_str()),
+            ],
+        );
+        let (storage, identified) = host.identified_with(&composition, &config);
+        let declared = [control()];
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+        let prepared = composition
+            .prepare(
+                &host.file(),
+                &declared,
+                &storage,
+                &identified,
+                &capabilities,
+            )
+            .await
+            .expect("the Host");
+        let registered = composition
+            .register_planes(&storage, &identified, &capabilities, prepared)
+            .await
+            .expect("the Planes");
+
+        let server = &registered.prepared.context.server;
+        let plane = PlaneContext::new(server, server.plane_instances("control")[0].key);
+        let registration = plane.handles::<Registration>().expect("its registration");
+        assert!(
+            registration
+                .registration_slot::<RegistrationSlot>()
+                .is_some()
+        );
+        assert!(server.host_handles::<HostApi>().is_some());
+        assert!(server.host_handles::<MembershipsApi>().is_some());
+        assert!(server.host_handles::<DrivenParts>().is_some());
+        assert!(plane.extension::<HostApi>().is_none());
+        assert!(plane.extension::<MembershipsApi>().is_none());
+        assert!(plane.extension::<DrivenParts>().is_none());
+        assert!(plane.extension::<RegistrationSlot>().is_none());
     }
 }
