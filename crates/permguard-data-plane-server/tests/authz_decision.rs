@@ -6308,7 +6308,7 @@ async fn hold_all(
 /// Neither borrows the other's capacity, so neither can starve the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn evaluation_and_storage_are_bounded_apart() {
-    use permguard_data_plane::blocking::Blocking;
+    use permguard_data_plane::blocking::{Blocking, evaluation_pool};
 
     let root = scratch("pools").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
@@ -6319,7 +6319,7 @@ async fn evaluation_and_storage_are_bounded_apart() {
         &manifest,
         &[("app", vec![&CEDAR_READ, &CEDAR_NOT_BOB], None)],
     );
-    let evaluation = Blocking::evaluation(1, 0, Metrics::none());
+    let evaluation = evaluation_pool(1, 0, Metrics::none());
     let storage = Blocking::new(2, Metrics::none());
     let decider = Arc::new(
         Decider::new(
@@ -6380,7 +6380,7 @@ async fn evaluation_and_storage_are_bounded_apart() {
 /// waiting for its flush can therefore never refuse the next request's load.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn records_wait_for_their_flush_on_slots_of_their_own() {
-    use permguard_data_plane::blocking::Blocking;
+    use permguard_data_plane::blocking::{Blocking, evaluation_pool, evidence_pool};
 
     let root = scratch("evidence-pool").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
@@ -6402,8 +6402,8 @@ async fn records_wait_for_their_flush_on_slots_of_their_own() {
     )
     .expect("the journal opens");
     let storage = Blocking::new(2, Metrics::none());
-    let evaluation = Blocking::evaluation(2, 0, Metrics::none());
-    let evidence = Blocking::evidence(1, Metrics::none());
+    let evaluation = evaluation_pool(2, 0, Metrics::none());
+    let evidence = evidence_pool(1, Metrics::none());
     let decider = Arc::new(
         Decider::new(
             root.to_path_buf(),
@@ -6451,7 +6451,7 @@ async fn records_wait_for_their_flush_on_slots_of_their_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_disk_delays_or_refuses_decisions_and_never_answers_one_unrecorded() {
     use permguard_core::fault::{Fault, inject};
-    use permguard_data_plane::blocking::Blocking;
+    use permguard_data_plane::blocking::evidence_pool;
 
     let host = host_log::HostStream::new("slow-disk");
     let producer = host.producer();
@@ -6484,7 +6484,7 @@ async fn a_slow_disk_delays_or_refuses_decisions_and_never_answers_one_unrecorde
             subjects(),
             permguard_core::decisions::IncludeSection::default(),
         )
-        .with_evidence(Blocking::evidence(4, Metrics::none())),
+        .with_evidence(evidence_pool(4, Metrics::none())),
     );
     let mut asked = Vec::new();
     for _ in 0..16 {

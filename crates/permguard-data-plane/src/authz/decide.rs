@@ -675,12 +675,12 @@ impl Decider {
             ),
             // The same reasoning for evaluation: a pool sized to the cores, a burst queued in
             // front of it, replaced by the composition root with the configured one.
-            evaluation: crate::blocking::Blocking::evaluation(
+            evaluation: crate::blocking::evaluation_pool(
                 permguard_core::config::host_cores(),
                 permguard_core::config::default_max_blocking(),
                 metrics_for_pool.clone(),
             ),
-            evidence: crate::blocking::Blocking::evidence(
+            evidence: crate::blocking::evidence_pool(
                 permguard_core::config::default_max_blocking(),
                 metrics_for_pool,
             ),

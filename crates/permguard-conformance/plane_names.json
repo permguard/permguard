@@ -1782,13 +1782,10 @@
       "source": "crates/permguard-host/src/blocking.rs",
       "until": "WP-08",
       "names": {
-        "\"evaluation\"": 1,
         "audit plane": 6,
         "authority plane": 6,
         "control plane": 6,
-        "inventory plane": 6,
-        "permguard_evaluation": 5,
-        "permguard_evidence": 4
+        "inventory plane": 6
       }
     },
     {

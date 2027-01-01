@@ -28,16 +28,13 @@
 //! under `required` evidence, let the records waiting for their flush take every permit the next
 //! request's load needed. So each kind of work has its own permits:
 //!
-//! | Pool                      | Runs                                                     | Bound                                 |
-//! | ------------------------- | -------------------------------------------------------- | ------------------------------------- |
-//! | [`Blocking::evaluation`]  | policy evaluation                                        | the Host's cores, and a bounded queue |
-//! | [`Blocking::evidence`]    | decision-record appends and the group flush they wait on | `max_blocking`, no queue              |
-//! | [`Blocking::new`]         | ledger loads, temporal staging and replay                | `max_blocking`, no queue              |
+//! | Pool                   | Runs                                      | Bound                                  |
+//! | ---------------------- | ----------------------------------------- | -------------------------------------- |
+//! | [`Blocking::new`]      | storage work: loads, staging, replay      | `max_blocking`, no queue               |
+//! | [`Blocking::measured`] | the work its [`Instruments`] are named of | its own, and a queue when it gives one |
+//! | [`Blocking::store`]    | a surface's store calls                   | `max_blocking`, no queue               |
 //!
-//! The Data Plane holds one of each for its process (`permguard_data_plane::blocking`).
-//!
-//! The evaluation pool runs as many evaluations as there are cores — more at once would only make
-//! each slower — and lets a burst wait in a queue of its own size, each waiter no longer than its
+//! A pool of CPU work lets a burst wait in a queue of its own size, each waiter no longer than its
 //! request's deadline; past the queue it refuses at once. The disk pools keep their immediate
 //! refusal: a disk that is not keeping up does not get faster by being queued for.
 //!
@@ -73,17 +70,17 @@ pub use followed::{Followed, followed, hand_over};
 
 mod followed;
 
-/// The metrics of one pool.
+/// The metrics of one pool, stated by whoever runs its work ([`Blocking::measured`]).
 #[derive(Debug)]
-struct Instruments {
+pub struct Instruments {
     /// What the pool's messages call its work.
-    work: &'static str,
-    in_flight: Metric,
-    capacity: Metric,
-    refused: Metric,
-    seconds: Metric,
+    pub work: &'static str,
+    pub in_flight: Metric,
+    pub capacity: Metric,
+    pub refused: Metric,
+    pub seconds: Metric,
     /// How many wait for a slot, for a pool with a queue.
-    queued: Option<Metric>,
+    pub queued: Option<Metric>,
 }
 
 /// The storage pool: disk work, refused at its bound.
@@ -111,55 +108,6 @@ static STORAGE: Instruments = Instruments {
         BUCKETS,
     ),
     queued: None,
-};
-
-/// The evidence pool: decision records and the flush they wait on, refused at its bound.
-static EVIDENCE: Instruments = Instruments {
-    work: "evidence",
-    in_flight: Metric::gauge(
-        "permguard_evidence_in_flight",
-        "Decision records being appended or waiting for their group flush.",
-    ),
-    capacity: Metric::gauge(
-        "permguard_evidence_capacity",
-        "How many decision records may be appended or awaiting their flush at once.",
-    ),
-    refused: Metric::counter(
-        "permguard_evidence_refused_total",
-        "Decision records refused because the evidence pool's bound was reached.",
-    ),
-    seconds: Metric::histogram(
-        "permguard_evidence_seconds",
-        "How long one decision record took to append and settle.",
-        BUCKETS,
-    ),
-    queued: None,
-};
-
-/// The evaluation pool: CPU work, as many at once as the cores, a burst queued in front.
-static EVALUATION: Instruments = Instruments {
-    work: "evaluation",
-    in_flight: Metric::gauge(
-        "permguard_evaluation_in_flight",
-        "Policy evaluations currently running, against the evaluation pool's size.",
-    ),
-    capacity: Metric::gauge(
-        "permguard_evaluation_capacity",
-        "How many policy evaluations may run at once.",
-    ),
-    refused: Metric::counter(
-        "permguard_evaluation_refused_total",
-        "Policy evaluations refused: the queue was full, or the request's deadline passed waiting.",
-    ),
-    seconds: Metric::histogram(
-        "permguard_evaluation_seconds",
-        "How long one policy evaluation ran, once it had a slot.",
-        BUCKETS,
-    ),
-    queued: Some(Metric::gauge(
-        "permguard_evaluation_queued",
-        "Policy evaluations waiting for a slot.",
-    )),
 };
 
 /// The store pools of the surfaces: store calls, refused at their bound, each series by its pool.
@@ -608,14 +556,15 @@ impl Blocking {
         Self::built(capacity, 0, metrics, &STORAGE, &[])
     }
 
-    /// An evidence pool of `capacity` decision records at once, refusing at the bound.
-    pub fn evidence(capacity: usize, metrics: Metrics) -> Self {
-        Self::built(capacity, 0, metrics, &EVIDENCE, &[])
-    }
-
-    /// An evaluation pool: `capacity` evaluations at once, `queue` more waiting for a slot.
-    pub fn evaluation(capacity: usize, queue: usize, metrics: Metrics) -> Self {
-        Self::built(capacity, queue, metrics, &EVALUATION, &[])
+    /// Builds a pool of `capacity` slots with at most `queue` callers waiting for one, each until
+    /// its own deadline, its series and its messages those of `instruments`.
+    pub fn measured(
+        capacity: usize,
+        queue: usize,
+        metrics: Metrics,
+        instruments: &'static Instruments,
+    ) -> Self {
+        Self::built(capacity, queue, metrics, instruments, &[])
     }
 
     /// The store pool of the surface `store`: `capacity` store calls at once, refusing at the
@@ -875,6 +824,23 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The instruments of a pool of the tests.
+    static QUEUED: Instruments = Instruments {
+        work: "queued",
+        in_flight: Metric::gauge("permguard_queued_in_flight", "Of a pool of the tests."),
+        capacity: Metric::gauge("permguard_queued_capacity", "Of a pool of the tests."),
+        refused: Metric::counter("permguard_queued_refused_total", "Of a pool of the tests."),
+        seconds: Metric::histogram(
+            "permguard_queued_seconds",
+            "Of a pool of the tests.",
+            BUCKETS,
+        ),
+        queued: Some(Metric::gauge(
+            "permguard_queued_waiting",
+            "Of a pool of the tests.",
+        )),
+    };
+
     fn pool(capacity: usize) -> Blocking {
         Blocking::new(capacity, Metrics::none())
     }
@@ -1050,7 +1016,7 @@ mod tests {
     /// frees; past the queue the next caller is refused at once, and told how much was waiting.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_evaluation_burst_waits_in_its_queue_and_is_refused_past_it() {
-        let pool = Blocking::evaluation(1, 1, Metrics::none());
+        let pool = Blocking::measured(1, 1, Metrics::none(), &QUEUED);
         let (release, occupied) = occupy(&pool).await;
 
         let queued = {
@@ -1087,7 +1053,7 @@ mod tests {
     /// A waiter whose deadline passes before a slot frees is refused, and gives its place back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_waiter_whose_deadline_passes_is_refused_and_leaves_the_queue() {
-        let pool = Blocking::evaluation(1, 1, Metrics::none());
+        let pool = Blocking::measured(1, 1, Metrics::none(), &QUEUED);
         let (release, occupied) = occupy(&pool).await;
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
@@ -1346,7 +1312,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_full_storage_pool_neither_queues_nor_takes_the_evaluation_pool() {
         let storage = pool(1);
-        let evaluation = Blocking::evaluation(1, 4, Metrics::none());
+        let evaluation = Blocking::measured(1, 4, Metrics::none(), &QUEUED);
         let (release, occupied) = occupy(&storage).await;
 
         assert!(matches!(
@@ -1390,8 +1356,8 @@ mod tests {
     fn every_pool(config: &permguard_core::Config) -> Vec<Blocking> {
         let mut pools = vec![
             Blocking::new(config.max_blocking(), Metrics::none()),
-            Blocking::evidence(config.max_blocking(), Metrics::none()),
-            Blocking::evaluation(config.evaluation_concurrency(), 0, Metrics::none()),
+            Blocking::measured(config.max_blocking(), 0, Metrics::none(), &QUEUED),
+            Blocking::measured(config.evaluation_concurrency(), 0, Metrics::none(), &QUEUED),
         ];
         pools.extend(
             Store::ALL
