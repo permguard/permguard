@@ -138,6 +138,86 @@ fn a_certificate_past_its_source_s_bound_is_rate_limited_and_said_in_the_log() {
     bench.issue(&request).expect("once records end");
 }
 
+/// What the gauge of the certificates recorded read each time it was set.
+#[derive(Debug, Default)]
+struct Measured(Mutex<Vec<f64>>);
+
+impl permguard_core::Recorder for Measured {
+    fn record(
+        &self,
+        metric: &permguard_core::Metric,
+        labels: &[permguard_core::Label<'_>],
+        value: f64,
+    ) {
+        assert_eq!(
+            metric.name(),
+            crate::authority::CERTIFICATES_RECORDED.name()
+        );
+        assert!(labels.is_empty(), "no label names a source");
+        self.0.lock().expect("the values").push(value);
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
+}
+
+/// The bound is seen before it is met: the gauge reads what the source nearest to it records, and
+/// past 80 % of it the log names the source, once until it is below again.
+#[test]
+fn what_a_source_records_is_measured_and_said_once_past_80_percent() {
+    let bench = bench("certificates-measured");
+    let most = crate::tokens::MAX_CERTIFICATES_PER_SOURCE as u64;
+    let near = most / 10 * 8;
+    let read = Arc::new(Measured::default());
+    let metrics = permguard_core::Metrics::new(Arc::<Measured>::clone(&read));
+    let measure = |now: u64| {
+        let said = logged(|| bench.authority.measure_certificates(&metrics, now));
+        let lines: Vec<String> = said
+            .lines()
+            .filter(|line| line.contains("authority.certificates_near_bound"))
+            .map(str::to_owned)
+            .collect();
+        (read.0.lock().expect("the values").last().copied(), lines)
+    };
+    assert_eq!(measure(now()), (Some(0.0), vec![]), "none recorded");
+
+    let mut recorded = recorded_of(&bench.ca, "acme-ca", near);
+    let last = recorded.pop().expect("one");
+    let end = last.until;
+    bench.tokens.seed(recorded);
+    bench.tokens.seed(recorded_of(&bench.ca, "orders-ca", 3));
+    assert_eq!(
+        measure(now()),
+        (Some((near - 1) as f64), vec![]),
+        "below 80 %"
+    );
+    bench.tokens.seed(vec![last]);
+    let (value, lines) = measure(now());
+    assert_eq!(value, Some(near as f64));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("identity_source=platform/acme-ca")
+            && lines[0].contains(&format!("recorded={near}"))
+            && lines[0].contains(&format!("most={most}")),
+        "{lines:?}"
+    );
+    assert_eq!(measure(now()), (Some(near as f64), vec![]), "said once");
+
+    // Their certificates end: below again, and the next time is said again.
+    assert_eq!(measure(end), (Some(0.0), vec![]), "all ended");
+    bench.tokens.seed(
+        recorded_of(&bench.ca, "acme-ca", near)
+            .into_iter()
+            .map(|seen| SeenCertificate {
+                until: end + 60,
+                ..seen
+            })
+            .collect(),
+    );
+    assert_eq!(measure(end).1.len(), 1, "said again");
+}
+
 /// A CRL of each of `cas`, PEM: the one of the CA listed first lists `revoked`, the others none.
 /// Every CA of a source that checks CRLs needs one.
 fn crls(cas: &[&Ca], revoked: &[&[u8]]) -> serde_json::Value {
@@ -1150,6 +1230,14 @@ fn sec_008_a_crash_inside_a_crl_s_change_leaves_no_revoked_key_undenied() {
 
 /// Each case on `postgresql-s3` (SEC-042), its state on a schema of its own.
 mod sec_042_on_postgresql {
+    #[test]
+    fn what_a_source_records_is_measured_and_said_once_past_80_percent_on_postgresql() {
+        super::super::on_postgresql(
+            "what_a_source_records_is_measured_and_said_once_past_80_percent_on_postgresql",
+            super::what_a_source_records_is_measured_and_said_once_past_80_percent,
+        );
+    }
+
     #[test]
     fn sec_008_a_certificate_given_a_token_is_recorded_and_an_svid_is_not_on_postgresql() {
         super::super::on_postgresql(

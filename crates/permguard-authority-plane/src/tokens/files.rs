@@ -706,6 +706,20 @@ impl TokenStore for FileTokens {
             .collect())
     }
 
+    fn certificates_recorded(&self, now: u64) -> Result<BTreeMap<String, u64>, TokenError> {
+        Ok(self
+            .read()
+            .certificates
+            .0
+            .iter()
+            .map(|(source, held)| {
+                let lasting = held.values().filter(|seen| seen.until > now).count();
+                (source.clone(), lasting as u64)
+            })
+            .filter(|(_, lasting)| *lasting > 0)
+            .collect())
+    }
+
     fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,

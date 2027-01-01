@@ -629,6 +629,19 @@ impl TokenStore for PostgresTokens {
         })
     }
 
+    fn certificates_recorded(&self, now: u64) -> Result<BTreeMap<String, u64>, TokenError> {
+        self.within(|unit| {
+            unit.query(
+                "SELECT source, count(*) FROM permguard_authority_certificates
+                 WHERE plane_id = $1 AND until > $2 GROUP BY source",
+                &[&self.plane(), &kept(now)?],
+            )?
+            .into_iter()
+            .map(|row| Ok((row.get(0), unsigned(row.get(1), "a count")?)))
+            .collect()
+        })
+    }
+
     fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,

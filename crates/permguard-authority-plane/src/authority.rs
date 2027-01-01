@@ -245,6 +245,16 @@ pub const ASSERTIONS_HELD: &str = "too many client assertions are held unexpired
 pub const CERTIFICATES_HELD: &str =
     "too many certificates are recorded until they end: ask again later";
 
+/// The most certificates one `x509` source records, of the
+/// [`crate::tokens::MAX_CERTIFICATES_PER_SOURCE`] it may: which source it is, no label says and
+/// the log does.
+pub const CERTIFICATES_RECORDED: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_authority_certificates_recorded",
+    "Certificates not ended that the Identity Source nearest to its bound of 100000 records; at the bound a certificate not recorded yet gets no token.",
+);
+/// From how many certificates a source is said, in the log, to be near its bound: 80 % of it.
+const CERTIFICATES_NEAR_BOUND: u64 = crate::tokens::MAX_CERTIFICATES_PER_SOURCE as u64 / 10 * 8;
+
 /// Why a token request was refused (RFC 6749 §5.2, RFC 8707, RFC 9396): a refusal says which rule
 /// failed, never which key or source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -775,6 +785,8 @@ pub struct Authority {
     /// The `oidc` sources whose JWKS a JWT found lacking its `kid`, by source: when the fetch was
     /// last asked, and whether the fetcher has yet to take it.
     jwks_wanted: Mutex<BTreeMap<String, (u64, bool)>>,
+    /// The sources the log said are near the bound of their certificates, and that still are.
+    near_bound: Mutex<BTreeSet<String>>,
 }
 
 impl std::fmt::Debug for Authority {
@@ -858,6 +870,7 @@ impl Authority {
             outage: None,
             witness: None,
             jwks_wanted: Mutex::default(),
+            near_bound: Mutex::default(),
         })
     }
 
@@ -1011,7 +1024,7 @@ impl Authority {
         })
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         self.time.now_secs()
     }
 
@@ -1317,6 +1330,47 @@ impl Authority {
         self.registry
             .retire_expired("authority", self.now())
             .map_err(unavailable)
+    }
+
+    /// Measures how many certificates each source records at `now`: [`CERTIFICATES_RECORDED`] reads
+    /// the most one of them does, and the log names a source that comes near its bound, once until
+    /// it is below again. Each instance measures what its store holds.
+    pub(crate) fn measure_certificates(&self, metrics: &permguard_core::Metrics, now: u64) {
+        let recorded = match self.registry.certificates_recorded(now) {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "authority.certificates_unmeasured",
+                    component = crate::COMPONENT,
+                    error = %error,
+                    "the certificates the Identity Sources record could not be counted"
+                );
+                return;
+            }
+        };
+        let most = recorded.values().max().copied().unwrap_or_default();
+        metrics.set(&CERTIFICATES_RECORDED, &[], most as f64);
+        let mut said = self
+            .near_bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let near: BTreeSet<String> = recorded
+            .iter()
+            .filter(|(_, count)| **count >= CERTIFICATES_NEAR_BOUND)
+            .map(|(source, _)| source.clone())
+            .collect();
+        for source in near.difference(&said) {
+            tracing::warn!(
+                event.name = "authority.certificates_near_bound",
+                component = crate::COMPONENT,
+                identity_source = %source,
+                recorded = recorded.get(source).copied().unwrap_or_default(),
+                most = crate::tokens::MAX_CERTIFICATES_PER_SOURCE,
+                "an Identity Source records 80 % of the certificates it may: at the bound, one not \
+                 recorded yet gets no token"
+            );
+        }
+        *said = near;
     }
 
     /// Records a token issued, never the token.

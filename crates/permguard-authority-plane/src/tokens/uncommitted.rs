@@ -86,6 +86,13 @@ impl TokenStore for Uncommitted {
         self.store.certificates(listed, now)
     }
 
+    fn certificates_recorded(
+        &self,
+        now: u64,
+    ) -> Result<std::collections::BTreeMap<String, u64>, TokenError> {
+        self.store.certificates_recorded(now)
+    }
+
     fn invalidate(
         &self,
         applying: Option<&Applying<'_>>,

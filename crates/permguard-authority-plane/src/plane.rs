@@ -1016,8 +1016,8 @@ impl PlaneTask for FetcherService {
     }
 }
 
-/// The pass that keeps the lists signed within their `ttl`, hands them to this Host, and retires
-/// the lists whose tokens all expired.
+/// The pass that keeps the lists signed within their `ttl`, hands them to this Host, retires the
+/// lists whose tokens all expired and measures the certificates recorded.
 struct ListsService {
     composition: Arc<Composition>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1044,6 +1044,7 @@ impl PlaneTask for ListsService {
                 .map_or_else(permguard_host::jobs::Jobs::on_volume, |jobs| {
                     permguard_host::jobs::Jobs::clone(&jobs)
                 });
+            let metrics = context.metrics().clone();
             let task = tokio::spawn(async move {
                 let mut retired_at = std::time::Instant::now();
                 loop {
@@ -1056,7 +1057,8 @@ impl PlaneTask for ListsService {
                             break;
                         }
                     }
-                    let (feeding, jobs) = (Arc::clone(&authority), jobs.clone());
+                    let (feeding, jobs, metrics) =
+                        (Arc::clone(&authority), jobs.clone(), metrics.clone());
                     let retire = retired_at.elapsed() >= RETIRE_EVERY;
                     if retire {
                         retired_at = std::time::Instant::now();
@@ -1075,6 +1077,7 @@ impl PlaneTask for ListsService {
                                 }
                                 retired.is_ok()
                             });
+                            feeding.measure_certificates(&metrics, feeding.now());
                         }
                         feeding.feed_trust();
                         // A change another replica made reaches this one's token listener too.

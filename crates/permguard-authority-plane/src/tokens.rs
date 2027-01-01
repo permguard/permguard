@@ -385,6 +385,10 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// caller's to judge.
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError>;
 
+    /// How many certificates that have not ended at `now` each source records, by source: what its
+    /// bound counts. A source that records none is not there.
+    fn certificates_recorded(&self, now: u64) -> Result<BTreeMap<String, u64>, TokenError>;
+
     /// Marks every live token `matches` selects `INVALID` at `now`, inside the operation
     /// `applying` names when one does. Answers how many changed: one `INVALID` already is left.
     fn invalidate(

@@ -298,6 +298,7 @@ is cut.
 - **The Authority Plane records each certificate of an `x509` source it gives a token, until the certificate ends.**
   It keeps the certificate's digest, the digest of its CA's public key, its serial number and its key's thumbprint, on a volume and on `postgresql-s3`, and no name of a person.
   A source records at most 100 000 certificates not ended; past that, a certificate not recorded yet is refused `rate_limited`, `429`, until records end, and the log says `authority.certificates_saturated` with the source.
+  `permguard_authority_certificates_recorded` is the most one source records, and the log says `authority.certificates_near_bound` once when a source reaches 80 % of its bound.
 - **The Authority Plane's store is laid out at version 3, and one of version 2 is refused at start.**
   A store of version 2 records no certificate, so it would deny none of their keys, in silence.
   On a volume, keep the volume: with the server stopped, remove the Authority Plane's space alone with this release's `permguard host spaces remove --space <plane_id>`, and start again.

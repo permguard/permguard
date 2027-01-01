@@ -54,6 +54,24 @@ A JWT of an `oidc` source refused at one of its steps is answered `invalid_clien
 | `assertion_expired`   | has expired, or its `exp` lies further ahead than the source's `max_lifetime`                             |
 | `assertion_replayed`  | carries a `jti` already admitted for its issuer, whichever source admitted it: a JWT is spent at `/token` |
 
+## A source near its bound of certificates
+
+The Authority Plane records each certificate of an `x509` source it gives a token, until that certificate ends, so a CRL read later denies its key.
+A source records at most 100000.
+At that number a certificate it has not recorded yet is answered `rate_limited`, `429`; those it has recorded, and every other source, are served.
+
+`permguard_authority_certificates_recorded` is the most one source records, measured every minute: raise an alert at 80000.
+The log names the source once when it reaches 80 %, `authority.certificates_near_bound`, and again at each request refused at the bound, `authority.certificates_saturated`.
+
+A record ends when its certificate does, so a source holds one for each certificate its CAs issued that is still valid:
+
+- **Before the bound, issue certificates that end sooner.**
+  One of ninety days renewed every day leaves ninety records for one workload; one of a day, one or two.
+- **Before the bound, give a part of the workloads a CA of their own**, in a source of its own: each source has its own bound.
+- **At the bound, retire the source and create another with the same CA.**
+  The new source starts from no record, and the identities get tokens again once they admit it.
+  The retired one keeps its records until they end, and a CRL of the CA still denies their keys.
+
 ## On every Plane
 
 The management and Plane APIs answer a refusal with its `class`, `code` and `message`, the same codes over HTTP and gRPC, as `contracts/codes.json` registers them.
