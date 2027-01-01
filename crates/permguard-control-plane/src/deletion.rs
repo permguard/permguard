@@ -29,10 +29,11 @@ use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{Tenant, ZoneId};
-use permguard_host::gc::{Entry, GcError, GcJob, Report};
+use permguard_host::gc::{GcError, GcJob};
 use permguard_host::holds::HoldStore;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
+use permguard_host_core::operations::host::{Entry, Report};
 
 use crate::catalog::CATALOG_DOMAIN;
 use crate::fences::{FenceRecord, Fences};

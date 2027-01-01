@@ -44,9 +44,11 @@ pub mod status;
 pub mod streams;
 
 use permguard_core::idempotency::Idempotency;
+use permguard_host_core::operations::host::{Assurance, Effective};
+use permguard_host_core::operations::host::{AuditReference, Receipt};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Health, Refusal, codes};
@@ -57,17 +59,8 @@ use crate::operations::mutation::{self, Applying, Begin, Failure, MutationError,
 use permguard_host_core::ids::OperationId;
 
 pub use bounds::Bounds;
-pub use config::{Effective, Setting};
-pub use identity::{
-    IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
-};
-pub use keys::{
-    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke, RingBinding,
-    RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
-    RunKeyRevoke,
-};
 pub use replay::Replay;
-pub use status::{Assurance, ComponentView, DegradedSource, DegradedView, StatusView};
+pub use status::DegradedSource;
 
 /// The `component` every record of the facade carries: the operators' operations it records are
 /// the Operations API's.
@@ -103,32 +96,6 @@ impl Mutation {
     pub fn validated(&self) -> Result<Option<&str>, Refusal> {
         self.idempotency.key().map_err(Refusal::Api)
     }
-}
-
-/// Where the audit trail recorded a mutation: the trail as the audit routes name it
-/// (`<class>:<resource>`, `security:host` for every Operations API mutation) and the `seq` and
-/// `digest` of the operation's intent record, which the records of its other phases follow under
-/// the same operation id (BUG-0095). They are absent, never invented, only for an operation this
-/// process did not record itself: one reconciled after a restart (owner decision, 2026-10-06).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditReference {
-    /// The trail that recorded the event.
-    pub trail: String,
-    /// The position of the operation's intent record in the trail.
-    pub seq: Option<u64>,
-    /// The digest of that record, as the audit routes answer it.
-    pub digest: Option<String>,
-}
-
-/// What every mutation answers: the contract's `{operation_id, revision, audit}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Receipt {
-    /// This process's name for the mutation as applied; minted once, replayed with the result.
-    pub operation_id: String,
-    /// The revision the mutation produced.
-    pub revision: u64,
-    /// Where the audit trail recorded it.
-    pub audit: AuditReference,
 }
 
 /// What the composition hands the facade: everything it serves with, built once in the
@@ -947,22 +914,6 @@ pub(super) struct Admitted<'a> {
     _permit: bounds::Permit<'a>,
 }
 
-/// What a plan answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Planned {
-    pub plan_id: String,
-    /// What the plan changes, `sha256:<hex>`: what each approval names (WP-3.9).
-    pub plan_digest: String,
-    /// RFC 3339: when the plan can no longer be run.
-    pub expires: String,
-    /// The revision the plan was made against.
-    pub revision: u64,
-    /// The receipt the run presents, COSE_Sign1 `permguard.operation.plan.v1`, base64url.
-    pub receipt: String,
-    /// How many principals other than the planner must approve it before it runs.
-    pub approvals_required: u64,
-}
-
 /// The refusal of a reconciled operation whose answer cannot be rebuilt: said as applied, so the
 /// caller reads before it retries.
 pub(super) fn unreachable_reconciliation(operation: &str) -> Refusal {
@@ -986,6 +937,7 @@ pub(crate) mod testing {
     //! A facade over a scratch volume, for the tests of every operation.
 
     use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
+    use permguard_host_core::operations::host::{Assurance, Effective};
     use std::sync::Arc;
 
     use crate::operations::mutation::Mutations;

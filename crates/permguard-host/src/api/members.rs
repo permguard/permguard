@@ -40,21 +40,27 @@ use crate::tasks::member::{
 use crate::tasks::serving::MemberName;
 use crate::tasks::serving::ServingMembers;
 use permguard_core::BoxFuture;
-use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{HostId, Uuid, ZoneId, host_id};
+use permguard_core::identifier::{HostId, Uuid};
+use permguard_host_core::operations::membership::{
+    AppraisalView, AppraiseMember, ApprovalView, ApproveMember, AssuranceView, AuthorityView,
+    ChangeMember, ChangeMemberRecord, ClaimView, EvidenceView, MemberChanged, MemberEndpointsView,
+    MemberReportedView, MemberSessions, MemberVerification, MemberView, Members, PlanMemberRevoke,
+    ProgressResourceView, RequirementView, RunMemberRevoke, ServingMemberView, ServingProgressView,
+    SessionView, SyncMembership, TaskLeaseView, TaskObservedView, TaskView, VerifyMember,
+    ZoneReceiptView, ZoneTupleView,
+};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
 
 use permguard_core::assurance::{AssuranceProfile, Control};
 use permguard_core::authz::{Actor, Selector, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::replay::Plan;
-use super::{HostApi, Mutation, Receipt, Refusal};
-use super::{Planned, rfc3339};
+use super::rfc3339;
+use super::{HostApi, Mutation, Refusal};
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::OperatorApproval;
@@ -71,21 +77,17 @@ use crate::operations::mutation::{Applied, Applying, Failure};
 use crate::tasks::contracts::{Contracts, unserved};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_host_core::manifest::{
-    AssuranceBinding, LeasePolicy, Limits, Manifest, Role, SpaceRef, Status, Task, TaskType,
-    Verdict,
+    AssuranceBinding, LeasePolicy, Limits, Manifest, Role, Status, Task, TaskType, Verdict,
 };
+use permguard_host_core::operations::host::Planned;
 use permguard_objects::cose::Sign1;
 
 mod control;
 mod declared;
 mod grants;
 
-pub use control::{
-    ClusterLeft, ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT,
-    DRAIN_TIMEOUT_MAX, ReleaseControl, ReplaceControl, StreamAbandoned,
-};
+pub use control::{ClusterLeft, DRAIN_TIMEOUT_DEFAULT, DRAIN_TIMEOUT_MAX};
 pub use declared::Declared;
-pub use grants::{ChangeGrant, CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer};
 
 /// The revocation a plan names.
 const REVOKE: &str = "members.revoke";
@@ -127,81 +129,6 @@ pub struct MembershipService {
     pub importing: Option<Arc<crate::membership::member::import::Importing>>,
 }
 
-/// One open task session of a membership, as an operator reads it (WP-4.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionView {
-    pub task_id: String,
-    pub epoch: u64,
-    /// The member's incarnation, hex: two at once is a clone alarm.
-    pub member_boot_id: String,
-    pub coordinator_boot_id: String,
-    pub opened_at: String,
-    pub expires_at: String,
-}
-
-/// `GET /host/v1/members/{id}/sessions`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberSessions {
-    pub sessions: Vec<SessionView>,
-}
-
-/// A task's limits, as the Operations API spells them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LimitsView {
-    pub max_body_bytes: u64,
-    pub max_concurrency: u64,
-    pub max_rate_per_minute: u64,
-    pub max_batch_records: u64,
-    pub retention_seconds: u64,
-}
-
-/// A task, as the Operations API spells it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TaskView {
-    pub task_id: String,
-    #[serde(rename = "type")]
-    pub task_type: String,
-    /// The roles the type fixes; answered, and refused on a request that names others.
-    #[serde(default)]
-    pub provider_role: Option<String>,
-    #[serde(default)]
-    pub consumer_role: Option<String>,
-    pub selector: String,
-    pub resource_types: Vec<String>,
-    pub required: bool,
-    pub limits: LimitsView,
-    #[serde(default)]
-    pub assurance_requirements: Vec<String>,
-    /// The contract version both sides speak (WP-4.4); 1 when a request leaves it out.
-    #[serde(default)]
-    pub version: Option<u64>,
-}
-
-impl From<&Task> for TaskView {
-    fn from(task: &Task) -> Self {
-        Self {
-            task_id: task.task_id.clone(),
-            task_type: task.task_type.as_str().to_owned(),
-            provider_role: Some(task.provider.as_str().to_owned()),
-            consumer_role: Some(task.provider.other().as_str().to_owned()),
-            selector: task.selector.to_string(),
-            resource_types: task.resource_types.clone(),
-            required: task.required,
-            limits: LimitsView {
-                max_body_bytes: task.limits.max_body_bytes,
-                max_concurrency: task.limits.max_concurrency,
-                max_rate_per_minute: task.limits.max_rate_per_minute,
-                max_batch_records: task.limits.max_batch_records,
-                retention_seconds: task.limits.retention_seconds,
-            },
-            assurance_requirements: task.assurance_requirements.clone(),
-            version: Some(task.version),
-        }
-    }
-}
-
 fn invalid(detail: impl Into<String>) -> Refusal {
     Refusal::new(
         ErrorClass::Validation,
@@ -210,62 +137,60 @@ fn invalid(detail: impl Into<String>) -> Refusal {
     )
 }
 
-impl TaskView {
-    /// The task it spells, under the contract `contracts` states of it: refused as not served,
-    /// naming it, when they state none.
-    fn task(&self, contracts: &Contracts) -> Result<Task, Refusal> {
-        let task_type: TaskType = self
-            .task_type
-            .parse()
-            .map_err(|error: permguard_host_core::records::RecordError| invalid(error.0))?;
-        let version = self.version.unwrap_or(1);
-        let provider = contracts
-            .known(task_type, version)
-            .ok_or_else(|| {
-                Refusal::new(
-                    ErrorClass::Validation,
-                    codes::host::TASK_UNSERVED,
-                    unserved(task_type, version),
-                )
-            })?
-            .provider;
-        for (named, role) in [
-            (&self.provider_role, provider),
-            (&self.consumer_role, provider.other()),
-        ] {
-            if named.as_deref().is_some_and(|named| named != role.as_str()) {
-                return Err(invalid(format!(
-                    "`{}` is provided by the {} and consumed by the {}",
-                    self.task_type,
-                    provider.as_str(),
-                    provider.other().as_str()
-                )));
-            }
+/// The task it spells, under the contract `contracts` states of it: refused as not served,
+/// naming it, when they state none.
+fn task_of(view: &TaskView, contracts: &Contracts) -> Result<Task, Refusal> {
+    let task_type: TaskType = view
+        .task_type
+        .parse()
+        .map_err(|error: permguard_host_core::records::RecordError| invalid(error.0))?;
+    let version = view.version.unwrap_or(1);
+    let provider = contracts
+        .known(task_type, version)
+        .ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Validation,
+                codes::host::TASK_UNSERVED,
+                unserved(task_type, version),
+            )
+        })?
+        .provider;
+    for (named, role) in [
+        (&view.provider_role, provider),
+        (&view.consumer_role, provider.other()),
+    ] {
+        if named.as_deref().is_some_and(|named| named != role.as_str()) {
+            return Err(invalid(format!(
+                "`{}` is provided by the {} and consumed by the {}",
+                view.task_type,
+                provider.as_str(),
+                provider.other().as_str()
+            )));
         }
-        let task = Task {
-            task_id: self.task_id.clone(),
-            task_type,
-            provider,
-            selector: selector(&self.selector)?,
-            resource_types: self.resource_types.clone(),
-            required: self.required,
-            limits: Limits {
-                max_body_bytes: self.limits.max_body_bytes,
-                max_concurrency: self.limits.max_concurrency,
-                max_rate_per_minute: self.limits.max_rate_per_minute,
-                max_batch_records: self.limits.max_batch_records,
-                retention_seconds: self.limits.retention_seconds,
-            },
-            assurance_requirements: self.assurance_requirements.clone(),
-            version,
-        };
-        task.check().map_err(|error| invalid(error.0))?;
-        // A task that could never deliver is refused when it is offered, not when a session
-        // first asks (BUG-0096).
-        crate::membership::zone::check_offer(&task).map_err(invalid)?;
-        check_ship_floor(&task)?;
-        Ok(task)
     }
+    let task = Task {
+        task_id: view.task_id.clone(),
+        task_type,
+        provider,
+        selector: selector(&view.selector)?,
+        resource_types: view.resource_types.clone(),
+        required: view.required,
+        limits: Limits {
+            max_body_bytes: view.limits.max_body_bytes,
+            max_concurrency: view.limits.max_concurrency,
+            max_rate_per_minute: view.limits.max_rate_per_minute,
+            max_batch_records: view.limits.max_batch_records,
+            retention_seconds: view.limits.retention_seconds,
+        },
+        assurance_requirements: view.assurance_requirements.clone(),
+        version,
+    };
+    task.check().map_err(|error| invalid(error.0))?;
+    // A task that could never deliver is refused when it is offered, not when a session
+    // first asks (BUG-0096).
+    crate::membership::zone::check_offer(&task).map_err(invalid)?;
+    check_ship_floor(&task)?;
+    Ok(task)
 }
 
 /// Refuses a ship task whose `max_body_bytes` is below the floor one batch needs (BUG-0441): its
@@ -302,7 +227,7 @@ fn selector(text: &str) -> Result<Selector, Refusal> {
 }
 
 fn tasks(views: &[TaskView], contracts: &Contracts) -> Result<Vec<Task>, Refusal> {
-    views.iter().map(|view| view.task(contracts)).collect()
+    views.iter().map(|view| task_of(view, contracts)).collect()
 }
 
 fn profile(text: &str) -> Result<AssuranceProfile, Refusal> {
@@ -326,15 +251,6 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
         .ok_or_else(|| invalid(format!("`{text}` is not an id")))
 }
 
-/// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
-/// when it trusts none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuthorityView {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issuer: Option<String>,
-}
-
 impl From<crate::membership::record::Authority> for AuthorityView {
     fn from(authority: crate::membership::record::Authority) -> Self {
         Self {
@@ -349,394 +265,76 @@ impl From<&AuthorityView> for crate::membership::record::Authority {
     }
 }
 
-/// A membership's party, as the Operations API spells it: a space, by its identifier and plane id,
-/// on its Host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpaceView {
-    pub identifier: String,
-    pub plane_id: String,
-    #[serde(with = "host_id::hyphenated")]
-    pub host_id: HostId,
-    pub epoch: u64,
-    /// The fingerprint of the Host identity's first key.
-    pub fingerprint: String,
-}
-
-impl From<&SpaceRef> for SpaceView {
-    fn from(space: &SpaceRef) -> Self {
-        Self {
-            identifier: space.identifier.to_string(),
-            plane_id: Uuid::from_bytes(space.plane_id).to_string(),
-            host_id: space.host_id,
-            epoch: space.epoch,
-            fingerprint: space.fingerprint.clone(),
-        }
+fn zone_receipt_view(
+    receipt: &crate::membership::zone::Receipt,
+    root: Option<u64>,
+) -> ZoneReceiptView {
+    let held = receipt.tuples.iter().map(|tuple| tuple.version).max();
+    ZoneReceiptView {
+        behind: root.is_some_and(|root| held.is_some_and(|held| held < root)),
+        resource: receipt.resource.clone(),
+        manifest_epoch: receipt.epoch,
+        confirmed_at: rfc3339(receipt.confirmed_at),
+        transcript_digest: format!(
+            "sha256:{}",
+            permguard_core::encoding::hex(&receipt.transcript_digest)
+        ),
+        keys: receipt
+            .tuples
+            .iter()
+            .map(|tuple| ZoneTupleView {
+                purpose: tuple.purpose.as_str().to_owned(),
+                zone_id: tuple.zone,
+                scope: tuple.scope,
+                version: tuple.version,
+            })
+            .collect(),
     }
 }
 
-/// A lease policy, as the Operations API spells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LeasePolicyView {
-    pub max_session_seconds: u64,
-    pub offline_grace_seconds: u64,
-    pub clock_skew_seconds: u64,
-    pub dormant_after_seconds: u64,
-    pub revoke_after_seconds: u64,
-}
-
-impl From<&LeasePolicy> for LeasePolicyView {
-    fn from(policy: &LeasePolicy) -> Self {
-        Self {
-            max_session_seconds: policy.max_session_seconds,
-            offline_grace_seconds: policy.offline_grace_seconds,
-            clock_skew_seconds: policy.clock_skew_seconds,
-            dormant_after_seconds: policy.dormant_after_seconds,
-            revoke_after_seconds: policy.revoke_after_seconds,
-        }
+fn member_reported_view(
+    report: &crate::membership::record::TaskProgress,
+    received_at: u64,
+) -> MemberReportedView {
+    MemberReportedView {
+        report_seq: report.report_seq,
+        manifest_epoch: report.manifest_epoch,
+        member_boot_id: permguard_core::encoding::hex(&report.member_boot_id),
+        reported_at: rfc3339(report.reported_at),
+        received_at: rfc3339(received_at),
+        resources: report
+            .resources
+            .iter()
+            .map(|resource| ProgressResourceView {
+                resource: resource.resource.clone(),
+                state: resource.state.clone(),
+                frontier: resource.frontier.clone(),
+                checkpoint_digest: resource.checkpoint_digest.as_ref().map(ToString::to_string),
+                verified_at: resource.verified_at.map(rfc3339),
+                reason: resource.reason.clone(),
+            })
+            .collect(),
     }
 }
 
-/// One membership, as an operator reads it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberView {
-    pub membership_id: String,
-    /// The grant the membership was made under.
-    pub grant_id: String,
-    /// This Host's role in it.
-    pub role: String,
-    pub status: String,
-    /// The fence: one more at every manifest; 0 while pending.
-    pub epoch: u64,
-    /// What `expected_revision` names.
-    pub revision: u64,
-    pub coordinator: SpaceView,
-    pub member: SpaceView,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    pub member_assurance: String,
-    /// The lease policy the manifest signs; `null` while pending.
-    pub lease_policy: Option<LeasePolicyView>,
-    /// The manifest in force, COSE_Sign1 base64url; `null` while pending.
-    pub manifest: Option<String>,
-    pub updated_at: String,
-    /// The coordinator's last session of any task, from its own clock; `null` on a member or
-    /// before the first (WP-4.4).
-    pub last_session_at: Option<String>,
-    /// The assurance binding the manifest signs; `null` when it signs none (WP-4.2).
-    #[serde(default)]
-    pub assurance: Option<AssuranceView>,
-    /// While the coordinator appraises the tasks' controls: what the policy wants, what the
-    /// declaration meets and the nonce evidence binds to; `null` otherwise (WP-4.2).
-    #[serde(default)]
-    pub appraisal: Option<AppraisalView>,
-    /// Held for review since a peer named this epoch, which this coordinator never issued: no
-    /// task until it is revoked (WP-4.3); `null` when not held.
-    #[serde(default)]
-    pub held_epoch: Option<u64>,
-    /// Per task, what the coordinator observed: its last session and the member's last report,
-    /// labelled member-reported (WP-4.4); empty on a member.
-    #[serde(default)]
-    pub task_progress: Vec<TaskObservedView>,
-    /// The member record the manifest signs (WP-10.1); `null` while pending.
-    #[serde(default, with = "host_id::hyphenated::optional")]
-    pub member_id: Option<HostId>,
-    /// The member's name: the manifest's, or while pending the one requested; `null` when none.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups: the manifest's, or while pending the ones requested.
-    #[serde(default)]
-    pub groups: Vec<String>,
-    /// `control`, or `null` for a membership of no kind (iteration 05, decision C1).
-    #[serde(default)]
-    pub kind: Option<String>,
-    /// On a member, for a live `control` membership: `in_force`, or `ignored` when another
-    /// coordinator is in force (iteration 05, decision C6); `null` otherwise.
-    #[serde(default)]
-    pub control_state: Option<String>,
-    /// On a member, the address it dials its coordinator at; `null` on a coordinator.
-    #[serde(default)]
-    pub coordinator_address: Option<String>,
-    /// The other Host's Authority Plane, as the enrollment carried it (iteration 05, decision
-    /// C7); `null` for a membership enrolled before.
-    #[serde(default)]
-    pub authority: Option<AuthorityView>,
-    /// The difference the last pass found between the two Hosts' Authority Planes, both named;
-    /// `null` when none.
-    #[serde(default)]
-    pub authority_mismatch: Option<String>,
-    /// On a coordinator, where the member last said it is reached, labelled member-reported
-    /// (iteration 05, decision C8); `null` on a member and before the first report.
-    #[serde(default)]
-    pub member_endpoints: Option<MemberEndpointsView>,
-    /// On a member, for a live membership, each task of its manifest as the last lease this
-    /// incarnation kept for it stands: `unleased`, `live`, `grace` or `offline` (BUG-0437);
-    /// empty on a coordinator, while pending and once the membership ended.
-    #[serde(default)]
-    pub task_leases: Vec<TaskLeaseView>,
-}
-
-/// Where one task of a member's membership stands, by the last lease this incarnation kept for it
-/// and the offline grace the manifest in force signs (BUG-0437): what a `policy.mirror` task's
-/// mirrors are served by.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskLeaseView {
-    pub task_id: String,
-    /// `unleased`: no lease kept since this Host started, nothing bounds it yet; `live`: its
-    /// lease runs; `grace`: its lease expired and the offline grace runs; `offline`: past both,
-    /// what it mirrors is not served until a session leases it again.
-    pub state: String,
-    /// When the lease kept expires or expired, RFC 3339; `null` while `unleased`.
-    #[serde(default)]
-    pub lease_expires_at: Option<String>,
-    /// When the offline grace ends or ended, counted from the lease's issue, RFC 3339; `null`
-    /// while `unleased`.
-    #[serde(default)]
-    pub grace_until: Option<String>,
-}
-
-/// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05,
-/// decision C8).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberEndpointsView {
-    /// Its Operations API; `null` when it reports none.
-    #[serde(default)]
-    pub admin: Option<String>,
-    /// Its Server Host; `null` when it reports none.
-    #[serde(default)]
-    pub telemetry: Option<String>,
-    /// When the coordinator received them, RFC 3339.
-    pub reported_at: String,
-}
-
-/// One resource of a member's report, as the member stated it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProgressResourceView {
-    pub resource: String,
-    pub state: String,
-    #[serde(default)]
-    pub frontier: Option<String>,
-    #[serde(default)]
-    pub checkpoint_digest: Option<String>,
-    /// When the member says it verified, RFC 3339; never the coordinator's time.
-    #[serde(default)]
-    pub verified_at: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-/// A member's last report of one task: what it says it did, not proof that it is reachable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberReportedView {
-    pub report_seq: u64,
-    pub manifest_epoch: u64,
-    /// The member's incarnation that reported, hex.
-    pub member_boot_id: String,
-    /// When the member says it reported, RFC 3339.
-    pub reported_at: String,
-    /// When this coordinator received it, RFC 3339.
-    pub received_at: String,
-    pub resources: Vec<ProgressResourceView>,
-}
-
-/// What a coordinator observed of one task.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskObservedView {
-    pub task_id: String,
-    /// The last session leased for the task, from the coordinator's clock, RFC 3339.
-    #[serde(default)]
-    pub last_session_at: Option<String>,
-    /// The member's last report; `null` before the first.
-    #[serde(default)]
-    pub member_reported: Option<MemberReportedView>,
-    /// Whether that report is past its session bound or of another epoch.
-    pub stale: bool,
-    /// The `zone.secrets` receipts, one per resource: the versions received and confirmed, never
-    /// a key, witness or confirmation value (WP-4.7); empty before the first and for any other
-    /// task.
-    #[serde(default)]
-    pub zone_receipts: Vec<ZoneReceiptView>,
-}
-
-/// What a member confirmed it received of one `zone.secrets` task (WP-4.7).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ZoneReceiptView {
-    /// The resource the keys were delivered over.
-    pub resource: String,
-    pub manifest_epoch: u64,
-    /// When the coordinator verified the confirmation, RFC 3339.
-    pub confirmed_at: String,
-    /// `sha256:` hex of the transcript.
-    pub transcript_digest: String,
-    pub keys: Vec<ZoneTupleView>,
-    /// Whether the keys confirmed are of an older version than the coordinator's root delivers
-    /// at now: the member receives the new version at its next pass (BUG-0097).
-    #[serde(default)]
-    pub behind: bool,
-}
-
-/// One key a member received: its coordinates, never its bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ZoneTupleView {
-    pub purpose: String,
-    pub zone_id: ZoneId,
-    /// The zone itself, or the ledger the key is for.
-    pub scope: Uuid,
-    pub version: u64,
-}
-
-impl ZoneReceiptView {
-    fn of(receipt: &crate::membership::zone::Receipt, root: Option<u64>) -> Self {
-        let held = receipt.tuples.iter().map(|tuple| tuple.version).max();
-        Self {
-            behind: root.is_some_and(|root| held.is_some_and(|held| held < root)),
-            resource: receipt.resource.clone(),
-            manifest_epoch: receipt.epoch,
-            confirmed_at: rfc3339(receipt.confirmed_at),
-            transcript_digest: format!(
-                "sha256:{}",
-                permguard_core::encoding::hex(&receipt.transcript_digest)
-            ),
-            keys: receipt
-                .tuples
-                .iter()
-                .map(|tuple| ZoneTupleView {
-                    purpose: tuple.purpose.as_str().to_owned(),
-                    zone_id: tuple.zone,
-                    scope: tuple.scope,
-                    version: tuple.version,
-                })
-                .collect(),
-        }
+fn task_observed_view(
+    observed: &crate::membership::progress::Observed,
+    root: Option<u64>,
+) -> TaskObservedView {
+    TaskObservedView {
+        task_id: observed.task_id.clone(),
+        last_session_at: observed.last_session_at.map(rfc3339),
+        member_reported: observed
+            .progress
+            .as_ref()
+            .map(|(report, received_at)| member_reported_view(report, *received_at)),
+        stale: observed.stale,
+        zone_receipts: observed
+            .zone_receipts
+            .iter()
+            .map(|receipt| zone_receipt_view(receipt, root))
+            .collect(),
     }
-}
-
-impl MemberReportedView {
-    fn of(report: &crate::membership::record::TaskProgress, received_at: u64) -> Self {
-        Self {
-            report_seq: report.report_seq,
-            manifest_epoch: report.manifest_epoch,
-            member_boot_id: permguard_core::encoding::hex(&report.member_boot_id),
-            reported_at: rfc3339(report.reported_at),
-            received_at: rfc3339(received_at),
-            resources: report
-                .resources
-                .iter()
-                .map(|resource| ProgressResourceView {
-                    resource: resource.resource.clone(),
-                    state: resource.state.clone(),
-                    frontier: resource.frontier.clone(),
-                    checkpoint_digest: resource.checkpoint_digest.as_ref().map(ToString::to_string),
-                    verified_at: resource.verified_at.map(rfc3339),
-                    reason: resource.reason.clone(),
-                })
-                .collect(),
-        }
-    }
-}
-
-impl TaskObservedView {
-    fn of(observed: &crate::membership::progress::Observed, root: Option<u64>) -> Self {
-        Self {
-            task_id: observed.task_id.clone(),
-            last_session_at: observed.last_session_at.map(rfc3339),
-            member_reported: observed
-                .progress
-                .as_ref()
-                .map(|(report, received_at)| MemberReportedView::of(report, *received_at)),
-            stale: observed.stale,
-            zone_receipts: observed
-                .zone_receipts
-                .iter()
-                .map(|receipt| ZoneReceiptView::of(receipt, root))
-                .collect(),
-        }
-    }
-}
-
-/// A member's last report of one resource, as the catalog shows it (WP-4.4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServingProgressView {
-    pub report_seq: u64,
-    /// When the member says it reported, RFC 3339.
-    pub reported_at: String,
-    /// When the coordinator received it, RFC 3339.
-    pub received_at: String,
-    /// What the member says of the resource; `null` when the report does not name it.
-    #[serde(default)]
-    pub state: Option<String>,
-    /// The checkpoint the member says it verified last.
-    #[serde(default)]
-    pub checkpoint_digest: Option<String>,
-    pub stale: bool,
-}
-
-/// One member assigned to serve a resource, as `GetLedger` shows it: assignment and
-/// observations, not a guarantee that it serves now (WP-4.4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServingMemberView {
-    #[serde(with = "host_id::hyphenated")]
-    pub host_id: HostId,
-    pub membership_id: String,
-    pub task_id: String,
-    /// What the member declared, never rendered as verified.
-    pub declared_assurance: String,
-    /// The coordinator's appraisal; `null` when the manifest signs no binding.
-    #[serde(default)]
-    pub assurance_binding_status: Option<AssuranceView>,
-    /// `live` while a session's lease runs, `none` otherwise.
-    pub lease_state: String,
-    #[serde(default)]
-    pub last_session_at: Option<String>,
-    /// The member's last report, labelled member-reported; `null` before the first.
-    #[serde(default)]
-    pub progress: Option<ServingProgressView>,
-}
-
-/// One claim of a binding, without the record it cites.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClaimView {
-    pub control: String,
-    pub class: String,
-    pub by: String,
-}
-
-/// An assurance binding, as an operator reads it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssuranceView {
-    /// `accepted` or `revoked`.
-    pub verdict: String,
-    /// Whether it admits tasks now: accepted, unexpired and, on the coordinator, under the policy
-    /// in force.
-    pub current: bool,
-    pub policy_revision: String,
-    pub task_ids: Vec<String>,
-    pub claims: Vec<ClaimView>,
-    pub appraised_by: String,
-    pub issued_at: String,
-    pub expires_at: String,
-    /// What a task admission answers it by.
-    pub binding_digest: String,
-}
-
-/// One control the tasks require, as the policy and the declaration stand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequirementView {
-    pub control: String,
-    /// The least class the policy wants; `null` when it does not appraise the control, which
-    /// makes the task unapprovable.
-    pub wants: Option<String>,
-    /// Whether the member's declaration meets it.
-    pub declared: bool,
-}
-
-/// The appraisal state of a membership whose tasks require controls.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppraisalView {
-    pub policy_revision: String,
-    /// The nonce evidence for this revision binds to, base64url: it changes with every revision.
-    pub nonce: String,
-    pub requirements: Vec<RequirementView>,
 }
 
 /// What the views read beside a membership.
@@ -754,311 +352,216 @@ struct Viewing<'a> {
     boot_id: Option<[u8; 16]>,
 }
 
-impl AssuranceView {
-    fn of(binding: &AssuranceBinding, current: bool) -> Self {
-        Self {
-            verdict: binding.verdict.as_str().to_owned(),
-            current,
-            policy_revision: binding.policy_revision.to_string(),
-            task_ids: binding.task_ids.clone(),
-            claims: binding
-                .claims
-                .iter()
-                .map(|claim| ClaimView {
-                    control: claim.control.name().to_owned(),
-                    class: claim.class.as_str().to_owned(),
-                    by: claim.by.clone(),
-                })
-                .collect(),
-            appraised_by: binding.appraised_by.clone(),
-            issued_at: rfc3339(binding.issued_at),
-            expires_at: rfc3339(binding.expires_at),
-            binding_digest: binding
-                .digest()
-                .map(|digest| digest.to_string())
-                .unwrap_or_default(),
-        }
+fn assurance_view(binding: &AssuranceBinding, current: bool) -> AssuranceView {
+    AssuranceView {
+        verdict: binding.verdict.as_str().to_owned(),
+        current,
+        policy_revision: binding.policy_revision.to_string(),
+        task_ids: binding.task_ids.clone(),
+        claims: binding
+            .claims
+            .iter()
+            .map(|claim| ClaimView {
+                control: claim.control.name().to_owned(),
+                class: claim.class.as_str().to_owned(),
+                by: claim.by.clone(),
+            })
+            .collect(),
+        appraised_by: binding.appraised_by.clone(),
+        issued_at: rfc3339(binding.issued_at),
+        expires_at: rfc3339(binding.expires_at),
+        binding_digest: binding
+            .digest()
+            .map(|digest| digest.to_string())
+            .unwrap_or_default(),
     }
 }
 
-impl MemberView {
-    fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
-        use crate::tasks::contracts::MembershipKind;
-        let (selector, tasks) = match &held.manifest {
-            Some((manifest, ..)) => (&manifest.selector, &manifest.tasks),
-            None => (&held.request.selector, &held.request.tasks),
+fn member_view(held: &Held, viewing: &Viewing<'_>) -> MemberView {
+    use crate::tasks::contracts::MembershipKind;
+    let (selector, tasks) = match &held.manifest {
+        Some((manifest, ..)) => (&manifest.selector, &manifest.tasks),
+        None => (&held.request.selector, &held.request.tasks),
+    };
+    let id = &held.request.membership_id;
+    let kind = viewing.store.contracts().kind_of(tasks);
+    let binding = held
+        .manifest
+        .as_ref()
+        .and_then(|(manifest, ..)| manifest.assurance_binding.as_ref());
+    let assurance = binding.map(|binding| {
+        let current = match held.role {
+            Role::Coordinator => viewing.appraisal.is_current(binding, viewing.now),
+            // The member cannot read its coordinator's policy: the verdict and the expiry.
+            Role::Member => {
+                binding.verdict == Verdict::Accepted && viewing.now < binding.expires_at
+            }
         };
-        let id = &held.request.membership_id;
-        let kind = viewing.store.contracts().kind_of(tasks);
-        let binding = held
+        assurance_view(binding, current)
+    });
+    // The coordinator's appraisal state, while it can still appraise: pending or active.
+    let appraisal = viewing
+        .coordinator
+        .filter(|_| {
+            held.role == Role::Coordinator
+                && matches!(held.status, Status::Pending | Status::Active)
+        })
+        .and_then(|coordinator| {
+            let requirements = viewing
+                .appraisal
+                .requirements(tasks, held.request.member_assurance)
+                .ok()?;
+            if requirements.is_empty() {
+                return None;
+            }
+            let state = match &held.manifest {
+                Some((_, _, digest)) => digest.clone(),
+                None => permguard_objects::digest::Digest::compute(&held.request.encode().ok()?),
+            };
+            Some(AppraisalView {
+                policy_revision: viewing.appraisal.policy.revision().to_string(),
+                nonce: URL_SAFE_NO_PAD.encode(appraisal::nonce(
+                    &coordinator,
+                    &held.request.membership_id,
+                    &state,
+                )),
+                requirements: requirements
+                    .into_iter()
+                    .map(|requirement| RequirementView {
+                        control: requirement.control.name().to_owned(),
+                        wants: requirement.wants.map(|class| class.as_str().to_owned()),
+                        declared: requirement.declared,
+                    })
+                    .collect(),
+            })
+        });
+    // What the coordinator observed of each task: a store that cannot be read shows nothing
+    // rather than a guess.
+    let task_progress: Vec<TaskObservedView> = match (&held.manifest, held.role) {
+        (Some((manifest, ..)), Role::Coordinator) => viewing
+            .store
+            .observed(manifest, viewing.now)
+            .map(|observed| {
+                let root = viewing.store.root_version();
+                observed
+                    .iter()
+                    .map(|task| task_observed_view(task, root))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let last_session_at = task_progress
+        .iter()
+        .filter_map(|task| task.last_session_at.clone())
+        .max();
+    // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
+    // cannot be read shows its task as nothing rather than a guess.
+    let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
+        (Some((manifest, ..)), Role::Member, Some(boot_id)) if !held.status.is_terminal() => {
+            manifest
+                .tasks
+                .iter()
+                .filter_map(|task| {
+                    let bounds = crate::membership::member::Member::lease_bounds(
+                        viewing.store,
+                        id,
+                        &task.task_id,
+                        &boot_id,
+                    )
+                    .ok()?;
+                    Some(task_lease_view(&task.task_id, bounds, viewing.now))
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    MemberView {
+        membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
+        grant_id: Uuid::from_bytes(held.request.grant_id).to_string(),
+        role: held.role.as_str().to_owned(),
+        status: held.status.as_str().to_owned(),
+        epoch: held.epoch(),
+        revision: held.revision,
+        coordinator: (&held.request.coordinator).into(),
+        member: (&held.request.member).into(),
+        selector: selector.to_string(),
+        tasks: tasks.iter().map(TaskView::from).collect(),
+        member_assurance: held.request.member_assurance.as_str().to_owned(),
+        lease_policy: held
             .manifest
             .as_ref()
-            .and_then(|(manifest, ..)| manifest.assurance_binding.as_ref());
-        let assurance = binding.map(|binding| {
-            let current = match held.role {
-                Role::Coordinator => viewing.appraisal.is_current(binding, viewing.now),
-                // The member cannot read its coordinator's policy: the verdict and the expiry.
-                Role::Member => {
-                    binding.verdict == Verdict::Accepted && viewing.now < binding.expires_at
-                }
-            };
-            AssuranceView::of(binding, current)
-        });
-        // The coordinator's appraisal state, while it can still appraise: pending or active.
-        let appraisal = viewing
-            .coordinator
-            .filter(|_| {
-                held.role == Role::Coordinator
-                    && matches!(held.status, Status::Pending | Status::Active)
-            })
-            .and_then(|coordinator| {
-                let requirements = viewing
-                    .appraisal
-                    .requirements(tasks, held.request.member_assurance)
-                    .ok()?;
-                if requirements.is_empty() {
-                    return None;
-                }
-                let state = match &held.manifest {
-                    Some((_, _, digest)) => digest.clone(),
-                    None => {
-                        permguard_objects::digest::Digest::compute(&held.request.encode().ok()?)
-                    }
-                };
-                Some(AppraisalView {
-                    policy_revision: viewing.appraisal.policy.revision().to_string(),
-                    nonce: URL_SAFE_NO_PAD.encode(appraisal::nonce(
-                        &coordinator,
-                        &held.request.membership_id,
-                        &state,
-                    )),
-                    requirements: requirements
-                        .into_iter()
-                        .map(|requirement| RequirementView {
-                            control: requirement.control.name().to_owned(),
-                            wants: requirement.wants.map(|class| class.as_str().to_owned()),
-                            declared: requirement.declared,
-                        })
-                        .collect(),
-                })
-            });
-        // What the coordinator observed of each task: a store that cannot be read shows nothing
-        // rather than a guess.
-        let task_progress: Vec<TaskObservedView> = match (&held.manifest, held.role) {
-            (Some((manifest, ..)), Role::Coordinator) => viewing
-                .store
-                .observed(manifest, viewing.now)
-                .map(|observed| {
-                    let root = viewing.store.root_version();
-                    observed
-                        .iter()
-                        .map(|task| TaskObservedView::of(task, root))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let last_session_at = task_progress
-            .iter()
-            .filter_map(|task| task.last_session_at.clone())
-            .max();
-        // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
-        // cannot be read shows its task as nothing rather than a guess.
-        let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
-            (Some((manifest, ..)), Role::Member, Some(boot_id)) if !held.status.is_terminal() => {
-                manifest
-                    .tasks
-                    .iter()
-                    .filter_map(|task| {
-                        let bounds = crate::membership::member::Member::lease_bounds(
-                            viewing.store,
-                            id,
-                            &task.task_id,
-                            &boot_id,
-                        )
-                        .ok()?;
-                        Some(TaskLeaseView::of(&task.task_id, bounds, viewing.now))
-                    })
-                    .collect()
+            .map(|(manifest, ..)| (&manifest.lease_policy).into()),
+        manifest: held
+            .manifest
+            .as_ref()
+            .map(|(_, envelope, _)| URL_SAFE_NO_PAD.encode(envelope)),
+        updated_at: rfc3339(held.updated_at),
+        last_session_at,
+        assurance,
+        appraisal,
+        held_epoch: held.held_epoch,
+        task_progress,
+        member_id: held
+            .manifest
+            .as_ref()
+            .map(|(manifest, ..)| manifest.member_record.member_id),
+        name: match &held.manifest {
+            Some((manifest, ..)) => Some(manifest.member_record.name.clone()),
+            None => held.request.name.clone(),
+        },
+        groups: match &held.manifest {
+            Some((manifest, ..)) => manifest.member_record.groups.clone(),
+            None => held.request.groups.clone().unwrap_or_default(),
+        },
+        kind: kind.map(|kind| kind.as_str().to_owned()),
+        control_state: (held.role == Role::Member
+            && !held.status.is_terminal()
+            && kind == Some(MembershipKind::Control))
+        .then(|| {
+            if viewing.ignored.contains_key(id) {
+                "ignored"
+            } else {
+                "in_force"
             }
-            _ => Vec::new(),
-        };
-        Self {
-            membership_id: Uuid::from_bytes(held.request.membership_id).to_string(),
-            grant_id: Uuid::from_bytes(held.request.grant_id).to_string(),
-            role: held.role.as_str().to_owned(),
-            status: held.status.as_str().to_owned(),
-            epoch: held.epoch(),
-            revision: held.revision,
-            coordinator: (&held.request.coordinator).into(),
-            member: (&held.request.member).into(),
-            selector: selector.to_string(),
-            tasks: tasks.iter().map(TaskView::from).collect(),
-            member_assurance: held.request.member_assurance.as_str().to_owned(),
-            lease_policy: held
-                .manifest
-                .as_ref()
-                .map(|(manifest, ..)| (&manifest.lease_policy).into()),
-            manifest: held
-                .manifest
-                .as_ref()
-                .map(|(_, envelope, _)| URL_SAFE_NO_PAD.encode(envelope)),
-            updated_at: rfc3339(held.updated_at),
-            last_session_at,
-            assurance,
-            appraisal,
-            held_epoch: held.held_epoch,
-            task_progress,
-            member_id: held
-                .manifest
-                .as_ref()
-                .map(|(manifest, ..)| manifest.member_record.member_id),
-            name: match &held.manifest {
-                Some((manifest, ..)) => Some(manifest.member_record.name.clone()),
-                None => held.request.name.clone(),
-            },
-            groups: match &held.manifest {
-                Some((manifest, ..)) => manifest.member_record.groups.clone(),
-                None => held.request.groups.clone().unwrap_or_default(),
-            },
-            kind: kind.map(|kind| kind.as_str().to_owned()),
-            control_state: (held.role == Role::Member
-                && !held.status.is_terminal()
-                && kind == Some(MembershipKind::Control))
-            .then(|| {
-                if viewing.ignored.contains_key(id) {
-                    "ignored"
-                } else {
-                    "in_force"
-                }
-                .to_owned()
-            }),
-            coordinator_address: match held.role {
-                Role::Member => held.request.coordinator_address.clone(),
-                Role::Coordinator => None,
-            },
-            authority: held.request.authority.clone().map(Into::into),
-            authority_mismatch: viewing.drift.get(id).cloned(),
-            member_endpoints: match held.role {
-                Role::Coordinator => viewing.store.reported_endpoints(id).map(|(endpoints, at)| {
-                    MemberEndpointsView {
+            .to_owned()
+        }),
+        coordinator_address: match held.role {
+            Role::Member => held.request.coordinator_address.clone(),
+            Role::Coordinator => None,
+        },
+        authority: held.request.authority.clone().map(Into::into),
+        authority_mismatch: viewing.drift.get(id).cloned(),
+        member_endpoints: match held.role {
+            Role::Coordinator => {
+                viewing
+                    .store
+                    .reported_endpoints(id)
+                    .map(|(endpoints, at)| MemberEndpointsView {
                         admin: endpoints.admin,
                         telemetry: endpoints.telemetry,
                         reported_at: rfc3339(at),
-                    }
-                }),
-                Role::Member => None,
-            },
-            task_leases,
-        }
+                    })
+            }
+            Role::Member => None,
+        },
+        task_leases,
     }
 }
 
-impl TaskLeaseView {
-    fn of(task_id: &str, bounds: Option<crate::membership::member::LeaseBounds>, now: u64) -> Self {
-        Self {
-            task_id: task_id.to_owned(),
-            state: bounds
-                .map_or("unleased", |bounds| bounds.standing(now).as_str())
-                .to_owned(),
-            lease_expires_at: bounds.map(|bounds| rfc3339(bounds.expires_at)),
-            grace_until: bounds.map(|bounds| rfc3339(bounds.grace_until)),
-        }
+fn task_lease_view(
+    task_id: &str,
+    bounds: Option<crate::membership::member::LeaseBounds>,
+    now: u64,
+) -> TaskLeaseView {
+    TaskLeaseView {
+        task_id: task_id.to_owned(),
+        state: bounds
+            .map_or("unleased", |bounds| bounds.standing(now).as_str())
+            .to_owned(),
+        lease_expires_at: bounds.map(|bounds| rfc3339(bounds.expires_at)),
+        grace_until: bounds.map(|bounds| rfc3339(bounds.grace_until)),
     }
-}
-
-/// `GET /host/v1/members`: a page of the memberships, by id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Members {
-    pub members: Vec<MemberView>,
-    /// Where the next page starts; empty on the last.
-    pub next_page_token: String,
-}
-
-/// `POST …/{id}/approve`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApproveMember {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub expected_revision: u64,
-    /// A narrowing of the request: never wider.
-    #[serde(default)]
-    pub narrow: Option<NarrowView>,
-    #[serde(default)]
-    pub lease_policy: Option<LeasePolicyView>,
-    /// What the tasks' controls are appraised with (WP-4.2).
-    #[serde(default)]
-    pub assurance: Option<AssuranceOffer>,
-    /// The member name (WP-10.1): 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups (WP-10.1), sorted, each once.
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-/// An operator's approval of one control: an accountable risk decision, with its reason and
-/// expiry; the principal is the caller's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApprovalView {
-    pub control: String,
-    pub reason: String,
-    pub expires_at: String,
-}
-
-/// One piece of evidence for a registered verifier, base64url; kept by its digest alone.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceView {
-    pub verifier: String,
-    pub evidence: String,
-}
-
-impl std::fmt::Debug for EvidenceView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EvidenceView")
-            .field("verifier", &self.verifier)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What an approval brings for the controls the tasks require.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AssuranceOffer {
-    #[serde(default)]
-    pub approvals: Vec<ApprovalView>,
-    #[serde(default)]
-    pub evidence: Vec<EvidenceView>,
-}
-
-/// `POST …/{id}/appraise`: the binding of an active membership renewed, or revoked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppraiseMember {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub expected_revision: u64,
-    #[serde(default)]
-    pub approvals: Vec<ApprovalView>,
-    #[serde(default)]
-    pub evidence: Vec<EvidenceView>,
-    /// Revokes the binding instead: it admits no task from then on.
-    #[serde(default)]
-    pub revoke: Option<RevokeBinding>,
-}
-
-/// Why a binding is revoked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RevokeBinding {
-    pub reason: String,
 }
 
 /// The approvals and evidence of a request, read.
@@ -1102,112 +605,6 @@ fn offer(
         })
         .collect::<Result<_, Refusal>>()?;
     Ok((approvals, evidence))
-}
-
-/// An approval's narrowing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NarrowView {
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-}
-
-/// `POST …/{id}/reject`, `suspend`, `resume`, `fence`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChangeMember {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub expected_revision: u64,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-/// `POST …/{id}/record`: the member renamed, its groups changed, or both (WP-10.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChangeMemberRecord {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The revision of the membership `{id}` names.
-    pub expected_revision: u64,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-/// What a transition answers: how far it went, as every management change (Management APIs),
-/// its revision the membership's, and the manifest it issued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberChanged {
-    pub answer: ManagementAnswer,
-    pub status: String,
-    pub epoch: u64,
-    /// The manifest issued, COSE_Sign1 base64url.
-    pub manifest: String,
-}
-
-/// `POST …/{id}/revoke/plan`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanMemberRevoke {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub reason: String,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-}
-
-/// `POST …/{id}/revoke/run`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunMemberRevoke {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The receipt the plan step answered.
-    pub receipt: String,
-}
-
-/// `POST /host/v1/memberships/{id}/sync`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SyncMembership {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-}
-
-/// `POST /host/v1/members/{id}/verify` on either side of a membership.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VerifyMember {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-}
-
-/// One verification operation: immediate proof by a member, or a durable challenge scheduled by
-/// its coordinator for the next inbound proven peer session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemberVerification {
-    pub receipt: Receipt,
-    pub membership_id: String,
-    /// `proved` or `scheduled`.
-    pub status: String,
-    /// RFC 3339, present for a durable coordinator schedule.
-    pub scheduled_at: Option<String>,
-    pub member: MemberView,
 }
 
 /// A membership refusal, as the Operations API answers it.
@@ -1758,7 +1155,7 @@ impl HostApi {
                 Role::Member => on_host,
             })
             .take(size + 1)
-            .map(|(_, held)| MemberView::of(held, &viewing))
+            .map(|(_, held)| member_view(held, &viewing))
             .collect();
         let next_page_token = if listed.len() > size {
             listed.truncate(size);
@@ -1782,7 +1179,7 @@ impl HostApi {
             .store
             .membership(&id_of(id)?)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+        Ok(member_view(&held, &self.viewing(memberships)))
     }
 
     /// The required origins of `resource` for `events.import` (WP-6.2c1, owner decision of
@@ -1925,10 +1322,7 @@ impl HostApi {
                     task_id: task.task_id.clone(),
                     declared_assurance: held.request.member_assurance.as_str().to_owned(),
                     assurance_binding_status: manifest.assurance_binding.as_ref().map(|binding| {
-                        AssuranceView::of(
-                            binding,
-                            viewing.appraisal.is_current(binding, viewing.now),
-                        )
+                        assurance_view(binding, viewing.appraisal.is_current(binding, viewing.now))
                     }),
                     lease_state: if live
                         .iter()
@@ -2116,7 +1510,7 @@ impl HostApi {
             revision,
             target: Some(Uuid::from_bytes(*id).to_string()),
             value: MemberChanged {
-                answer: ManagementAnswer::committed(applying.operation_id().to_string(), revision),
+                answer: grants::committed(applying.operation_id().to_string(), revision),
                 status: manifest.status.as_str().to_owned(),
                 epoch: manifest.epoch,
                 manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2148,7 +1542,7 @@ impl HostApi {
             .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
             .ok_or_else(unreachable)?;
         Ok(MemberChanged {
-            answer: ManagementAnswer::committed(operation_id.to_string(), revision),
+            answer: grants::committed(operation_id.to_string(), revision),
             status: manifest.status.as_str().to_owned(),
             epoch: manifest.epoch,
             manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2746,7 +2140,7 @@ impl HostApi {
                         revision: held.revision,
                         target: Some(id.to_owned()),
                         value: MemberChanged {
-                            answer: ManagementAnswer::committed(
+                            answer: grants::committed(
                                 applying.operation_id().to_string(),
                                 held.revision,
                             ),
@@ -3691,7 +3085,7 @@ impl HostApi {
         let viewing = self.viewing(memberships);
         Ok(held
             .iter()
-            .map(|held| MemberView::of(held, &viewing))
+            .map(|held| member_view(held, &viewing))
             .collect())
     }
 
@@ -3719,7 +3113,7 @@ impl HostApi {
             .sync(Initiator::System("join".to_owned()), &id)
             .await
             .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+        Ok(member_view(&held, &self.viewing(memberships)))
     }
 
     /// `POST /host/v1/memberships/{id}/sync`: the coordinator's manifests since the one held.
@@ -3741,7 +3135,7 @@ impl HostApi {
             .sync(Initiator::of(&admitted.principal), &id_of(id)?)
             .await
             .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+        Ok(member_view(&held, &self.viewing(memberships)))
     }
 
     /// `POST /host/v1/members/{id}/verify`: a member proves immediately by running the normal
@@ -3810,7 +3204,7 @@ impl HostApi {
                         membership_id: id.to_owned(),
                         status: "proved".to_owned(),
                         scheduled_at: None,
-                        member: MemberView::of(&held, &self.viewing(memberships)),
+                        member: member_view(&held, &self.viewing(memberships)),
                     };
                     memberships
                         .store
@@ -3850,7 +3244,7 @@ impl HostApi {
                     membership_id: id.to_owned(),
                     status: "scheduled".to_owned(),
                     scheduled_at: Some(rfc3339(scheduled)),
-                    member: MemberView::of(&held, &self.viewing(memberships)),
+                    member: member_view(&held, &self.viewing(memberships)),
                 };
                 memberships
                     .store

@@ -22,7 +22,10 @@ pub struct MemberName {
 /// API answers it (WP-4.4).
 pub trait ServingMembers: Send + Sync {
     /// The members this Host coordinates whose `policy.mirror` task covers `resource`.
-    fn serving_members(&self, resource: &Resource) -> Vec<crate::api::members::ServingMemberView>;
+    fn serving_members(
+        &self,
+        resource: &Resource,
+    ) -> Vec<permguard_host_core::operations::membership::ServingMemberView>;
 
     /// The required origins of `resource` for `events.import` (WP-6.2c1, owner decision of
     /// 2026-10-19): the members this Host coordinates whose `events.ship` task covers it.

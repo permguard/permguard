@@ -6,23 +6,16 @@
 //! over REST and gRPC alike. The answers are the Operations API's own views; bytes the views spell
 //! base64url travel raw on gRPC and are spelled back here.
 
-use permguard_host::api::Planned;
-use permguard_host::api::audit::{
-    AuditAnchorView, AuditCheckpointQuery, AuditCheckpointRequest, AuditCheckpointTaken,
-    AuditCheckpointView, AuditCheckpoints, AuditExportPage, AuditExportQuery, AuditGapView,
-    AuditQuery, AuditRecordPage, AuditRecordView,
+use permguard_host_core::operations::host::{
+    AbortBackup, ApprovalView, ApprovePlan, AuditAnchorView, AuditCheckpointQuery,
+    AuditCheckpointRequest, AuditCheckpointTaken, AuditCheckpointView, AuditCheckpoints,
+    AuditExportPage, AuditExportQuery, AuditGapView, AuditQuery, AuditRecordPage, AuditRecordView,
+    BackupEnded, BackupList, BackupPrepared, BackupView, Effective, Entry, FinalizeBackup,
+    GcPlanned, GcRan, Kept, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, KeyView,
+    PlanApproved, PlanGc, PlanKeyRevoke, PlanList, PlanView, Planned, PrepareBackup, PublicGrant,
+    Report, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing, RunGc,
+    RunKeyRevoke, Setting,
 };
-use permguard_host::api::backups::{
-    AbortBackup, BackupEnded, BackupList, BackupPrepared, BackupView, FinalizeBackup, PrepareBackup,
-};
-use permguard_host::api::config::{Effective, PublicGrant, Setting};
-use permguard_host::api::gc::{GcPlanned, GcRan, PlanGc, RunGc};
-use permguard_host::api::keys::{
-    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, KeyView, PlanKeyRevoke, RingKeyStates,
-    RingRotated, RingSummary, RingView, Rings, RotateRing, RunKeyRevoke,
-};
-use permguard_host::api::plans::{ApprovalView, ApprovePlan, PlanApproved, PlanList, PlanView};
-use permguard_host::gc::{Entry, Kept, Report};
 
 #[cfg(feature = "grpc")]
 use super::GrpcHost;

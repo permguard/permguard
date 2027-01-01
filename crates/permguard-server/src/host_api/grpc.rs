@@ -114,7 +114,9 @@ fn raw(text: &str) -> Result<Vec<u8>, Status> {
 }
 
 /// A ring's public set as gRPC carries it.
-fn ring_out(view: api::RingView) -> Result<v1::GetKeyRingResponse, Status> {
+fn ring_out(
+    view: permguard_host_core::operations::host::RingView,
+) -> Result<v1::GetKeyRingResponse, Status> {
     Ok(v1::GetKeyRingResponse {
         ring: view.ring,
         epoch: view.epoch,
@@ -138,7 +140,9 @@ fn ring_out(view: api::RingView) -> Result<v1::GetKeyRingResponse, Status> {
 }
 
 /// Where each key of a ring stands, as gRPC carries it (BUG-0439).
-fn key_states_out(states: api::RingKeyStates) -> v1::GetKeyRingStatesResponse {
+fn key_states_out(
+    states: permguard_host_core::operations::host::RingKeyStates,
+) -> v1::GetKeyRingStatesResponse {
     v1::GetKeyRingStatesResponse {
         ring: states.ring,
         epoch: states.epoch,
@@ -160,7 +164,9 @@ fn key_states_out(states: api::RingKeyStates) -> v1::GetKeyRingStatesResponse {
 }
 
 /// One plan of the plans store as gRPC carries it.
-fn plan_out(plan: api::plans::PlanView) -> Result<v1::OperationPlan, Status> {
+fn plan_out(
+    plan: permguard_host_core::operations::host::PlanView,
+) -> Result<v1::OperationPlan, Status> {
     Ok(v1::OperationPlan {
         plan_id: plan.plan_id,
         operation: plan.operation,
@@ -187,7 +193,7 @@ fn plan_out(plan: api::plans::PlanView) -> Result<v1::OperationPlan, Status> {
     })
 }
 
-fn receipt(receipt: api::Receipt) -> v1::Receipt {
+fn receipt(receipt: permguard_host_core::operations::host::Receipt) -> v1::Receipt {
     v1::Receipt {
         operation_id: receipt.operation_id,
         revision: receipt.revision,
@@ -200,7 +206,7 @@ fn receipt(receipt: api::Receipt) -> v1::Receipt {
 }
 
 /// A garbage-collection report as gRPC carries it (WP-7.11b).
-fn gc_report(report: permguard_host::gc::Report) -> v1::GcReport {
+fn gc_report(report: permguard_host_core::operations::host::Report) -> v1::GcReport {
     v1::GcReport {
         entries: report
             .entries
@@ -438,7 +444,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.verify_identity(
                     &actor,
-                    api::identity::VerifyIdentity {
+                    permguard_host_core::operations::host::VerifyIdentity {
                         address: asked.address,
                         identifier: asked.identifier,
                     },
@@ -470,7 +476,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.rotate_identity(
                     &actor,
-                    api::RotateIdentity {
+                    permguard_host_core::operations::host::RotateIdentity {
                         idempotency,
                         expected_epoch: asked.expected_epoch,
                     },
@@ -498,7 +504,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.plan_identity_reset(
                     &actor,
-                    api::reset::PlanIdentityReset {
+                    permguard_host_core::operations::host::PlanIdentityReset {
                         idempotency,
                         mode: asked.mode,
                         reason: asked.reason,
@@ -544,7 +550,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.run_identity_reset(
                     &actor,
-                    api::reset::RunIdentityReset {
+                    permguard_host_core::operations::host::RunIdentityReset {
                         idempotency,
                         receipt: b64(&asked.receipt),
                     },
@@ -598,7 +604,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.plan_authority_trust(
                     &actor,
-                    api::authority::PlanAuthorityTrust {
+                    permguard_host_core::operations::host::PlanAuthorityTrust {
                         idempotency,
                         identity: asked.identity,
                         reason: asked.reason,
@@ -631,7 +637,7 @@ impl IdentityService for Served {
             .awaited(move |api| async move {
                 api.run_authority_trust(
                     &actor,
-                    api::authority::RunAuthorityTrust {
+                    permguard_host_core::operations::host::RunAuthorityTrust {
                         idempotency,
                         receipt: b64(&asked.receipt),
                     },
@@ -750,7 +756,7 @@ impl KeyService for Served {
                 api.rotate_ring(
                     &actor,
                     &asked.ring,
-                    api::RotateRing {
+                    permguard_host_core::operations::host::RotateRing {
                         idempotency,
                         expected_epoch: asked.expected_epoch,
                     },
@@ -779,7 +785,7 @@ impl KeyService for Served {
                 api.plan_key_revoke(
                     &actor,
                     &asked.ring,
-                    api::PlanKeyRevoke {
+                    permguard_host_core::operations::host::PlanKeyRevoke {
                         idempotency,
                         kid: asked.kid,
                         reason: asked.reason,
@@ -815,7 +821,7 @@ impl KeyService for Served {
                 api.run_key_revoke(
                     &actor,
                     &asked.ring,
-                    api::RunKeyRevoke {
+                    permguard_host_core::operations::host::RunKeyRevoke {
                         idempotency,
                         receipt: b64(&asked.receipt),
                     },
@@ -841,7 +847,7 @@ impl KeyService for Served {
             .blocking(move |api| {
                 api.key_bundle(
                     &actor,
-                    &api::KeyBundleQuery {
+                    &permguard_host_core::operations::host::KeyBundleQuery {
                         resource: request.resource,
                         frontier: given(request.frontier),
                         cursor: given(request.cursor),
@@ -970,7 +976,12 @@ impl OperationsService for Served {
     ) -> Answer<v1::PrepareBackupResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let prepared = self
-            .blocking(move |api| api.prepare_backup(&actor, api::backups::PrepareBackup {}))
+            .blocking(move |api| {
+                api.prepare_backup(
+                    &actor,
+                    permguard_host_core::operations::host::PrepareBackup {},
+                )
+            })
             .await?;
         Ok(Response::new(v1::PrepareBackupResponse {
             operation_id: prepared.operation_id,
@@ -991,7 +1002,7 @@ impl OperationsService for Served {
             .blocking(move |api| {
                 api.finalize_backup(
                     &actor,
-                    api::backups::FinalizeBackup {
+                    permguard_host_core::operations::host::FinalizeBackup {
                         token: asked.token,
                         snapshot_id: asked.snapshot_id,
                     },
@@ -1014,7 +1025,10 @@ impl OperationsService for Served {
         let asked = request.into_inner();
         let ended = self
             .blocking(move |api| {
-                api.abort_backup(&actor, api::backups::AbortBackup { token: asked.token })
+                api.abort_backup(
+                    &actor,
+                    permguard_host_core::operations::host::AbortBackup { token: asked.token },
+                )
             })
             .await?;
         Ok(Response::new(v1::AbortBackupResponse {
@@ -1061,7 +1075,7 @@ impl OperationsService for Served {
                 api.plan_gc(
                     &actor,
                     &job,
-                    api::gc::PlanGc {
+                    permguard_host_core::operations::host::PlanGc {
                         idempotency,
                         resource: blank(asked.resource),
                     },
@@ -1094,7 +1108,7 @@ impl OperationsService for Served {
                 api.run_gc(
                     &actor,
                     &job,
-                    api::gc::RunGc {
+                    permguard_host_core::operations::host::RunGc {
                         idempotency,
                         receipt: b64(&asked.receipt),
                     },
@@ -1144,7 +1158,7 @@ impl OperationsService for Served {
                 api.approve_plan(
                     &actor,
                     &asked.plan_id,
-                    api::plans::ApprovePlan { idempotency },
+                    permguard_host_core::operations::host::ApprovePlan { idempotency },
                 )
                 .await
             })

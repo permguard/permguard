@@ -20,7 +20,7 @@ use std::time::Duration;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{Health, PeerSessionsReport};
 use permguard_host::api::sessions::PeerSessions;
-use permguard_host::api::{Assurance, Composition, Effective, HostApi};
+use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
@@ -30,6 +30,7 @@ use permguard_host::session::Context;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::Surface;
@@ -623,8 +624,8 @@ pub async fn side_with(
     }
 }
 
-pub fn decisions() -> permguard_host::api::members::TaskView {
-    permguard_host::api::members::TaskView {
+pub fn decisions() -> permguard_host_core::operations::membership::TaskView {
+    permguard_host_core::operations::membership::TaskView {
         version: None,
         task_id: "decisions".to_owned(),
         task_type: "decisions.ship".to_owned(),
@@ -633,7 +634,7 @@ pub fn decisions() -> permguard_host::api::members::TaskView {
         selector: "plane/data/*".to_owned(),
         resource_types: vec!["decision".to_owned()],
         required: true,
-        limits: permguard_host::api::members::LimitsView {
+        limits: permguard_host_core::operations::membership::LimitsView {
             max_body_bytes: 1 << 20,
             max_concurrency: 4,
             max_rate_per_minute: 600,
@@ -649,13 +650,13 @@ pub fn decisions() -> permguard_host::api::members::TaskView {
 pub async fn granted(
     coordinator: &Side,
     selector: &str,
-    tasks: Vec<permguard_host::api::members::TaskView>,
-) -> permguard_host::api::members::GrantView {
+    tasks: Vec<permguard_host_core::operations::membership::TaskView>,
+) -> permguard_host_core::operations::membership::GrantView {
     coordinator
         .api
         .create_grant(
             &admin(),
-            permguard_host::api::members::CreateGrant {
+            permguard_host_core::operations::membership::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
                 prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"

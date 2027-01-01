@@ -15,13 +15,13 @@
 //! The confirmation is given before the first contact, or in place of the identity trusted: a new
 //! installation of the Authority Plane needs it, a `dr` keeps the Host identity and does not.
 
-use permguard_core::idempotency::Idempotency;
-use serde::{Deserialize, Serialize};
-
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
+use permguard_host_core::operations::host::{
+    AuthorityTrusted, PlanAuthorityTrust, Planned, RunAuthorityTrust,
+};
 
-use super::{HostApi, Mutation, Planned, Receipt, Refusal, rfc3339};
+use super::{HostApi, Mutation, Refusal, rfc3339};
 use crate::audit::{AUDIT_AUTHORITY_TRUST_PLANNED, AUDIT_AUTHORITY_TRUSTED};
 use crate::authz::AuthorityTrust;
 use crate::operations::mutation::{Applied, Failure};
@@ -37,42 +37,6 @@ pub const TRUST_RUN: &str = "authority.trust.run";
 const MAX_REASON_BYTES: usize = 256;
 /// How the plan names "no identity trusted yet".
 const NONE: &str = "none";
-
-/// `POST /host/v1/authority/trust/plan`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanAuthorityTrust {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The first fingerprint of the Authority Plane's Host identity to trust.
-    pub identity: String,
-    /// Why: printable text of 1 to 256 bytes, kept in the audit.
-    pub reason: String,
-}
-
-/// `POST /host/v1/authority/trust/run`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunAuthorityTrust {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The receipt the plan step answered.
-    pub receipt: String,
-}
-
-/// What a run answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorityTrusted {
-    pub receipt: Receipt,
-    /// The fingerprint the Host trusts from now on.
-    pub identity: String,
-    /// The one it trusted before, when it trusted one.
-    pub previous: Option<String>,
-}
 
 /// What a plan holds as its target: the fingerprint, and the one trusted when it was made, which
 /// the run finds again or refuses, so no plan replaces an identity it was not made against.

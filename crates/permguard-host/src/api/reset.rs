@@ -19,15 +19,15 @@
 //! The process signs nothing more and serves the new identity after a restart.
 
 use permguard_core::BoxFuture;
-use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{HostId, host_id};
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::host::{
+    IdentityResetDone, IdentityResetPlan, PlanIdentityReset, ResetEnded, ResetMembership,
+    ResetOrphaned, RunIdentityReset,
+};
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::members::SpaceView;
-use super::{HostApi, Mutation, Receipt, Refusal};
+use super::{HostApi, Mutation, Refusal};
 use super::{rfc3339, unreachable_reconciliation};
 use crate::identity::reset::{AUDIT_RESET, AUDIT_RESET_PLANNED, RESET_PLAN, RESET_RUN};
 use crate::identity::{self, IdentityError};
@@ -61,103 +61,6 @@ impl Mode {
             Self::Emergency => "emergency",
         }
     }
-}
-
-/// `POST /host/v1/identity/reset/plan`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanIdentityReset {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// `normal` or `emergency`.
-    pub mode: String,
-    /// Why, printable: kept in the audit.
-    pub reason: String,
-}
-
-/// One live membership, as a reset plan names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResetMembership {
-    pub membership_id: String,
-    /// This Host's role in it.
-    pub role: String,
-    pub status: String,
-    /// The other Host.
-    pub peer: SpaceView,
-    /// Where the coordinator is, for a membership this Host is a member of.
-    pub address: Option<String>,
-    /// `revoke_remote`, `revoke_local` or `reject_local`.
-    pub step: String,
-}
-
-/// What a reset plan answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityResetPlan {
-    pub plan_id: String,
-    /// What the plan changes, `sha256:<hex>`: what each approval names (WP-3.9).
-    pub plan_digest: String,
-    /// RFC 3339: when the plan can no longer be run.
-    pub expires: String,
-    /// The identity epoch the plan was made at.
-    pub revision: u64,
-    pub mode: String,
-    pub memberships: Vec<ResetMembership>,
-    /// The receipt the run presents, COSE_Sign1 `permguard.operation.plan.v1`, base64url.
-    pub receipt: String,
-    /// How many principals other than the planner must approve it before it runs.
-    pub approvals_required: u64,
-}
-
-/// `POST /host/v1/identity/reset/run`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunIdentityReset {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The receipt the plan step answered.
-    pub receipt: String,
-}
-
-/// A membership the reset ended, with its last manifest: a coordinator's revocation receipt, or
-/// the manifest this Host issued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResetEnded {
-    pub membership_id: String,
-    pub role: String,
-    pub status: String,
-    pub epoch: u64,
-    /// COSE_Sign1 `permguard.membership.manifest.v1`, base64url.
-    pub manifest: Option<String>,
-}
-
-/// A membership the reset left `orphaned`: its coordinator revokes it out of band.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResetOrphaned {
-    pub membership_id: String,
-    pub coordinator: SpaceView,
-    pub address: Option<String>,
-}
-
-/// What a reset run answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityResetDone {
-    pub receipt: Receipt,
-    #[serde(with = "host_id::hyphenated")]
-    pub old_host_id: HostId,
-    #[serde(with = "host_id::hyphenated")]
-    pub host_id: HostId,
-    /// The new identity's first fingerprint: what peers pin.
-    pub fingerprint: String,
-    /// The new identity's external witness, for `host.identity.witness`.
-    pub witness: String,
-    pub ended: Vec<ResetEnded>,
-    pub orphaned: Vec<ResetOrphaned>,
-    /// Always true: the process serves the new identity after a restart.
-    pub restart_required: bool,
 }
 
 fn invalid(detail: impl Into<String>) -> Refusal {

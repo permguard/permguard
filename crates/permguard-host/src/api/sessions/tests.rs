@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host_core::operations::host::PeerSessionsView;
 use std::sync::Arc;
 
 use super::*;

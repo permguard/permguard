@@ -1884,7 +1884,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
             client
                 .verify_member(
                     "0198f2aa-0000-7000-8000-000000000002",
-                    &permguard_host::api::members::VerifyMember {
+                    &permguard_host_core::operations::membership::VerifyMember {
                         idempotency: permguard_core::idempotency::Idempotency::keyed(
                             "transport-verify".to_owned(),
                         ),
@@ -1993,8 +1993,9 @@ impl permguard_core::authz::Authenticator for Bearers {
 /// An Operations API over its own volume, served on a TLS listener with [`Bearers`].
 fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_host::api::{Assurance, Composition, Effective, HostApi};
+    use permguard_host::api::{Composition, HostApi};
     use permguard_host::authz::Authorization;
+    use permguard_host_core::operations::host::{Assurance, Effective};
     use permguard_host_core::storage::volume::Volume;
 
     let volume =

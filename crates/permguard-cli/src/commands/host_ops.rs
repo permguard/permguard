@@ -14,9 +14,10 @@ use std::process::ExitCode;
 use permguard_client::host::Operations;
 use permguard_core::codes;
 use permguard_core::identifier::Uuid;
-use permguard_host::api::audit::{AuditCheckpointQuery, AuditExportQuery, AuditQuery};
-use permguard_host::api::keys::{KeyBundleQuery, PlanKeyRevoke, RotateRing, RunKeyRevoke};
-use permguard_host::api::plans::ApprovePlan;
+use permguard_host_core::operations::host::{
+    ApprovePlan, AuditCheckpointQuery, AuditExportQuery, AuditQuery, KeyBundleQuery, PlanKeyRevoke,
+    RotateRing, RunKeyRevoke,
+};
 use serde::Serialize;
 
 use super::host::{Reserved, idempotency, online_host_about, read_json, render_json, rooted_file};
@@ -60,9 +61,9 @@ fn fill(reserved: Reserved, value: &impl Serialize) -> Result<(), Failure> {
 #[derive(Serialize)]
 struct RingShown {
     #[serde(flatten)]
-    published: permguard_host::api::keys::RingView,
+    published: permguard_host_core::operations::host::RingView,
     /// `null` when the caller holds no `keys.read`.
-    states: Option<permguard_host::api::keys::RingKeyStates>,
+    states: Option<permguard_host_core::operations::host::RingKeyStates>,
 }
 
 /// `permguard host keys …`.
@@ -135,7 +136,7 @@ pub(super) fn keys(
                 render_json(&planned, globals, trace)?;
             }
             KeyRevokeAction::Run { ring, confirm_file } => {
-                let plan: permguard_host::api::Planned =
+                let plan: permguard_host_core::operations::host::Planned =
                     read_json(&rooted_file(globals, &confirm_file), "key revocation plan")?;
                 let revoked = host
                     .run_key_revoke(
@@ -249,7 +250,7 @@ struct AuditExportFile {
     class: String,
     resource: String,
     frontier: u64,
-    pages: Vec<permguard_host::api::audit::AuditExportPage>,
+    pages: Vec<permguard_host_core::operations::host::AuditExportPage>,
 }
 
 /// What `audit export` prints once the file is written.
@@ -320,7 +321,7 @@ pub(super) fn audit(
             let taken = host
                 .audit_checkpoint(
                     &class,
-                    &permguard_host::api::audit::AuditCheckpointRequest { resource },
+                    &permguard_host_core::operations::host::AuditCheckpointRequest { resource },
                 )
                 .map_err(failed)?;
             if let Some(reserved) = reserved {
@@ -469,7 +470,7 @@ pub(super) fn credentials(
 /// What `host credential show` prints.
 #[derive(Debug, serde::Serialize)]
 #[serde(transparent)]
-struct CredentialsReport(permguard_host::api::identity::CredentialsView);
+struct CredentialsReport(permguard_host_core::operations::host::CredentialsView);
 
 impl crate::output::Report for CredentialsReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
@@ -590,7 +591,7 @@ pub(super) fn authority(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use crate::args::HostAuthorityAction;
-    use permguard_host::api::authority::PlanAuthorityTrust;
+    use permguard_host_core::operations::host::PlanAuthorityTrust;
 
     let HostAuthorityAction::Trust {
         identity,
@@ -683,7 +684,7 @@ const APPROVAL_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 fn own_trust_plan(
     host: &dyn permguard_client::host::Host,
     identity: &str,
-) -> Result<Option<permguard_host::api::plans::PlanView>, Failure> {
+) -> Result<Option<permguard_host_core::operations::host::PlanView>, Failure> {
     Ok(host
         .plans(None)
         .map_err(failed)?
@@ -705,7 +706,7 @@ fn run_trust(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let trusted = host
-        .run_authority_trust(&permguard_host::api::authority::RunAuthorityTrust {
+        .run_authority_trust(&permguard_host_core::operations::host::RunAuthorityTrust {
             idempotency: idempotency(),
             receipt,
         })
@@ -749,13 +750,15 @@ pub(super) fn imports(
                 },
         } => {
             let accepted = host
-                .accept_import_gaps(&permguard_host::api::imports::AcceptImportGaps {
-                    idempotency: idempotency(),
-                    resource,
-                    origin,
-                    run,
-                    reason,
-                })
+                .accept_import_gaps(
+                    &permguard_host_core::operations::membership::AcceptImportGaps {
+                        idempotency: idempotency(),
+                        resource,
+                        origin,
+                        run,
+                        reason,
+                    },
+                )
                 .map_err(failed)?;
             render_json(&accepted, globals, trace)?;
         }
@@ -769,7 +772,7 @@ struct BackupPreparedOut {
     operation_id: String,
     manifest: String,
     expires_at: String,
-    receipt: permguard_host::api::Receipt,
+    receipt: permguard_host_core::operations::host::Receipt,
     token_out: String,
 }
 
@@ -800,7 +803,7 @@ pub(super) fn backup(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use crate::args::HostBackupAction;
-    use permguard_host::api::backups::{AbortBackup, FinalizeBackup};
+    use permguard_host_core::operations::host::{AbortBackup, FinalizeBackup};
 
     let host = online_host_about(globals, trace, about.resource())?;
     match action {
@@ -866,7 +869,7 @@ pub fn gc_command(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use crate::args::{GcAction, GcObjectsAction, GcTenantAction};
-    use permguard_host::api::gc::{GcPlanned, PlanGc, RunGc};
+    use permguard_host_core::operations::host::{GcPlanned, PlanGc, RunGc};
 
     let about = super::host::About::parse(None, space)?;
     let host = online_host_about(globals, trace, about.resource())?;
@@ -1027,7 +1030,7 @@ struct EvidenceStream {
     /// `anchors` with `held: false` is a ledger the Host does not hold, not one without anchors.
     held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    anchors: Option<permguard_host::api::streams::AnchorList>,
+    anchors: Option<permguard_host_core::operations::streams::AnchorList>,
 }
 
 /// What `evidence anchors` prints.
@@ -1153,7 +1156,7 @@ pub fn evidence_command(
 fn write_checkpoints(
     globals: &Globals,
     out: &std::path::Path,
-    held: &permguard_host::api::audit::AuditCheckpoints,
+    held: &permguard_host_core::operations::host::AuditCheckpoints,
 ) -> Result<(), Failure> {
     let out = globals.workdir.join(out);
     std::fs::create_dir(&out).map_err(|error| {
@@ -1184,11 +1187,10 @@ mod tests {
     use std::cell::RefCell;
 
     use permguard_client::Failure as ClientFailure;
-    use permguard_host::api::Planned;
-    use permguard_host::api::audit::{AuditCheckpoints, AuditExportPage, AuditRecordPage};
-    use permguard_host::api::config::Effective;
-    use permguard_host::api::keys::{KeyBundlePage, KeyRevoked, RingRotated, RingView, Rings};
-    use permguard_host::api::plans::{PlanApproved, PlanList};
+    use permguard_host_core::operations::host::{
+        AuditCheckpoints, AuditExportPage, AuditRecordPage, Effective, KeyBundlePage, KeyRevoked,
+        PlanApproved, PlanList, Planned, RingRotated, RingView, Rings,
+    };
 
     use super::*;
 
@@ -1264,7 +1266,7 @@ mod tests {
         fn ring_key_states(
             &self,
             _: &str,
-        ) -> Result<permguard_host::api::keys::RingKeyStates, ClientFailure> {
+        ) -> Result<permguard_host_core::operations::host::RingKeyStates, ClientFailure> {
             unreachable!()
         }
         fn rotate_ring(&self, _: &str, _: &RotateRing) -> Result<RingRotated, ClientFailure> {
@@ -1289,8 +1291,9 @@ mod tests {
         fn audit_checkpoint(
             &self,
             _: &str,
-            _: &permguard_host::api::audit::AuditCheckpointRequest,
-        ) -> Result<permguard_host::api::audit::AuditCheckpointTaken, ClientFailure> {
+            _: &permguard_host_core::operations::host::AuditCheckpointRequest,
+        ) -> Result<permguard_host_core::operations::host::AuditCheckpointTaken, ClientFailure>
+        {
             unreachable!()
         }
         fn effective_config(&self) -> Result<Effective, ClientFailure> {
@@ -1304,36 +1307,38 @@ mod tests {
         }
         fn prepare_backup(
             &self,
-        ) -> Result<permguard_host::api::backups::BackupPrepared, ClientFailure> {
+        ) -> Result<permguard_host_core::operations::host::BackupPrepared, ClientFailure> {
             unreachable!()
         }
         fn finalize_backup(
             &self,
-            _: &permguard_host::api::backups::FinalizeBackup,
-        ) -> Result<permguard_host::api::backups::BackupEnded, ClientFailure> {
+            _: &permguard_host_core::operations::host::FinalizeBackup,
+        ) -> Result<permguard_host_core::operations::host::BackupEnded, ClientFailure> {
             unreachable!()
         }
         fn abort_backup(
             &self,
-            _: &permguard_host::api::backups::AbortBackup,
-        ) -> Result<permguard_host::api::backups::BackupEnded, ClientFailure> {
+            _: &permguard_host_core::operations::host::AbortBackup,
+        ) -> Result<permguard_host_core::operations::host::BackupEnded, ClientFailure> {
             unreachable!()
         }
-        fn backups(&self) -> Result<permguard_host::api::backups::BackupList, ClientFailure> {
+        fn backups(
+            &self,
+        ) -> Result<permguard_host_core::operations::host::BackupList, ClientFailure> {
             unreachable!()
         }
         fn plan_gc(
             &self,
             _: &str,
-            _: &permguard_host::api::gc::PlanGc,
-        ) -> Result<permguard_host::api::gc::GcPlanned, ClientFailure> {
+            _: &permguard_host_core::operations::host::PlanGc,
+        ) -> Result<permguard_host_core::operations::host::GcPlanned, ClientFailure> {
             unreachable!()
         }
         fn run_gc(
             &self,
             _: &str,
-            _: &permguard_host::api::gc::RunGc,
-        ) -> Result<permguard_host::api::gc::GcRan, ClientFailure> {
+            _: &permguard_host_core::operations::host::RunGc,
+        ) -> Result<permguard_host_core::operations::host::GcRan, ClientFailure> {
             unreachable!()
         }
     }

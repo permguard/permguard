@@ -4,6 +4,9 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::encoding::hex;
+use permguard_host_core::operations::host::{
+    KeyBundleQuery, PlanKeyRevoke, RingKeyStates, RotateRing, RunKeyRevoke,
+};
 use std::sync::Arc;
 
 use super::*;
@@ -559,7 +562,7 @@ async fn a_frontier_is_the_hosts_signed_manifest_and_a_superseded_identity_key_b
     let identity_epoch = api.keys.identity().expect("open").epoch();
     api.rotate_identity(
         &admin(),
-        crate::api::RotateIdentity {
+        permguard_host_core::operations::host::RotateIdentity {
             idempotency: permguard_core::idempotency::Idempotency::keyed("i1".to_owned()),
             expected_epoch: identity_epoch,
         },

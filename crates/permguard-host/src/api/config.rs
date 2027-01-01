@@ -8,33 +8,12 @@
 //! static configuration is revision `0`; a dynamic journal of revisions arrives with the
 //! configuration packages, and until then `/config/revisions` is `not_served_yet`.
 
-use serde::{Deserialize, Serialize};
-
 use permguard_core::authz::{Actor, operations};
 use permguard_core::config::{EffectiveSetting, SettingOrigin};
 use permguard_core::redact::MASK;
+use permguard_host_core::operations::host::{Effective, Setting};
 
 use super::{HostApi, Refusal};
-
-/// One effective setting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Setting {
-    /// The setting's key, as the environment spells it.
-    pub key: String,
-    /// Its value in force, or the mask when the key names a secret; `null` when unset with no
-    /// default.
-    pub value: Option<String>,
-    /// Whether `value` is the mask.
-    pub masked: bool,
-    /// `default` (the image's), `file`, `environment` or `command_line`.
-    pub origin: String,
-    /// `startup` (varies per instance) or `static` (one file for every instance).
-    pub class: String,
-    /// What the setting does not do, where its name says more than it bounds (BUG-0215); absent
-    /// for most.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
 
 /// The note a setting carries in the effective configuration: what it does not do, where its
 /// name says more than it bounds.
@@ -49,65 +28,32 @@ pub fn note_of(key: &str) -> Option<&'static str> {
     }
 }
 
-/// One `host.authz.public` grant in force: what anybody may do without a credential (BUG-0202).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicGrant {
-    /// The operations granted, each a registered operation.
-    pub operations: Vec<String>,
-    /// The resources granted on, as the configuration spells the selector.
-    pub selector: String,
-    /// The resource types granted on; `*` for any.
-    pub resource_types: Vec<String>,
-}
-
-/// The effective configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Effective {
-    /// `0`: the static configuration this process started with.
-    pub revision: u64,
-    pub settings: Vec<Setting>,
-    /// The public grants in force, empty when every request needs a credential. A structured
-    /// section of the file, with no variable of its own, so it is not among `settings`; the
-    /// assurance block names the relaxations it amounts to. Absent from a Host older than
-    /// it, which read as none.
-    #[serde(default)]
-    pub public_grants: Vec<PublicGrant>,
-}
-
-impl Effective {
-    /// The document with the public grants in force beside the settings.
-    pub fn with_public_grants(mut self, grants: impl IntoIterator<Item = PublicGrant>) -> Self {
-        self.public_grants = grants.into_iter().collect();
-        self
-    }
-
-    /// Builds the document from every setting in force, masking what [`is_secret`] names.
-    pub fn of(settings: impl IntoIterator<Item = EffectiveSetting>) -> Self {
-        Self {
-            revision: 0,
-            public_grants: Vec::new(),
-            settings: settings
-                .into_iter()
-                .map(|setting| {
-                    let masked = is_secret(&setting.key) && setting.value.is_some();
-                    Setting {
-                        value: if masked {
-                            Some(MASK.to_owned())
-                        } else {
-                            setting.value
-                        },
-                        masked,
-                        origin: setting
-                            .origin
-                            .map_or("default", SettingOrigin::as_str)
-                            .to_owned(),
-                        class: setting.class.as_str().to_owned(),
-                        note: note_of(&setting.key).map(str::to_owned),
-                        key: setting.key,
-                    }
-                })
-                .collect(),
-        }
+/// Builds the document from every setting in force, masking what [`is_secret`] names.
+pub fn effective(settings: impl IntoIterator<Item = EffectiveSetting>) -> Effective {
+    Effective {
+        revision: 0,
+        public_grants: Vec::new(),
+        settings: settings
+            .into_iter()
+            .map(|setting| {
+                let masked = is_secret(&setting.key) && setting.value.is_some();
+                Setting {
+                    value: if masked {
+                        Some(MASK.to_owned())
+                    } else {
+                        setting.value
+                    },
+                    masked,
+                    origin: setting
+                        .origin
+                        .map_or("default", SettingOrigin::as_str)
+                        .to_owned(),
+                    class: setting.class.as_str().to_owned(),
+                    note: note_of(&setting.key).map(str::to_owned),
+                    key: setting.key,
+                }
+            })
+            .collect(),
     }
 }
 
@@ -150,6 +96,7 @@ mod tests {
     use super::*;
     use crate::api::testing::{actor, admin, facade};
     use permguard_core::config::SettingClass;
+    use permguard_host_core::operations::host::Setting;
 
     fn setting(key: &str, value: Option<&str>, origin: Option<SettingOrigin>) -> EffectiveSetting {
         EffectiveSetting {
@@ -162,7 +109,7 @@ mod tests {
 
     #[test]
     fn secrets_are_masked_by_key_and_paths_are_not() {
-        let effective = Effective::of([
+        let effective = effective([
             setting(
                 "PERMGUARD_ADMIN_TLS_KEY",
                 Some("tls/server.key"),

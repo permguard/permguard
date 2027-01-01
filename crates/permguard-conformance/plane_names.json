@@ -1108,6 +1108,13 @@
   ],
   "exceptions": [
     {
+      "source": "crates/permguard-host-core/src/operations/membership.rs",
+      "until": "WP-05",
+      "names": {
+        "control_…": 1
+      }
+    },
+    {
       "source": "crates/permguard-host/src/api/members/declared.rs",
       "until": "WP-05",
       "names": {
@@ -1204,7 +1211,7 @@
         "authority planes": 1,
         "control attest": 1,
         "control plane": 4,
-        "control_…": 2,
+        "control_…": 1,
         "data plane": 1,
         "events ship": 2,
         "membership.…": 8,

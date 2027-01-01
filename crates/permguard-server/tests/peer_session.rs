@@ -21,11 +21,12 @@ use std::time::Duration;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{Health, PeerSessionsReport, codes};
 use permguard_host::api::sessions::PeerSessions;
-use permguard_host::api::{Assurance, Composition, Effective, HostApi};
+use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::membership::member::{Connector as _, Target};
 use permguard_host::session::record::Operation;
 use permguard_host::session::{Context, Frame};
+use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
 use permguard_server::host_api::peer::Connection;
 use permguard_transport::Surface;
@@ -41,8 +42,8 @@ use peer::{
 async fn join_under(
     coordinator: &Side,
     member: &Side,
-    grant: &permguard_host::api::members::GrantView,
-) -> permguard_host::api::members::MemberView {
+    grant: &permguard_host_core::operations::membership::GrantView,
+) -> permguard_host_core::operations::membership::MemberView {
     registered(member, coordinator);
     member
         .api
@@ -852,10 +853,10 @@ fn code(refusal: &permguard_core::Refusal) -> &str {
 /// reaches the member on a sync, verified against the coordinator its join proved.
 #[tokio::test]
 async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests() {
-    use permguard_host::api::members::{
+    use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::membership::{
         ApproveMember, ChangeMember, PlanMemberRevoke, RunMemberRevoke, SyncMembership,
     };
-    use permguard_host_core::manifest::Role;
 
     let root = scratch("membership");
     let trusted = Trusted::new();
@@ -1019,9 +1020,9 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
 /// revokes the membership and its revoked manifest is the member's receipt; nothing is orphaned.
 #[tokio::test]
 async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
-    use permguard_host::api::members::ApproveMember;
-    use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::host::{PlanIdentityReset, RunIdentityReset};
+    use permguard_host_core::operations::membership::ApproveMember;
 
     let root = scratch("member-reset");
     let trusted = Trusted::new();
@@ -1074,7 +1075,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .sync_membership(
             &admin(),
             &id,
-            permguard_host::api::members::SyncMembership {
+            permguard_host_core::operations::membership::SyncMembership {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
@@ -1317,7 +1318,7 @@ impl Acting<'_> {
 
 /// A coordinator and a member joined, approved and synced over mutual TLS: the membership id.
 async fn approved_pair(coordinator: &Side, member: &Side) -> String {
-    use permguard_host::api::members::{ApproveMember, SyncMembership};
+    use permguard_host_core::operations::membership::{ApproveMember, SyncMembership};
 
     let grant = granted(coordinator, "plane/data/*", vec![decisions()]).await;
     let id = join_under(coordinator, member, &grant).await.membership_id;
@@ -1388,7 +1389,8 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
     registered(&member, &coordinator);
     async fn joins(
         side: &Side,
-    ) -> Result<Vec<permguard_host::api::members::MemberView>, permguard_core::Refusal> {
+    ) -> Result<Vec<permguard_host_core::operations::membership::MemberView>, permguard_core::Refusal>
+    {
         side.api.join_followed(side.data.plane_id()).await
     }
     // No grant yet: the join answers nothing, and nothing reaches the coordinator.
@@ -1439,7 +1441,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
         .approve_member(
             &admin(),
             &joined.membership_id,
-            permguard_host::api::members::ApproveMember {
+            permguard_host_core::operations::membership::ApproveMember {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
@@ -1471,7 +1473,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
             &admin(),
             &grant.grant_id,
             permguard_host::membership::grants::GrantChange::Revoke,
-            permguard_host::api::members::ChangeGrant {
+            permguard_host_core::operations::membership::ChangeGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 expected_revision: Some(grant.revision),
             },
@@ -1492,13 +1494,13 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
         .api
         .create_grant(
             &admin(),
-            permguard_host::api::members::CreateGrant {
+            permguard_host_core::operations::membership::CreateGrant {
                 idempotency: permguard_core::idempotency::Idempotency::none(),
                 parent: None,
                 prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"
                     .to_owned(),
                 selector: "plane/data/tenant/platform/*".to_owned(),
-                tasks: vec![permguard_host::api::members::TaskView {
+                tasks: vec![permguard_host_core::operations::membership::TaskView {
                     task_id: "decisions-application".to_owned(),
                     selector: "plane/data/tenant/platform/*".to_owned(),
                     ..decisions()
@@ -1528,7 +1530,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
         registered(&instance, &coordinator);
         instances.push(instance);
     }
-    let under = |views: Vec<permguard_host::api::members::MemberView>| {
+    let under = |views: Vec<permguard_host_core::operations::membership::MemberView>| {
         views
             .into_iter()
             .find(|view| view.grant_id == automatic.grant_id)
@@ -1649,8 +1651,8 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
 /// holds it active until it is revoked out of band.
 #[tokio::test]
 async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_emergency_one() {
-    use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::host::{PlanIdentityReset, RunIdentityReset};
 
     let root = scratch("reset-orphan");
     let trusted = Trusted::new();
@@ -1754,9 +1756,9 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
 /// member's boot id and drops it with the connection.
 #[tokio::test]
 async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it() {
-    use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::member::Member;
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::membership::{ApproveMember, SyncMembership};
 
     let root = scratch("task-session");
     let trusted = Trusted::new();
@@ -1995,10 +1997,10 @@ async fn a_member_refuses_a_coordinator_its_published_identity_sources_no_longer
 /// is the Authority Plane's, by the authority's CRL at `/token`: no listener holds a list.
 #[tokio::test]
 async fn an_expired_member_cannot_open_a_task_session() {
-    use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::MembershipError;
     use permguard_host::membership::member::Member;
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::membership::{ApproveMember, SyncMembership};
 
     let root = scratch("expired-member");
     let trusted = Trusted::new();
@@ -2312,8 +2314,8 @@ async fn a_member_keeps_shipping_after_its_rotation_and_its_coordinators_restart
 /// A member ships, rotates its identity and ships again, then its coordinator does as `after`
 /// says and the member ships a third record.
 async fn ships_across_rotations(after: CoordinatorAfter) {
-    use permguard_host::api::identity::RotateIdentity;
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::host::RotateIdentity;
 
     let root = scratch(match after {
         CoordinatorAfter::Rotates => "rotations",
@@ -2797,9 +2799,9 @@ fn replace_of(
     request_id: &str,
     drain_timeout_seconds: Option<u64>,
     abandon_unshipped: bool,
-) -> permguard_host::api::members::ReplaceControl {
+) -> permguard_host_core::operations::membership::ReplaceControl {
     registered(member, coordinator);
-    permguard_host::api::members::ReplaceControl {
+    permguard_host_core::operations::membership::ReplaceControl {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         reason: "moved to another Control Plane".to_owned(),
         drain_timeout_seconds,
@@ -3007,8 +3009,10 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
 /// and nothing recorded is deleted.
 #[tokio::test]
 async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
-    use permguard_host::api::members::{ApproveMember, ReleaseControl, SyncMembership};
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::membership::{
+        ApproveMember, ReleaseControl, SyncMembership,
+    };
 
     let root = scratch("control-release");
     let trusted = Trusted::new();
@@ -3178,8 +3182,8 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
 /// never dials, lists none.
 #[tokio::test]
 async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
-    use permguard_host::api::members::{ApproveMember, SyncMembership, TaskView};
     use permguard_host_core::manifest::Role;
+    use permguard_host_core::operations::membership::{ApproveMember, SyncMembership, TaskView};
 
     let root = scratch("mirror-tasks");
     let trusted = Trusted::new();

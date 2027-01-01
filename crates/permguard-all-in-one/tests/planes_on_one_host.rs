@@ -67,7 +67,7 @@ impl permguard_host::tasks::serving::ServingMembers for Members {
     fn serving_members(
         &self,
         _: &permguard_core::authz::Resource,
-    ) -> Vec<permguard_host::api::members::ServingMemberView> {
+    ) -> Vec<permguard_host_core::operations::membership::ServingMemberView> {
         Vec::new()
     }
 

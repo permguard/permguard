@@ -9,11 +9,11 @@ use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, Uuid};
 use std::sync::Arc;
 
-use permguard_host::api::streams::{
+use permguard_host::streams::Inspect;
+use permguard_host_core::operations::streams::{
     AnchorView, Frontier, ProducerRun, RecordPage, ResourceState, RunAck, RunSigners, StreamView,
     SubscriptionView,
 };
-use permguard_host::streams::Inspect;
 
 use super::super::anchor::{Anchor, anchor_in};
 use super::super::reads::{anchor_view, page_view, span_view};

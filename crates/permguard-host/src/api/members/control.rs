@@ -12,21 +12,22 @@
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended               |
 
 use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{HostId, Uuid, host_id};
+use permguard_core::identifier::{HostId, Uuid};
+use permguard_host_core::operations::membership::{
+    ControlEnded, ControlReleased, ControlReplaced, ReleaseControl, ReplaceControl, StreamAbandoned,
+};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 use permguard_core::authz::{Actor, Principal, operations};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, codes};
 
 use super::{
-    DOMAIN, HostApi, MemberView, MembershipService, Mutation, REVOKE_RUN, Refusal, failure,
-    invalid, refusal_of,
+    DOMAIN, HostApi, MembershipService, Mutation, REVOKE_RUN, Refusal, failure, invalid,
+    member_view, refusal_of,
 };
 use crate::membership::AUDIT_REVOKED;
 use crate::operations::journal::Initiator;
@@ -39,82 +40,6 @@ pub const DRAIN_TIMEOUT_DEFAULT: Duration = Duration::from_secs(60);
 pub const DRAIN_TIMEOUT_MAX: Duration = Duration::from_secs(3600);
 /// How often a draining replace looks again.
 const DRAIN_RETRY: Duration = Duration::from_millis(500);
-
-/// `POST /host/v1/memberships/control/replace`: how the coordinator in force is left before the
-/// space joins the one its configuration names now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReplaceControl {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// Why, recorded with each revocation: printable text of 1 to 256 bytes.
-    pub reason: String,
-    /// How long the ship subscriptions may take to acknowledge their streams' heads: 60 seconds
-    /// unless given, at most 3600.
-    #[serde(default)]
-    pub drain_timeout_seconds: Option<u64>,
-    /// Revokes even when a stream is still behind, its records left in the trail.
-    #[serde(default)]
-    pub abandon_unshipped: bool,
-    /// The identifier of the space whose coordinator is replaced: wanted on a Host where several
-    /// spaces follow a Control Plane, and that space's own when given on any other.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space: Option<String>,
-}
-
-/// `POST /host/v1/memberships/control/release`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseControl {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// Why, recorded with each revocation: printable text of 1 to 256 bytes.
-    pub reason: String,
-}
-
-/// A `control` membership a replace or a release ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlEnded {
-    pub membership_id: String,
-    /// The coordinator's `host_id`.
-    #[serde(with = "host_id::hyphenated")]
-    pub coordinator: HostId,
-    /// `revoked`, its coordinator acknowledging, or `orphaned`, ended here alone.
-    pub status: String,
-    /// How far its revocation went (Management APIs).
-    pub answer: super::ManagementAnswer,
-}
-
-/// A stream a replace left behind its subscriptions, `abandon_unshipped` asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamAbandoned {
-    /// `<plane>/<type>`.
-    pub stream: String,
-    pub resource: String,
-    pub tail: u64,
-    /// What the subscriptions acknowledged through.
-    pub acknowledged_through: u64,
-}
-
-/// What a replace did.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ControlReplaced {
-    pub ended: Vec<ControlEnded>,
-    pub abandoned: Vec<StreamAbandoned>,
-    /// The memberships joined with the new coordinator, one under each grant there that admits
-    /// the space.
-    pub joined: Vec<MemberView>,
-}
-
-/// What a release did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlReleased {
-    pub ended: Vec<ControlEnded>,
-}
 
 /// What a Data Plane's space dropped of the cluster it left, at start (`req1-iam-community.md`
 /// Moving a Data Plane to another cluster, step 5).
@@ -465,7 +390,7 @@ impl HostApi {
         let viewing = self.viewing(memberships);
         let joined = joined
             .iter()
-            .map(|held| MemberView::of(held, &viewing))
+            .map(|held| member_view(held, &viewing))
             .collect();
         Ok(ControlReplaced {
             ended,
@@ -700,8 +625,8 @@ impl HostApi {
                 Ok(Applied {
                     revision: held.revision,
                     target: Some(text.clone()),
-                    value: super::MemberChanged {
-                        answer: super::ManagementAnswer::committed(
+                    value: permguard_host_core::operations::membership::MemberChanged {
+                        answer: super::grants::committed(
                             applying.operation_id().to_string(),
                             held.revision,
                         ),

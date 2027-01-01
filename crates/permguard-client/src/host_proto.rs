@@ -9,13 +9,13 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::{HostId, Uuid, ZoneId};
-use permguard_host::api::members::{
+use permguard_host_core::operations::host::{AuditReference, Planned, Receipt};
+use permguard_host_core::operations::membership::{
     AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, ManagementAnswer,
     MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
     RequirementView, SessionView, SpaceView, TaskObservedView, TaskView, ZoneReceiptView,
     ZoneTupleView,
 };
-use permguard_host::api::{AuditReference, Planned, Receipt};
 
 use crate::grpc::id_of;
 use crate::host_v1 as proto;
@@ -197,14 +197,14 @@ pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
         kind: member.kind,
         control_state: member.control_state,
         coordinator_address: member.coordinator_address,
-        authority: member
-            .authority
-            .map(|authority| permguard_host::api::members::AuthorityView {
+        authority: member.authority.map(|authority| {
+            permguard_host_core::operations::membership::AuthorityView {
                 issuer: authority.issuer,
-            }),
+            }
+        }),
         authority_mismatch: member.authority_mismatch,
         member_endpoints: member.member_endpoints.map(|endpoints| {
-            permguard_host::api::members::MemberEndpointsView {
+            permguard_host_core::operations::membership::MemberEndpointsView {
                 admin: endpoints.admin,
                 telemetry: endpoints.telemetry,
                 reported_at: endpoints.reported_at,
@@ -213,12 +213,14 @@ pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
         task_leases: member
             .task_leases
             .into_iter()
-            .map(|lease| permguard_host::api::members::TaskLeaseView {
-                task_id: lease.task_id,
-                state: lease.state,
-                lease_expires_at: lease.lease_expires_at,
-                grace_until: lease.grace_until,
-            })
+            .map(
+                |lease| permguard_host_core::operations::membership::TaskLeaseView {
+                    task_id: lease.task_id,
+                    state: lease.state,
+                    lease_expires_at: lease.lease_expires_at,
+                    grace_until: lease.grace_until,
+                },
+            )
             .collect(),
         task_progress: member
             .task_progress
@@ -290,8 +292,8 @@ pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
 /// A `control` membership a replace or a release ended, as the facade answers it.
 pub(crate) fn ended_in(
     ended: proto::ControlEnded,
-) -> Result<permguard_host::api::members::ControlEnded, Failure> {
-    Ok(permguard_host::api::members::ControlEnded {
+) -> Result<permguard_host_core::operations::membership::ControlEnded, Failure> {
+    Ok(permguard_host_core::operations::membership::ControlEnded {
         membership_id: ended.membership_id,
         coordinator: id_of(
             "a coordinator",

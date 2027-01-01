@@ -3,16 +3,19 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host_core::operations::host::{
+    IdentityResetPlan, PlanIdentityReset, RunIdentityReset,
+};
 use std::sync::Arc;
 
 use super::*;
 use crate::api::members::tests::{enrolled, task_view};
-use crate::api::members::{ApproveMember, TaskView};
 use crate::api::testing::{admin, change_side, reopen, scratch};
 use crate::membership::record::Pending;
 use crate::membership::tests::{Host, decisions};
 use crate::operations::mutation::Applying;
 use permguard_core::identifier::Uuid;
+use permguard_host_core::operations::membership::{ApproveMember, TaskView};
 use permguard_host_core::rings::HOST_OPERATIONS;
 
 fn code(refusal: &Refusal) -> &str {
@@ -268,7 +271,7 @@ async fn a_reset_plan_is_refused_without_its_grant_or_with_an_unknown_mode() {
 /// (WP-3.9).
 #[tokio::test]
 async fn under_dual_control_a_reset_runs_once_another_operator_approved_it() {
-    use crate::api::plans::ApprovePlan;
+    use permguard_host_core::operations::host::ApprovePlan;
 
     const SECOND: &str = "spiffe://acme/operators/second";
     let root = scratch("reset-dual");
@@ -647,7 +650,7 @@ async fn a_reset_seals_and_closes_the_streams_before_its_rings_retire() {
 /// revoked there. A coordinator answering as another Host is refused naming the way out.
 #[tokio::test]
 async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
-    use crate::api::members::{PlanMemberRevoke, RunMemberRevoke};
+    use permguard_host_core::operations::membership::{PlanMemberRevoke, RunMemberRevoke};
 
     let root = scratch("member-orphan");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);

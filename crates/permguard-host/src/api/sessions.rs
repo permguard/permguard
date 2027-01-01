@@ -11,9 +11,8 @@
 //! before any space reads a frame. The REST `sessions` routes are refused: a session is bound to
 //! one connection and never runs as stateless requests.
 
+use permguard_host_core::operations::host::PeerSessionsView;
 use std::sync::Arc;
-
-use serde::{Deserialize, Serialize};
 
 use permguard_core::api::ErrorClass;
 use permguard_core::authz::Actor;
@@ -23,23 +22,6 @@ use super::{HostApi, Refusal};
 use crate::membership::registrations::ControlRegistrations;
 use crate::registration::keys::CredentialKey;
 use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
-
-/// Whether the listener serves peer sessions, as `GET /host/v1/status` answers it: `reason` is
-/// always present, `null` when there is nothing to say.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerSessionsView {
-    pub served: bool,
-    pub reason: Option<String>,
-}
-
-impl From<PeerSessionsReport> for PeerSessionsView {
-    fn from(report: PeerSessionsReport) -> Self {
-        Self {
-            served: report.served,
-            reason: report.reason.map(str::to_owned),
-        }
-    }
-}
 
 /// What the composition hands the facade for membership sessions and registrations.
 #[derive(Clone)]

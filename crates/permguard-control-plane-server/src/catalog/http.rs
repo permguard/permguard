@@ -2557,7 +2557,7 @@ mod tests {
     /// here because this is the only place that sees all three.
     /// A member serving a ledger, with every optional member when `full`.
     fn serving_member(full: bool) -> super::super::serving::ServingMember {
-        use permguard_host::api::members::{
+        use permguard_host_core::operations::membership::{
             AssuranceView, ClaimView, ServingMemberView, ServingProgressView,
         };
         ServingMemberView {
@@ -2814,18 +2814,20 @@ mod tests {
             fn serving_members(
                 &self,
                 resource: &permguard_core::authz::Resource,
-            ) -> Vec<permguard_host::api::members::ServingMemberView> {
+            ) -> Vec<permguard_host_core::operations::membership::ServingMemberView> {
                 *self.0.lock().expect("lock") = Some(resource.clone());
-                vec![permguard_host::api::members::ServingMemberView {
-                    host_id: HostId::from_bytes([0x12; 16]),
-                    membership_id: "membership".to_owned(),
-                    task_id: "mirror".to_owned(),
-                    declared_assurance: "production".to_owned(),
-                    assurance_binding_status: None,
-                    lease_state: "live".to_owned(),
-                    last_session_at: Some("2027-01-15T00:00:20Z".to_owned()),
-                    progress: None,
-                }]
+                vec![
+                    permguard_host_core::operations::membership::ServingMemberView {
+                        host_id: HostId::from_bytes([0x12; 16]),
+                        membership_id: "membership".to_owned(),
+                        task_id: "mirror".to_owned(),
+                        declared_assurance: "production".to_owned(),
+                        assurance_binding_status: None,
+                        lease_state: "live".to_owned(),
+                        last_session_at: Some("2027-01-15T00:00:20Z".to_owned()),
+                        progress: None,
+                    },
+                ]
             }
         }
 

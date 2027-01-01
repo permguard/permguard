@@ -3,10 +3,11 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_core::idempotency::Idempotency;
+use permguard_host_core::operations::host::{ApprovePlan, PlanAuthorityTrust, RunAuthorityTrust};
 use std::sync::Arc;
 
 use super::*;
-use crate::api::plans::ApprovePlan;
 use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratch};
 use crate::keys::ring::testing::CONTROL_ATTEST;
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -212,12 +213,13 @@ fn numbers(trail: &Recording, action: &str) -> Vec<(String, u64, u64)> {
 /// refused mutation none either.
 #[tokio::test]
 async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order() {
-    use crate::api::identity::RotateIdentity;
-    use crate::api::keys::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
     use crate::audit::AUDIT_AUTHORITY_TRUST_PLANNED;
     use crate::identity::AUDIT_ROTATED as IDENTITY_ROTATED;
     use crate::keys::ring::{AUDIT_REVOKE_PLANNED, AUDIT_ROTATED};
     use crate::restore::host::{REVOKED, TRUSTED};
+    use permguard_host_core::operations::host::{
+        PlanKeyRevoke, RotateIdentity, RotateRing, RunKeyRevoke,
+    };
 
     let (api, _, trail) = facade("security-seq-host", false);
     let host = permguard_host_core::ids::PlaneId::HOST.to_string();

@@ -5,12 +5,14 @@
 
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, Kind, LedgerId, PermguardId, ZoneId};
+use permguard_host_core::operations::host::{
+    AbortBackup, BackupPrepared, FinalizeBackup, KeyBundleQuery, PrepareBackup,
+};
 use std::time::Duration;
 
 use permguard_objects::cose::Sign1;
 
 use super::*;
-use crate::api::keys::KeyBundleQuery;
 use crate::api::testing::{Recording, actor, admin, reopen_with, scratch};
 use crate::operations::backup::{Consistency, SnapshotManifest};
 use crate::spaces::rules::PlaneRules;
@@ -103,10 +105,10 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
 async fn mutate(
     api: &HostApi,
     request_id: &str,
-) -> Result<crate::api::members::GrantChanged, Refusal> {
+) -> Result<permguard_host_core::operations::membership::GrantChanged, Refusal> {
     api.create_grant(
         &admin(),
-        crate::api::members::CreateGrant {
+        permguard_host_core::operations::membership::CreateGrant {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             parent: None,
             prefix: "permguard://cluster.local/global/local-region/platform/data-plane/".to_owned(),
@@ -1043,7 +1045,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
 /// WP-7.8: a manifest whose `host.operations` key the bundle revokes verifies nothing.
 #[tokio::test]
 async fn a_manifest_under_a_revoked_key_is_refused() {
-    use crate::api::keys::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
+    use permguard_host_core::operations::host::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
 
     let (api, root, _) = backed("backup-revoked", None);
     let prepared = api
@@ -1134,9 +1136,9 @@ async fn a_prepare_that_outlasts_its_barrier_is_aborted() {
 /// another protected type, or one under a revoked key is refused.
 #[tokio::test]
 async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
-    use crate::api::keys::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
     use crate::composition::Payload as _;
     use crate::exports::{self, ExportedLedger, Manifest};
+    use permguard_host_core::operations::host::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
 
     let (api, _root, _) = backed("export-verify", None);
     let host_id = api.keys.identity().expect("the identity").host_id();

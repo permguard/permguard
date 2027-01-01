@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::planes::settings::FollowedControl;
-use permguard_host::api::{Assurance, Effective, HostApi, Replay};
+use permguard_host::api::{HostApi, Replay};
 use permguard_host::backend::Shared;
 use permguard_host::composition::{ArrivalsRelayed, Backend, Declaration, StreamShipping};
 use permguard_host::membership::appraisal::Appraisal;
@@ -25,6 +25,7 @@ use permguard_host::streams::Served as Streams;
 use permguard_host::tasks::contracts::Contracts;
 use permguard_host::tasks::watch::{Hub, Relayed};
 use permguard_host_core::ids::PlaneId;
+use permguard_host_core::operations::host::Assurance;
 
 use super::super::Composition;
 use super::super::capabilities::Capabilities;
@@ -282,17 +283,14 @@ fn operations_api(
         assurance: Assurance::of(&config.assurance().report(&config.relaxations_in_force())),
         // The settings, and the public grants beside them (BUG-0202): a structured section
         // with no variable, read from the file the authorization was built from.
-        effective: Effective::of(config.effective_settings()).with_public_grants(
-            context
-                .authority
-                .public
-                .iter()
-                .map(|grant| permguard_host::api::config::PublicGrant {
+        effective: permguard_host::api::config::effective(config.effective_settings())
+            .with_public_grants(context.authority.public.iter().map(|grant| {
+                permguard_host_core::operations::host::PublicGrant {
                     operations: grant.operations.clone(),
                     selector: grant.selector.to_string(),
                     resource_types: grant.resource_types.clone(),
-                }),
-        ),
+                }
+            })),
         // The trail every Operations API mutation is recorded in, as the audit routes name
         // it (BUG-0095): never the name of the sink.
         trail: format!(

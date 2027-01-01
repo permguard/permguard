@@ -10,14 +10,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::HostId;
 use tonic::{Request, Response, Status};
 
-use permguard_host::api::members::{
+use permguard_host::membership::grants::GrantChange;
+use permguard_host_core::operations::membership::{
     AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, ChangeGrant,
     ChangeMember, ChangeMemberRecord, ControlEnded, CreateGrant, EvidenceView, GrantChanged,
     GrantView, LeasePolicyView, LimitsView, ManagementAnswer, MemberChanged, MemberView,
     NarrowView, PlanMemberRevoke, ReleaseControl, ReplaceControl, RevokeBinding, RunMemberRevoke,
     SyncMembership, TaskView, VerifyMember,
 };
-use permguard_host::membership::grants::GrantChange;
 
 use super::super::v1;
 use super::super::v1::grant_service_server::GrantService;
@@ -95,7 +95,9 @@ fn lease_out(policy: LeasePolicyView) -> v1::LeasePolicy {
     }
 }
 
-pub(super) fn space_out(space: permguard_host::api::members::SpaceView) -> v1::MembershipSpace {
+pub(super) fn space_out(
+    space: permguard_host_core::operations::membership::SpaceView,
+) -> v1::MembershipSpace {
     v1::MembershipSpace {
         host_id: space.host_id.hyphenated(),
         epoch: space.epoch,
@@ -538,7 +540,7 @@ impl MembershipService for Served {
             .awaited(move |api| async move {
                 api.accept_import_gaps(
                     &actor,
-                    permguard_host::api::imports::AcceptImportGaps {
+                    permguard_host_core::operations::membership::AcceptImportGaps {
                         idempotency,
                         resource: asked.resource,
                         origin: asked.origin,
@@ -1023,7 +1025,9 @@ impl GrantService for Served {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::api::members::{AppraisalView, ClaimView, RequirementView, SpaceView};
+    use permguard_host_core::operations::membership::{
+        AppraisalView, ClaimView, RequirementView, SpaceView,
+    };
 
     use super::*;
     use permguard_core::identifier::HostId;
@@ -1079,13 +1083,13 @@ mod tests {
             authority_mismatch: None,
             member_endpoints: None,
             task_leases: vec![
-                permguard_host::api::members::TaskLeaseView {
+                permguard_host_core::operations::membership::TaskLeaseView {
                     task_id: "policy-mirror".to_owned(),
                     state: "grace".to_owned(),
                     lease_expires_at: Some("2027-01-01T00:00:30Z".to_owned()),
                     grace_until: Some("2027-01-01T00:01:00Z".to_owned()),
                 },
-                permguard_host::api::members::TaskLeaseView {
+                permguard_host_core::operations::membership::TaskLeaseView {
                     task_id: "decisions".to_owned(),
                     state: "unleased".to_owned(),
                     lease_expires_at: None,

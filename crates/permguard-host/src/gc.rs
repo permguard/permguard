@@ -13,10 +13,9 @@
 //! | `objects` | Control Plane | `gc.objects`      | the objects no ref, pin, hold or grace keeps       |
 //! | `tenant`  | Control Plane | `gc.tenant`       | a deleted tenant's data, leaving its tombstone     |
 
+use permguard_host_core::operations::host::Report;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-
-use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::Resource;
 use permguard_core::identifier::PermguardId;
@@ -43,44 +42,6 @@ pub fn plan_operation(job: &str) -> Option<&'static str> {
         TENANT => Some(plan::GC_TENANT),
         _ => None,
     }
-}
-
-/// Objects a sweep kept for one reason.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Kept {
-    /// `reachable`, `pinned`, `grace`, `held` or `bound`.
-    pub reason: String,
-    pub count: u64,
-}
-
-/// What a sweep would remove, or removed, in one resource, and what it kept.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    /// The resource, as a grant names it.
-    pub resource: String,
-    /// What the sweep found removable.
-    pub candidates: u64,
-    pub candidate_bytes: u64,
-    /// What it removed: zero for a plan.
-    pub removed: u64,
-    pub removed_bytes: u64,
-    pub kept: Vec<Kept>,
-}
-
-/// What a job's plan or run answers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Report {
-    pub entries: Vec<Entry>,
-    /// The resource a run stopped in at its bound: what a later run removes.
-    #[serde(default)]
-    pub resumes_at: Option<String>,
-    /// The resources the job could not read, and why: nothing of them was removed.
-    #[serde(default)]
-    pub skipped: Vec<String>,
-    /// Resources past [`MAX_ENTRIES`] the report does not list, their counts still in the
-    /// Plane's own record.
-    #[serde(default)]
-    pub omitted: u64,
 }
 
 /// Why a job did not plan or run.
@@ -262,6 +223,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_host_core::operations::host::Report;
 
     struct Nothing;
 

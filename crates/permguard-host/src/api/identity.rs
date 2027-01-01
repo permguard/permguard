@@ -11,110 +11,17 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_core::idempotency::Idempotency;
-use permguard_core::identifier::{HostId, host_id};
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::host::{
+    CredentialView, CredentialsView, IdentityRotated, IdentityVerified, IdentityView,
+    RotateIdentity, VerifyIdentity,
+};
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::{HostApi, Mutation, Receipt, Refusal};
+use super::{HostApi, Mutation, Refusal};
 use crate::identity::{self, Identity, IdentityError};
 use crate::operations::mutation::{Applied, Failure};
-
-/// `GET /host/v1/identity`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityView {
-    #[serde(with = "host_id::hyphenated")]
-    pub host_id: HostId,
-    pub epoch: u64,
-    /// The current identity key's fingerprint.
-    pub fingerprint: String,
-    /// The epoch-1 key's fingerprint, the chain's pin: what `host identity verify --fingerprint`
-    /// names, after a rotation as before it (BUG-0224).
-    pub first_fingerprint: String,
-    /// The signed identity document of the current epoch, COSE_Sign1.
-    pub document: String,
-    /// Every succession record, oldest first, COSE_Sign1 each.
-    pub successions: Vec<String>,
-    /// The epoch-1 public key, the suite's raw bytes: what the first fingerprint pins.
-    pub first_public_key: String,
-    /// The protocol versions this Host speaks.
-    pub protocol_versions: Vec<String>,
-}
-
-/// One space's credential, as `GET /host/v1/credentials` lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialView {
-    /// `host` for the Host's own space, else the space's plane id.
-    pub space: String,
-    /// The identifier its one URI SAN names.
-    pub identifier: String,
-    /// `files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.
-    pub kind: String,
-    /// Where its key is, for `files`: `file`, or the custody that holds it, `pkcs11` or `kms`.
-    pub key: Option<String>,
-    /// Its certificate's issuer: the issuer's common name, else its name whole.
-    pub issuer: Option<String>,
-    /// When its certificate stops being valid, RFC 3339.
-    pub expires: Option<String>,
-    /// The SHA-256 of its certificate, base64url: what a token bound to it names, `x5t#S256`.
-    pub x5t_s256: Option<String>,
-    /// The SPIFFE ID the space takes its SVID by, for `svid`.
-    pub spiffe_id: Option<String>,
-}
-
-/// `GET /host/v1/credentials`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialsView {
-    pub credentials: Vec<CredentialView>,
-}
-
-/// `POST /host/v1/identity/verify`: the Control Plane expected at a Peer API address, proved by
-/// a `prove` session there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VerifyIdentity {
-    pub address: String,
-    /// The Control Plane whose credential and first-contact proof must answer there.
-    pub identifier: String,
-}
-
-/// The Control Plane proved on the connection that answered this request, and the Host identity
-/// its proof bound to it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityVerified {
-    pub identifier: String,
-    #[serde(with = "host_id::hyphenated")]
-    pub host_id: HostId,
-    pub epoch: u64,
-    /// The current identity key's fingerprint, as [`IdentityView`] names it (BUG-0224).
-    pub fingerprint: String,
-    /// The epoch-1 key's fingerprint.
-    pub first_fingerprint: String,
-    pub verified: bool,
-}
-
-/// `POST /host/v1/identity/rotate`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RotateIdentity {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The epoch the caller read; the rotation produces the next one.
-    pub expected_epoch: u64,
-}
-
-/// What a rotation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityRotated {
-    /// The receipt; its revision is the new epoch.
-    pub receipt: Receipt,
-    /// The succession record to the new epoch, COSE_Sign1.
-    pub succession: String,
-}
 
 impl HostApi {
     /// `GET /host/v1/credentials`, under `identity.read` on the Host (`req1-iam-community.md` Run a
@@ -427,6 +334,8 @@ mod tests {
     use crate::identity::prover::ProvedPeer;
     use crate::membership::member::{Connector, Exchange, Exchanged, Target, TaskOpen, TaskOpened};
     use permguard_core::authz::Actor;
+    use permguard_core::identifier::HostId;
+    use permguard_host_core::operations::host::{RotateIdentity, VerifyIdentity};
 
     struct Proof(ProvedPeer);
 

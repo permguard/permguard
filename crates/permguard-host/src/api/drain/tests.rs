@@ -12,12 +12,13 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 
 use super::*;
-use crate::api::streams::{
-    AnchorView, Frontier, GapEntry, ProducerRun, RecordPage, ResourceState, RunSigners,
-    StreamReads, StreamView, SubscriptionView,
-};
+use crate::api::streams::StreamReads;
 use crate::api::testing::{reopen_with, scratch};
 use crate::operations::drain;
+use permguard_host_core::operations::streams::{
+    AnchorView, Frontier, GapEntry, ProducerRun, RecordPage, ResourceState, RunSigners, StreamView,
+    SubscriptionView,
+};
 
 /// A stream engine holding one shipped stream of `ledger`, its runs as given, and what it keeps of
 /// it under no producer's id.

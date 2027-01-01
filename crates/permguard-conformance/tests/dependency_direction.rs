@@ -1629,8 +1629,7 @@ fn a_client_links_only_the_transports_it_selects() {
 
 /// A client of one Plane links no other's contract, no Host and no policy language (ISO-008): each
 /// surface alone, over both transports, brings the contract of its own Plane. The request of a
-/// decision is the languages' own type, whose crate links no engine, and the Host is read
-/// by `host` alone, until the memberships' records are in a crate of their own (WP-05).
+/// decision is the languages' own type, whose crate links no engine.
 #[test]
 fn a_surface_of_the_client_links_the_contract_of_its_own_plane_alone() {
     const REQUEST: &str = "permguard-language-core";
@@ -1645,7 +1644,7 @@ fn a_surface_of_the_client_links_the_contract_of_its_own_plane_alone() {
         ("authority", "authority-client", &[][..]),
         ("audit", "audit-client", &[][..]),
         ("inventory", "inventory-client", &[][..]),
-        ("host", "host-client", &["permguard-host"][..]),
+        ("host", "host-client", &[][..]),
         // A transport alone brings no Plane's.
         ("grpc", "", &[][..]),
     ] {

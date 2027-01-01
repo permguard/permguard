@@ -34,6 +34,8 @@ ring.workspace = true
 sha2.workspace = true
 # What a token says of itself (`token`), a certificate's digest (`x509`) and a bundle (`spiffe`).
 base64.workspace = true
+# What the Operations API is asked and answers, as JSON writes it (`operations`).
+serde.workspace = true
 # The keys of a ring, RFC 7517 JSON (`statement`).
 serde_json.workspace = true
 # The credentials checked against an authority's anchors, chains, name constraints and CRLs, with

@@ -15,46 +15,19 @@
 //! under `membership.admin`, with a reason: the gap stays on the record, marked when and by whom,
 //! and the acceptance is audited. The run is still not imported past it.
 
-use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::HostId;
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::membership::{AcceptImportGaps, ImportGapsAccepted};
 
 use permguard_core::authz::{Actor, Resource, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::{HostApi, Mutation, Receipt, Refusal};
+use super::{HostApi, Mutation, Refusal};
 use crate::operations::mutation::{Applied, Failure};
 
 /// The operation an acceptance runs as, in the memberships' domain.
 pub const ACCEPT: &str = "imports.gaps.accept";
 /// The `security` action it is recorded under.
 pub const AUDIT_GAP_ACCEPTED: &str = "host.imports.gap_accepted";
-
-/// `POST /host/v1/imports/gaps/accept`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AcceptImportGaps {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The ledger the gaps are of: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
-    pub resource: String,
-    /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
-    pub origin: String,
-    /// The origin's run, 32 hex digits.
-    pub run: String,
-    /// Why the missing history may be decided without: printable, at most 256 bytes.
-    pub reason: String,
-}
-
-/// What an acceptance answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportGapsAccepted {
-    pub receipt: Receipt,
-    /// How many open gaps of the run it accepted.
-    pub accepted: u64,
-}
 
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -234,6 +207,7 @@ impl HostApi {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_host_core::operations::membership::AcceptImportGaps;
     use std::sync::{Arc, Mutex};
 
     use super::*;

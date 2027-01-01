@@ -16,118 +16,22 @@
 //! same on a volume and on `postgresql-s3`, whose database and bucket the snapshot is
 //! (`req1-iam-community.md` One semantics on both backends).
 
+use permguard_host_core::operations::host::{
+    AbortBackup, BackupEnded, BackupList, BackupPrepared, BackupView, FinalizeBackup, PrepareBackup,
+};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::rfc3339;
-use super::{HostApi, Receipt, Refusal};
+use super::{HostApi, Refusal};
 use crate::operations::backup::{self, BackupStore, Refused, Signing};
 use crate::operations::journal::Initiator;
 use permguard_host_core::rings::HOST_OPERATIONS;
-
-/// `POST /host/v1/backup/prepare`: nothing but the call.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PrepareBackup {}
-
-/// What a prepare answers.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackupPrepared {
-    /// The backup: the prepare's operation.
-    pub operation_id: String,
-    /// The COSE_Sign1 `permguard.snapshot.manifest.v1`, base64url.
-    pub manifest: String,
-    /// The snapshot token, base64url: answered here once, presented to finalize or abort.
-    pub token: String,
-    /// When the barrier aborts by itself, RFC 3339.
-    pub expires_at: String,
-    pub receipt: Receipt,
-}
-
-/// `POST /host/v1/backup/finalize`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FinalizeBackup {
-    pub token: String,
-    /// The storage driver's id of the snapshot it took.
-    pub snapshot_id: String,
-}
-
-/// `POST /host/v1/backup/abort`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AbortBackup {
-    pub token: String,
-}
-
-// The token is a secret: none of these prints it in a `Debug`.
-impl std::fmt::Debug for BackupPrepared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BackupPrepared")
-            .field("operation_id", &self.operation_id)
-            .field("expires_at", &self.expires_at)
-            .field("receipt", &self.receipt)
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for FinalizeBackup {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FinalizeBackup")
-            .field("snapshot_id", &self.snapshot_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for AbortBackup {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AbortBackup").finish_non_exhaustive()
-    }
-}
-
-/// What a finalize or an abort answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackupEnded {
-    /// The backup it ended.
-    pub backup: String,
-    /// `finalized` or `aborted`.
-    pub state: String,
-    /// The snapshot it bound, when finalized.
-    #[serde(default)]
-    pub snapshot_id: Option<String>,
-    pub receipt: Receipt,
-}
-
-/// One backup this Host knows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackupView {
-    pub operation_id: String,
-    /// When it was prepared, RFC 3339.
-    pub at: String,
-    /// `prepared`, `finalized` or `aborted`.
-    pub state: String,
-    #[serde(default)]
-    pub snapshot_id: Option<String>,
-    /// When it was finalized or aborted, RFC 3339.
-    #[serde(default)]
-    pub ended_at: Option<String>,
-    /// Its signed manifest, COSE_Sign1 `permguard.snapshot.manifest.v1` in base64url.
-    #[serde(default)]
-    pub manifest: Option<String>,
-}
-
-/// `GET /host/v1/backups`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackupList {
-    /// Newest first.
-    pub backups: Vec<BackupView>,
-}
 
 fn unavailable(detail: impl Into<String>) -> Refusal {
     Refusal::new(ErrorClass::Unavailable, codes::common::UNAVAILABLE, detail)

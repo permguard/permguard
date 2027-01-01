@@ -210,8 +210,6 @@ const CLIENT_FULL: &[Held] = &[
     ("notp", ""),
     ("peer-client", "authority grpc http resolve"),
 ];
-/// The Host, whose records the Operations API's client reads as the Host writes them.
-const HOST_UNTIL_05: &[Held] = &[("host", "")];
 /// The contract of the Plane a surface is of, over gRPC.
 const CONTROL_CONTRACT: &[Held] = &[("contracts", "control control-client")];
 const DATA_CONTRACT: &[Held] = &[("contracts", "data data-client")];
@@ -639,19 +637,18 @@ const BUILDS: &[Build] = &[
             CLIENT,
             TRANSPORTS,
             &[
-                ("canonical", ""),
                 ("client", "grpc host http"),
                 ("contracts", "host host-client"),
             ],
         ],
-        until: &[("WP-05", HOST_UNTIL_05)],
+        until: &[],
     },
     // Every surface, as the command line and Permguard Admin link it.
     Build {
         package: "permguard-client",
         selected: Selected::Only("full"),
         holds: &[CLIENT, CLIENT_FULL],
-        until: &[("WP-05", HOST_UNTIL_05)],
+        until: &[],
     },
     // How a peer is spoken to, with each transport and the token exchange: the contract of the tokens
     // alone, and only where it is asked for over gRPC.

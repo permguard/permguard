@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
-use permguard_host::api::streams::{AnchorView, RecordPage, RecordView, SpanView};
+use permguard_host_core::operations::streams::{AnchorView, RecordPage, RecordView, SpanView};
 
 use super::StreamError;
 use super::anchor::{Anchor, Page};
@@ -65,7 +65,7 @@ pub(crate) fn page_view(
         gap: page
             .gap
             .map(|gap| {
-                Ok::<_, StreamError>(permguard_host::api::streams::GapView {
+                Ok::<_, StreamError>(permguard_host_core::operations::streams::GapView {
                     low_watermark: gap.low_watermark,
                     anchor: anchor_view(role, producer, &gap.anchor)?,
                 })

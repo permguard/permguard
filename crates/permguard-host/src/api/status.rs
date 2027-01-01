@@ -8,165 +8,17 @@
 //! The members that may be absent are always present and `null` when they are: both transports
 //! render the same document, and the cross-transport vectors compare them byte for byte.
 
+use permguard_host_core::operations::host::{StatusView, StorageView};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use permguard_core::authz::{Actor, operations};
-use permguard_core::lifecycle::{ComponentReport, Degraded, HOST};
+use permguard_core::lifecycle::{Degraded, HOST};
 
 use super::{HostApi, Refusal};
-
-/// The assurance block (WP-2.8): the profile, how it is enforced, the higher controls added and
-/// the relaxations in force; the same block the process discovery document publishes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assurance {
-    /// `development`, `production` or `regulated`.
-    pub profile: String,
-    /// Always `local`: the Host enforces its profile, it does not attest it.
-    pub enforcement: String,
-    /// Controls of a higher profile the deployment switched on.
-    pub added_controls: Vec<String>,
-    /// Relaxations the values in force amount to, each one the profile permits.
-    pub relaxations: Vec<String>,
-    /// `federated` or `unfederated` (`req1-iam-community.md` Trust: federated or unfederated);
-    /// `federated` from a Host that predates the setting.
-    #[serde(default = "federated")]
-    pub trust: String,
-    /// The controls asked for that are not in force on this trust: empty on a federated Host.
-    #[serde(default)]
-    pub not_in_force: Vec<String>,
-}
-
-fn federated() -> String {
-    permguard_core::trust::HostTrust::Federated
-        .as_str()
-        .to_owned()
-}
-
-impl Assurance {
-    /// The block from the core's report.
-    pub fn of(report: &permguard_core::assurance::AssuranceReport) -> Self {
-        Self {
-            profile: report.profile.to_owned(),
-            enforcement: report.enforcement.to_owned(),
-            added_controls: report
-                .added_controls
-                .iter()
-                .map(|c| (*c).to_owned())
-                .collect(),
-            relaxations: report.relaxations.iter().map(|r| (*r).to_owned()).collect(),
-            trust: report.trust.to_owned(),
-            not_in_force: report
-                .not_in_force
-                .iter()
-                .map(|c| (*c).to_owned())
-                .collect(),
-        }
-    }
-}
 
 /// What a capability of the whole Host serves without, asked at every status: what the lifecycle
 /// does not hold, since it changes with the time alone.
 pub type DegradedSource = Arc<dyn Fn() -> Vec<Degraded> + Send + Sync>;
-
-/// One capability served without its backing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DegradedView {
-    pub capability: String,
-    pub reason: String,
-}
-
-impl From<Degraded> for DegradedView {
-    fn from(degraded: Degraded) -> Self {
-        Self {
-            capability: degraded.capability,
-            reason: degraded.reason,
-        }
-    }
-}
-
-/// One component of the process, as the health document reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentView {
-    pub component: String,
-    pub kind: String,
-    pub state: String,
-    pub required: bool,
-    pub stalled_since: Option<String>,
-    pub last_success: Option<String>,
-    pub next_attempt: Option<String>,
-    pub reason: Option<String>,
-}
-
-impl From<ComponentReport> for ComponentView {
-    fn from(report: ComponentReport) -> Self {
-        Self {
-            component: report.component,
-            kind: report.kind.to_owned(),
-            state: report.state.to_owned(),
-            required: report.required,
-            stalled_since: report.stalled_since,
-            last_success: report.last_success,
-            next_attempt: report.next_attempt,
-            reason: report.reason,
-        }
-    }
-}
-
-/// What the status route answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusView {
-    pub live: bool,
-    pub ready: bool,
-    /// The Host's phase.
-    pub state: String,
-    pub degraded: Vec<DegradedView>,
-    pub components: Vec<ComponentView>,
-    pub assurance: Assurance,
-    /// Whether the listener serves peer Host sessions (WP-2.3).
-    pub peer_sessions: super::sessions::PeerSessionsView,
-    /// Every listener of the process, sorted by name, and what it demands of its clients
-    /// (WP-2.11).
-    pub listeners: Vec<ListenerView>,
-    /// Where the volume stands (TS-5): its qualification and evidence id, `null` before Bootstrap
-    /// qualified it; the compatibility mode is published here, as the storage document requires.
-    pub storage: Option<StorageView>,
-}
-
-/// The volume's qualification as `host status` publishes it (TS-5): nothing about the provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StorageView {
-    /// `qualified`, `compatibility_mode` or `unqualified`.
-    pub qualification: String,
-    /// The evidence id of a qualified volume; present even when null.
-    pub evidence: Option<String>,
-}
-
-/// One listener of the process (WP-2.11): never its address, certificate or peers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListenerView {
-    pub name: String,
-    /// `host`, `plane_public` or `telemetry`.
-    pub class: String,
-    /// `none`, `tls`, `mutual_tls`, `mutual_tls_optional` or `upstream_tls`.
-    pub authentication: String,
-    /// `1.2` or `1.3` when the process serves TLS on it; present even when null, as every member
-    /// of the status document is.
-    #[serde(default)]
-    pub tls_min_version: Option<String>,
-}
-
-impl From<&permguard_core::ListenerReport> for ListenerView {
-    fn from(report: &permguard_core::ListenerReport) -> Self {
-        Self {
-            name: report.name.clone(),
-            class: report.class.as_str().to_owned(),
-            authentication: report.authentication.as_str().to_owned(),
-            tls_min_version: report.tls_min_version.map(ToOwned::to_owned),
-        }
-    }
-}
 
 impl HostApi {
     /// `GET /host/v1/status`.
@@ -218,6 +70,7 @@ mod tests {
 
     use super::*;
     use crate::api::testing::{actor, admin, facade};
+    use permguard_host_core::operations::host::{DegradedView, ListenerView};
 
     #[test]
     fn the_status_names_the_host_phase_and_is_gated() {
@@ -227,7 +80,7 @@ mod tests {
         // WP-2.3: whether the listener serves peer sessions, `reason` present even when null.
         assert_eq!(
             status.peer_sessions,
-            super::super::sessions::PeerSessionsView {
+            permguard_host_core::operations::host::PeerSessionsView {
                 served: false,
                 reason: Some("no_listener".to_owned())
             }

@@ -18,7 +18,7 @@
 //! | An L4 crate links another L4 one only as a recorded composition, in [`COMPOSITIONS`]              |
 //! | A Plane's packages are linked by that Plane's own and by recorded compositions, by nobody else    |
 //! | A test names a Plane not its own only from what composes, in [`TEST_COMPOSITIONS`]                |
-//! | [`APART`] names what a layer alone does not keep apart; [`KNOWN_EXCEPTIONS`] what still crosses it |
+//! | [`APART`] names what a layer alone does not keep apart; an edge between them is refused  |
 //!
 //! What counts is a crate's declared dependencies, normal and build, the optional ones included:
 //! an edge behind a feature is an edge. Of the dev-dependencies, those on a Plane's packages and on
@@ -247,25 +247,6 @@ const APART: &[Apart] = &[
     },
 ];
 
-/// An edge of [`APART`] that exists today, and the package of iteration 6 that ends it.
-struct Exception {
-    from: &'static str,
-    to: &'static str,
-    until: &'static str,
-}
-
-/// The edges of [`APART`] that exist today, each owned by a package of iteration 6. One that goes
-/// is struck from here in the same change: a stale entry is refused, so a boundary once drawn
-/// cannot be crossed again unnoticed.
-const KNOWN_EXCEPTIONS: &[Exception] = &[
-    // Its `host` feature keeps the Host until the memberships' records are in a crate of their own.
-    Exception {
-        from: "permguard-client",
-        to: "permguard-host",
-        until: "WP-05",
-    },
-];
-
 /// A crate's edge to another of the workspace, as its manifest declares it.
 #[derive(Debug, Clone)]
 struct Edge {
@@ -409,13 +390,6 @@ fn problems(graph: &Graph) -> Vec<String> {
             ));
         }
     }
-    for Exception { from, to, until } in KNOWN_EXCEPTIONS {
-        if !links(from, to) {
-            problems.push(format!(
-                "{from} no longer links {to}: strike it from KNOWN_EXCEPTIONS ({until})"
-            ));
-        }
-    }
     problems
 }
 
@@ -480,9 +454,6 @@ fn refused(from: &str, edge: &Edge) -> Vec<String> {
     if let Some(apart) = APART
         .iter()
         .find(|apart| apart.from.contains(&from) && apart.to == to)
-        && !KNOWN_EXCEPTIONS
-            .iter()
-            .any(|known| known.from == from && known.to == to)
     {
         why.push(format!("{from} links {to}: {}", apart.why));
     }
@@ -667,10 +638,8 @@ fn each_rule_refuses_what_crosses_it() {
         ]
     );
     assert_eq!(
-        removed("permguard-client", "permguard-host"),
-        [
-            "permguard-client no longer links permguard-host: strike it from KNOWN_EXCEPTIONS (WP-05)"
-        ]
+        added("permguard-client", "permguard-host"),
+        ["permguard-client links permguard-host: a program with no Host links it"]
     );
 
     // The tests: another Plane's package, or what composes several, whoever names it.

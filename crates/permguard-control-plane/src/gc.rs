@@ -895,7 +895,10 @@ impl permguard_host::gc::GcJob for ObjectsJob {
     fn plan(
         &self,
         scope: &permguard_core::authz::Resource,
-    ) -> std::result::Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
+    ) -> std::result::Result<
+        permguard_host_core::operations::host::Report,
+        permguard_host::gc::GcError,
+    > {
         let scope = self.scoped(scope)?;
         Ok(report_of(
             &self.passed(&scope, Act::Plan)?,
@@ -907,7 +910,10 @@ impl permguard_host::gc::GcJob for ObjectsJob {
         &self,
         scope: &permguard_core::authz::Resource,
         plan_id: &str,
-    ) -> std::result::Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
+    ) -> std::result::Result<
+        permguard_host_core::operations::host::Report,
+        permguard_host::gc::GcError,
+    > {
         let scope = self.scoped(scope)?;
         let pass = self.passed(&scope, Act::Sweep)?;
         // Recorded like the background pass, whatever it removed; the Host records the run too.
@@ -935,8 +941,9 @@ impl permguard_host::gc::GcJob for ObjectsJob {
 
 /// What an operator is answered of `pass`: every ledger it left, what it removed or would, what
 /// it kept and why.
-fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host::gc::Report {
-    use permguard_host::gc::{Entry, Kept, MAX_ENTRIES, Report};
+fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host_core::operations::host::Report {
+    use permguard_host::gc::MAX_ENTRIES;
+    use permguard_host_core::operations::host::{Entry, Kept, Report};
     let kept = |reasons: &[(&str, usize)]| -> Vec<Kept> {
         reasons
             .iter()
@@ -1993,7 +2000,8 @@ mod tests {
     #[test]
     fn a_plan_closes_no_session_and_a_run_does() {
         use crate::transfer::{Direction, Session, State};
-        use permguard_host::gc::{GcJob as _, Kept};
+        use permguard_host::gc::GcJob as _;
+        use permguard_host_core::operations::host::Kept;
         let fixture = fixture("job-session");
         let (_, store, digest) = &fixture.ledgers[0];
         let now = permguard_core::time::unix_now();
@@ -2132,7 +2140,8 @@ mod tests {
     /// the grace, and the bound a run stops at.
     #[test]
     fn a_report_says_what_is_kept_and_why() {
-        use permguard_host::gc::{GcJob as _, Kept};
+        use permguard_host::gc::GcJob as _;
+        use permguard_host_core::operations::host::Kept;
         let mut fixture = fixture("job-kept");
         hold(
             &fixture,

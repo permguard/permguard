@@ -17,9 +17,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::HostId;
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::host::{
+    ApprovalView, ApprovePlan, PlanApproved, PlanList, PlanView,
+};
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
 use permguard_core::{ErrorClass, codes};
@@ -34,7 +35,7 @@ use permguard_host_core::rings::HOST_OPERATIONS;
 use super::replay::{
     self, Plan, PlanApproval, Replay, ReplayError, TokenEntry, Unapproved, mint_id,
 };
-use super::{HostApi, Mutation, Receipt, Refusal};
+use super::{HostApi, Mutation, Refusal};
 use super::{rfc3339, unreachable_reconciliation};
 use crate::authz::access_tokens::TokenStanding;
 
@@ -43,63 +44,6 @@ pub const AUDIT_APPROVED: &str = "host.plan.approved";
 
 /// The action a plan consumed ahead of its change is recorded under: the offline reset's.
 pub const AUDIT_CONSUMED: &str = "host.plan.consumed";
-
-/// One approval as the plans store shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalView {
-    pub principal: String,
-    /// RFC 3339.
-    pub approved_at: String,
-    /// COSE_Sign1 `permguard.operation.approval.v1`, base64url.
-    pub approval: String,
-    /// Whether the approval no longer stands, and so does not count (BUG-0099).
-    #[serde(default)]
-    pub lapsed: bool,
-}
-
-/// One plan as the plans store shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanView {
-    pub plan_id: String,
-    /// `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset` or `authority.trust`.
-    pub operation: String,
-    pub target: String,
-    pub revision: u64,
-    /// The planner.
-    pub principal: String,
-    pub plan_digest: String,
-    /// RFC 3339.
-    pub expires: String,
-    pub approvals_required: u64,
-    pub approvals: Vec<ApprovalView>,
-    /// `pending`, `ready`, `consumed` or `expired`.
-    pub status: String,
-    /// The receipt, COSE_Sign1 `permguard.operation.plan.v1`, base64url.
-    pub receipt: String,
-}
-
-/// What `GET /host/v1/plans` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanList {
-    pub plans: Vec<PlanView>,
-}
-
-/// `POST /host/v1/plans/{id}/approve`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApprovePlan {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-}
-
-/// What an approval answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanApproved {
-    pub receipt: Receipt,
-    pub plan: PlanView,
-}
 
 /// What a plan step adds to its answer.
 #[derive(Debug, Clone)]

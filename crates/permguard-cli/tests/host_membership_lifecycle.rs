@@ -23,7 +23,7 @@ use permguard_core::authz::{Principal, Resource, Selector, operations};
 use permguard_core::identifier::HostId;
 use permguard_core::{Disclosure, Health, PeerSessionsReport, TlsSettings};
 use permguard_host::api::sessions::PeerSessions;
-use permguard_host::api::{Assurance, Composition, Effective, HostApi};
+use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
@@ -38,6 +38,7 @@ use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::manifest::{Role, SpaceRef};
+use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_transport::Surface;
@@ -229,7 +230,7 @@ struct Endpoint {
 impl Endpoint {
     /// The join this Host makes at start, as `permguard-runtime`'s driver asks it: one membership
     /// under each grant of the Control Plane its Data Plane follows.
-    fn join(&self) -> Vec<permguard_host::api::members::MemberView> {
+    fn join(&self) -> Vec<permguard_host_core::operations::membership::MemberView> {
         let (api, data) = (Arc::clone(&self.api), self.data);
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -428,7 +429,7 @@ fn launch_host(
                     ),
                     effective: Effective {
                         revision: 0,
-                        settings: vec![permguard_host::api::Setting {
+                        settings: vec![permguard_host_core::operations::host::Setting {
                             key: "PERMGUARD_LOG_LEVEL".to_owned(),
                             value: Some("info".to_owned()),
                             masked: false,
@@ -436,7 +437,7 @@ fn launch_host(
                             class: "startup".to_owned(),
                             note: None,
                         }],
-                        public_grants: vec![permguard_host::api::config::PublicGrant {
+                        public_grants: vec![permguard_host_core::operations::host::PublicGrant {
                             operations: vec!["lifecycle.read".to_owned()],
                             selector: "host".to_owned(),
                             resource_types: vec!["*".to_owned()],
@@ -1045,8 +1046,8 @@ const PRODUCER: HostId = HostId::from_bytes([
     0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
 ]);
 
-fn fixed_anchor() -> permguard_host::api::streams::AnchorView {
-    permguard_host::api::streams::AnchorView {
+fn fixed_anchor() -> permguard_host_core::operations::streams::AnchorView {
+    permguard_host_core::operations::streams::AnchorView {
         role: "producer".to_owned(),
         producer: PRODUCER,
         run: RUN.to_owned(),
@@ -1059,8 +1060,8 @@ fn fixed_anchor() -> permguard_host::api::streams::AnchorView {
 }
 
 impl permguard_host::api::streams::StreamReads for FixedStreams {
-    fn list(&self) -> Result<Vec<permguard_host::api::streams::StreamView>, String> {
-        Ok(vec![permguard_host::api::streams::StreamView {
+    fn list(&self) -> Result<Vec<permguard_host_core::operations::streams::StreamView>, String> {
+        Ok(vec![permguard_host_core::operations::streams::StreamView {
             plane: "data".to_owned(),
             stream_type: "decisions".to_owned(),
             version: 1,
@@ -1068,7 +1069,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             retention: "evidence".to_owned(),
             ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
             task: Some("decisions.ship".to_owned()),
-            resources: vec![permguard_host::api::streams::ResourceState {
+            resources: vec![permguard_host_core::operations::streams::ResourceState {
                 resource: "plane/data/tenant/platform/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
                 state: "open".to_owned(),
                 collected: None,
@@ -1084,11 +1085,11 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         plane: &str,
         stream_type: &str,
         resource: &str,
-    ) -> Result<Option<permguard_host::api::streams::Frontier>, String> {
+    ) -> Result<Option<permguard_host_core::operations::streams::Frontier>, String> {
         Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
-            permguard_host::api::streams::Frontier {
+            permguard_host_core::operations::streams::Frontier {
                 resource: resource.to_owned(),
-                producer: vec![permguard_host::api::streams::ProducerRun {
+                producer: vec![permguard_host_core::operations::streams::ProducerRun {
                     run: RUN.to_owned(),
                     ended: false,
                     last_seq: 8,
@@ -1108,7 +1109,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         _: Option<(&HostId, &[u8; 16])>,
         _: u64,
         _: usize,
-    ) -> Result<Option<permguard_host::api::streams::RecordPage>, String> {
+    ) -> Result<Option<permguard_host_core::operations::streams::RecordPage>, String> {
         Ok(None)
     }
     fn signers(
@@ -1116,55 +1117,62 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
         _: &str,
         _: &str,
         _: &str,
-    ) -> Result<Option<Vec<permguard_host::api::streams::RunSigners>>, String> {
-        Ok(Some(vec![permguard_host::api::streams::RunSigners {
-            role: "producer".to_owned(),
-            producer: PRODUCER,
-            run: RUN.to_owned(),
-            spans: vec![permguard_host::api::streams::SpanView {
-                from_seq: 1,
-                kid: "kid-1".to_owned(),
-                jwk: "{}".to_owned(),
-            }],
-        }]))
+    ) -> Result<Option<Vec<permguard_host_core::operations::streams::RunSigners>>, String> {
+        Ok(Some(vec![
+            permguard_host_core::operations::streams::RunSigners {
+                role: "producer".to_owned(),
+                producer: PRODUCER,
+                run: RUN.to_owned(),
+                spans: vec![permguard_host_core::operations::streams::SpanView {
+                    from_seq: 1,
+                    kid: "kid-1".to_owned(),
+                    jwk: "{}".to_owned(),
+                }],
+            },
+        ]))
     }
     fn subscriptions(
         &self,
         _: &str,
         _: &str,
         _: &str,
-    ) -> Result<Option<Vec<permguard_host::api::streams::SubscriptionView>>, String> {
-        Ok(Some(vec![permguard_host::api::streams::SubscriptionView {
-            membership: "0198f2aa-0000-7000-8000-000000000001".to_owned(),
-            task: "decisions".to_owned(),
-            required: true,
-            state: "stopped".to_owned(),
-            reason: Some("gone".to_owned()),
-            acked: vec![permguard_host::api::streams::RunAck {
-                run: RUN.to_owned(),
-                acked: 6,
-            }],
-        }]))
+    ) -> Result<Option<Vec<permguard_host_core::operations::streams::SubscriptionView>>, String>
+    {
+        Ok(Some(vec![
+            permguard_host_core::operations::streams::SubscriptionView {
+                membership: "0198f2aa-0000-7000-8000-000000000001".to_owned(),
+                task: "decisions".to_owned(),
+                required: true,
+                state: "stopped".to_owned(),
+                reason: Some("gone".to_owned()),
+                acked: vec![permguard_host_core::operations::streams::RunAck {
+                    run: RUN.to_owned(),
+                    acked: 6,
+                }],
+            },
+        ]))
     }
     fn gaps(
         &self,
         _: &str,
         _: &str,
         _: &str,
-    ) -> Result<Option<Vec<permguard_host::api::streams::GapEntry>>, String> {
-        Ok(Some(vec![permguard_host::api::streams::GapEntry {
-            role: "producer".to_owned(),
-            producer: PRODUCER,
-            run: RUN.to_owned(),
-            low_watermark: 5,
-        }]))
+    ) -> Result<Option<Vec<permguard_host_core::operations::streams::GapEntry>>, String> {
+        Ok(Some(vec![
+            permguard_host_core::operations::streams::GapEntry {
+                role: "producer".to_owned(),
+                producer: PRODUCER,
+                run: RUN.to_owned(),
+                low_watermark: 5,
+            },
+        ]))
     }
     fn anchors(
         &self,
         plane: &str,
         stream_type: &str,
         _: &str,
-    ) -> Result<Option<Vec<permguard_host::api::streams::AnchorView>>, String> {
+    ) -> Result<Option<Vec<permguard_host_core::operations::streams::AnchorView>>, String> {
         Ok(((plane, stream_type) == ("data", "decisions")).then(|| vec![fixed_anchor()]))
     }
 }
@@ -1812,7 +1820,7 @@ impl permguard_host::gc::GcJob for Sweep {
     fn plan(
         &self,
         scope: &Resource,
-    ) -> Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
+    ) -> Result<permguard_host_core::operations::host::Report, permguard_host::gc::GcError> {
         Ok(sweep_report(scope, "grace"))
     }
 
@@ -1820,21 +1828,21 @@ impl permguard_host::gc::GcJob for Sweep {
         &self,
         scope: &Resource,
         _plan_id: &str,
-    ) -> Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
+    ) -> Result<permguard_host_core::operations::host::Report, permguard_host::gc::GcError> {
         SWEEPS_RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(sweep_report(scope, "bound"))
     }
 }
 
-fn sweep_report(scope: &Resource, kept: &str) -> permguard_host::gc::Report {
-    permguard_host::gc::Report {
-        entries: vec![permguard_host::gc::Entry {
+fn sweep_report(scope: &Resource, kept: &str) -> permguard_host_core::operations::host::Report {
+    permguard_host_core::operations::host::Report {
+        entries: vec![permguard_host_core::operations::host::Entry {
             resource: format!("{scope}"),
             candidates: 3,
             candidate_bytes: 30,
             removed: 0,
             removed_bytes: 0,
-            kept: vec![permguard_host::gc::Kept {
+            kept: vec![permguard_host_core::operations::host::Kept {
                 reason: kept.to_owned(),
                 count: 3,
             }],

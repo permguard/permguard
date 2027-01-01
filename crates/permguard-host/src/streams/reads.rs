@@ -10,9 +10,9 @@ use std::sync::Arc;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
 
-use crate::api::streams::{
-    AnchorView, Frontier, GapEntry, RecordPage, RunSigners, StreamReads, StreamView,
-    SubscriptionView,
+use crate::api::streams::StreamReads;
+use permguard_host_core::operations::streams::{
+    AnchorView, Frontier, GapEntry, RecordPage, RunSigners, StreamView, SubscriptionView,
 };
 
 /// What one producer or consumer handle answers of its streams.

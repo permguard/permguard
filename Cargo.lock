@@ -3173,6 +3173,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tracing",

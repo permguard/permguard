@@ -8,12 +8,12 @@
 
 use tonic::{Request, Response, Status};
 
-use permguard_host::api::audit::{
+use permguard_host_core::operations::host::{
     AuditAnchorView, AuditCheckpointQuery, AuditCheckpointRequest, AuditCheckpointView,
     AuditExportQuery, AuditGapView, AuditQuery, AuditRecordView,
 };
 
-use permguard_host::api::streams::{AnchorView, StreamQuery};
+use permguard_host_core::operations::streams::{AnchorView, StreamQuery};
 
 use super::super::v1;
 use super::super::v1::evidence_service_server::EvidenceService;

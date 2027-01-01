@@ -19,7 +19,11 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::host::{
+    AuditAnchorView, AuditCheckpointQuery, AuditCheckpointRequest, AuditCheckpointTaken,
+    AuditCheckpointView, AuditCheckpoints, AuditExportPage, AuditExportQuery, AuditGapView,
+    AuditQuery, AuditRecordPage, AuditRecordView, RingView,
+};
 
 use permguard_core::authz::{Actor, Resource, operations};
 use permguard_core::{ErrorClass, codes};
@@ -29,176 +33,7 @@ use crate::audit::checkpoint::Anchor;
 use crate::audit::query::{self, CheckpointFile, Gap, Page, QueryError};
 use permguard_host_core::rings::HOST_OPERATIONS;
 
-use super::keys::RingView;
 use super::{HostApi, Refusal};
-
-/// `GET /host/v1/audit/{class}/records`'s query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditQuery {
-    /// The trail's resource, in the Operations API's grammar.
-    pub resource: String,
-    /// The earliest record time, seconds since the epoch, inclusive.
-    #[serde(default)]
-    pub from: Option<u64>,
-    /// The latest record time, seconds since the epoch, inclusive.
-    #[serde(default)]
-    pub to: Option<u64>,
-    /// Where the page starts, as the page before answered it.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    /// How many records the page carries: 1 to 1000, 100 when absent.
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// A parameter the transport could not read, refused as `invalid_argument` once the resource
-    /// is admitted, never before.
-    #[serde(skip)]
-    pub malformed: Option<String>,
-}
-
-/// `GET /host/v1/audit/{class}/export`'s query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditExportQuery {
-    pub resource: String,
-    /// The sequence the export stops before; the trail's next one when absent. A later page
-    /// repeats the first page's or names none.
-    #[serde(default)]
-    pub frontier: Option<u64>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// A parameter the transport could not read, refused as `invalid_argument` once the resource
-    /// is admitted, never before.
-    #[serde(skip)]
-    pub malformed: Option<String>,
-}
-
-/// `GET /host/v1/audit/{class}/checkpoints`'s query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditCheckpointQuery {
-    pub resource: String,
-    /// One UTC day, `YYYY-MM-DD`; every day when absent.
-    #[serde(default)]
-    pub period: Option<String>,
-}
-
-/// `POST /host/v1/audit/{class}/checkpoints`'s body.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuditCheckpointRequest {
-    /// The trail's resource, in the Operations API's grammar.
-    pub resource: String,
-}
-
-/// What `POST /host/v1/audit/{class}/checkpoints` answers: the checkpoint that covers the trail
-/// up to its last record, written now or already there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditCheckpointTaken {
-    pub class: String,
-    pub resource: String,
-    /// `None` when the trail holds no record.
-    pub checkpoint: Option<AuditCheckpointView>,
-    /// What `keys export` prints for `host.operations`, which `audit verify --keys` reads.
-    pub verification_keys: Option<String>,
-}
-
-/// One record: its canonical bytes and what a reader looks for first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditRecordView {
-    pub seq: u64,
-    /// Seconds since the epoch.
-    pub at: u64,
-    pub action: String,
-    pub outcome: String,
-    /// `sha256:<hex>` over `permguard.audit.record.v1\n` and the bytes.
-    pub digest: String,
-    /// The canonical CBOR (`contracts/cbor/audit.json`), base64url without padding.
-    pub record: String,
-}
-
-/// Something a page cannot show.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditGapView {
-    /// `retention`, `dropped` or `missing`.
-    pub kind: String,
-    /// The first sequence absent: `0` for retention, the first missing one.
-    pub from_seq: Option<u64>,
-    /// The last sequence absent; for `dropped`, the record that marks the drop.
-    pub to_seq: Option<u64>,
-    /// How many records an `access` queue dropped.
-    pub count: Option<u64>,
-    /// The last day retention deleted.
-    pub through: Option<String>,
-}
-
-/// What retention deleted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditAnchorView {
-    pub low_watermark: u64,
-    pub through: String,
-    /// The digest of the seal of `through`.
-    pub checkpoint: String,
-}
-
-/// One checkpoint, with the witness's co-signature when one was kept.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditCheckpointView {
-    /// Its file name: `YYYY-MM-DD.cose`, or `YYYY-MM-DD.<seq>.cose` on demand.
-    pub name: String,
-    /// COSE_Sign1 `permguard.audit.checkpoint.v1`, base64url without padding.
-    pub envelope: String,
-    pub witness: Option<String>,
-}
-
-/// What `GET /host/v1/audit/{class}/records` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditRecordPage {
-    pub class: String,
-    pub resource: String,
-    pub records: Vec<AuditRecordView>,
-    pub gaps: Vec<AuditGapView>,
-    /// The trail's next sequence when the first page was read.
-    pub frontier: u64,
-    pub next_cursor: Option<String>,
-    pub anchor: Option<AuditAnchorView>,
-}
-
-/// What `GET /host/v1/audit/{class}/checkpoints` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditCheckpoints {
-    pub class: String,
-    pub resource: String,
-    pub checkpoints: Vec<AuditCheckpointView>,
-    /// How many older checkpoints the answer leaves out, beyond the newest 1000.
-    pub omitted: u64,
-    /// The `host.operations` set and its identity-signed binding, when the Host composes it.
-    pub keys: Option<RingView>,
-    /// What `keys export` prints for `host.operations`: the published and retained keys and the
-    /// revocations, which `audit verify --keys` reads, so a checkpoint signed by a key since
-    /// retired verifies too.
-    pub verification_keys: Option<String>,
-}
-
-/// What `GET /host/v1/audit/{class}/export` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditExportPage {
-    pub class: String,
-    pub resource: String,
-    pub records: Vec<AuditRecordView>,
-    pub gaps: Vec<AuditGapView>,
-    pub frontier: u64,
-    pub next_cursor: Option<String>,
-    pub anchor: Option<AuditAnchorView>,
-    /// On the first page, the checkpoints of the trail below the frontier, the newest 1000;
-    /// empty after it.
-    pub checkpoints: Vec<AuditCheckpointView>,
-    /// On the first page, how many older checkpoints below the frontier it leaves out.
-    pub omitted: u64,
-    /// On the first page, the `host.operations` set; absent after it.
-    pub keys: Option<RingView>,
-    /// On the first page, the `keys export` document of `host.operations`; absent after it.
-    pub verification_keys: Option<String>,
-}
 
 fn invalid(detail: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -525,6 +360,9 @@ impl HostApi {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_host_core::operations::host::{
+        AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery,
+    };
     use std::sync::Arc;
 
     use permguard_core::authz::Selector;

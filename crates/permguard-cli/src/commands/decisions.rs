@@ -387,7 +387,7 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
 /// The only run `pdp_id` produced among `runs`, or why there is not one: none, or several, named.
 fn pick_instance(
     pdp_id: &str,
-    runs: &[permguard_host::api::streams::ConsumerRun],
+    runs: &[permguard_host_core::operations::streams::ConsumerRun],
 ) -> Result<String, String> {
     let instances: std::collections::BTreeSet<&str> = runs
         .iter()
@@ -2438,7 +2438,7 @@ mod instances {
 
     #[test]
     fn a_producer_named_alone_reads_its_only_instance_or_names_them() {
-        let run = |producer: u8, run: &str| permguard_host::api::streams::ConsumerRun {
+        let run = |producer: u8, run: &str| permguard_host_core::operations::streams::ConsumerRun {
             producer: HostId::from_bytes([producer; 16]),
             run: run.to_owned(),
             acked: 1,

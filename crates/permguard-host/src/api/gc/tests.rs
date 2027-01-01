@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host_core::operations::host::{Entry, Kept, PlanGc, Report, RunGc};
 use std::sync::Mutex;
 
 use base64::Engine as _;
@@ -10,7 +11,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::*;
 use crate::api::testing::{Recording, actor, admin, facade, reopen_with, scratch, tampered};
-use crate::gc::{Entry, Kept};
 
 const PLANE: &str = "control";
 const OPERATOR: &str = "spiffe://acme/operators/gc";

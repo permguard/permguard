@@ -2385,7 +2385,7 @@ impl Registration {
         &self,
         task: permguard_host_core::manifest::TaskType,
         resource: &permguard_core::authz::Resource,
-    ) -> Vec<crate::api::members::ServingMemberView> {
+    ) -> Vec<permguard_host_core::operations::membership::ServingMemberView> {
         if !self.provides(task) {
             return Vec::new();
         }
@@ -4982,7 +4982,7 @@ mod tests {
             fn serving_members(
                 &self,
                 _resource: &permguard_core::authz::Resource,
-            ) -> Vec<crate::api::members::ServingMemberView> {
+            ) -> Vec<permguard_host_core::operations::membership::ServingMemberView> {
                 Vec::new()
             }
 
@@ -6595,16 +6595,16 @@ mod tests {
         fn plan(
             &self,
             _: &permguard_core::authz::Resource,
-        ) -> Result<crate::gc::Report, crate::gc::GcError> {
-            Ok(crate::gc::Report::default())
+        ) -> Result<permguard_host_core::operations::host::Report, crate::gc::GcError> {
+            Ok(permguard_host_core::operations::host::Report::default())
         }
 
         fn run(
             &self,
             _: &permguard_core::authz::Resource,
             _: &str,
-        ) -> Result<crate::gc::Report, crate::gc::GcError> {
-            Ok(crate::gc::Report::default())
+        ) -> Result<permguard_host_core::operations::host::Report, crate::gc::GcError> {
+            Ok(permguard_host_core::operations::host::Report::default())
         }
     }
 

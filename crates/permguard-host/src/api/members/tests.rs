@@ -10,7 +10,17 @@ use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, ZONE_SECRETS};
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{Host, decisions, granting};
 use crate::operations::mutation::Applying;
+use permguard_core::identifier::ZoneId;
 use permguard_host_core::manifest::{MAX_BOUND, Task};
+use permguard_host_core::operations::membership::{
+    AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, ChangeMember, ClaimView,
+    EvidenceView, LeasePolicyView, LimitsView, MemberEndpointsView, MemberVerification, NarrowView,
+    PlanMemberRevoke, RequirementView, RevokeBinding, RunMemberRevoke, SessionView, SyncMembership,
+    TaskLeaseView, TaskView, VerifyMember,
+};
+use permguard_host_core::operations::membership::{
+    ChangeGrant, CreateGrant, ReleaseControl, ReplaceControl,
+};
 use permguard_host_core::published::verify_published;
 use permguard_host_core::rings::HOST_OPERATIONS;
 
@@ -178,7 +188,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
                     membership_id: id.clone(),
                     status: "proved".to_owned(),
                     scheduled_at: None,
-                    member: MemberView::of(&held, &api.viewing(&memberships)),
+                    member: member_view(&held, &api.viewing(&memberships)),
                 };
                 member
                     .store
@@ -1055,15 +1065,13 @@ fn a_task_view_refuses_roles_its_type_does_not_have() {
     let mut view = task_view();
     assert_eq!(view.provider_role.as_deref(), Some("member"));
     assert_eq!(
-        view.task(&crate::membership::contracts::testing::known())
-            .expect("reads"),
+        task_of(&view, &crate::membership::contracts::testing::known()).expect("reads"),
         decisions("plane/data/*")
     );
     view.provider_role = Some("coordinator".to_owned());
     assert_eq!(
         code(
-            &view
-                .task(&crate::membership::contracts::testing::known())
+            &task_of(&view, &crate::membership::contracts::testing::known())
                 .expect_err("swapped roles")
         ),
         codes::common::INVALID_ARGUMENT
@@ -1076,8 +1084,7 @@ fn a_task_view_refuses_roles_its_type_does_not_have() {
     ] {
         let mut unknown = task_view();
         unknown.task_type = named.to_owned();
-        let refused = unknown
-            .task(&crate::membership::contracts::testing::known())
+        let refused = task_of(&unknown, &crate::membership::contracts::testing::known())
             .expect_err("no contract of this Host");
         assert_eq!(code(&refused), refused_as);
         assert!(
@@ -1102,7 +1109,7 @@ fn bundle_of(api: &HostApi, resource: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     let page = api
         .key_bundle(
             &admin(),
-            &crate::api::KeyBundleQuery {
+            &permguard_host_core::operations::host::KeyBundleQuery {
                 resource: resource.to_owned(),
                 frontier: None,
                 cursor: None,
@@ -1565,11 +1572,13 @@ async fn a_later_page_rebuilds_the_same_peers_after_the_memberships_moved() {
     )
     .await
     .expect("approved");
-    let query = |frontier: Option<&str>, cursor: Option<&str>| crate::api::KeyBundleQuery {
-        resource: "plane/data".to_owned(),
-        frontier: frontier.map(str::to_owned),
-        cursor: cursor.map(str::to_owned),
-        limit: Some(2),
+    let query = |frontier: Option<&str>, cursor: Option<&str>| {
+        permguard_host_core::operations::host::KeyBundleQuery {
+            resource: "plane/data".to_owned(),
+            frontier: frontier.map(str::to_owned),
+            cursor: cursor.map(str::to_owned),
+            limit: Some(2),
+        }
     };
     let first = api
         .key_bundle(&admin(), &query(None, None))
@@ -2277,7 +2286,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     );
     assert_eq!(
         receipts[0].keys,
-        vec![crate::api::members::ZoneTupleView {
+        vec![permguard_host_core::operations::membership::ZoneTupleView {
             purpose: permguard_core::domains::kdf::AUDIT_PSEUDONYM.to_owned(),
             zone_id: zone,
             scope: zone.uuid(),
@@ -3022,9 +3031,9 @@ fn a_receipt_older_than_the_root_is_shown_behind() {
         }],
         resource: "plane/data/tenant/platform/profile/native/zone/z".to_owned(),
     };
-    assert!(super::ZoneReceiptView::of(&receipt, Some(2)).behind);
-    assert!(!super::ZoneReceiptView::of(&receipt, Some(1)).behind);
-    assert!(!super::ZoneReceiptView::of(&receipt, None).behind);
+    assert!(super::zone_receipt_view(&receipt, Some(2)).behind);
+    assert!(!super::zone_receipt_view(&receipt, Some(1)).behind);
+    assert!(!super::zone_receipt_view(&receipt, None).behind);
 }
 
 /// BUG-0096: a Host that serves no `zone.secrets` as a coordinator, one holding no coordinator
@@ -3316,26 +3325,28 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approva
 #[test]
 fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
     let task = |selector: &str| {
-        serde_json::from_value::<TaskView>(serde_json::json!({
-            "version": 1,
-            "task_id": "policy-mirror",
-            "type": "policy.mirror",
-            "provider_role": "coordinator",
-            "consumer_role": "member",
-            "selector": selector,
-            "resource_types": ["policy"],
-            "required": true,
-            "limits": {
-                "max_body_bytes": 1_048_576,
-                "max_concurrency": 4,
-                "max_rate_per_minute": 600,
-                "max_batch_records": 1000,
-                "retention_seconds": 86_400
-            },
-            "assurance_requirements": []
-        }))
-        .expect("a task view")
-        .task(&crate::membership::contracts::testing::known())
+        task_of(
+            &serde_json::from_value::<TaskView>(serde_json::json!({
+                "version": 1,
+                "task_id": "policy-mirror",
+                "type": "policy.mirror",
+                "provider_role": "coordinator",
+                "consumer_role": "member",
+                "selector": selector,
+                "resource_types": ["policy"],
+                "required": true,
+                "limits": {
+                    "max_body_bytes": 1_048_576,
+                    "max_concurrency": 4,
+                    "max_rate_per_minute": 600,
+                    "max_batch_records": 1000,
+                    "retention_seconds": 86_400
+                },
+                "assurance_requirements": []
+            }))
+            .expect("a task view"),
+            &crate::membership::contracts::testing::known(),
+        )
     };
     let zone = "0198f2aa-0000-7000-8000-000000000010";
     let native = format!("plane/control/tenant/platform/profile/native/zone/{zone}/*");

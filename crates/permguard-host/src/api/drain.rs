@@ -14,8 +14,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde::{Deserialize, Serialize};
 
 use super::HostApi;
-use super::keys::KeyBundleQuery;
 use crate::operations::drain::{DrainReceipt, DrainedStream, sign};
+use permguard_host_core::operations::host::KeyBundleQuery;
 use permguard_host_core::rings::HOST_OPERATIONS;
 
 /// The receipt and the bundle that verifies it, as a recovery drain prints them.

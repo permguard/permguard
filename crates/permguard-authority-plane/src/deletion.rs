@@ -22,7 +22,8 @@ use std::sync::Arc;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::identifier::Tenant;
-use permguard_host::gc::{Entry, GcError, GcJob, Report};
+use permguard_host::gc::{GcError, GcJob};
+use permguard_host_core::operations::host::{Entry, Report};
 
 use crate::authority::Authority;
 

@@ -12,7 +12,7 @@
 use permguard_core::identifier::{HostId, host_id};
 use serde::Serialize;
 
-use permguard_host::api::members::ServingMemberView;
+use permguard_host_core::operations::membership::ServingMemberView;
 
 /// One accepted claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -15,14 +15,15 @@
 //! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant, what the change reached |
 
 use crate::membership::contracts::ZONE_SECRETS;
-use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Uuid;
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::membership::{
+    ChangeGrant, CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer,
+};
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::{ErrorClass, codes};
 
-use super::{HostApi, MembershipService, Mutation, Refusal, TaskView, failure, invalid, profile};
+use super::{HostApi, MembershipService, Mutation, Refusal, failure, invalid, profile};
 use super::{id_of, rfc3339, selector, tasks, time};
 use crate::membership::grants::{GrantChange, HeldGrant, NewGrant};
 use crate::membership::record::{Admits, Approval};
@@ -32,6 +33,7 @@ use crate::membership::{
 };
 use crate::operations::mutation::Applied;
 use permguard_host_core::manifest::{Role, Status};
+use permguard_host_core::operations::membership::TaskView;
 
 /// A page of a list: 100 when unset, at most 1 000.
 const PAGE_DEFAULT: usize = 100;
@@ -47,143 +49,41 @@ pub(super) fn page_size(page_size: Option<usize>) -> Result<usize, Refusal> {
     }
 }
 
-/// `POST /host/v1/members/grants`: `host members grants create`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateGrant {
-    /// The request's idempotency key: `Idempotency-Key` over REST, `idempotency_key` over gRPC.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The grant it is made under; none for a grant made inside the maker's own right.
-    #[serde(default)]
-    pub parent: Option<String>,
-    /// An identifier prefix ending with `/`, or one identifier.
-    pub prefix: String,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    /// `automatic` or `manual`.
-    pub approval: String,
-    #[serde(default)]
-    pub auto_approve_limit: Option<u64>,
-    #[serde(default)]
-    pub max_instances: Option<u64>,
-    /// 1 when absent: no grant of a grant.
-    #[serde(default)]
-    pub max_depth: Option<u64>,
-    /// RFC 3339; required with `automatic`.
-    #[serde(default)]
-    pub expires: Option<String>,
-    #[serde(default)]
-    pub min_assurance: Option<String>,
-}
-
-/// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChangeGrant {
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The grant's revision the caller read.
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-}
-
-/// One grant, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantView {
-    pub grant_id: String,
-    pub parent: Option<String>,
-    pub prefix: String,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    pub approval: String,
-    pub auto_approve_limit: Option<u64>,
-    pub max_instances: Option<u64>,
-    pub max_depth: u64,
-    pub expires: Option<String>,
-    pub min_assurance: Option<String>,
-    /// `active`, `suspended`, `revoked` or `expired`.
-    pub status: String,
-    pub revision: u64,
-    pub created_at: String,
-    /// Who made it: its identifier, and the Authority Plane that vouched for it.
-    pub created_by: String,
-    pub issuer: Option<String>,
-}
-
-impl GrantView {
-    fn of(held: &HeldGrant, now: u64) -> Self {
-        let grant = &held.grant;
-        Self {
-            grant_id: Uuid::from_bytes(grant.grant_id).to_string(),
-            parent: grant
-                .parent
-                .as_ref()
-                .map(|id| Uuid::from_bytes(*id).to_string()),
-            prefix: grant.admits.to_string(),
-            selector: grant.selector.to_string(),
-            tasks: grant.tasks.iter().map(TaskView::from).collect(),
-            approval: grant.approval.as_str().to_owned(),
-            auto_approve_limit: grant.auto_approve_limit,
-            max_instances: grant.max_instances,
-            max_depth: grant.max_depth,
-            expires: grant.expires.map(rfc3339),
-            min_assurance: grant.min_assurance.map(|min| min.as_str().to_owned()),
-            status: held.shown(now).to_owned(),
-            revision: held.revision,
-            created_at: rfc3339(grant.created_at),
-            created_by: grant.created_by.clone(),
-            issuer: grant.issuer.clone(),
-        }
+fn grant_view(held: &HeldGrant, now: u64) -> GrantView {
+    let grant = &held.grant;
+    GrantView {
+        grant_id: Uuid::from_bytes(grant.grant_id).to_string(),
+        parent: grant
+            .parent
+            .as_ref()
+            .map(|id| Uuid::from_bytes(*id).to_string()),
+        prefix: grant.admits.to_string(),
+        selector: grant.selector.to_string(),
+        tasks: grant.tasks.iter().map(TaskView::from).collect(),
+        approval: grant.approval.as_str().to_owned(),
+        auto_approve_limit: grant.auto_approve_limit,
+        max_instances: grant.max_instances,
+        max_depth: grant.max_depth,
+        expires: grant.expires.map(rfc3339),
+        min_assurance: grant.min_assurance.map(|min| min.as_str().to_owned()),
+        status: held.shown(now).to_owned(),
+        revision: held.revision,
+        created_at: rfc3339(grant.created_at),
+        created_by: grant.created_by.clone(),
+        issuer: grant.issuer.clone(),
     }
 }
 
-/// `GET /host/v1/members/grants`: a page of the space's grants, by id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Grants {
-    pub grants: Vec<GrantView>,
-    /// Where the next page starts; empty on the last.
-    pub next_page_token: String,
-}
-
-/// What every change of a management API answers (Management APIs): how far it went. A grant and
-/// a membership take effect where they are committed, at their coordinator, so their propagation
-/// is `complete` at commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagementAnswer {
-    pub operation_id: String,
-    pub state: String,
-    pub revision: u64,
-    pub tokens_revoked: u64,
-    pub propagation: String,
-    /// RFC 3339, with a `bounded` propagation only: none for a grant.
-    pub bounded_at: Option<String>,
-    pub witnessed: bool,
-}
-
-impl ManagementAnswer {
-    pub(super) fn committed(operation_id: String, revision: u64) -> Self {
-        Self {
-            operation_id,
-            state: "committed".to_owned(),
-            revision,
-            tokens_revoked: 0,
-            propagation: "complete".to_owned(),
-            bounded_at: None,
-            witnessed: false,
-        }
+pub(super) fn committed(operation_id: String, revision: u64) -> ManagementAnswer {
+    ManagementAnswer {
+        operation_id,
+        state: "committed".to_owned(),
+        revision,
+        tokens_revoked: 0,
+        propagation: "complete".to_owned(),
+        bounded_at: None,
+        witnessed: false,
     }
-}
-
-/// What a grant's creation or change answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantChanged {
-    pub answer: ManagementAnswer,
-    pub grant: GrantView,
-    /// The grants and memberships under it the change reached, this one excluded; none for a
-    /// create.
-    pub grants_affected: u64,
-    pub memberships_affected: u64,
 }
 
 fn approval_of(text: &str) -> Result<Approval, Refusal> {
@@ -306,8 +206,8 @@ impl HostApi {
                     revision: 1,
                     target: Some(Uuid::from_bytes(held.grant.grant_id).to_string()),
                     value: GrantChanged {
-                        answer: ManagementAnswer::committed(applying.operation_id().to_string(), 1),
-                        grant: GrantView::of(&held, now),
+                        answer: committed(applying.operation_id().to_string(), 1),
+                        grant: grant_view(&held, now),
                         grants_affected: 0,
                         memberships_affected: 0,
                     },
@@ -320,8 +220,8 @@ impl HostApi {
                     .transpose()?
                     .ok_or_else(|| invalid("the grant made is not named"))?;
                 Ok(GrantChanged {
-                    answer: ManagementAnswer::committed(operation_id.to_string(), revision),
-                    grant: GrantView::of(&Self::held_grant(side, &id)?, now),
+                    answer: committed(operation_id.to_string(), revision),
+                    grant: grant_view(&Self::held_grant(side, &id)?, now),
                     grants_affected: 0,
                     memberships_affected: 0,
                 })
@@ -368,7 +268,7 @@ impl HostApi {
                     .is_ok()
             })
             .take(size + 1)
-            .map(|held| GrantView::of(held, now))
+            .map(|held| grant_view(held, now))
             .collect();
         let next_page_token = if listed.len() > size {
             listed.truncate(size);
@@ -392,7 +292,7 @@ impl HostApi {
         let held = Self::held_grant(side, &id_of(id)?)?;
         let _admitted =
             self.admit_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)?;
-        Ok(GrantView::of(&held, self.time.now_secs()))
+        Ok(grant_view(&held, self.time.now_secs()))
     }
 
     /// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`, under `members.revoke` on
@@ -441,7 +341,7 @@ impl HostApi {
                     .change_grant(applying, &grant_id, change, now)
                     .map_err(failure)?;
                 let revision = held.revision + 1;
-                let mut view = GrantView::of(&held, now);
+                let mut view = grant_view(&held, now);
                 view.revision = revision;
                 view.status = match change {
                     GrantChange::Suspend => "suspended",
@@ -453,10 +353,7 @@ impl HostApi {
                     revision,
                     target: Some(id.to_owned()),
                     value: GrantChanged {
-                        answer: ManagementAnswer::committed(
-                            applying.operation_id().to_string(),
-                            revision,
-                        ),
+                        answer: committed(applying.operation_id().to_string(), revision),
                         grant: view,
                         grants_affected: grants,
                         memberships_affected: memberships,
@@ -465,8 +362,8 @@ impl HostApi {
             },
             |operation_id, revision, _| {
                 Ok(GrantChanged {
-                    answer: ManagementAnswer::committed(operation_id.to_string(), revision),
-                    grant: GrantView::of(&Self::held_grant(side, &grant_id)?, now),
+                    answer: committed(operation_id.to_string(), revision),
+                    grant: grant_view(&Self::held_grant(side, &grant_id)?, now),
                     grants_affected: 0,
                     memberships_affected: 0,
                 })

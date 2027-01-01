@@ -20,9 +20,7 @@ use permguard_host_core::manifest::{Role, Status, TaskType};
 use super::{MembershipService, refusal_of};
 use crate::api::Refusal;
 use crate::api::identity::in_force;
-use crate::api::reset::{
-    ResetEnded, ResetFence, ResetMembership, ResetOrphaned, ResetPart, ResetPlanned,
-};
+use crate::api::reset::{ResetFence, ResetPart, ResetPlanned};
 use crate::identity::Identity;
 use crate::identity::prover::{PeerProver, ProvedPeer};
 use crate::keys::bundle::{BundleError, BundledPeers, Item, MAX_PEERS, PeerFrontier};
@@ -34,6 +32,7 @@ use crate::membership::{Coordinator, Held, MembershipError, Store};
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::Engine;
 use crate::time::TimeGuard;
+use permguard_host_core::operations::host::{ResetEnded, ResetMembership, ResetOrphaned};
 
 /// The membership sides of this Host, as the Host asks them.
 pub struct Declared {

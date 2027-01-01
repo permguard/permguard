@@ -4,10 +4,10 @@
 //! The Operations API, as a client sees it (TC-1): one facade over REST and gRPC, the scheme of
 //! one URL deciding which (`https` or `grpcs`).
 //!
-//! The answers are the Operations API's own views (`permguard_host::api`), read from JSON over REST
-//! and mapped field for field from the generated messages over gRPC, so a command built on this
-//! facade prints the same report whichever transport carried it. A refusal is the same
-//! `{class, code, message}` on both: the REST body, or the gRPC status and its metadata.
+//! The answers are the Operations API's own views (`permguard_host_core::operations`), read from
+//! JSON over REST and mapped field for field from the generated messages over gRPC, so a command
+//! built on this facade prints the same report whichever transport carried it. A refusal is the
+//! same `{class, code, message}` on both: the REST body, or the gRPC status and its metadata.
 //!
 //! It reads the status and the identity, rotates the identity, and carries the memberships
 //! (WP-4.8): every operation the `host identity` and `host members` commands reach; [`Operations`] adds the key rings, the audit trails, the configuration and the
@@ -19,28 +19,24 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::HostId;
-use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
-use permguard_host::api::identity::{
-    CredentialView, CredentialsView, IdentityRotated, IdentityVerified, IdentityView,
-    RotateIdentity, VerifyIdentity,
+use permguard_host_core::operations::host::{
+    Assurance, AuthorityTrusted, ComponentView, CredentialView, CredentialsView, DegradedView,
+    IdentityRotated, IdentityVerified, IdentityView, ListenerView, PeerSessionsView,
+    PlanAuthorityTrust, RotateIdentity, RunAuthorityTrust, StatusView, StorageView, VerifyIdentity,
 };
-use permguard_host::api::members::{
+use permguard_host_core::operations::membership::{
     ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
     CreateGrant, GrantChanged, GrantView, Grants, MemberChanged, MemberSessions,
     MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl, ReplaceControl,
     RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
 };
-use permguard_host::api::sessions::PeerSessionsView;
-use permguard_host::api::status::{
-    Assurance, ComponentView, DegradedView, ListenerView, StatusView, StorageView,
-};
-use permguard_host::api::streams::{
+use permguard_host_core::operations::streams::{
     AnchorList, AnchorView, ConsumerRun, Frontier, GapEntry, GapList, ProducerRun, ResourceState,
     RunAck, RunSigners, SignerList, SpanView, StreamList, StreamView, SubscriptionList,
     SubscriptionView,
 };
 
-use permguard_host::api::Planned;
+use permguard_host_core::operations::host::Planned;
 use permguard_peer_client::failure::Failure;
 
 mod ops;
@@ -168,8 +164,8 @@ pub trait Host: Operations {
     /// `POST /host/v1/imports/gaps/accept`, `MembershipService.AcceptImportGaps` (BUG-0128).
     fn accept_import_gaps(
         &self,
-        request: &permguard_host::api::imports::AcceptImportGaps,
-    ) -> Result<permguard_host::api::imports::ImportGapsAccepted, Failure>;
+        request: &permguard_host_core::operations::membership::AcceptImportGaps,
+    ) -> Result<permguard_host_core::operations::membership::ImportGapsAccepted, Failure>;
     /// `POST /host/v1/members/{id}/revoke/plan`, `MembershipService.PlanMemberRevoke`.
     fn plan_member_revoke(
         &self,
@@ -495,8 +491,8 @@ impl Host for RestHost {
 
     fn accept_import_gaps(
         &self,
-        request: &permguard_host::api::imports::AcceptImportGaps,
-    ) -> Result<permguard_host::api::imports::ImportGapsAccepted, Failure> {
+        request: &permguard_host_core::operations::membership::AcceptImportGaps,
+    ) -> Result<permguard_host_core::operations::membership::ImportGapsAccepted, Failure> {
         self.post_keyed(
             "/host/v1/imports/gaps/accept",
             &json(request)?,
@@ -1267,8 +1263,8 @@ impl Host for GrpcHost {
 
     fn accept_import_gaps(
         &self,
-        request: &permguard_host::api::imports::AcceptImportGaps,
-    ) -> Result<permguard_host::api::imports::ImportGapsAccepted, Failure> {
+        request: &permguard_host_core::operations::membership::AcceptImportGaps,
+    ) -> Result<permguard_host_core::operations::membership::ImportGapsAccepted, Failure> {
         let answer = self
             .0
             .run(
@@ -1283,10 +1279,12 @@ impl Host for GrpcHost {
                     }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
-        Ok(permguard_host::api::imports::ImportGapsAccepted {
-            receipt: map::receipt(answer.receipt),
-            accepted: answer.accepted,
-        })
+        Ok(
+            permguard_host_core::operations::membership::ImportGapsAccepted {
+                receipt: map::receipt(answer.receipt),
+                accepted: answer.accepted,
+            },
+        )
     }
 
     fn plan_member_revoke(

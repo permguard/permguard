@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use permguard_host::api::members::{AssuranceOffer, CreateGrant, NarrowView, TaskView};
+use permguard_host_core::operations::membership::{AssuranceOffer, CreateGrant, NarrowView, TaskView};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&kind, document)) = data.split_first() else {

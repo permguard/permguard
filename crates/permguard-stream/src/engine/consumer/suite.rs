@@ -473,8 +473,8 @@ fn a_run_is_located_in_its_tenant(runs: Arc<dyn Runs>) {
 /// nor deletes what is below it. What is only right about everything, the runs of that one
 /// ledger, its frontier, an export and the removal of a cluster's data, is refused.
 fn a_name_that_is_no_id_is_said<R: Runs + 'static>(runs: &Arc<R>, stray: Stray<'_, R>) {
-    use permguard_host::api::streams::Frontier;
     use permguard_host::composition::{ClusterData, StreamConsumerReads};
+    use permguard_host_core::operations::streams::Frontier;
 
     use permguard_host::streams::Inspect as _;
     use permguard_host::streams::Pass as _;

@@ -21,18 +21,16 @@
 //! before its record leaves its plan spent, and the caller plans again. No plan requires an
 //! approval: holds, pins, refs and the grace keep what must stay whoever runs it.
 
-use permguard_core::idempotency::Idempotency;
+use permguard_host_core::operations::host::{GcPlanned, GcRan, PlanGc, RunGc};
 use std::sync::Arc;
-
-use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Resource, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::replay::{self, Plan, ReplayError};
-use super::{HostApi, Mutation, Receipt, Refusal};
+use super::{HostApi, Mutation, Refusal};
 use super::{rfc3339, unreachable_reconciliation};
-use crate::gc::{self, GcError, GcJob, Report};
+use crate::gc::{self, GcError, GcJob};
 use crate::operations::mutation::{Applied, Failure, MutationError};
 
 /// The plan step, as the transaction names it.
@@ -43,58 +41,6 @@ pub const RUN: &str = "gc.run";
 pub const AUDIT_PLANNED: &str = "host.gc.planned";
 /// The action a run is recorded under, even one that removed nothing.
 pub const AUDIT_RAN: &str = "host.gc.ran";
-
-/// `POST /host/v1/gc/{job}/plan`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanGc {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The Plane's zone or ledger to sweep, as a grant names it; the whole Plane when absent.
-    #[serde(default)]
-    pub resource: Option<String>,
-}
-
-/// What a plan answers: its receipt, and what a run would remove and keep now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GcPlanned {
-    pub job: String,
-    /// The scope the plan names.
-    pub resource: String,
-    pub plan_id: String,
-    /// What the plan changes, `sha256:<hex>`.
-    pub plan_digest: String,
-    /// RFC 3339: when the plan can no longer be run.
-    pub expires: String,
-    /// The receipt the run presents, COSE_Sign1 `permguard.operation.plan.v1`, base64url.
-    pub receipt: String,
-    pub approvals_required: u64,
-    pub report: Report,
-}
-
-/// `POST /host/v1/gc/{job}/run`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunGc {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The receipt the plan step answered.
-    pub receipt: String,
-}
-
-/// What a run answers: what it removed, what it kept and why, the plan it spent and its receipt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GcRan {
-    pub receipt: Receipt,
-    pub job: String,
-    pub resource: String,
-    pub plan_id: String,
-    pub report: Report,
-}
 
 /// A job the Host knows, the Plane that provides it and its handler.
 struct Provided {

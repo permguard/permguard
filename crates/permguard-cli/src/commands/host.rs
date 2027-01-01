@@ -1153,7 +1153,7 @@ fn identity(
             let identifier = permguard_core::identifier::PermguardId::parse(&identifier)
                 .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
             let answer = online_host_about(globals, trace, about.resource())?
-                .verify_identity(&permguard_host::api::VerifyIdentity {
+                .verify_identity(&permguard_host_core::operations::host::VerifyIdentity {
                     address: peer_address(&url)?,
                     identifier: identifier.to_string(),
                 })
@@ -1172,7 +1172,7 @@ fn identity(
         }
         IdentityAction::Rotate { expected_epoch } => {
             let answer = online_host_about(globals, trace, about.resource())?
-                .rotate_identity(&permguard_host::api::RotateIdentity {
+                .rotate_identity(&permguard_host_core::operations::host::RotateIdentity {
                     idempotency: idempotency(),
                     expected_epoch,
                 })
@@ -1348,7 +1348,7 @@ fn streams(
 
 /// The run history `host streams runs` prints: every run of the frontier, the producer's then
 /// each consumer's, with its role and what it holds (owner decision of 2026-10-17).
-fn runs_of(frontier: permguard_host::api::streams::Frontier) -> serde_json::Value {
+fn runs_of(frontier: permguard_host_core::operations::streams::Frontier) -> serde_json::Value {
     let mut runs: Vec<serde_json::Value> = frontier
         .producer
         .into_iter()
@@ -1428,7 +1428,7 @@ fn members(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use permguard_client::host::Change;
-    use permguard_host::api::members::{
+    use permguard_host_core::operations::membership::{
         ApproveMember, AssuranceOffer, ChangeGrant, ChangeMemberRecord, CreateGrant,
         PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, TaskView, VerifyMember,
     };
@@ -1636,7 +1636,7 @@ fn members(
             let answer = online_host_about(globals, trace, about.resource())?
                 .sync_membership(
                     &id,
-                    &permguard_host::api::members::SyncMembership {
+                    &permguard_host_core::operations::membership::SyncMembership {
                         idempotency: idempotency(),
                     },
                 )
@@ -1665,7 +1665,7 @@ fn members(
                 render_json(&answer, globals, trace)?;
             }
             MemberRevokeAction::Run { id, confirm_file } => {
-                let plan: permguard_host::api::Planned = read_json(
+                let plan: permguard_host_core::operations::host::Planned = read_json(
                     &rooted_file(globals, &confirm_file),
                     "membership revocation plan",
                 )?;
@@ -1727,7 +1727,7 @@ fn change_member(
         .change_member(
             change,
             &args.id,
-            &permguard_host::api::members::ChangeMember {
+            &permguard_host_core::operations::membership::ChangeMember {
                 idempotency: idempotency(),
                 expected_revision: args.expected_revision,
                 reason: Some(args.reason),
@@ -2633,13 +2633,13 @@ mod wp_4_8_tests {
             "/../../contracts/vectors/host-cli.json"
         )))
         .expect("the independent vector is JSON");
-        let tasks: Vec<permguard_host::api::members::TaskView> =
+        let tasks: Vec<permguard_host_core::operations::membership::TaskView> =
             serde_json::from_value(vector["membership_tasks"].clone())
                 .expect("the independent tasks have the closed non-empty shape");
-        let narrow: permguard_host::api::members::NarrowView =
+        let narrow: permguard_host_core::operations::membership::NarrowView =
             serde_json::from_value(vector["membership_narrowing"].clone())
                 .expect("the independent narrowing has the closed non-empty shape");
-        let assurance: permguard_host::api::members::AssuranceOffer =
+        let assurance: permguard_host_core::operations::membership::AssuranceOffer =
             serde_json::from_value(vector["assurance_result"].clone())
                 .expect("the independent assurance result has approvals and evidence");
 
@@ -2704,15 +2704,15 @@ mod wp_4_8_tests {
         {
             let refused = match name.as_str() {
                 "tasks_limits" => serde_json::from_value::<
-                    Vec<permguard_host::api::members::TaskView>,
+                    Vec<permguard_host_core::operations::membership::TaskView>,
                 >(malformed.clone())
                 .is_err(),
                 "narrowing_task" => serde_json::from_value::<
-                    permguard_host::api::members::NarrowView,
+                    permguard_host_core::operations::membership::NarrowView,
                 >(malformed.clone())
                 .is_err(),
                 "assurance_approval" | "assurance_evidence" => serde_json::from_value::<
-                    permguard_host::api::members::AssuranceOffer,
+                    permguard_host_core::operations::membership::AssuranceOffer,
                 >(malformed.clone())
                 .is_err(),
                 other => panic!("an unknown malformed golden case `{other}`"),

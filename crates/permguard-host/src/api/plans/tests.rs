@@ -3,11 +3,10 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host_core::operations::host::{ApprovePlan, Assurance, PlanKeyRevoke, RunKeyRevoke};
 use std::sync::Arc;
 
 use super::*;
-use crate::api::keys::{PlanKeyRevoke, RunKeyRevoke};
-use crate::api::status::Assurance;
 use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
 use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -31,7 +30,7 @@ async fn plan_key(
     api: &HostApi,
     ring: &str,
     request_id: &str,
-) -> Result<crate::api::Planned, Refusal> {
+) -> Result<permguard_host_core::operations::host::Planned, Refusal> {
     let kid = active_kid(api, ring);
     api.plan_key_revoke(
         &crate::api::testing::toward_ring(&admin(), ring),
@@ -54,7 +53,7 @@ async fn run_key(
     ring: &str,
     request_id: &str,
     receipt: &str,
-) -> Result<crate::api::keys::KeyRevoked, Refusal> {
+) -> Result<permguard_host_core::operations::host::KeyRevoked, Refusal> {
     api.run_key_revoke(
         &crate::api::testing::toward_ring(actor, ring),
         ring,

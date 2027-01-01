@@ -14,24 +14,21 @@ use serde::de::DeserializeOwned;
 
 use permguard_core::authz::operations;
 use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
-use permguard_host::api::audit::{
-    AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery,
+use permguard_host::api::HostApi;
+use permguard_host::api::peer_planes::{SendHeartbeat, SendReport, ShipBatch};
+use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
+use permguard_host::blocking::Blocking;
+use permguard_host_core::operations::host::{
+    AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery, KeyBundleQuery,
+    PlanAuthorityTrust, PlanIdentityReset, PlanKeyRevoke, RotateIdentity, RotateRing,
+    RunAuthorityTrust, RunIdentityReset, RunKeyRevoke, VerifyIdentity,
 };
-use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
-use permguard_host::api::members::{
+use permguard_host_core::operations::membership::{
     AppraiseMember, ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, CreateGrant,
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
     VerifyMember,
 };
-use permguard_host::api::peer_planes::{SendHeartbeat, SendReport, ShipBatch};
-use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
-use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
-use permguard_host::api::streams::StreamQuery;
-use permguard_host::api::{
-    HostApi, KeyBundleQuery, PlanKeyRevoke, RotateIdentity, RotateRing, RunKeyRevoke,
-    VerifyIdentity,
-};
-use permguard_host::blocking::Blocking;
+use permguard_host_core::operations::streams::StreamQuery;
 use permguard_transport::{ActorOf, Idempotent};
 
 use super::WIRE;
@@ -888,7 +885,7 @@ async fn approve_plan(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
-    Closed(mut approve): Closed<permguard_host::api::plans::ApprovePlan>,
+    Closed(mut approve): Closed<permguard_host_core::operations::host::ApprovePlan>,
 ) -> Response {
     approve.idempotency = idempotency;
     awaited(&served, move |api| async move {
@@ -927,7 +924,7 @@ where
 async fn prepare_backup(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(prepare): Closed<permguard_host::api::backups::PrepareBackup>,
+    Closed(prepare): Closed<permguard_host_core::operations::host::PrepareBackup>,
 ) -> Response {
     blocking(&served, move |api| api.prepare_backup(&actor, prepare)).await
 }
@@ -935,7 +932,7 @@ async fn prepare_backup(
 async fn finalize_backup(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(finalize): Closed<permguard_host::api::backups::FinalizeBackup>,
+    Closed(finalize): Closed<permguard_host_core::operations::host::FinalizeBackup>,
 ) -> Response {
     blocking(&served, move |api| api.finalize_backup(&actor, finalize)).await
 }
@@ -943,7 +940,7 @@ async fn finalize_backup(
 async fn abort_backup(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(abort): Closed<permguard_host::api::backups::AbortBackup>,
+    Closed(abort): Closed<permguard_host_core::operations::host::AbortBackup>,
 ) -> Response {
     blocking(&served, move |api| api.abort_backup(&actor, abort)).await
 }
@@ -958,7 +955,7 @@ async fn plan_gc(
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
     Idempotent(idempotency): Idempotent,
-    Closed(mut plan): Closed<permguard_host::api::gc::PlanGc>,
+    Closed(mut plan): Closed<permguard_host_core::operations::host::PlanGc>,
 ) -> Response {
     plan.idempotency = idempotency;
     blocking(&served, move |api| api.plan_gc(&actor, &job, plan)).await
@@ -970,7 +967,7 @@ async fn run_gc(
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
     Idempotent(idempotency): Idempotent,
-    Closed(mut run): Closed<permguard_host::api::gc::RunGc>,
+    Closed(mut run): Closed<permguard_host_core::operations::host::RunGc>,
 ) -> Response {
     run.idempotency = idempotency;
     blocking(&served, move |api| api.run_gc(&actor, &job, run)).await
@@ -1089,7 +1086,7 @@ async fn accept_import_gaps(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Idempotent(idempotency): Idempotent,
-    Closed(mut accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
+    Closed(mut accept): Closed<permguard_host_core::operations::membership::AcceptImportGaps>,
 ) -> Response {
     accept.idempotency = idempotency;
     awaited(&served, move |api| async move {

@@ -144,9 +144,6 @@ pub(crate) mod tests {
     use super::*;
     use permguard_core::authz::Resource;
     use permguard_core::identifier::{HostId, Tenant};
-    use permguard_host::api::streams::{
-        AnchorView, Frontier, RecordPage, RunSigners, StreamView, SubscriptionView,
-    };
     use permguard_host::composition::{
         ConsumedPage, ConsumedRun, MemberKeys, RunReceipt, StreamConsumerReads, Wake,
     };
@@ -156,6 +153,9 @@ pub(crate) mod tests {
     };
     use permguard_host::tasks::handler::TaskHandler;
     use permguard_host_core::manifest::TaskType;
+    use permguard_host_core::operations::streams::{
+        AnchorView, Frontier, RecordPage, RunSigners, StreamView, SubscriptionView,
+    };
 
     /// A consumer of the stream `<0>/<1>` that keeps nothing, and counts the batches it
     /// heard another instance took.

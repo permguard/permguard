@@ -7,12 +7,12 @@
 use permguard_core::authz::Resource;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
-use permguard_host::api::streams::{
+use permguard_host::listed::Listed;
+use permguard_host::streams::Inspect;
+use permguard_host_core::operations::streams::{
     AnchorView, ConsumerRun, Frontier, RecordPage, ResourceState, RunSigners, StreamView,
     SubscriptionView,
 };
-use permguard_host::listed::Listed;
-use permguard_host::streams::Inspect;
 
 use super::super::anchor::anchor_in;
 use super::super::reads::{anchor_view, page_view, span_view};

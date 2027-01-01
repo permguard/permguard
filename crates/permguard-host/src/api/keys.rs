@@ -21,16 +21,19 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::encoding::hex;
-use permguard_core::idempotency::Idempotency;
-use serde::{Deserialize, Serialize};
+use permguard_host_core::operations::host::{
+    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke, RingBinding,
+    RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
+    RunKeyRevoke,
+};
 
 use permguard_core::authz::{Actor, operations};
-use permguard_core::keys::{Jwk, KEY_SET_MAX_AGE};
+use permguard_core::keys::KEY_SET_MAX_AGE;
 use permguard_core::{ErrorClass, codes};
 
 use super::replay::Plan;
-use super::{HostApi, Mutation, Receipt, Refusal};
-use super::{Planned, rfc3339};
+use super::rfc3339;
+use super::{HostApi, Mutation, Refusal};
 use crate::keys::bundle::{self, BundleError, MAX_MANIFEST_BYTES, PAGE_DEFAULT, PAGE_MAX, Source};
 use crate::keys::record::{MAX_REASON_BYTES, State};
 use crate::keys::ring::{
@@ -38,217 +41,11 @@ use crate::keys::ring::{
     Ring, RingError, Statement,
 };
 use crate::operations::mutation::{Applied, Failure};
+use permguard_host_core::operations::host::Planned;
 use permguard_host_core::rings::{HOST_IDENTITY, HOST_OPERATIONS};
 
 /// The operation a revocation plan names.
 const REVOKE: &str = "keys.revoke";
-
-/// One ring in the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingSummary {
-    /// The ring id: `host.identity`, `host.operations`, or a space's set `<plane_id>.<kind>`.
-    pub ring: String,
-    /// How many public keys it publishes.
-    pub keys: u32,
-    /// The key-set digest of its published set, hex.
-    pub digest: String,
-    /// The ring epoch.
-    pub epoch: u64,
-}
-
-/// `GET /host/v1/keys`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rings {
-    pub rings: Vec<RingSummary>,
-}
-
-/// One public key, as RFC 7517 spells it; the private half is never expressed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyView {
-    pub kid: String,
-    pub kty: String,
-    pub crv: Option<String>,
-    pub x: String,
-    pub y: Option<String>,
-    pub alg: String,
-    #[serde(rename = "use")]
-    pub usage: String,
-}
-
-impl From<Jwk> for KeyView {
-    fn from(jwk: Jwk) -> Self {
-        Self {
-            kid: jwk.kid,
-            kty: jwk.kty,
-            crv: jwk.crv,
-            x: jwk.x,
-            y: jwk.y,
-            alg: jwk.alg,
-            usage: jwk.usage,
-        }
-    }
-}
-
-/// `GET /host/v1/keys/{ring}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingView {
-    pub ring: String,
-    /// The ring epoch.
-    pub epoch: Option<u64>,
-    /// The key-set digest of the published set, hex: what a peer persists with the epoch.
-    pub digest: String,
-    /// The identity-signed binding of this epoch, COSE_Sign1 in base64url; `null` for
-    /// `host.identity`, which its chain authenticates, and until the identity signed one.
-    pub binding: Option<String>,
-    /// How long a client may cache the set, in seconds.
-    pub cache_max_age: u32,
-    pub keys: Vec<KeyView>,
-}
-
-/// `GET /host/v1/keys/{ring}/states`: where each key of a ring stands, for an operator
-/// (BUG-0439). Beside the published set, never in it: what a peer verifies and pins is
-/// [`RingView`], and nothing here changes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingKeyStates {
-    pub ring: String,
-    /// The ring epoch.
-    pub epoch: u64,
-    /// Each key prepublished, active, retired-public or revoked, oldest first.
-    pub keys: Vec<KeyStateView>,
-    /// How many keys left the published set past their retention: counted, not listed.
-    pub archived: u64,
-}
-
-/// One key of a ring and where it stands (BUG-0439).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyStateView {
-    pub kid: String,
-    /// `prepublished`, `active`, `retired-public` or `revoked`.
-    pub state: String,
-    /// When it was published, RFC 3339; `null` for `host.identity`, which its chain dates.
-    #[serde(default)]
-    pub prepublished_at: Option<String>,
-    /// For a prepublished key, when its window ends and it falls due to take over, RFC 3339;
-    /// `null` otherwise.
-    #[serde(default)]
-    pub due_at: Option<String>,
-    #[serde(default)]
-    pub activated_at: Option<String>,
-    #[serde(default)]
-    pub retired_at: Option<String>,
-    #[serde(default)]
-    pub revoked_at: Option<String>,
-}
-
-/// One ring binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingBinding {
-    pub ring: String,
-    pub epoch: u64,
-    /// COSE_Sign1 `permguard.host.ring-binding.v1`, base64url without padding.
-    pub binding: String,
-}
-
-/// `GET /host/v1/ring-bindings`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingBindings {
-    pub bindings: Vec<RingBinding>,
-}
-
-/// `GET /host/v1/keys/bundle`'s query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeyBundleQuery {
-    /// The resource the bundle covers, in the Operations API's grammar: `host`, `plane/<p>`, …
-    pub resource: String,
-    /// The manifest a first page answered, which fixes the frontier; absent on the first page.
-    #[serde(default)]
-    pub frontier: Option<String>,
-    /// Where the page starts, as the page before answered it; requires `frontier`.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    /// How many items the page carries: 1 to 500, 100 when absent.
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
-/// One page of the verification bundle (WP-3.4, owner decisions of 2026-10-09).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyBundlePage {
-    pub resource: String,
-    /// The signed manifest, COSE_Sign1 `permguard.keys.bundle.v1` in base64url, the same bytes on
-    /// every page of one frontier: a later page names it as `frontier`.
-    pub manifest: String,
-    /// The bundle digest, hex.
-    pub bundle_digest: String,
-    /// How many items the whole bundle holds.
-    pub total: u64,
-    /// This page's items, canonical CBOR in base64url, in the bundle's digest order.
-    pub items: Vec<String>,
-    /// The cursor of the next page; absent on the last one.
-    pub next_cursor: Option<String>,
-}
-
-/// `POST /host/v1/keys/{ring}/rotate`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RotateRing {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The epoch the caller read; the rotation produces the next one.
-    pub expected_epoch: u64,
-}
-
-/// What a rotation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingRotated {
-    /// The receipt; its revision is the new epoch.
-    pub receipt: Receipt,
-    /// The successor prepublished: it signs once `publish_ahead` has passed.
-    pub kid: String,
-}
-
-/// `POST /host/v1/keys/{ring}/revoke/plan`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanKeyRevoke {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The key to revoke.
-    pub kid: String,
-    /// Why: printable text of 1 to 256 bytes, kept in the journal and the audit.
-    pub reason: String,
-    /// RFC 3339: when the key is known or believed compromised.
-    #[serde(default)]
-    pub compromised_at: Option<String>,
-    /// The ring epoch the caller read.
-    #[serde(default)]
-    pub expected_epoch: Option<u64>,
-}
-
-/// `POST /host/v1/keys/{ring}/revoke/run`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunKeyRevoke {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// The receipt the plan step answered.
-    pub receipt: String,
-}
-
-/// What a run answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyRevoked {
-    /// The receipt; its revision is the ring epoch once the key left the set.
-    pub receipt: Receipt,
-    pub kid: String,
-}
 
 /// What a plan holds as its target: the key and the facts the run records, bound by the plan's
 /// digest so the run cannot change them.

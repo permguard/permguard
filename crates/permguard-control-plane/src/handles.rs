@@ -579,16 +579,18 @@ mod task_contract_tests {
         fn plan(
             &self,
             _: &permguard_core::authz::Resource,
-        ) -> Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
-            Ok(permguard_host::gc::Report::default())
+        ) -> Result<permguard_host_core::operations::host::Report, permguard_host::gc::GcError>
+        {
+            Ok(permguard_host_core::operations::host::Report::default())
         }
 
         fn run(
             &self,
             _: &permguard_core::authz::Resource,
             _: &str,
-        ) -> Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
-            Ok(permguard_host::gc::Report::default())
+        ) -> Result<permguard_host_core::operations::host::Report, permguard_host::gc::GcError>
+        {
+            Ok(permguard_host_core::operations::host::Report::default())
         }
     }
 
