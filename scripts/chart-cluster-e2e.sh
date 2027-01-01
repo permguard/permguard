@@ -18,18 +18,24 @@
 #   no token decides nothing on a member
 #   a revoked token is refused once the member holds the list that says so
 #   the evaluation latency on a member, token verification on, within the TS-5 objective
+#   the Authority Plane's workload turned off and on, and rolled back both ways, finds its volume and
+#     its Host again, and the release uninstalled and installed again finds every one (ISO-018)
 #
 #   scripts/chart-cluster-e2e.sh
 #
 # Every Host runs `development`: from `production` a credential's key is refused as a file a
 # Secret mounts, readable by the Pod's group, and is kept in an HSM or a KMS this cluster has none
-# of. The images are `permguard/{authority,control,data,platform,audit,inventory}-plane:e2e`, built
-# from the lab image, `LAB_IMAGE`, `permguard/lab:e2e` unless stated
-# (`docker build -f lab/compose/Dockerfile -t permguard/lab:e2e .`), whose all-in-one binary runs the
-# shared Planes, each the one Plane its configuration names. The operator acts from a pod of that
-# image, where the addresses the Platform Plane publishes answer. Every identity is proved by a
-# certificate of the run's authority: Permguard keeps no secret of any. It needs docker, kind,
-# kubectl, helm, jq, openssl and curl. The cluster is deleted at the end unless KEEP=1.
+# of. The images are `permguard/{authority,control,data,platform,audit,inventory}-plane:e2e`, each the
+# Plane's own server, built from the lab image, `LAB_IMAGE`, `permguard/lab:e2e` unless stated
+# (`docker build -f lab/compose/Dockerfile -t permguard/lab:e2e .`), which is read and never changed.
+# The operator acts from a pod of that image, where the addresses the Platform Plane publishes answer.
+# Every identity is proved by a certificate of the run's authority: Permguard keeps no secret of any.
+# It needs docker, kind, kubectl, helm 4, jq, openssl and curl: Helm 3 does not roll back to a
+# revision whose claim was kept meanwhile.
+#
+# The cluster is this run's own: one of its name that exists already is refused, never taken or
+# deleted, and the one the run made is deleted at the end unless KEEP=1. `CLUSTER` names another,
+# `permguard-cluster-e2e-<suffix>`.
 set -euo pipefail
 
 cluster="${CLUSTER:-permguard-cluster-e2e}"
@@ -43,6 +49,19 @@ administrator="${partition}/identity-pool/default/identity/administrator"
 for tool in docker kind kubectl helm jq openssl curl; do
     command -v "${tool}" >/dev/null || { echo "chart-cluster-e2e: ${tool} is required" >&2; exit 2; }
 done
+# A cluster of somebody else is never touched: only a name of this script's, and only when it is free.
+case "${cluster}" in
+    permguard-cluster-e2e | permguard-cluster-e2e-*) ;;
+    *) echo "chart-cluster-e2e: CLUSTER is ${cluster}: name it permguard-cluster-e2e-<suffix>" >&2; exit 2 ;;
+esac
+clusters="$(kind get clusters 2>/dev/null)" || { echo "chart-cluster-e2e: kind does not list its clusters: is docker running?" >&2; exit 2; }
+if grep -qxF "${cluster}" <<<"${clusters}"; then
+    echo "chart-cluster-e2e: the cluster ${cluster} exists already, and this run takes or deletes none it did not make: delete it (kind delete cluster --name ${cluster}), or name another with CLUSTER" >&2
+    exit 2
+fi
+case "$(helm version --template '{{.Version}}')" in
+    v3.*) echo "chart-cluster-e2e: helm 4 is required: Helm 3 rolls back to no revision whose claim was kept" >&2; exit 2 ;;
+esac
 cd "$(git rev-parse --show-toplevel)"
 # shellcheck source=scripts/chart-pki.sh
 source scripts/chart-pki.sh
@@ -51,46 +70,53 @@ log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 work="$(mktemp -d)"
+created=false
 forwards=()
+stop_forwards() {
+    for pid in ${forwards[@]+"${forwards[@]}"}; do
+        kill "${pid}" 2>/dev/null || true
+        wait "${pid}" 2>/dev/null || true
+    done
+    forwards=()
+}
 cleanup() {
     local status=$?
-    for pid in ${forwards[@]+"${forwards[@]}"}; do kill "${pid}" 2>/dev/null || true; done
-    wait 2>/dev/null || true
-    # A run that failed says what its pods said before the cluster goes.
-    if [ "${status}" != 0 ] && [ -n "${KUBECONFIG:-}" ]; then
-        kubectl --namespace "${namespace}" get pods -o wide >&2 2>/dev/null || true
-        for pod in $(kubectl --namespace "${namespace}" get pods -o name 2>/dev/null); do
-            echo "--- ${pod}" >&2
-            kubectl --namespace "${namespace}" logs "${pod}" --all-containers --tail 25 >&2 2>/dev/null || true
-        done
-    fi
-    if [ "${KEEP:-0}" != "1" ]; then
+    stop_forwards
+    if [ "${created}" = true ]; then
+        # A run that failed says what its pods said before the cluster goes.
+        if [ "${status}" != 0 ]; then
+            kubectl --namespace "${namespace}" get pods -o wide >&2 2>/dev/null || true
+            for pod in $(kubectl --namespace "${namespace}" get pods -o name 2>/dev/null); do
+                echo "--- ${pod}" >&2
+                kubectl --namespace "${namespace}" logs "${pod}" --all-containers --tail 25 >&2 2>/dev/null || true
+            done
+        fi
+        if [ "${KEEP:-0}" = "1" ]; then
+            echo "kept: the cluster ${cluster} and ${work}"
+            return
+        fi
         kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
         rm -f "${TMPDIR:-/tmp}/kubeconfig-${cluster}"
-        rm -rf "${work}"
-    else
-        echo "kept: the cluster ${cluster} and ${work}"
     fi
+    rm -rf "${work}"
 }
 trap cleanup EXIT
 
 step "images"
-for plane in authority-plane control-plane data-plane; do
-    printf 'FROM %s\nUSER root\nRUN cp /usr/local/bin/permguard /usr/local/bin/permguard-cli && cp /usr/local/bin/permguard-%s /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${lab_image}" "${plane}" |
-        docker build -q -t "permguard/${plane}:e2e" - >/dev/null
-    log "permguard/${plane}:e2e"
-done
-# The shared Planes, each the all-in-one binary running the one Plane its configuration names.
-for plane in platform-plane audit-plane inventory-plane; do
-    printf 'FROM %s\nUSER root\nRUN cp /usr/local/bin/permguard-all-in-one /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${lab_image}" |
+# Each Plane its own server, as the chart deploys it: one that runs another Plane's settings, or
+# needs another Plane beside it, fails here.
+for plane in authority-plane control-plane data-plane platform-plane audit-plane inventory-plane; do
+    printf 'FROM %s\nUSER root\nRUN cp /usr/local/bin/permguard-%s /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${lab_image}" "${plane}" |
         docker build -q -t "permguard/${plane}:e2e" - >/dev/null
     log "permguard/${plane}:e2e"
 done
 
 step "a disposable cluster, ${cluster}"
 export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
-kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
+# Its own from here on: a creation that fails leaves nothing, and one that is not this run's is not
+# deleted by it.
 kind create cluster --name "${cluster}" --wait 120s
+created=true
 for image in permguard/authority-plane:e2e permguard/control-plane:e2e permguard/data-plane:e2e \
     permguard/platform-plane:e2e permguard/audit-plane:e2e permguard/inventory-plane:e2e "${lab_image}"; do
     kind load docker-image "${image}" --name "${cluster}"
@@ -136,6 +162,9 @@ groups_attested=false
 # The bootstrap bundle names the first administrator until `bootstrap` has made them: after it,
 # the bundle applied again leaves their identity as the run has made it.
 bootstrapped=false
+# Off, the partition's Authority Plane is still named where it answered: nothing of another Plane's
+# configuration moves with it.
+authority_runs=true
 values() { # acme zone id, beta zone id
     local host_control="" host_shared="" host_data=""
     if [ "${hosts_attested}" = true ]; then
@@ -154,6 +183,8 @@ values() { # acme zone id, beta zone id
     }
     local administrator_values="administrator: { name: administrator, source: e2e }"
     [ "${bootstrapped}" = true ] && administrator_values=""
+    local authority_url=""
+    [ "${authority_runs}" = true ] || authority_url="https://${release}-permguard-authority-plane:8443"
     cat <<EOF
 developmentMode: true
 autogenerate: true
@@ -163,6 +194,7 @@ platform:
   identifier: ${platform}
   anchor: { secretName: platform-anchor }
 authorityPlane:
+  enabled: ${authority_runs}
   repository: permguard/authority-plane
   assurance: { profile: development }
   # Its listener serves its credential, proved under the anchor.
@@ -173,6 +205,7 @@ platformPlane:
   repository: permguard/platform-plane
   assurance: { profile: development }
   credentials: $(shared platform-plane platform)
+  authority: { url: "${authority_url}" }
   # The run's authority proves every Host and Plane, and the administrator.
   infrastructure:
     sources:
@@ -259,10 +292,15 @@ forward() { # target, local port, remote port
 # The host_id a Host's discovery publishes, through a port-forward to its operations surface.
 port=25443
 host_id_of() { # a pod or a service
+    local host_id
     forward "$1" "${port}" 5443
-    curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" | jq -er '.host_id'
+    host_id="$(curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" | jq -er '.host_id')" || host_id=""
     kill "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
-    port=$((port + 1))
+    # Gone before the next one takes its port: a caller's `$(…)` keeps no count of them.
+    wait "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
+    # Said, never left empty: two that are missing would be taken for the same one.
+    [ -n "${host_id}" ] || fail "$1 publishes no host_id"
+    printf '%s\n' "${host_id}"
 }
 
 step "the chart's bootstrap bundle applied offline: the run's authority, the cluster's identities and the administrator"
@@ -527,5 +565,83 @@ until grep -q unauthenticated <<<"$(decide 27443 "${work}/eu.jwt")"; do
     sleep 5
 done
 log "eu-0 refuses ${jti} $((SECONDS - started)) s after its revocation"
+
+step "the Authority Plane's workload turned off and on finds its volume and its Host again"
+claims() { # every claim of the release, by its name and its uid: one made again has another
+    k get pvc --selector "app.kubernetes.io/instance=${release}" -o json |
+        jq -cS '[.items[] | {(.metadata.name): .metadata.uid}] | add'
+}
+hosts() { # every Host of the release, by what runs it
+    local component group host_id
+    for component in platform-plane authority-plane control-plane audit-plane inventory-plane; do
+        host_id="$(host_id_of "deployment/${release}-permguard-${component}")"
+        printf '%s %s\n' "${component}" "${host_id}"
+    done
+    for group in eu us; do
+        host_id="$(host_id_of "pod/${release}-permguard-data-plane-${group}-0")"
+        printf '%s %s\n' "data-plane-${group}-0" "${host_id}"
+    done
+}
+same() { # what happened
+    local now
+    now="$(claims)"
+    [ "${now}" = "${claimed}" ] || fail "after $1 the release's claims are ${now}, not ${claimed}"
+    hosts >"${work}/hosts.now"
+    diff "${work}/hosts" "${work}/hosts.now" >&2 || fail "after $1 a Host is another one"
+    log "after $1: the same claims, and every Host the one it was"
+}
+revision() { helm history "${release}" --namespace "${namespace}" --output json | jq -er '.[-1].revision'; }
+without_authority() { # what happened
+    for _ in $(seq 90); do [ -z "$(k get pod --selector app.kubernetes.io/component=authority-plane -o name)" ] && break; sleep 2; done
+    [ -z "$(k get pod,deployment --selector app.kubernetes.io/component=authority-plane -o name)" ] ||
+        fail "after $1 the Authority Plane still runs"
+    [ "$(claims)" = "${claimed}" ] || fail "$1 took a claim of the release: $(claims), not ${claimed}"
+    log "after $1: no Authority Plane, and its claim is there"
+}
+hosts >"${work}/hosts"
+claimed="$(claims)"
+jq -e --arg claim "${ap}" 'has($claim) and length == 7' <<<"${claimed}" >/dev/null ||
+    fail "the release's claims are not one of each Host: ${claimed}"
+authority_runs=false
+values "${zone}" "${beta}" >"${work}/values.yaml"
+helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 6m >/dev/null
+off="$(revision)"
+without_authority "the workload turned off"
+authority_runs=true
+values "${zone}" "${beta}" >"${work}/values.yaml"
+helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 6m >/dev/null
+on="$(revision)"
+# It answers the administrator: the identities are on the volume it took back.
+settle
+same "the workload turned on again"
+
+step "a rollback to a revision without it leaves its volume, and one to a revision with it takes it back"
+helm rollback "${release}" "${off}" --namespace "${namespace}" --timeout 6m >/dev/null
+without_authority "a rollback to the revision without it"
+helm rollback "${release}" "${on}" --namespace "${namespace}" --timeout 6m >/dev/null
+settle
+same "a rollback to the revision with it"
+
+step "the release uninstalled leaves every volume, and installed again takes each back"
+stop_forwards
+helm uninstall "${release}" --namespace "${namespace}" --wait --timeout 6m >/dev/null
+for _ in $(seq 90); do [ -z "$(k get pod --selector "app.kubernetes.io/instance=${release}" -o name)" ] && break; sleep 2; done
+[ -z "$(k get pod,deployment,statefulset --selector "app.kubernetes.io/instance=${release}" -o name)" ] ||
+    fail "the release uninstalled still runs: $(k get pod,deployment,statefulset --selector "app.kubernetes.io/instance=${release}" -o name | tr '\n' ' ')"
+[ "$(claims)" = "${claimed}" ] || fail "the uninstall took a claim of the release: $(claims), not ${claimed}"
+log "after the uninstall: nothing runs, and every claim is there"
+helm install "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 6m >/dev/null
+settle
+for group in eu us; do k rollout status "statefulset/${release}-permguard-data-plane-${group}" --timeout 300s >/dev/null; done
+same "the release uninstalled and installed again"
+# What the volumes hold serves: the member decides on a new token, under the policies it had.
+forward "pod/${release}-permguard-data-plane-eu-0" 27445 7443
+token_for eu "${work}/eu.jwt"
+deadline=$((SECONDS + 240))
+until jq -e '.decision == true' >/dev/null 2>&1 <<<"$(decide 27445 "${work}/eu.jwt")"; do
+    [ "${SECONDS}" -lt "${deadline}" ] || fail "eu-0 does not decide after the reinstall: $(decide 27445 "${work}/eu.jwt")"
+    sleep 3
+done
+log "eu-0 decides again, on a token of the same Authority Plane"
 
 printf '\nok: chart-cluster-e2e\n'

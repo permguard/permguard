@@ -8077,3 +8077,86 @@ fn an_egress_proxy_the_authority_plane_refuses_at_start_is_refused() {
         "deny",
     );
 }
+
+/// `scripts/chart-cluster-e2e.sh` takes and deletes no cluster it did not make: one of its name that
+/// is there already is refused, a name that is not the script's is refused, and a creation that
+/// fails is followed by no deletion. Every tool that reaches a cluster is a stub that writes down
+/// what it is asked, so this asks none.
+#[cfg(unix)]
+#[test]
+fn the_cluster_e2e_deletes_no_cluster_it_did_not_make() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const NAME: &str = "permguard-cluster-e2e";
+    let directory = scratch("cluster-e2e");
+    let stubs = directory.join("bin");
+    std::fs::create_dir_all(&stubs).expect("the stubs' directory is made");
+    for (tool, answer) in [
+        (
+            "kind",
+            "case \"$1 $2\" in 'get clusters') printf '%s\\n' ${CLUSTERS} ;; 'create cluster') exit 1 ;; esac",
+        ),
+        ("helm", "echo v4.3.3"),
+        ("docker", "cat >/dev/null"),
+        ("kubectl", "exit 1"),
+    ] {
+        let stub = stubs.join(tool);
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"{tool} $*\" >>\"${{ASKED}}\"\n{answer}\n"),
+        )
+        .expect("the stub is written");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub is executable");
+    }
+    let path = format!(
+        "{}:{}",
+        stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let asked = directory.join("asked");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (cluster, there, said, reaches_creation) in [
+        (
+            NAME,
+            "desktop permguard-cluster-e2e",
+            "exists already",
+            false,
+        ),
+        (
+            "desktop",
+            "",
+            "name it permguard-cluster-e2e-<suffix>",
+            false,
+        ),
+        // A name this one's only begins.
+        (NAME, "permguard-cluster-e2e-other", "", true),
+    ] {
+        std::fs::write(&asked, "").expect("the record is emptied");
+        let output = Command::new("bash")
+            .arg("scripts/chart-cluster-e2e.sh")
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("TMPDIR", &directory)
+            .env("ASKED", &asked)
+            .env("CLUSTER", cluster)
+            .env("CLUSTERS", there)
+            .env_remove("KEEP")
+            .output()
+            .expect("bash runs");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{cluster}, {there}: refused");
+        let asked = std::fs::read_to_string(&asked).expect("what was asked");
+        assert!(
+            !asked.contains("delete"),
+            "{cluster}, beside `{there}`, a deletion is asked:\n{asked}"
+        );
+        assert!(error.contains(said), "{said}: {error}");
+        assert_eq!(
+            asked.contains("kind create cluster"),
+            reaches_creation,
+            "{cluster}, beside `{there}`:\n{asked}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
