@@ -39,10 +39,10 @@ is cut.
   Its environment named all six, so `authorityPlane.enabled: false` published the Authority Plane elsewhere and still ran one, and `allInOne.extraConfig.runtime.planes` was not read.
   Its credentials, its ports, its Services, its NetworkPolicy and what its Platform Plane publishes are those of these Planes too.
   A list that contradicts `authorityPlane.enabled`, that names no Plane, or whose `extraConfig` states the section of a Plane it does not run is refused.
-- **The Helm chart refuses a Plane's value the all-in-one would not read.**
-  `allInOne` describes its one workload, and a storage, a credential, a port or any other value of a workload stated in `controlPlane`, `dataPlane` or a shared Plane's values was ignored in silence.
-  Each is refused, all of them named at once: move them to `allInOne`, or to `allInOne.extraConfig`, or remove them.
-  It still reads the Planes' names, what `platformPlane` publishes, and `authorityPlane.egress`, `.administrator` and `.identitySources`, and now `authorityPlane.publicUrl` too, which it ignored.
+- **The Helm chart refuses a store the all-in-one would not use.**
+  `allInOne` describes its one workload, and a `storage.backend` of `postgresql-s3` stated for a Plane of its own beside it was ignored in silence, with the state on the all-in-one's volume.
+  Every other value of a Plane's workload is still passed over there, so one values file serves both shapes, and the notes of the release name the `extraConfig`, the `extraEnv` and the `assurance` that are not in force.
+  `authorityPlane.publicUrl`, new in this version, is the issuer of its Authority Plane too.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.
@@ -62,6 +62,7 @@ is cut.
   The address every token names as its issuer moves with it: `authorityPlane.publicUrl` states it, for an issuer that outlives a Service's name.
   A release that runs the Authority Plane publishes no other: a different `platformPlane.authority.url`, which made every Host refuse every token, is refused.
   What the values said in the Control Plane's place is refused by its name, with where it goes: `controlPlane.credentials.authority`, `controlPlane.ports.authority`, `controlPlane.assurance.custody.tokens`, `controlPlane.extraConfig.authorityPlane`, the ring `authority.tokens` of `controlPlane.extraConfig.operations.keys.rings`, and `PERMGUARD_AUTHORITY_*` and `PERMGUARD_KEYS_TOKENS_CUSTODY` in `controlPlane.extraEnv`.
+  Where no Control Plane's workload runs, beside the all-in-one for one, they are passed over, as before.
   `helm upgrade --reuse-values` holds none of the new defaults and is refused: upgrade with `--reset-then-reuse-values`, or with the release's own values file.
   The Authority Plane signs under its own Host's keys: outside development state them in `authorityPlane.extraConfig.operations.keys`, as `values-production.yaml` does, or it signs no token.
   An autoscaled Control Plane no longer scales the Authority Plane with it: on `storage.backend: postgresql-s3` state `authorityPlane.replicaCount`.

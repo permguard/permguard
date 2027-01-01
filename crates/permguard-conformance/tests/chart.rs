@@ -63,7 +63,7 @@ allInOne:
 ";
 
 /// What each workload of the default shape states, beside [`BASE`]: its listener's TLS and its
-/// credentials. The all-in-one states its own, and is refused beside another workload's.
+/// credentials, which change nothing of the all-in-one.
 const WORKLOADS: &str = "\
 controlPlane:
   tls: { secretName: control-plane-tls }
@@ -121,12 +121,10 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
 /// [`render_with`], of the chart in `chart`.
 fn render_of(chart: &Path, values: &str, extra: &[&str]) -> Result<Rendered, String> {
     let directory = scratch("values");
-    let all_in_one = serde_norway::from_str::<Value>(values)
-        .is_ok_and(|values| values["allInOne"]["enabled"] == true);
     let mut files = Vec::new();
     for (name, text) in [
         ("base.yaml", BASE),
-        ("workloads.yaml", if all_in_one { "{}" } else { WORKLOADS }),
+        ("workloads.yaml", WORKLOADS),
         ("values.yaml", values),
     ] {
         let file = directory.join(name);
@@ -4599,7 +4597,7 @@ fn ci_shapes() -> [Vec<String>; 9] {
     tls.extend(ids.clone());
     tls.extend([
         "--set".to_owned(),
-        "authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8}".to_owned(),
+        "authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls".to_owned(),
     ]);
     let with = |shape: &[String], extra: &[&str]| -> Vec<String> {
         shape
@@ -4620,16 +4618,13 @@ fn ci_shapes() -> [Vec<String>; 9] {
     [
         tls.clone(),
         with(&production, &["--values", &file("ci/identities.yaml")]),
-        [
-            "--values",
-            &file("ci/production-controls.yaml"),
-            "--values",
-            &file("ci/identities-all-in-one.yaml"),
-            "--set",
-            "allInOne.enabled=true,allInOne.tls.secretName=permguard-all-in-one-tls,controlPlane.enabled=false,dataPlane.enabled=false",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
+        with(
+            &tls,
+            &[
+                "--set",
+                "allInOne.enabled=true,controlPlane.enabled=false,dataPlane.enabled=false",
+            ],
+        ),
         with(&tls, &["--set", "persistence.enabled=true"]),
         with(&tls, &["--set", "dataPlane.replicaCount=1"]),
         with(&tls, &["--set", "metrics.serviceMonitor.enabled=true"]),
@@ -5579,6 +5574,13 @@ fn the_old_values_of_the_authority_plane_are_refused_by_name() {
         .err()
         .unwrap_or_else(|| panic!("the chart reads the old `{old}`"));
         assert!(refusal.contains(was), "`{old}`: {refusal}");
+        // Beside the all-in-one no Control Plane's workload runs, and 0.4.4 read it as little.
+        let beside = |stated: &str| {
+            render(&format!(
+                "allInOne: {{ enabled: true, tls: {{ secretName: all-in-one-tls }} }}\npersistence: {{ enabled: true }}\ndataPlane: {{ enabled: false }}\ncontrolPlane: {{ enabled: false, {stated} }}\n"
+            ))
+        };
+        assert_eq!(beside(old).0, beside("replicaCount: 1").0, "`{old}`");
     }
     // An empty old value says nothing, as 0.4.4's own defaults did.
     render("controlPlane: { credentials: { authority: { secretName: \"\", key: \"\" } } }\n");
@@ -6075,7 +6077,7 @@ fn another_planes_variable_is_refused_of_every_workload() {
         ))
         .replace("platform: { url: \"\" }\n", "")
             + "authorityPlane: { enabled: false }\n"),
-        "allInOne.extraEnv sets PERMGUARD_AUDIT_PLANE_HTTP_TLS_MIN_VERSION, a setting of the Plane `audit`, and this workload runs control, data:",
+        "allInOne.extraEnv sets PERMGUARD_AUDIT_PLANE_HTTP_TLS_MIN_VERSION, a setting of the Plane `audit`, and this workload runs control, data: nothing in it would read it.",
     );
 }
 
@@ -6629,11 +6631,12 @@ fn leaves(path: &str, value: &Value, into: &mut Vec<(String, Value)>) {
 }
 
 /// The all-in-one's one workload is described by `allInOne`: what a Plane's own values say of a
-/// workload would be in force nowhere there, so each is refused, by its path and never with what it
-/// says; what they say of the partition or of the Plane is read. Every value of every Plane is
-/// tried, as `values.yaml` lists them, so one the chart gains is judged too.
+/// workload changes nothing of it, as in 0.4.4, so one values file serves both shapes; what they say
+/// of the partition or of the Plane is read. Every value of every Plane is tried, as `values.yaml`
+/// lists them, so one the chart gains is judged too. A store is refused: the operator would back up
+/// a database that holds nothing.
 #[test]
-fn a_planes_value_the_all_in_one_would_not_read_is_refused() {
+fn a_planes_workload_values_change_nothing_of_the_all_in_one() {
     const STATED: &str = "stated-beside-it";
     let all_in_one = ALL_IN_ONE
         .replace("PERSISTS", "true")
@@ -6746,35 +6749,21 @@ fn a_planes_value_the_all_in_one_would_not_read_is_refused() {
             path => path,
         };
         let rendered = render(at, &value);
-        let unread = "and its one workload reads none of ";
-        if path.ends_with(".digest") {
+        if path.ends_with(".storage.backend") {
+            let refused = rendered.err().unwrap_or_else(|| panic!("{path} is taken"));
             assert!(
-                rendered.as_deref() == Ok(untouched.as_str()),
-                "{path}: a release's digests are stated as one list, and the image the Pod runs is the all-in-one's"
+                refused.contains(&format!("{path} is {STATED}, and allInOne.enabled=true")),
+                "{path}: {refused}"
             );
         } else if path.ends_with("Plane.enabled") || read.iter().any(|read| path.starts_with(read))
         {
-            match rendered {
-                Ok(rendered) => {
-                    assert!(rendered != untouched, "{path} is read and changes nothing")
-                }
-                Err(refused) => assert!(!refused.contains(unread), "{path}: {refused}"),
+            // Read, or refused for what it says.
+            if let Ok(rendered) = rendered {
+                assert!(rendered != untouched, "{path} is read and changes nothing");
             }
         } else {
-            let Err(refused) = rendered else {
-                panic!("{path} is read by nobody beside the all-in-one, and is taken in silence")
-            };
-            assert!(
-                refused.contains(unread) && refused.contains(path),
-                "{path}: {refused}"
-            );
-            // Named by its path: what it says may be a secret's name or an address.
-            assert!(
-                !refused
-                    .replace(&format!("{path}.{STATED}"), path)
-                    .contains(STATED),
-                "{path}: {refused}"
-            );
+            let rendered = rendered.unwrap_or_else(|refused| panic!("{path}: {refused}"));
+            assert!(rendered == untouched, "{path} changes the all-in-one");
         }
     };
     std::thread::scope(|scope| {
@@ -6795,13 +6784,23 @@ fn a_planes_value_the_all_in_one_would_not_read_is_refused() {
         }
     });
 
-    // Every one of them at once, so a values file is put right at once.
-    refused(
-        &format!(
-            "{all_in_one}authorityPlane: {{ storage: {{ backend: postgresql-s3 }}, tls: {{ secretName: t }} }}\nauditPlane: {{ resources: {{ limits: {{ memory: 1Gi }} }} }}\n"
-        ),
-        "allInOne.enabled=true, and its one workload reads none of auditPlane.resources.limits.memory, authorityPlane.storage.backend, authorityPlane.tls.secretName: the all-in-one is described by `allInOne`",
-    );
+    // A deployment's production values, and the all-in-one's over them.
+    let file = |path: &str| chart().join(path).display().to_string();
+    let mut shared = vec!["--namespace".to_owned(), "pg".to_owned()];
+    for path in [
+        "values-production.yaml",
+        "ci/image-verification.yaml",
+        "ci/production-controls.yaml",
+        "ci/identities.yaml",
+    ] {
+        shared.extend(["--values".to_owned(), file(path)]);
+    }
+    shared.extend([
+        "--set".to_owned(),
+        "allInOne.enabled=true,allInOne.tls.secretName=all-in-one-tls,controlPlane.enabled=false,dataPlane.enabled=false".to_owned(),
+    ]);
+    let rendered = template(&shared).unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(rendered.all("Deployment").len(), 1);
 }
 
 /// What Helm prints once the release is in, `templates/NOTES.txt`, rendered with no cluster.
@@ -6836,21 +6835,23 @@ fn notes(values: &str) -> String {
     notes.to_owned()
 }
 
+/// The chart copied from `from` to `to`, to render with a change of its own.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the directory is made");
+    for entry in std::fs::read_dir(from).expect("the chart is readable") {
+        let path = entry.expect("an entry").path();
+        let target = to.join(path.file_name().expect("a name"));
+        if path.is_dir() {
+            copy(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("the file is copied");
+        }
+    }
+}
+
 /// The notes of a render of `values` with `extra`, over a cluster that holds `objects` or over
 /// none: `helm template` prints no notes, so a copy of the chart renders them as a ConfigMap.
 fn notes_of(values: &str, objects: Option<BTreeMap<String, Value>>, extra: &[&str]) -> String {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).expect("the directory is made");
-        for entry in std::fs::read_dir(from).expect("the chart is readable") {
-            let path = entry.expect("an entry").path();
-            let target = to.join(path.file_name().expect("a name"));
-            if path.is_dir() {
-                copy(&path, &target);
-            } else {
-                std::fs::copy(&path, &target).expect("the file is copied");
-            }
-        }
-    }
     let directory = scratch("chart-of-notes");
     copy(&chart(), &directory);
     let templates = directory.join("templates");
@@ -6924,6 +6925,7 @@ fn an_upgrade_is_told_what_the_authority_plane_of_before_needs() {
         STEPS,
         "in its control-plane workload",
         "the revoked Hosts last",
+        "helm.sh/resource-policy=keep",
         "copy its volume",
         "permguard host spaces remove",
         "neither `--wait` nor `--atomic`",
@@ -6995,6 +6997,44 @@ fn an_upgrade_is_told_what_the_authority_plane_of_before_needs() {
         let said = notes_of(values, objects, extra);
         assert!(!said.contains(STEPS) && !said.contains(LINE), "{said}");
     }
+}
+
+/// What one values file says of a Plane's workload is not in force beside the all-in-one, and the
+/// notes name the settings among it, by their paths; what nobody stated, or the all-in-one states
+/// too, is not named.
+#[test]
+fn the_notes_name_the_settings_the_all_in_one_does_not_read() {
+    const UNREAD: &str = "Not in force here, since `allInOne` alone describes this workload:";
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    assert!(!notes_of(&all_in_one, None, &[]).contains(UNREAD));
+    let said = notes_of(
+        &format!(
+            "{all_in_one}authorityPlane: {{ extraEnv: [{{ name: PERMGUARD_AUTHORITY_X, value: secret }}] }}\nauditPlane: {{ assurance: {{ profile: regulated }}, extraConfig: {{ log: {{ level: debug }} }} }}\n"
+        ),
+        None,
+        &[],
+    );
+    assert!(
+        said.contains(&format!(
+            "{UNREAD} authorityPlane.extraEnv, auditPlane.extraConfig, auditPlane.assurance."
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("secret,"), "{said}");
+    // One profile for all of it.
+    let development = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "development");
+    assert!(
+        !notes_of(
+            &format!("{development}auditPlane: {{ assurance: {{ profile: development }} }}\n"),
+            None,
+            &[]
+        )
+        .contains(UNREAD)
+    );
 }
 
 /// The notes tell how the volumes outlive the release where it keeps one, and say nothing of them

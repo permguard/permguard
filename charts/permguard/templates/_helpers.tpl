@@ -170,14 +170,6 @@ prometheus.io/port: {{ .telemetryPort | quote }}
 {{- end -}}
 
 {{/*
-Whether one component keeps its state on a PersistentVolume.
-
-`persistence.enabled` is the default for every component, and a component may override it —
-because one switch cannot express what a real installation needs: a control plane holds authority
-and wants a volume, while a replicated data plane is a mirror and must NOT share one with its own
-replicas. Takes `(dict "root" $ "plane" $plane)`, answers "true" or "".
-*/}}
-{{/*
 Whether a component keeps its state in a volume of its own, per replica.
 
 # Why this is a switch and not a deduction
@@ -210,6 +202,14 @@ Deployment
 {{- end -}}
 {{- end -}}
 
+{{/*
+Whether one component keeps its state on a PersistentVolume.
+
+`persistence.enabled` is the default for every component, and a component may override it —
+because one switch cannot express what a real installation needs: a control plane holds authority
+and wants a volume, while a replicated data plane is a mirror and must NOT share one with its own
+replicas. Takes `(dict "root" $ "plane" $plane)`, answers "true" or "".
+*/}}
 {{- define "permguard.persists" -}}
 {{- $plane := .plane -}}
 {{- $default := .root.Values.persistence.enabled -}}
@@ -325,13 +325,15 @@ JSON.
 What the values of 0.4.4 said in Control's place, now that the Authority Plane is a workload of its
 own: each refused with the value that takes its place, never read there. First the values of 0.4.4
 kept whole by `helm upgrade --reuse-values`, which hold neither this chart's defaults nor a value
-anybody can move.
+anybody can move. Where no Control Plane's workload runs, beside the all-in-one for one, they were
+read by nobody before, and still are.
 */}}
 {{- define "permguard.refuseMoved" -}}
 {{- if not (hasKey .Values.authorityPlane "ports") -}}
 {{- fail "authorityPlane states none of this chart's defaults: `helm upgrade --reuse-values` keeps the values of the chart before. Upgrade with --reset-then-reuse-values, or with the release's own values file." -}}
 {{- end -}}
 {{- $control := .Values.controlPlane -}}
+{{- if $control.enabled -}}
 {{- $why := "the Authority Plane runs in a workload of its own, not in the Control Plane's" -}}
 {{- $credential := dig "credentials" "authority" dict $control | default dict -}}
 {{- if or $credential.secretName $credential.key -}}
@@ -353,6 +355,7 @@ anybody can move.
 {{- range $e := ($control.extraEnv | default list) -}}
 {{- if or (hasPrefix "PERMGUARD_AUTHORITY_" (toString $e.name)) (eq (toString $e.name) "PERMGUARD_KEYS_TOKENS_CUSTODY") -}}
 {{- fail (printf "controlPlane.extraEnv sets %s, which is now of authorityPlane.extraEnv: %s." $e.name $why) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -467,10 +470,6 @@ Answers `{"egress": …}` as YAML, empty when nothing is stated.
 {{- end }}
 
 {{/*
-Whether a unit's Host makes its identity offline, before its first start: every profile but
-`development` (TS-10). Takes `(dict "assurance" $unit.assurance)`; answers "true" or nothing.
-*/}}
-{{/*
 The `storage` section of a Host's configuration on the `postgresql-s3` backend (iteration 03,
 WP-28.1), from the workload's `storage`: the values stated, under the configuration's own names;
 nothing on `files`. Takes the plane's `storage`.
@@ -490,6 +489,10 @@ nothing on `files`. Takes the plane's `storage`.
 {{- end -}}
 {{- end }}
 
+{{/*
+Whether a unit's Host makes its identity offline, before its first start: every profile but
+`development` (TS-10). Takes `(dict "assurance" $unit.assurance)`; answers "true" or nothing.
+*/}}
 {{- define "permguard.provisionsIdentity" -}}
 {{- if ne (toString (dig "profile" "production" (.assurance | default dict))) "development" }}true{{ end }}
 {{- end }}

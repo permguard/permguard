@@ -4,9 +4,8 @@
 # The identities every render names (`req1-iam-community.md` Platform Plane, Configure), for the
 # chart's CI shapes: the Platform Plane every Host reads, the anchor its credential chains to, the
 # Identity Source that proves the partition's Hosts and Planes, the Control Plane's identifier the
-# data plane groups follow, and the credential by reference of each workload of the default shape,
-# which an all-in-one is refused beside: it renders with `identities-all-in-one.yaml`. All are
-# placeholders; a deployment names its own partition, sources, Secrets and keys.
+# data plane groups follow, and each workload's credential by reference. All are placeholders; a
+# deployment names its own partition, sources, Secrets and keys.
 platform:
   url: https://platform.example:11443
   identifier: permguard://acme.com/global/eu-west-1/platform/platform-plane
@@ -28,3 +27,12 @@ dataPlane:
   credentials:
     host: { secretName: data-plane-hosts, key: "pkcs11:data-plane-host" }
     data: { secretName: data-plane, key: "pkcs11:data-plane" }
+allInOne:
+  credentials:
+    host: { secretName: all-in-one-host, key: "pkcs11:host" }
+    platform: { secretName: platform-plane, key: "pkcs11:platform" }
+    authority: { secretName: authority-plane, key: "pkcs11:authority" }
+    audit: { secretName: audit-plane, key: "pkcs11:audit" }
+    inventory: { secretName: inventory-plane, key: "pkcs11:inventory" }
+    control: { secretName: control-plane, key: "pkcs11:control" }
+    data: { secretName: data-plane, key: "pkcs11:data" }

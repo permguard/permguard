@@ -26,8 +26,8 @@ writes: no permission is asked that the upgrade has not. Nothing read, nothing i
 {{- if $ran }}
 
 This release ran an Authority Plane of 0.4.4 or earlier in its {{ $ran }} workload. This version starts
-an empty one{{ if eq $ran "control-plane" }}, in a workload of its own{{ end }}. What it held moves in this order, in the changelog of 0.4.5 and on
-https://docs.permguard.com:
+an empty one{{ if eq $ran "control-plane" }}, in a workload of its own{{ end }}. What it held moves by hand, in this order. The changelog of
+0.4.5 and https://docs.permguard.com say how:
 
   Before the upgrade
   1. With the version that ran: export its Identity Sources, its identities and its audit trails, and
@@ -36,8 +36,9 @@ https://docs.permguard.com:
   2. Give the Control, Authority, Audit and Inventory Plane each a new schema and prefix, and export what
      the Control Plane holds too: no database of 0.4.4 is read.
 {{- else }}
-  2. Stop the {{ $ran }} and copy its volume, the only way back. Then take the Authority Plane off that
-     volume with this version's `permguard host spaces remove`.
+  2. Annotate the release's claims with helm.sh/resource-policy=keep, and turn no workload off in this
+     upgrade. Stop the {{ $ran }} and copy its volume, the only way back. Then take the Authority Plane
+     off that volume with this version's `permguard host spaces remove`.
 {{- end }}
   3. Upgrade with neither `--wait` nor `--atomic`, `--rollback-on-failure` in Helm 4: the new Authority
      Plane waits for a credential issued with the host_id it makes.
@@ -66,6 +67,20 @@ The all-in-one runtime:
 Its Planes' names, kept in the ConfigMap {{ include "permguard.fullname" . }}-names: no upgrade changes them.
 {{- range $kind, $name := include "permguard.planeNames" . | fromJson }}
   {{ printf "%-16s" $kind }} {{ $name }}
+{{- end }}
+{{- $unread := list }}
+{{- range $label := list "controlPlane" "authorityPlane" "platformPlane" "auditPlane" "inventoryPlane" "dataPlane" }}
+{{- $plane := get $.Values $label }}
+{{- range $key := list "extraConfig" "extraEnv" }}
+{{- if get $plane $key }}{{ $unread = append $unread (printf "%s.%s" $label $key) }}{{ end }}
+{{- end }}
+{{- $assurance := include "permguard.planeAssurance" (ternary ($plane.groupDefaults | default dict) $plane (eq $label "dataPlane")) }}
+{{- if not (has $assurance (list (include "permguard.planeAssurance" dict) (include "permguard.planeAssurance" $.Values.allInOne))) }}{{ $unread = append $unread (printf "%s.assurance" (ternary "dataPlane.groupDefaults" $label (eq $label "dataPlane"))) }}{{ end }}
+{{- end }}
+{{- with $unread }}
+
+Not in force here, since `allInOne` alone describes this workload: {{ join ", " . }}.
+What this release needs of them goes in `allInOne.extraConfig`, `allInOne.extraEnv` and `allInOne.assurance`.
 {{- end }}
 
 Forward each port to itself, as above: every Plane names the address it listens on inside the Pod,

@@ -601,8 +601,9 @@ allInOne:
   # These values describe its one workload. Of a Plane's own values it reads what is not a
   # workload's: `controlPlane.name` and `identifier`, `auditPlane.name`, `inventoryPlane.name`,
   # `authorityPlane.publicUrl`, `egress`, `administrator` and `identitySources`, and what
-  # `platformPlane` publishes; an image's `digest` is taken and not read. Anything else stated there
-  # is refused, by its name: it would be in force nowhere. Its Platform Plane names the
+  # `platformPlane` publishes. Anything else stated there changes nothing of it, so one values file
+  # serves both shapes, but a `storage.backend` other than `files`, which is refused: the
+  # all-in-one's state is on its volume. Its Platform Plane names the
   # Authority, Audit and Inventory Plane it runs, by `<org>/<partition>/<region>` of
   # `platform.identifier` and at this release's Services, and `platform.url` is its own when empty.
   # Each space's credential, and the Host's (see `platform` above):
