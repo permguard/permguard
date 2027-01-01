@@ -4,9 +4,10 @@
 //! The capabilities of the whole Host a build selects ([`HostPart`]), each told apart by its name,
 //! and how the phases of a start call them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use permguard_host::api::Answers;
 use permguard_host::audit::ActionSchema;
 use permguard_host::composition::{
@@ -23,19 +24,30 @@ use super::identity::Identified;
 use super::storage::OpenedStorage;
 
 impl Composition {
-    /// Gives the Host `part`, in the place of the one of its name when it has one. They open, serve
-    /// and run in the order they are given.
-    pub fn with_host_part(mut self, part: Box<dyn HostPart>) -> Self {
-        match self
-            .parts
-            .iter_mut()
-            .find(|held| held.name() == part.name())
-        {
-            Some(held) => *held = part,
-            None => self.parts.push(part),
+    /// Gives the Host `part`. They open, serve and run in the order they are given. One given twice,
+    /// the same instance as two Planes bring it, is one; another of its name refuses the start.
+    pub fn with_host_part(mut self, part: Arc<dyn HostPart>) -> Self {
+        let held =
+            |held: &Arc<dyn HostPart>| std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(&part));
+        if !self.parts.iter().any(held) {
+            self.parts.push(part);
         }
 
         self
+    }
+
+    /// Refuses two different parts of one name: which of them the Host runs is never settled by the
+    /// order of what brought them.
+    pub(super) fn refuse_parts_of_one_name(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        match self.parts.iter().find(|part| !names.insert(part.name())) {
+            Some(twice) => bail!(
+                "two different parts of this Host are named `{}`: a Host runs one part of each \
+                 name, and the Planes that bring it bring the same one",
+                twice.name()
+            ),
+            None => Ok(()),
+        }
     }
 
     /// The actions the parts of this Host record, which the audit trails open with beside the

@@ -327,10 +327,11 @@ impl App {
         self
     }
 
-    /// Gives the Host `part`, in the place of the one of its name when it has one: what the Planes
-    /// of this server bring to the Host beside their own state
-    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)).
-    pub fn with_host_part(mut self, part: Box<dyn permguard_host::composition::HostPart>) -> Self {
+    /// Gives the Host `part`, once however many times it is given: what the Planes of this server
+    /// bring to the Host beside their own state
+    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)). A different one of the same
+    /// name refuses the start.
+    pub fn with_host_part(mut self, part: Arc<dyn permguard_host::composition::HostPart>) -> Self {
         self.composition = self.composition.with_host_part(part);
 
         self

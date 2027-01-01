@@ -3541,8 +3541,8 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                     .task(&DECISIONS_SHIP, ContractRole::Provider),
             ))
         })
-        .with_host_part(Box::new(StreamReadsPart))
-        .with_host_part(Box::new(MembershipsPart::reaching({
+        .with_host_part(Arc::new(StreamReadsPart))
+        .with_host_part(Arc::new(MembershipsPart::reaching({
             let trusted = Arc::clone(&trusted);
             move |_, context| Ok(embedded_connector(&trusted, context))
         })))

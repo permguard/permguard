@@ -27,6 +27,7 @@ impl Composition {
         // What the selected Planes declare, read once.
         let declared = self.declarations(config);
         self.backend_served(config, &declared)?;
+        self.refuse_parts_of_one_name()?;
 
         // First, before anything that takes time. Preparing a volume generates keys and writes them
         // down, and a stop signal that arrives while that is happening is a stop signal the process
@@ -130,6 +131,10 @@ fn judged_private(config: &Config) -> Result<()> {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use std::sync::Arc;
+
+    use permguard_host::composition::{HostPart, HostState, OpenedPart};
+
     use super::super::testing::TestHost;
     use super::*;
 
@@ -147,6 +152,45 @@ mod tests {
         assert!(!host.volume().exists(), "the volume was created");
         drop(admitted);
         assert_eq!(host.stops_listened_to(), 0);
+    }
+
+    /// A part of its own name, which opens nothing.
+    struct Named(&'static str);
+
+    impl HostPart for Named {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+
+        fn open(&self, _: &HostState<'_>) -> Result<Box<dyn OpenedPart>> {
+            bail!("nothing opens it")
+        }
+    }
+
+    /// Two different parts of one name are refused before anything is claimed, whichever comes
+    /// first, and the same one brought by two Planes is one part.
+    #[test]
+    fn two_different_parts_of_one_name_refuse_the_start() {
+        let host = TestHost::new("admission-parts");
+        let brought: Arc<dyn HostPart> = Arc::new(Named("reports"));
+        let composition = || host.composition().with_host_part(Arc::clone(&brought));
+        let config = host.config(&composition(), &[]);
+
+        composition()
+            .with_host_part(Arc::clone(&brought))
+            .admit(&config)
+            .expect("the same part, brought twice");
+        let refused = composition()
+            .with_host_part(Arc::new(Named("reports")))
+            .admit(&config)
+            .err()
+            .expect("another part of its name");
+
+        assert!(
+            format!("{refused:#}").contains("named `reports`"),
+            "{refused:#}"
+        );
+        assert!(!host.volume().exists(), "the volume was created");
     }
 
     /// ISO-014: a start refused once it listens to its stop leaves nobody listening, and the same

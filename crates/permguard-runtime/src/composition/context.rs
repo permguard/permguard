@@ -424,7 +424,7 @@ mod tests {
     async fn iso_014_a_prepared_host_dropped_leaves_nothing_running() {
         let host = host("context-drop");
         let memberships = Followed::default();
-        let composition = composition(&host).with_host_part(Box::new(memberships.clone()));
+        let composition = composition(&host).with_its_part_replaced(Arc::new(memberships.clone()));
         let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let running = tokio::runtime::Handle::current().metrics();
@@ -534,7 +534,7 @@ mod tests {
         let composition = host
             .with_data_plane(Declaration::receives_imports)
             .with_keys_factory(permguard_offline::factories::key_manager_for)
-            .with_host_part(Box::new(Looking(Arc::clone(&seen))));
+            .with_host_part(Arc::new(Looking(Arc::clone(&seen))));
         let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let running = tokio::runtime::Handle::current().metrics();
@@ -633,9 +633,9 @@ mod tests {
             ),
             (
                 "no way to the Control Planes",
-                self::composition(&host).with_host_part(Box::new(MembershipsPart::reaching(
-                    |_, _| bail!("no way to the Control Planes"),
-                ))),
+                self::composition(&host).with_its_part_replaced(Arc::new(
+                    MembershipsPart::reaching(|_, _| bail!("no way to the Control Planes")),
+                )),
                 host.file(),
             ),
             (

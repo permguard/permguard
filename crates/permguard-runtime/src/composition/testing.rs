@@ -21,7 +21,7 @@ use permguard_core::planes::settings::DATA_CREDENTIAL;
 use permguard_core::{
     BoxFuture, BuildSettings, Config, Layers, ProductIdentity, ServerContext, ServerHost,
 };
-use permguard_host::composition::Declaration;
+use permguard_host::composition::{Declaration, HostPart};
 use permguard_host::time::{Clock, ManualClock, ManualMonotonic, SystemClock, TimeGuard};
 use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
@@ -81,6 +81,14 @@ pub(super) struct TestHost {
     directory: PathBuf,
     /// Held by each future that waits for this Host's stop.
     stop: Arc<()>,
+}
+
+impl Composition {
+    /// This composition with `part` in the place of the one of its name that [`TestHost`] gives.
+    pub(super) fn with_its_part_replaced(mut self, part: Arc<dyn HostPart>) -> Self {
+        self.parts.retain(|held| held.name() != part.name());
+        self.with_host_part(part)
+    }
 }
 
 impl TestHost {
@@ -178,8 +186,8 @@ impl TestHost {
             Box::new(MemoryStorage::new()),
             Box::new(RecordingAuditSink::new()),
         )
-        .with_host_part(Box::new(StreamReadsPart))
-        .with_host_part(Box::new(MembershipsPart::default()))
+        .with_host_part(Arc::new(StreamReadsPart))
+        .with_host_part(Arc::new(MembershipsPart::default()))
         .with_host_credential_provisioner(|config, host_id| {
             permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)

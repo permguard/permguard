@@ -16,7 +16,7 @@
 
 #[cfg(all(feature = "cli", feature = "signals", feature = "authority-refresh"))]
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -232,8 +232,9 @@ pub trait PlaneModule: Send + Sync + 'static {
 
     /// What this plane brings to the Host beside its own state: the parts that answer the
     /// operations the Host alone does not, and run their work over it. A part several planes bring
-    /// is given to the Host once. The default brings [`memberships`], as every server has them.
-    fn host_parts(&self) -> Vec<Box<dyn HostPart>> {
+    /// is the same instance of each, and the Host runs it once: two different ones of a name refuse
+    /// the start. The default brings [`memberships`], as every server has them.
+    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
         memberships()
     }
 
@@ -1071,14 +1072,19 @@ impl PlaneServer {
 
 /// The memberships of a Host and the reads of its streams, as a server brings them: as a member, it
 /// reaches the Control Planes its spaces follow, each session with the token of the space it acts
-/// for, the server proved by its credential as the identifier the space's configuration names.
-pub fn memberships() -> Vec<Box<dyn HostPart>> {
-    vec![
-        Box::new(StreamReadsPart),
-        Box::new(MembershipsPart::reaching(
-            permguard_outbound::peer::connector,
-        )),
-    ]
+/// for, the server proved by its credential as the identifier the space's configuration names. The
+/// same two at every call, so the Planes of a Host that bring them bring one of each.
+pub fn memberships() -> Vec<Arc<dyn HostPart>> {
+    static PARTS: LazyLock<[Arc<dyn HostPart>; 2]> = LazyLock::new(|| {
+        [
+            Arc::new(StreamReadsPart),
+            Arc::new(MembershipsPart::reaching(
+                permguard_outbound::peer::connector,
+            )),
+        ]
+    });
+
+    PARTS.to_vec()
 }
 
 /// A plane's background service, started only when the runtime selects its plane.
@@ -1397,6 +1403,21 @@ mod tests {
     use axum::routing::{get, post};
     use permguard_core::lifecycle::{Kind, Lifecycle, Phase};
     use tower::ServiceExt as _;
+
+    /// Two Planes of one Host bring one part of each name, which a Host refuses two of.
+    #[test]
+    fn the_memberships_every_plane_brings_are_the_same_ones() {
+        let (one, other) = (memberships(), memberships());
+
+        assert_eq!(one.len(), 2);
+        for (one, other) in one.iter().zip(&other) {
+            assert!(
+                std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+                "{}",
+                one.name()
+            );
+        }
+    }
 
     #[test]
     fn a_plane_of_another_product_never_takes_a_permguard_plane_id() {

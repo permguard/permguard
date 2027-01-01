@@ -41,7 +41,8 @@ use crate::time::TimeGuard;
 
 /// A capability of the whole Host.
 pub trait HostPart: Send + Sync {
-    /// What it is told apart by: a Host has one of each name.
+    /// What it is told apart by: a Host has one of each name, and refuses to start with two different
+    /// ones.
     fn name(&self) -> &'static str;
 
     /// The actions it records, which the audit engine knows from its opening.

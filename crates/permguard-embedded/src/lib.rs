@@ -59,6 +59,8 @@ use permguard_core::planes::settings::{
 };
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
+#[cfg(feature = "membership")]
+use permguard_host::membership::member::Connector;
 use permguard_offline::factories::{audit_sink_for, key_manager_for, secret_store_for};
 use permguard_runtime::host::DefaultServerHost;
 use permguard_runtime::planes::{DeclaredStreams, register_streams};
@@ -166,10 +168,9 @@ impl Builder {
                 permguard_data_plane::embedded::declaration(config),
             ))
         })
-        // What the Host serves beside its Plane: its streams' reads, and its memberships, which
-        // reach no coordinator until `with_membership` says how.
-        .with_host_part(Box::new(StreamReadsPart))
-        .with_host_part(Box::new(MembershipsPart::default()))
+        // What the Host serves beside its Plane: its streams' reads here, and its memberships once
+        // it serves.
+        .with_host_part(Arc::new(StreamReadsPart))
         // What the Plane opens in its space before it starts: the streams of its evidence.
         .with_plane_open(PLANE, Arc::new(permguard_data_plane::embedded::open))
         .with_startup_check(|config| {
@@ -194,6 +195,7 @@ impl Builder {
             Embedded {
                 composition,
                 planes: vec![PLANE],
+                memberships: MembershipsPart::default(),
             },
             started,
         ))
@@ -271,6 +273,8 @@ pub struct Embedded {
     composition: Composition,
     /// The Planes `runtime.planes` selects: the Data Plane, and each shared Plane composed.
     planes: Vec<&'static str>,
+    /// The memberships of the Host, which reach no coordinator until `with_membership` says how.
+    memberships: MembershipsPart,
 }
 
 impl Embedded {
@@ -358,8 +362,8 @@ impl Embedded {
         })
     }
 
-    /// Adds what the composition does not carry by itself: a peer connector, a reload handler, a
-    /// service of the application's own. The composition is `permguard-runtime`'s, and every
+    /// Adds what the composition does not carry by itself: a reload handler, a service or a part of
+    /// the application's own. The composition is `permguard-runtime`'s, and every
     /// adapter it names may be composed here.
     pub fn compose(mut self, compose: impl FnOnce(Composition) -> Composition) -> Self {
         self.composition = compose(self.composition);
@@ -409,11 +413,22 @@ impl Embedded {
     /// Without it a configured `host.join` refuses the start.
     #[cfg(feature = "membership")]
     pub fn with_membership(self) -> Self {
+        self.with_membership_reaching(permguard_outbound::peer::connector)
+    }
+
+    /// [`Self::with_membership`], the Control Plane reached through what `connect` makes, as
+    /// [`MembershipsPart::reaching`] takes it.
+    #[cfg(feature = "membership")]
+    pub fn with_membership_reaching<F>(mut self, connect: F) -> Self
+    where
+        F: Fn(&Config, &permguard_core::ServerContext<'_>) -> Result<Arc<dyn Connector>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.memberships = MembershipsPart::reaching(connect);
         self.compose(|composition| {
             composition
-                .with_host_part(Box::new(MembershipsPart::reaching(
-                    permguard_outbound::peer::connector,
-                )))
                 // The Control Plane the Data Plane follows, where the Host registers its keys
                 // before any session.
                 .with_service(Box::new(Following))
@@ -455,13 +470,16 @@ impl Embedded {
         // second ask finds the signal already taken and stops at once.
         let signal: Arc<Mutex<Option<BoxFuture<'static, ()>>>> =
             Arc::new(Mutex::new(Some(Box::pin(shutdown))));
-        let composition = self.composition.with_shutdown_signal(move || {
-            signal
-                .lock()
-                .ok()
-                .and_then(|mut held| held.take())
-                .unwrap_or_else(|| Box::pin(std::future::ready(())))
-        });
+        let composition = self
+            .composition
+            .with_host_part(Arc::new(self.memberships))
+            .with_shutdown_signal(move || {
+                signal
+                    .lock()
+                    .ok()
+                    .and_then(|mut held| held.take())
+                    .unwrap_or_else(|| Box::pin(std::future::ready(())))
+            });
         // The banner a terminal start announces itself with is a server's: nothing is printed.
         let mut out = std::io::sink();
         composition.serve(config, config_file, &mut out).await

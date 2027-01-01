@@ -166,17 +166,16 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     )
     .expect("the Data Plane's credential");
     let embedded = embedded
-        .with_membership()
+        // The tokens of the test Authority Plane in place of those the Host obtains at the Authority
+        // Plane its platform record names, none answering here.
+        .with_membership_reaching({
+            let trusted = Arc::clone(&trusted);
+            move |_, context| Ok(embedded_connector(&trusted, context))
+        })
         .with_authority_refresh()
         .compose(|composition| {
             composition
                 .with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
-                // The tokens of the test Authority Plane in place of those the Host obtains at
-                // the Authority Plane its platform record names, none answering here.
-                .with_host_part(Box::new(permguard_server::MembershipsPart::reaching({
-                    let trusted = Arc::clone(&trusted);
-                    move |_, context| Ok(embedded_connector(&trusted, context))
-                })))
                 .with_service(Box::new(Registers {
                     trusted: Arc::clone(&trusted),
                     identifier: coordinator.control.identifier().clone(),

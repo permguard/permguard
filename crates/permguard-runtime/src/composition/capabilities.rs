@@ -165,7 +165,7 @@ mod tests {
     fn iso_014_capabilities_dropped_give_back_what_they_opened() {
         let host = TestHost::new("capabilities-open");
         let memberships = Followed::default();
-        let composition = composition(&host).with_host_part(Box::new(memberships.clone()));
+        let composition = composition(&host).with_its_part_replaced(Arc::new(memberships.clone()));
         let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let before = host.open_files();
@@ -302,7 +302,7 @@ mod tests {
         let memberships = Followed::default();
         let composition = host
             .with_data_plane(Declaration::receives_imports)
-            .with_host_part(Box::new(memberships.clone()))
+            .with_its_part_replaced(Arc::new(memberships.clone()))
             .with_keys_factory(permguard_offline::factories::key_manager_for)
             .with_plane_open(
                 "data",

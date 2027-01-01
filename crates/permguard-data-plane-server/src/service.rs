@@ -172,7 +172,7 @@ impl PlaneModule for DataPlaneModule {
     }
 
     /// It follows its Control Plane as a member of that Host.
-    fn host_parts(&self) -> Vec<Box<dyn permguard_host::composition::HostPart>> {
+    fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
         permguard_server::plane::memberships()
     }
 

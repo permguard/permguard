@@ -274,7 +274,7 @@ pub struct Composition {
     process_shutdown: Option<ShutdownFactory>,
     hangup_listener: Option<HangupListener>,
     /// The capabilities of the whole Host this build selects, in the order it does.
-    parts: Vec<Box<dyn permguard_host::composition::HostPart>>,
+    parts: Vec<Arc<dyn permguard_host::composition::HostPart>>,
     shared_peers: Option<SharedPeersFactory>,
     authority_refresh: Option<AuthorityRefresh>,
     svid_client: Option<Arc<dyn SvidClient>>,
