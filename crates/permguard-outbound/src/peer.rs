@@ -56,77 +56,15 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
+use crate::channel::{HANDSHAKE, MAX_MESSAGE_BYTES, QUEUE, Receiving, frame_of, wire_of};
 use crate::registration::{Sources, SpaceSources};
 use permguard_contracts::host::v1;
 use permguard_contracts::host::v1::identity_service_client::IdentityServiceClient;
-use permguard_contracts::host::v1::peer_frame::Frame as Wire;
 use permguard_peer_client::credentials::Listener;
 use permguard_peer_client::token_source::TokenSource;
 
-/// How long the opening may take: the connection, the `open` and the `proved` that answers it.
-pub const HANDSHAKE: Duration = Duration::from_secs(60);
-/// How long an established session may stay silent before the channel is closed: a stream nobody
-/// speaks on is a stream held for nothing.
-pub const IDLE: Duration = Duration::from_secs(15 * 60);
-/// The largest message the PeerChannel decodes: a frame and its protobuf envelope.
-pub const MAX_MESSAGE_BYTES: usize = permguard_host::session::record::MAX_FRAME_BYTES + 1024;
-
-/// The HTTP/2 path of the PeerChannel, which the listener exempts from its cumulative body
-/// limit.
-pub fn channel_path() -> String {
-    format!(
-        "/{}/PeerChannel",
-        permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
-    )
-}
-/// How many frames wait to be sent on one channel.
-pub const QUEUE: usize = 8;
 /// How long a member waits for its watch's next frame: three heartbeats (WP-4.4).
 const WATCH_SILENCE: Duration = Duration::from_secs(45);
-
-/// A frame as the session reads it; `None` for a frame that carries nothing.
-pub fn frame_of(frame: v1::PeerFrame) -> Option<Frame> {
-    Some(match frame.frame? {
-        Wire::Open(bytes) => Frame::Open(bytes),
-        Wire::Proved(bytes) => Frame::Proved(bytes),
-        Wire::Task(bytes) => Frame::Task(bytes),
-        Wire::Refusal(refusal) => Frame::Refusal { code: refusal.code },
-    })
-}
-
-/// A frame as the wire carries it.
-pub fn wire_of(frame: Frame) -> v1::PeerFrame {
-    v1::PeerFrame {
-        frame: Some(match frame {
-            Frame::Open(bytes) => Wire::Open(bytes),
-            Frame::Proved(bytes) => Wire::Proved(bytes),
-            Frame::Task(bytes) => Wire::Task(bytes),
-            Frame::Refusal { code } => Wire::Refusal(v1::PeerRefusal { code }),
-        }),
-    }
-}
-
-/// What a channel's receiver yields, as a stream: the response body of the served half, the
-/// request body of the member's.
-pub struct Receiving<T>(pub mpsc::Receiver<T>);
-
-impl<T> futures_core::Stream for Receiving<T> {
-    type Item = T;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<T>> {
-        self.0.poll_recv(context)
-    }
-}
-
-/// A refusal as the wire carries it: its code, and nothing else of it.
-pub fn refused(refusal: &Refusal) -> v1::PeerFrame {
-    wire_of(Frame::Refusal {
-        code: refusal.code.to_owned(),
-    })
-}
 
 /// Why a channel did not open or a frame did not pass.
 #[derive(Debug)]
@@ -1078,17 +1016,5 @@ mod tests {
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn the_channel_path_names_the_identity_service_method() {
-        assert_eq!(
-            channel_path(),
-            format!(
-                "/{}/PeerChannel",
-                permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
-            )
-        );
-        const { assert!(MAX_MESSAGE_BYTES > permguard_host::session::record::MAX_FRAME_BYTES) };
     }
 }

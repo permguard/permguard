@@ -30,10 +30,9 @@ use permguard_core::codes;
 use permguard_host::blocking::{Blocking, Refused};
 use permguard_host::session::{Frame, Responder};
 
-pub use permguard_outbound::peer::{
-    Connection, HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, PeerConnector, PeerError, channel_path,
-};
-use permguard_outbound::peer::{QUEUE, Receiving, frame_of, refused, wire_of};
+pub use permguard_outbound::channel::{HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, channel_path};
+use permguard_outbound::channel::{QUEUE, Receiving, frame_of, refused, wire_of};
+pub use permguard_outbound::peer::{Connection, PeerConnector, PeerError};
 
 use super::v1;
 

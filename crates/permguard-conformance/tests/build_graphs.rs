@@ -75,7 +75,7 @@ const KIT: &[Held] = &[
     ("id", ""),
     ("objects", ""),
     ("offline", ""),
-    ("outbound", "peer registration shared-planes svid"),
+    ("outbound", "channel peer registration shared-planes svid"),
     ("owner-only", ""),
     ("peer-client", "authority grpc http resolve"),
     ("runtime", ""),
@@ -754,6 +754,17 @@ const BUILDS: &[Build] = &[
     },
     Build {
         package: "permguard-outbound",
+        selected: Selected::Only("channel"),
+        holds: &[
+            HOST_CORE,
+            PEER_CLIENT,
+            OUTBOUND,
+            &[("contracts", "host"), ("outbound", "channel")],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-outbound",
         selected: Selected::Only("peer"),
         holds: &[
             HOST_CORE,
@@ -761,7 +772,7 @@ const BUILDS: &[Build] = &[
             OUTBOUND,
             &[
                 ("contracts", "authority authority-client host host-client"),
-                ("outbound", "peer registration shared-planes svid"),
+                ("outbound", "channel peer registration shared-planes svid"),
                 ("peer-client", "authority grpc http resolve"),
             ],
         ],
@@ -889,7 +900,7 @@ const BUILDS: &[Build] = &[
             &[
                 ("contracts", "authority authority-client host host-client"),
                 ("embedded", "membership"),
-                ("outbound", "peer registration shared-planes svid"),
+                ("outbound", "channel peer registration shared-planes svid"),
                 ("peer-client", "authority grpc http resolve"),
                 ("tls", ""),
             ],

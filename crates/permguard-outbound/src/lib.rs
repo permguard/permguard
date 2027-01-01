@@ -12,6 +12,7 @@
 //! | `authority_refresh` | the platform record; the key set, the Identity Sources and the lists      | the Platform and the Authority Plane |
 //! | `registration`      | the keys of the Host and of its spaces registered, each with its token    | the Control Plane a space follows    |
 //! | `shared_planes`     | the same, with the trails shipped and the report sent                     | the Audit and the Inventory Plane    |
+//! | `channel`           | the frames of a session and its limits, as its two halves speak them      | nobody: `peer` and a server use it   |
 //! | `peer`              | the exchanges of a membership and its tasks, each on a session of its own | the Control Plane a space follows    |
 //!
 //! | Rule             | Here                                                                                   |
@@ -29,6 +30,8 @@
 
 #[cfg(feature = "authority-refresh")]
 pub mod authority_refresh;
+#[cfg(feature = "channel")]
+pub mod channel;
 #[cfg(feature = "peer")]
 pub mod peer;
 #[cfg(feature = "registration")]
