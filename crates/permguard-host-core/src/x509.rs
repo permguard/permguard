@@ -563,7 +563,7 @@ fn verify_end(
     let (leaf_der, rest) = chain
         .split_first()
         .ok_or_else(|| refused("no certificate"))?;
-    let leaf = parse(leaf_der)?;
+    let leaf = parse_issued(leaf_der)?;
     within_dates(&leaf, now)?;
     known_critical(&leaf)?;
     if is_ca(&leaf) {
@@ -596,7 +596,7 @@ fn verify_end(
     let dns = dns_names(&leaf)?;
     let intermediates = rest
         .iter()
-        .map(|der| parse(der))
+        .map(|der| parse_issued(der))
         .collect::<Result<Vec<_>, _>>()?;
     let anchors = anchors
         .iter()
@@ -651,6 +651,39 @@ fn verify_end(
         current = issuer;
     }
     Err(refused("more intermediates than a chain may hold"))
+}
+
+/// The most octets a certificate's serial number takes: the 20 that RFC 5280 (4.1.2.2) allows, and
+/// the sign octet of a CA that draws 20 random ones.
+pub const MAX_SERIAL_BYTES: usize = 21;
+
+/// A certificate of a chain, below its anchor: a CRL names it by its serial number, compared octet
+/// by octet, so one not in its shortest form is refused, and one past [`MAX_SERIAL_BYTES`].
+fn parse_issued(der: &[u8]) -> Result<X509Certificate<'_>, Refused> {
+    let certificate = parse(der)?;
+    if !is_shortest(certificate.raw_serial()) {
+        return Err(refused(
+            "the serial number of a certificate is not in its shortest form",
+        ));
+    }
+    if certificate.raw_serial().len() > MAX_SERIAL_BYTES {
+        return Err(refused(format!(
+            "the serial number of a certificate takes {} octets, past {MAX_SERIAL_BYTES}",
+            certificate.raw_serial().len()
+        )));
+    }
+    Ok(certificate)
+}
+
+/// Whether `integer`, the octets of a DER INTEGER, is written in the one form DER allows: no first
+/// octet that says nothing but the sign the next one says already (X.690, 8.3.2).
+fn is_shortest(integer: &[u8]) -> bool {
+    match integer {
+        [] => false,
+        [0x00, next, ..] => *next >= 0x80,
+        [0xff, next, ..] => *next < 0x80,
+        _ => true,
+    }
 }
 
 fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Refused> {
@@ -890,14 +923,25 @@ fn delta_or_indirect(list: &CertificateRevocationList<'_>) -> bool {
 
 // conformance: boundary
 /// Checks the CRL `der` as an `x509` Identity Source holds it (`req1-iam-community.md` An external
-/// PKI, The CRLs): it reads, and it is a full CRL of its one issuer, neither a delta nor an
-/// indirect one.
+/// PKI, The CRLs): it reads, it is a full CRL of its one issuer, neither a delta nor an
+/// indirect one, and it lists each serial number in its shortest form, as certificates are
+/// compared with it.
 pub fn check_full_crl(der: &[u8]) -> Result<(), String> {
     let (_, list) = CertificateRevocationList::from_der(der)
         .map_err(|error| format!("the CRL does not read: {error}"))?;
     if delta_or_indirect(&list) {
         return Err(
             "a delta or an indirect CRL: a source reads the full CRL of each CA".to_owned(),
+        );
+    }
+    if !list
+        .iter_revoked_certificates()
+        .all(|revoked| is_shortest(revoked.raw_serial()))
+    {
+        return Err(
+            "the CRL lists a serial number that is not in its shortest form: no certificate would \
+             be found by it"
+                .to_owned(),
         );
     }
     Ok(())
@@ -1283,6 +1327,34 @@ pub mod testing {
             }
         }
 
+        /// `signed`, a certificate or a CRL of this CA, with the `octets` it holds once replaced by
+        /// as many others, and signed again: what an encoder that is not this one would write.
+        pub fn rewritten(&self, signed: &[u8], octets: &[u8], others: &[u8]) -> Vec<u8> {
+            use rcgen::SigningKey as _;
+            use x509_parser::asn1_rs::{FromDer as _, Sequence, ToDer as _};
+            assert_eq!(octets.len(), others.len(), "no length changes");
+            let (_, outer) = Sequence::from_der(signed).expect("DER");
+            let (rest, body) = Sequence::from_der(&outer.content).expect("what is signed");
+            let (signature, _) = Sequence::from_der(rest).expect("the algorithm");
+            let algorithm = &rest[..rest.len() - signature.len()];
+            let body = body.to_der_vec().expect("DER");
+            let at: Vec<usize> = (0..body.len())
+                .filter(|at| body[*at..].starts_with(octets))
+                .collect();
+            let [at] = at[..] else {
+                panic!("{} places hold {octets:?}", at.len());
+            };
+            let mut body = body;
+            body[at..at + others.len()].copy_from_slice(others);
+            let signature =
+                x509_parser::asn1_rs::BitString::new(0, &self.key.sign(&body).expect("signed"))
+                    .to_der_vec()
+                    .expect("DER");
+            Sequence::new([&body, algorithm, &signature].concat().into())
+                .to_der_vec()
+                .expect("DER")
+        }
+
         pub fn pem(&self) -> String {
             unix_lines(&self.certificate.pem())
         }
@@ -1597,6 +1669,54 @@ mod tests {
                 .0
                 .contains("nextUpdate"),
         );
+    }
+
+    /// A serial number is compared octet by octet with what a CRL lists, so one written with an
+    /// octet DER does not allow would escape the CRL that lists it: a certificate and a CRL that
+    /// hold one are refused, whatever signed them.
+    #[test]
+    fn a_serial_number_not_in_its_shortest_form_is_refused() {
+        // An INTEGER of two octets, as the certificate and the CRL write it: 05, one octet too
+        // long, and -5, the same.
+        const SERIAL: [u8; 4] = [0x02, 0x02, 0x12, 0x34];
+        const LONGER: [[u8; 4]; 2] = [[0x02, 0x02, 0x00, 0x05], [0x02, 0x02, 0xff, 0xfb]];
+
+        let ca = Ca::new("the CA", None);
+        let uri = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
+        let (certificate, _) = ca.issue_serial(uri, &SERIAL[2..]);
+        let crl = pem_crl(&ca.crl_pem(&[&certificate])).expect("a CRL");
+        verify_named(&[certificate.clone()], &[ca.der()], None, now()).expect("as it was issued");
+        check_full_crl(&crl).expect("as it was issued");
+        // 0080 is 128, its first octet the sign: the shortest form of it.
+        let same = [0x02, 0x02, 0x00, 0x80];
+        let signed = ca.rewritten(&certificate, &SERIAL, &same);
+        verify_named(&[signed], &[ca.der()], None, now()).expect("the shortest form");
+        check_full_crl(&ca.rewritten(&crl, &SERIAL, &same)).expect("the shortest form");
+
+        for longer in LONGER {
+            let signed = ca.rewritten(&certificate, &SERIAL, &longer);
+            let refused = verify_named(&[signed], &[ca.der()], None, now()).expect_err("refused");
+            assert!(refused.0.contains("its shortest form"), "{refused:?}");
+            let refused =
+                check_full_crl(&ca.rewritten(&crl, &SERIAL, &longer)).expect_err("refused");
+            assert!(refused.contains("its shortest form"), "{refused}");
+        }
+    }
+
+    /// A serial number is as long as RFC 5280 allows, a sign octet beside: what the trail records of
+    /// the certificates a CRL revokes is then bounded.
+    #[test]
+    fn a_serial_number_longer_than_a_ca_may_give_is_refused() {
+        let ca = Ca::new("the CA", None);
+        let uri = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
+        let of = |octets: usize| {
+            let (certificate, _) = ca.issue_serial(uri, &vec![0x7f; octets]);
+            verify_named(&[certificate], &[ca.der()], None, now())
+        };
+        of(20).expect("20 octets");
+        of(21).expect("a sign octet beside them");
+        let refused = of(22).expect_err("refused");
+        assert!(refused.0.contains("22 octets, past 21"), "{refused:?}");
     }
 
     /// A CRL names certificates by the public key that signed it and by their serials: it counts for

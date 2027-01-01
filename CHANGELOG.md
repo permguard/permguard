@@ -343,6 +343,9 @@ is cut.
   The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
 - **A verification a member satisfies while a backup is taken is consumed at its next session.**
   Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
+- **A certificate whose serial number is written longer than DER allows no longer escapes its CRL.**
+  A CRL names a certificate by the octets of its serial number, so a CA that wrote `00 05` for `05` gave a certificate no CRL found.
+  Such a certificate is refused at `/token`, and such a CRL when it is given or read; a serial number of more than 20 octets, and one for the sign, is refused too (RFC 5280, 4.1.2.2).
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.
