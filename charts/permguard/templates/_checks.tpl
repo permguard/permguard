@@ -38,6 +38,9 @@ Who writes a workload's state: one process on a volume, several only on `postgre
 {{- $stated := include "permguard.storageBackend" . }}
 {{- $shared := eq $stated "postgresql-s3" }}
 {{- $autoscaling := $plane.autoscaling | default dict }}
+{{- if and $autoscaling.enabled (ne $label "controlPlane") }}
+{{- fail (printf "%s.autoscaling.enabled is true, and the chart renders no autoscaler for this workload: only controlPlane and the Data Plane groups have one. Remove it, and state %s.replicaCount." $label $label) }}
+{{- end }}
 {{- /*
 The backend is stated once, in the workload's `storage.backend` (BUG-0386). The replica guard, the
 volume and the `identity` init container follow that value, while the server takes

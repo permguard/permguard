@@ -841,6 +841,7 @@ The workloads of the Platform Plane and of the Authority Plane take Secrets alon
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
 Each of the single workloads keeps its state on its own volume or, for the Authority, Control, Audit and Inventory Plane, in its `storage`, a PostgreSQL database and an S3 bucket, and the chart refuses at render what its server refuses of either at start.
+Two workloads in one database state a `schema` each, and in one bucket a `prefix` each, neither inside the other's: the chart refuses two Hosts on one of them.
 No upgrade, rollback or uninstall deletes a volume: each holds its Host's keys, its state and its trail.
 `kubectl get pvc --selector app.kubernetes.io/instance=<release>` lists what a release left, and `kubectl delete pvc` deletes it.
 The same release, installed again in its namespace, takes its volumes back, and a release of another name is refused them with the commands that hand them over.

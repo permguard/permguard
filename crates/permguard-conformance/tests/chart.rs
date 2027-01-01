@@ -14,9 +14,10 @@
 //! | compatibility    | the legacy single group becomes `groups[0]`, and never beside `groups`                          |
 //! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
 //! | bundles judged   | every rendered bundle, each CI shape's too, judged as `authority bootstrap` judges it            |
-//! | workloads        | each runs one Plane on a Host of its own                                                       |
+//! | workloads        | each runs one Plane on a Host of its own, and states no section of another's                    |
 //! | Authority Plane  | a workload of its own; off, none runs, and the one `platformPlane.authority` names is used       |
 //! | moved values     | what 0.4.4 said of it in the Control Plane's place is refused by name, with where it goes        |
+//! | stores           | two Hosts on one schema, or on one prefix of a bucket, are refused                               |
 //! | claims           | every claim is kept, and taken back by its own release alone                                     |
 //! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
 //! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
@@ -5517,6 +5518,233 @@ fn the_old_values_of_the_authority_plane_are_refused_by_name() {
     );
 }
 
+/// D-032: each Host keeps its identity, its keys and its Plane's state in a schema and under a
+/// prefix of its own. Two workloads on one of either are refused, whichever way each says it and
+/// as its server resolves it; a prefix inside the other's is one of them too.
+#[test]
+fn two_hosts_on_one_schema_or_one_prefix_are_refused() {
+    let authority = on_shared_backend("authorityPlane", "authority")
+        .replace("user: permguard,", "user: permguard, schema: authority,")
+        .replace(
+            "bucket: permguard,",
+            "bucket: permguard, prefix: authority/,",
+        );
+    let pair = |schema: &str, prefix: &str| {
+        format!(
+            "{authority}{}",
+            SHARED_BACKEND
+                .replace("user: permguard,", &format!("user: permguard, {schema}"))
+                .replace(
+                    "bucket: permguard,",
+                    &format!("bucket: permguard, {prefix}")
+                )
+        )
+    };
+    let schemas = "authorityPlane.storage.postgresql and controlPlane.storage.postgresql name one schema, authority of db.internal:5432/permguard";
+    let apart = pair("schema: control,", "prefix: control/,");
+    render(&apart);
+    refused(&pair("schema: authority,", "prefix: control/,"), schemas);
+    // One bucket: the same prefix, one inside the other's, and none, which is the whole bucket.
+    for prefix in [
+        "prefix: authority/,",
+        "prefix: authority,",
+        "prefix: authority/control/,",
+        "",
+    ] {
+        refused(
+            &pair("schema: control,", prefix),
+            "in one bucket, https://s3.internal:9000/permguard: each Host keeps its objects under a prefix of its own",
+        );
+    }
+    // A name that only begins alike is another prefix.
+    render(&pair("schema: control,", "prefix: authority-2/,"));
+    // Another database, or another bucket, parts them as well.
+    render(&pair("schema: authority,", "prefix: control/,").replacen(
+        "database: permguard",
+        "database: authority",
+        1,
+    ));
+    render(&pair("schema: control,", "prefix: authority/,").replacen(
+        "bucket: permguard",
+        "bucket: authority",
+        1,
+    ));
+    // None stated is the role's search path, `public` of one database for both.
+    refused(
+        &pair("", "prefix: control/,").replace("schema: authority,", ""),
+        "name one schema, public of db.internal:5432/permguard",
+    );
+    // As the server resolves it: `extraConfig` over the values, the environment over both.
+    refused(
+        &format!(
+            "{apart}  extraEnv: [{{ name: PERMGUARD_STORAGE_POSTGRESQL_SCHEMA, value: authority }}]\n"
+        ),
+        schemas,
+    );
+    refused(
+        &apart.replacen(
+            "  extraConfig:\n",
+            "  extraConfig:\n    storage: { postgresql: { schema: control } }\n",
+            1,
+        ),
+        "name one schema, control of db.internal:5432/permguard",
+    );
+    render(&format!(
+        "{}  extraEnv: [{{ name: PERMGUARD_STORAGE_POSTGRESQL_SCHEMA, value: control }}]\n",
+        pair("schema: authority,", "prefix: control/,")
+    ));
+    // What a variable takes from a Secret is not in the values: the server judges it.
+    render(&format!(
+        "{}  extraEnv: [{{ name: PERMGUARD_STORAGE_POSTGRESQL_SCHEMA, valueFrom: {{ secretKeyRef: {{ name: s, key: k }} }} }}]\n",
+        pair("schema: authority,", "prefix: authority/,")
+    ));
+}
+
+/// D-029: each workload's server takes the sections of its own Plane, so a section of another
+/// Plane, and another Plane named in `runtime.planes`, are refused at render, where it is stated,
+/// with the workloads that take it. The chart's list is held to the configurations the servers
+/// ship, so a section added to one and not to the other fails here.
+#[test]
+fn a_section_its_server_refuses_is_refused_at_render() {
+    const OWNED: [&str; 10] = [
+        "authorityPlane",
+        "controlPlane",
+        "dataPlane",
+        "platformPlane",
+        "auditPlane",
+        "inventoryPlane",
+        "experimental",
+        "membership",
+        "notp",
+        "tenants",
+    ];
+    // What a server's shipped configuration still names of another Plane, to go with the sections
+    // its server stops reading (WP-07, and the Control Plane's offer of an Authority Plane).
+    const STILL_SHIPPED: [(&str, &str); 5] = [
+        ("authorityPlane", "experimental"),
+        ("platformPlane", "experimental"),
+        ("auditPlane", "experimental"),
+        ("inventoryPlane", "experimental"),
+        ("controlPlane", "authorityPlane"),
+    ];
+    let taken: BTreeMap<&str, Vec<&str>> = [
+        ("authorityPlane", vec!["authorityPlane"]),
+        (
+            "controlPlane",
+            vec![
+                "controlPlane",
+                "experimental",
+                "membership",
+                "notp",
+                "tenants",
+            ],
+        ),
+        (
+            "dataPlane",
+            vec!["dataPlane", "experimental", "membership", "tenants"],
+        ),
+        ("platformPlane", vec!["platformPlane"]),
+        ("auditPlane", vec!["auditPlane"]),
+        ("inventoryPlane", vec!["inventoryPlane"]),
+    ]
+    .into();
+    let stated = |workload: &str, section: &str| {
+        let extra = format!("extraConfig: {{ {section}: {{}} }}");
+        if workload == "dataPlane" {
+            format!("{SHARED_PLANES}dataPlane: {{ {extra} }}\n")
+        } else {
+            beside(workload, &extra)
+        }
+    };
+    for (workload, takes) in &taken {
+        let label = if *workload == "dataPlane" {
+            "dataPlane.groups[default]"
+        } else {
+            workload
+        };
+        for section in OWNED {
+            if takes.contains(&section) {
+                render(&stated(workload, section));
+                continue;
+            }
+            // The old place of the Authority Plane's settings has a message of its own.
+            if (*workload, section) == ("controlPlane", "authorityPlane") {
+                continue;
+            }
+            refused(
+                &stated(workload, section),
+                &format!("{label}.extraConfig states `{section}`, which its server does not take"),
+            );
+        }
+    }
+    let refusal = render_with(&stated("auditPlane", "membership"), &[])
+        .err()
+        .expect("refused");
+    assert!(
+        refusal
+            .contains("it belongs in the extraConfig of controlPlane, dataPlane. Remove it here."),
+        "{refusal}"
+    );
+
+    // What each server ships in its configuration, written or offered in a comment.
+    for (workload, takes) in &taken {
+        let component = workload.trim_end_matches("Plane");
+        let path = chart().join(format!(
+            "../../crates/permguard-{component}-plane/config.template.yml"
+        ));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let shipped: BTreeSet<&str> = text
+            .lines()
+            .filter_map(|line| {
+                let line = line.strip_prefix("# ").unwrap_or(line);
+                OWNED
+                    .into_iter()
+                    .find(|section| line.strip_prefix(section) == Some(":"))
+            })
+            .collect();
+        assert!(
+            shipped.contains(workload),
+            "{}: its own section: {shipped:?}",
+            path.display()
+        );
+        for section in shipped {
+            // Still written there, and read by no Plane but the Control and the Data Plane.
+            if STILL_SHIPPED.contains(&(workload, section)) {
+                continue;
+            }
+            assert!(
+                takes.contains(&section),
+                "{} ships `{section}` and the chart refuses it of {workload}",
+                path.display()
+            );
+        }
+    }
+
+    // `runtime.planes` of a workload that is not the all-in-one: its own Plane, or nothing.
+    for (values, why) in [
+        (
+            "controlPlane: { extraConfig: { runtime: { planes: [control, authority] } } }\n",
+            "controlPlane.extraConfig.runtime.planes names `authority`: this workload runs the Plane `control` alone",
+        ),
+        (
+            "controlPlane: { extraEnv: [{ name: PERMGUARD_RUNTIME_PLANES, value: \"control,authority\" }] }\n",
+            "controlPlane.extraEnv PERMGUARD_RUNTIME_PLANES names `authority`",
+        ),
+        (
+            "authorityPlane: { extraConfig: { runtime: { planes: [control] } } }\n",
+            "authorityPlane.extraConfig.runtime.planes names `control`: this workload runs the Plane `authority` alone",
+        ),
+        (
+            "dataPlane: { extraConfig: { runtime: { planes: [data, audit] } } }\n",
+            "dataPlane.groups[default].extraConfig.runtime.planes names `audit`",
+        ),
+    ] {
+        refused(values, why);
+    }
+    render("controlPlane: { extraConfig: { runtime: { planes: [control] } } }\n");
+}
+
 /// What every token names as its issuer and the Platform Plane publishes is the address the
 /// Authority Plane's listener answers at: its Service's, or the `publicUrl` in front of it.
 #[test]
@@ -5606,6 +5834,23 @@ controlPlane:
     let rendered = render_verified(&format!("{regulated}dataPlane: {{ enabled: false }}\n"));
     let control = rendered.config("permguard-control-plane").to_string();
     assert!(!control.contains("tokens"), "{control}");
+}
+
+/// The chart renders an autoscaler for the Control Plane and for the groups alone: turned on for
+/// another workload it left the count to an autoscaler nobody made, so it is refused with the count
+/// to state; the Authority Plane's values have no such key.
+#[test]
+fn only_the_control_plane_and_the_groups_autoscale() {
+    for plane in ["platformPlane", "auditPlane", "inventoryPlane"] {
+        refused(
+            &beside(plane, "autoscaling: { enabled: true }"),
+            &format!("{plane}.autoscaling.enabled is true, and the chart renders no autoscaler"),
+        );
+    }
+    refused_as_unknown(
+        "authorityPlane: { autoscaling: { enabled: true } }\n",
+        "autoscaling",
+    );
 }
 
 /// Every single workload whose Host may keep its state on `postgresql-s3`, by its key in the

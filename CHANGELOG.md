@@ -55,6 +55,10 @@ is cut.
   `helm upgrade --reuse-values` holds none of the new defaults and is refused: upgrade with `--reset-then-reuse-values`, or with the release's own values file.
   The Authority Plane signs under its own Host's keys: outside development state them in `authorityPlane.extraConfig.operations.keys`, as `values-production.yaml` does, or it signs no token.
   An autoscaled Control Plane no longer scales the Authority Plane with it: on `storage.backend: postgresql-s3` state `authorityPlane.replicaCount`.
+- **The Helm chart refuses what two workloads would share, and what a workload's server does not take.**
+  Two Hosts on one PostgreSQL schema, or on one prefix of a bucket or one inside the other's, are refused at render, wherever the values, `extraConfig` or `extraEnv` say so: an upgrade that gives the Authority Plane the Control Plane's database states a `schema` and a `prefix` for it.
+  A workload other than the all-in-one runs its own Plane alone: another one named in its `runtime.planes` is refused, and so is a section of another Plane in its `extraConfig`.
+  `autoscaling.enabled` of the Platform, Audit and Inventory Plane, which left the count to an autoscaler nobody made, is refused: state `replicaCount`.
 - **The Helm chart's Control Plane may take an SVID.**
   It no longer runs the partition's Authority Plane, so its Host and itself may be proved by the SPIFFE Workload API, and where every source of the infrastructure is `spiffe` they must be, or an `x509` source is named.
   Nothing else asks for SPIFFE.
