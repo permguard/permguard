@@ -5312,6 +5312,7 @@ fn a_subscription_that_waits_with_a_batch_nobody_verifies_is_shown_paused() {
         format!("batch {first}-{last} of run {}", hex(&run)),
         kid,
         permguard_core::codes::stream::UNVERIFIABLE.to_owned(),
+        "its other tasks stop in between, and decisions are refused".to_owned(),
     ] {
         assert!(refused[0].state.contains(&part), "{part} in {refused:?}");
     }

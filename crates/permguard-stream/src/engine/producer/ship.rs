@@ -1715,7 +1715,8 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 state: format!(
                     "paused: {}: batch {}-{} of run {} is sealed by key `{}`, which this space \
                      never held: nothing from it on ships until this membership is revoked at \
-                     its coordinator and the space joins again",
+                     its coordinator and the space joins again; its other tasks stop in between, \
+                     and decisions are refused without its zone keys or its mirrors",
                     codes::stream::UNVERIFIABLE,
                     waits.first_seq,
                     waits.last_seq,

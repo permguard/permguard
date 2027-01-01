@@ -785,6 +785,29 @@ permguard host streams frontier data decisions --resource plane/data/tenant/plat
 permguard host streams gaps data events --resource plane/data/tenant/platform/profile/native/zone/z1/ledger/l1 -o json
 ```
 
+### A stream that ships nothing more
+
+A subscription `paused` with `reason: unverifiable` has a next batch its Control Plane cannot verify.
+Sealed by a key a rotation has just made active, it ships by itself once the space's registration carries the key.
+Sealed by a key the space never held, as 0.4.4 left on a Host of several Data Planes, it never does: the Host is `degraded: evidence_shipping`, naming the membership, the batch and its key.
+
+The way out is at the Control Plane: that membership is revoked, and the space joins again by itself.
+
+```sh
+permguard host --space <CONTROL_PLANE> members revoke plan <MEMBERSHIP> --reason "ships nothing more" --out revoke.json
+permguard host --space <CONTROL_PLANE> members revoke run <MEMBERSHIP> --confirm-file revoke.json
+```
+
+Every task of the membership stops until then, not its shipping alone:
+
+- It delivers the zone keys, so every decision the Data Plane records is refused `unavailable`, `the zone's pseudonym key is not held by this Host`, from when the Host learns of the revocation until the space has joined again.
+- One that also mirrors policies loses its mirrors at once, and decisions on their ledgers are refused `ledger_not_mirrored` until they are mirrored again.
+- The join is asked every minute, and an `automatic` grant with room left admits it at once. Under a `manual` one the refusals last until `members approve`.
+- The new membership has none of what an operator gave the ended one: its name, its groups and its narrowing are given again.
+
+Decisions then go on by themselves, and what was recorded and never acknowledged, decisions answered up to the first refusal included, is sealed again under the Data Plane's own keys and reaches the Control Plane.
+The batches as they were sealed first stay on the Host.
+
 ## host imports
 
 The history a Host imports from its coordinator for `shared` consistency, and its gaps.

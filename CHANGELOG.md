@@ -94,6 +94,10 @@ is cut.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.
   Upgrading seals what is recorded from then on, and does not free a stream already stuck: its first batch stays sealed by the other key set, the ones after it wait behind it, and a decision log that must record refuses decisions once its spool is full.
   For each Data Plane named under `degraded: evidence_shipping` after the upgrade, revoke its membership that ships the evidence at its Control Plane, `permguard host members revoke plan` and `run` with `--space` that Control Plane; it joins again by itself, within the grant that admitted it, or waits for its approval.
+  That stops the membership's other tasks too: it delivers the zone keys, so once the Host learns of the revocation every decision the Data Plane records is refused `unavailable` until the space has joined again, and the join is asked every minute (12 seconds in one run of the end to end test).
+  A membership that also mirrors policies loses its mirrors at once, and decisions on their ledgers are refused `ledger_not_mirrored` until they are mirrored again.
+  Under a manual grant the refusals last until somebody approves, and the name, the groups and the narrowing of the ended membership are given again.
+  Revoke one Data Plane at a time, when the service can bear it, with who approves at hand.
   What waited is then sealed again under the Plane's own keys and reaches the Control Plane, nothing of it lost; the batches as they were sealed first stay on the Host.
 - **A stream whose next batch the Control Plane cannot verify is shown.**
   `permguard host streams subscriptions` answers `state: paused` with `reason: unverifiable`, before `active` with none, until another answer comes.
