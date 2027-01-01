@@ -8160,3 +8160,30 @@ fn the_cluster_e2e_deletes_no_cluster_it_did_not_make() {
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// D-034: the installation of every Plane on a cluster runs every night and when asked for, not at
+/// each push.
+#[test]
+fn every_plane_is_installed_on_a_cluster_every_night() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/integration.yml");
+    let text = std::fs::read_to_string(path).expect("the workflow is readable");
+    let workflow: Value = serde_norway::from_str(&text).expect("the workflow is YAML");
+    assert!(workflow["on"]["schedule"][0]["cron"].is_string());
+    let job = workflow["jobs"]
+        .as_object()
+        .expect("the jobs")
+        .values()
+        .find(|job| {
+            job["steps"].as_array().is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|step| step["run"] == "./scripts/chart-cluster-e2e.sh")
+            })
+        })
+        .expect("a job runs scripts/chart-cluster-e2e.sh");
+    assert_eq!(
+        job["if"],
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    );
+}

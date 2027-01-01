@@ -5,8 +5,9 @@
 # chart on a cluster, the drain controller, the tests on Windows and the benchmark with its serving
 # gate. Minutes each, tens of minutes together, so they are not run once per commit of a branch.
 #
-#   a pull request       every job, as before it merges; a new push supersedes the run before it
-#   a push to a branch   every job but the three below, for the latest commit: one run at a time,
+#   a pull request       every job but `chart-cluster`, as before it merges; a new push supersedes
+#                        the run before it
+#   a push to a branch   every job but the four below, for the latest commit: one run at a time,
 #                        and of the pushes that arrive meanwhile only the newest waits its turn
 #   every night          every job, on `main`
 #   asked for by hand    every job, on the ref named: what a release candidate runs before its tag
@@ -14,6 +15,8 @@
 #                        is published before these jobs pass
 #
 # Not on a push: the Compose lab on macOS, the next toolchain and the coverage report.
+# Every night and when asked for by hand, and at no other time: the chart with every Plane in a
+# workload of its own, `chart-cluster`, which starts seven Hosts and upgrades them many times.
 
 name: integration
 
@@ -254,6 +257,35 @@ jobs:
         with:
           name: takeover-qualification
           path: takeover-qualification.json
+
+  # Every Plane in a workload of its own, on a cluster: what a caller may do, and that a workload
+  # turned off and on, a rollback, an uninstall and a reinstall find the same Hosts again (ISO-018).
+  # Every night, not at each push (D-034).
+  chart-cluster:
+    name: every Plane in a workload of its own, on a cluster
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: kind, pinned by digest
+        run: |
+          set -euo pipefail
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum --check
+          sudo install -m 0755 kind /usr/local/bin/kind
+      # Each Plane's server and the operator's shell: the script makes the Planes' images from it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compose-lab-image
+      - name: the lab image, built once by the `images` job
+        run: gunzip -c lab-image.tar.gz | docker load
+      - name: the installation of every Plane
+        env:
+          LAB_IMAGE: permguard/lab:local
+        run: ./scripts/chart-cluster-e2e.sh
 
   windows-tests:
     name: the tests, on Windows
