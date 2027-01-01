@@ -29,6 +29,8 @@
 //! gap — it proves *this record was in a batch signed by that producer, and
 //! has not been altered* without handing over anything of anybody else's.
 
+use std::collections::BTreeMap;
+
 use permguard_core::encoding::hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -228,36 +230,112 @@ pub struct HostRun {
     pub key: String,
 }
 
-/// Whether `record`, read from a run of `producer`, is a copy carried into it from a run `runs`
-/// still holds at the sequence the copy names under the members `path` (BUG-0398): the reader holds the
-/// original, so it reads that one alone. A coordinator, which never received the original, reads
-/// the copy; a read of one run holds no other run, so it returns every record of it.
-pub(crate) fn carried_copy_held(
-    record: &Value,
-    path: &[&str],
-    producer: &HostId,
-    runs: &[HostRun],
-) -> bool {
-    let Some(from) = path
+/// How many originals a read takes at a time: copies were carried in the order of their originals.
+const ORIGINALS: usize = 64;
+
+/// The records the copies of one read were carried from, as the runs it covers hold them.
+pub(crate) struct Originals<'a> {
+    consumer: &'a StreamConsumer,
+    runs: &'a [HostRun],
+    /// The last of them read: the run's place in `runs`, and its records by sequence.
+    read: Option<(usize, BTreeMap<u64, Vec<u8>>)>,
+}
+
+impl<'a> Originals<'a> {
+    pub(crate) fn new(consumer: &'a StreamConsumer, runs: &'a [HostRun]) -> Self {
+        Self {
+            consumer,
+            runs,
+            read: None,
+        }
+    }
+
+    /// Whether `record`, read from a run of `producer`, is a copy carried into it from a run this
+    /// read covers too, which holds that very record at the sequence the copy names under the
+    /// members `path` (BUG-0398): the reader holds the original, so it reads that one alone. A
+    /// coordinator, which never received the original, reads the copy; a read of one run holds no
+    /// other run, so it returns every record of it.
+    ///
+    /// A fork gives one run two contents: where the run held took the other branch, what stands at
+    /// that sequence is another record, and the copy is the only one of its own.
+    pub(crate) fn hold(
+        &mut self,
+        record: &Value,
+        path: &[&str],
+        producer: &HostId,
+    ) -> Result<bool, String> {
+        let Some((run, seq)) = carried_from(record, path) else {
+            return Ok(false);
+        };
+        let Some(at) = self.runs.iter().position(|held| {
+            held.run.producer == *producer
+                && held.run.run == run
+                && held.run.oldest_retained.max(1) <= seq
+                && seq <= held.run.acked
+        }) else {
+            return Ok(false);
+        };
+        let original = match self.at(at, seq)? {
+            Some(bytes) => serde_json::from_slice::<Value>(bytes)
+                .map_err(|error| format!("a record of the Host's stream: {error}"))?,
+            // Deleted since the runs were listed: the copy is what is left of it.
+            None => return Ok(false),
+        };
+        Ok(without_place(original, path) == without_place(record.clone(), path))
+    }
+
+    /// The record at `seq` of the run at `at`, read with those after it.
+    fn at(&mut self, at: usize, seq: u64) -> Result<Option<&Vec<u8>>, String> {
+        let held = self
+            .read
+            .as_ref()
+            .is_some_and(|(run, records)| *run == at && records.contains_key(&seq));
+        if !held {
+            let HostRun { resource, run, .. } = &self.runs[at];
+            let page = self
+                .consumer
+                .records(resource, &run.producer, &run.run, seq, ORIGINALS)?;
+            self.read = Some((at, page.records.into_iter().collect()));
+        }
+        Ok(self
+            .read
+            .as_ref()
+            .and_then(|(_, records)| records.get(&seq)))
+    }
+}
+
+/// The place `record` names under the members `path` as the one it was carried from.
+fn carried_from(record: &Value, path: &[&str]) -> Option<([u8; 16], u64)> {
+    let from = path
         .iter()
-        .try_fold(record, |value, member| value.get(member))
-    else {
-        return false;
-    };
-    let (Some(run), Some(seq)) = (
+        .try_fold(record, |value, member| value.get(member))?;
+    Some((
         from.get("instance")
             .and_then(Value::as_str)
-            .and_then(read_hex),
-        from.get("seq").and_then(Value::as_u64),
-    ) else {
-        return false;
+            .and_then(read_hex)?,
+        from.get("seq").and_then(Value::as_u64)?,
+    ))
+}
+
+/// `record` without what carrying it changes: its run and the place it was carried from, the
+/// member at `path` and its `instance` neighbour, its sequence and its predecessor.
+fn without_place(mut record: Value, path: &[&str]) -> Value {
+    let Some((carried, stream)) = path.split_last() else {
+        return record;
     };
-    runs.iter().any(|held| {
-        held.run.producer == *producer
-            && held.run.run == run
-            && held.run.oldest_retained.max(1) <= seq
-            && seq <= held.run.acked
-    })
+    if let Some(stream) = stream
+        .iter()
+        .try_fold(&mut record, |value, member| value.get_mut(member))
+        .and_then(Value::as_object_mut)
+    {
+        stream.remove("instance");
+        stream.remove(*carried);
+    }
+    if let Some(record) = record.as_object_mut() {
+        record.remove("seq");
+        record.remove("prev");
+    }
+    record
 }
 
 /// The cursor stream a consumer run's position is kept under.
@@ -507,6 +585,7 @@ pub fn read_with(
                 limit - records.len(),
             )
             .map_err(ReadError::Unavailable)?;
+        let mut originals = Originals::new(host, &host_runs);
         let mut next = from;
         for (seq, record) in page.records {
             // No further than what the run acknowledged, whatever its reads answer (WP-6.3a).
@@ -517,7 +596,10 @@ pub fn read_with(
                 ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
             })?;
             // A copy of a record this view reads where it was first written (BUG-0398).
-            if carried_copy_held(&value, CARRIED_FROM, &run.producer, &host_runs) {
+            if originals
+                .hold(&value, CARRIED_FROM, &run.producer)
+                .map_err(ReadError::Unavailable)?
+            {
                 next = seq + 1;
                 continue;
             }
@@ -1199,6 +1281,45 @@ mod host_reads {
             .retain(|held| held.run.run != [0x01; 16]);
         let page = fixture.read(&tenant(), &Window::default()).expect("a page");
         assert_eq!(copies(&page), vec![(carried.clone(), 1), (carried, 2)]);
+    }
+
+    /// A fork gave one run two contents: this consumer holds one branch, and the producer carried
+    /// a record of the other, which names the same run and sequence. It is another record, so the
+    /// tenant view reads both; a copy of the very record held there is still read once.
+    #[test]
+    fn a_record_carried_from_the_other_branch_of_a_fork_is_read() {
+        let fixture = Fixture::new("forked-carried");
+        let copy = |seq: u64, other: bool| {
+            let mut copy: Value =
+                serde_json::from_slice(&host_record(0xa1, 0x04, seq)).expect("a record");
+            // Of an original carried itself before, every member of its place differs.
+            copy["prev"] = json!("sha256:00");
+            copy["stream"]["carried_from"] = json!({"instance": hex(&[0x01; 16]), "seq": seq});
+            if other {
+                copy["at"] = json!("2026-10-19T10:00:00Z");
+            }
+            permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")
+        };
+        fixture.held.runs.lock().unwrap().push(Run {
+            resource: fixture.resource.clone(),
+            run: ConsumedRun {
+                producer: HostId::from_bytes([0xa1; 16]),
+                run: [0x04; 16],
+                acked: 2,
+                oldest_retained: 1,
+            },
+            records: vec![copy(1, false), copy(2, true)],
+        });
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        let of = |run: u8| -> Vec<u64> {
+            page.records
+                .iter()
+                .filter(|record| record["stream"]["instance"] == hex(&[run; 16]))
+                .filter_map(|record| record["seq"].as_u64())
+                .collect()
+        };
+        assert!(of(0x01).starts_with(&[1, 2]));
+        assert_eq!(of(0x04), [2]);
     }
 
     /// BUG-0408: a copy carried before copies named their original carries nothing that proves

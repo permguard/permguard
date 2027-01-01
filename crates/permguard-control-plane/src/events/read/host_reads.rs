@@ -953,6 +953,49 @@ fn a_carried_event_is_read_once_where_its_original_is_held() {
     assert_eq!(instance_of(&found), hex(&[8; 16]));
 }
 
+/// A fork gave one run two contents: this consumer holds one branch, and the producer carried an
+/// event of the other, which names the same run and sequence. It is another event, so the tenant
+/// view and a lookup by id read it.
+#[test]
+fn an_event_carried_from_the_other_branch_of_a_fork_is_read() {
+    let fixture = Fixture::new("forked-carried");
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Platform,
+        ZONE,
+        LEDGER,
+    );
+    let mut copy: serde_json::Value =
+        serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
+    copy["event_id"] = json!("h-other-branch");
+    copy["seq"] = json!(1);
+    copy["stream"]["producer"]["instance"] = json!(hex(&[8; 16]));
+    copy["stream"]["producer"]["carried_from"] = json!({"instance": hex(&[7; 16]), "seq": 2});
+    fixture.held.runs.lock().unwrap().push(Run {
+        resource,
+        run: ConsumedRun {
+            producer: HostId::from_bytes([1; 16]),
+            run: [8; 16],
+            acked: 1,
+            oldest_retained: 1,
+        },
+        records: vec![permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")],
+    });
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert!(ids(&page).iter().any(|id| *id == "h-1-7-2"));
+    assert!(ids(&page).iter().any(|id| *id == "h-other-branch"));
+    assert!(
+        get(
+            &fixture.sources(),
+            &tenant(),
+            "h-other-branch",
+            &fixture.keys
+        )
+        .expect("it reads")
+        .is_some()
+    );
+}
+
 /// BUG-0408: a copy carried before copies named their original carries nothing that proves it
 /// one, its id and body alike: the tenant view reads it beside its original, never dropping a
 /// record on a likeness.

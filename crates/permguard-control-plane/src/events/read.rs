@@ -42,7 +42,7 @@ use permguard_stream::{Block, Coverage, Frontier, Window};
 use serde_json::Value;
 
 use super::index::EventIndex;
-use crate::decisions::read::{HostRun, carried_copy_held, host_key, ledger_resource, producer_of};
+use crate::decisions::read::{HostRun, Originals, host_key, ledger_resource, producer_of};
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId, read_hex};
 use permguard_host::composition::StreamConsumer;
 
@@ -622,7 +622,7 @@ impl Matched<'_> {
     /// the walk stops before it.
     fn examine(
         &mut self,
-        runs: &[HostRun],
+        originals: &mut Originals<'_>,
         held: &HostRun,
         filters: &Filters,
         (seq, bytes_of): (u64, Vec<u8>),
@@ -635,8 +635,10 @@ impl Matched<'_> {
             ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
         })?;
         // A copy of an event this view reads where it was first written (BUG-0398).
-        if carried_copy_held(&value, CARRIED_FROM, &held.run.producer, runs)
-            || !filters.matches(&value)
+        if !filters.matches(&value)
+            || originals
+                .hold(&value, CARRIED_FROM, &held.run.producer)
+                .map_err(ReadError::Unavailable)?
         {
             return Ok(None);
         }
@@ -666,6 +668,7 @@ impl Matched<'_> {
         let host = sources
             .host
             .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        let mut originals = Originals::new(host, runs);
         let mut next = from;
         while next <= last {
             let page = host
@@ -684,7 +687,9 @@ impl Matched<'_> {
                 if seq > last {
                     return Ok(Walked::Through { next: last + 1 });
                 }
-                if let Some(stopped) = self.examine(runs, held, filters, (seq, bytes_of))? {
+                if let Some(stopped) =
+                    self.examine(&mut originals, held, filters, (seq, bytes_of))?
+                {
                     return Ok(stopped);
                 }
                 next = seq + 1;
@@ -706,12 +711,13 @@ impl Matched<'_> {
         let host = sources
             .host
             .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        let mut originals = Originals::new(host, runs);
         for chunk in positions.chunks(PAGE) {
             let found = host
                 .records_at(&held.resource, &held.run.producer, &held.run.run, chunk)
                 .map_err(ReadError::Unavailable)?;
             for record in found {
-                if let Some(stopped) = self.examine(runs, held, filters, record)? {
+                if let Some(stopped) = self.examine(&mut originals, held, filters, record)? {
                     return Ok(stopped);
                 }
             }
