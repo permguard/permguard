@@ -45,7 +45,7 @@ pub use plans::{
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
 };
-pub use revocations::{HostRevoked, KeysReported, ReportKeys, RevokeHost};
+pub use revocations::{KeysReported, ReportKeys, RevokeHost};
 pub use token::{DEFAULT_LIFETIME, WORKLOAD_LIFETIME, scope_words};
 
 use permguard_core::idempotency::Idempotency;

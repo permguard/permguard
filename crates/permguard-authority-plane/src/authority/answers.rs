@@ -8,6 +8,7 @@ use permguard_authority_contract::management::{
     AttachAnswer, IdentitiesAnswer, IdentityAnswer, IdentitySourceAnswer, IdentitySourceDeleted,
     IdentitySourcesApplied, ManagementAnswer, TokenRevoked,
 };
+use permguard_authority_contract::revocations::HostRevoked;
 use permguard_host::operations::mutation::Failure;
 
 use super::ChangeError;
@@ -41,7 +42,7 @@ answers_in_its_answer!(
     IdentitySourceDeleted,
     TokenRevoked,
     super::plans::PlanApproved,
-    super::revocations::HostRevoked,
+    HostRevoked,
     super::revocations::KeysReported,
     IdentityAnswer,
     IdentitiesAnswer,

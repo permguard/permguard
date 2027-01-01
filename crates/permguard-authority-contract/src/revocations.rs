@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::management::ManagementAnswer;
+
 /// A Host revoked: its tokens marked revoked, and no token for it again.
 pub const HOST: &str = "host";
 /// A key denied: by its Identity Source's CRL, or reported by a coordinator for a Host revoked.
@@ -83,6 +85,13 @@ pub struct RevocationList {
     pub revocations: Vec<RevocationView>,
     /// Where the next page starts; empty on the last.
     pub next_page_token: String,
+}
+
+/// What revoking a Host answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRevoked {
+    pub answer: ManagementAnswer,
+    pub revocation: RevocationView,
 }
 
 #[cfg(test)]

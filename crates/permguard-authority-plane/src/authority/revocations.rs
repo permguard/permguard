@@ -13,7 +13,9 @@
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
 use permguard_authority_contract::management::ManagementAnswer;
-use permguard_authority_contract::revocations::{HOST, KEY, RevocationList, RevocationView};
+use permguard_authority_contract::revocations::{
+    HOST, HostRevoked, KEY, RevocationList, RevocationView,
+};
 use permguard_core::authz::Resource;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::idempotency::Idempotency;
@@ -109,13 +111,6 @@ fn view_of(revoked: Revoked) -> RevocationView {
             revoked_at: super::rfc3339(at),
         },
     }
-}
-
-/// What revoking a Host answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostRevoked {
-    pub answer: ManagementAnswer,
-    pub revocation: RevocationView,
 }
 
 impl Authority {
