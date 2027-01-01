@@ -17,6 +17,12 @@ is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **For Rust callers, the Authority Plane's client reads the revocations and revokes a Host.**
+  `permguard_client::authority::Management` has `revocations` and `revoke_host`, over REST and gRPC; a type of yours that implements the trait adds the two.
+  `HostRevoked`, what the second answers, is in `permguard_authority_contract::revocations`, and no more in `permguard_authority_plane::authority`.
+
 ### Changed
 
 - **A database of 0.4.4 or earlier is not read: a server on `postgresql-s3` starts on an empty schema and an empty prefix.**

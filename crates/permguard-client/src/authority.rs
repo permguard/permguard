@@ -9,7 +9,7 @@
 //! | Level      | Facade         | Calls                                                                     |
 //! | ---------- | -------------- | ------------------------------------------------------------------------- |
 //! | runtime    | [`Authority`]  | the OAuth metadata, `/keys`, `/token`                                     |
-//! | management | [`Management`] | identities with their permissions and tokens, Identity Sources, the permission catalogue, the tokens issued, the plans |
+//! | management | [`Management`] | identities with their permissions and tokens, Identity Sources, the permission catalogue, the tokens issued, the revocations, the plans |
 //!
 //! Every resource of the management level is under its tenant, `/authority/v1/tenants/{tenant}/…`,
 //! named by its name within it; an identifier, which holds `://` and `/`, goes in the query or the
@@ -31,6 +31,8 @@ use permguard_authority_contract::management::{
     PermissionList, Plan, PlanApproval, RefusedMaterial, TenantIdentities, TenantIdentitySource,
     Token, TokenList, TokenRevoked,
 };
+use permguard_authority_contract::paths;
+use permguard_authority_contract::revocations::{HostRevoked, RevocationList, RevocationView};
 #[cfg(feature = "grpc")]
 use permguard_peer_client::authority::decoded;
 pub use permguard_peer_client::authority::{Authority, TokenAsk, client};
@@ -251,6 +253,10 @@ pub trait Management {
     /// One page of every token issued.
     fn tokens(&self, status: Option<&str>, page_token: Option<&str>) -> Result<TokenList, Failure>;
     fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure>;
+    /// One page of the Hosts revoked and the keys denied.
+    fn revocations(&self, page_token: Option<&str>) -> Result<RevocationList, Failure>;
+    /// Revokes the Host `identifier`, for good: its tokens revoked, and none for it again.
+    fn revoke_host(&self, idempotency_key: &str, identifier: &str) -> Result<HostRevoked, Failure>;
     fn plan(&self, id: &str) -> Result<Plan, Failure>;
     fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure>;
 }
@@ -803,6 +809,23 @@ impl Management for RestManagement {
         )
     }
 
+    fn revocations(&self, page_token: Option<&str>) -> Result<RevocationList, Failure> {
+        self.call(
+            "GET",
+            &paged(paths::REVOCATIONS.to_owned(), page_token),
+            None,
+        )
+    }
+
+    fn revoke_host(&self, idempotency_key: &str, identifier: &str) -> Result<HostRevoked, Failure> {
+        self.change(
+            "POST",
+            paths::REVOKED_HOSTS,
+            &serde_json::json!({ "identifier": identifier }),
+            idempotency_key,
+        )
+    }
+
     fn plan(&self, id: &str) -> Result<Plan, Failure> {
         self.call(
             "GET",
@@ -1150,6 +1173,18 @@ fn tokens_in(answer: proto::ListTokensResponse) -> TokenList {
 }
 
 #[cfg(feature = "grpc")]
+fn revocation_in(revocation: proto::Revocation) -> RevocationView {
+    RevocationView {
+        revoked: revocation.revoked,
+        identifier: revocation.identifier,
+        thumbprint: revocation.thumbprint,
+        identity_source: revocation.identity_source,
+        serial: revocation.serial,
+        revoked_at: revocation.revoked_at,
+    }
+}
+
+#[cfg(feature = "grpc")]
 fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
     let plan = plan.ok_or_else(|| missing("plan"))?;
     Ok(Plan {
@@ -1206,6 +1241,14 @@ impl GrpcManagement {
         permguard_peer_client::grpc::AuthChannel,
     > {
         proto::permission_service_client::PermissionServiceClient::new(self.0.channel())
+    }
+
+    fn revocations_client(
+        &self,
+    ) -> proto::revocation_service_client::RevocationServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
+        proto::revocation_service_client::RevocationServiceClient::new(self.0.channel())
     }
 
     fn plans_client(
@@ -1873,6 +1916,40 @@ impl Management for GrpcManagement {
         Ok(TokenRevoked {
             answer: answer_in(answer.answer)?,
             token: answer.token.map(token_in).ok_or_else(|| missing("token"))?,
+        })
+    }
+
+    fn revocations(&self, page_token: Option<&str>) -> Result<RevocationList, Failure> {
+        let mut client = self.revocations_client();
+        let answer = self.run(
+            "ListRevocations",
+            client.list_revocations(proto::ListRevocationsRequest {
+                page_size: 0,
+                page_token: page_token.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(RevocationList {
+            revision: answer.revision,
+            revocations: answer.revocations.into_iter().map(revocation_in).collect(),
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn revoke_host(&self, idempotency_key: &str, identifier: &str) -> Result<HostRevoked, Failure> {
+        let mut client = self.revocations_client();
+        let answer = self.run(
+            "RevokeHost",
+            client.revoke_host(proto::RevokeHostRequest {
+                identifier: identifier.to_owned(),
+                idempotency_key: idempotency_key.to_owned(),
+            }),
+        )?;
+        Ok(HostRevoked {
+            answer: answer_in(answer.answer)?,
+            revocation: answer
+                .revocation
+                .map(revocation_in)
+                .ok_or_else(|| missing("revocation"))?,
         })
     }
 

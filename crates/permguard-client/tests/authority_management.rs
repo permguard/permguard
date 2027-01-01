@@ -126,6 +126,8 @@ const PLAN: &str = r#"{"plan_id":"p1","operation":"authority.identity-sources.up
 const MARIO_ID: &str =
     "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario";
 const AP: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+const HOST: &str =
+    "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 const TENANT: &str = "/authority/v1/tenants/platform";
 
 fn routes() -> HashMap<(&'static str, String), String> {
@@ -168,6 +170,8 @@ fn routes() -> HashMap<(&'static str, String), String> {
         ("GET", "/authority/v1/permissions/authority-admin/holders".to_owned(), format!(r#"{{"permission":"authority-admin","holders":[{{"tenant":"platform","name":"mario","identifier":"{MARIO_ID}","resource":"{AP}","assignment":"authority-admin@plane/authority"}}],"next_page_token":""}}"#)),
         ("GET", "/authority/v1/tokens".to_owned(), format!(r#"{{"tokens":[{TOKEN}],"next_page_token":""}}"#)),
         ("POST", "/authority/v1/tokens/0198f2aa-0000-7000-8000-000000000020:revoke".to_owned(), format!(r#"{{"answer":{ANSWER},"token":{TOKEN}}}"#)),
+        ("GET", "/authority/v1/revocations".to_owned(), format!(r#"{{"revision":3,"revocations":[{{"revoked":"host","identifier":"{HOST}","revoked_at":"2026-12-23T10:00:00Z"}},{{"revoked":"key","thumbprint":"t","identity_source":"platform/acme-ca","serial":"05","revoked_at":"2026-12-23T10:01:00Z"}}],"next_page_token":""}}"#)),
+        ("POST", "/authority/v1/revocations/hosts".to_owned(), format!(r#"{{"answer":{ANSWER},"revocation":{{"revoked":"host","identifier":"{HOST}","revoked_at":"2026-12-23T10:00:00Z"}}}}"#)),
         ("GET", "/authority/v1/plans/p1".to_owned(), PLAN.to_owned()),
         ("POST", "/authority/v1/plans/p1:approve".to_owned(), format!(r#"{{"answer":{ANSWER},"plan":{PLAN}}}"#)),
     ]
@@ -407,6 +411,13 @@ fn every_management_call_reaches_the_route_the_api_names() {
     management
         .whoami(tenant, Some(AP))
         .expect("its own identity toward a destination");
+    let revocations = management.revocations(Some("after")).expect("listed");
+    assert_eq!(revocations.revision, 3);
+    assert_eq!(revocations.revocations[0].identifier.as_deref(), Some(HOST));
+    assert_eq!(revocations.revocations[1].serial.as_deref(), Some("05"));
+    let revoked = management.revoke_host("k19", HOST).expect("revoked");
+    assert_eq!(revoked.revocation, revocations.revocations[0]);
+    assert_eq!(revoked.answer.tokens_revoked, 2);
 
     let seen = seen.lock().unwrap().clone();
     let asked: Vec<(String, String)> = seen
@@ -481,6 +492,11 @@ fn every_management_call_reaches_the_route_the_api_names() {
             "GET",
             format!("{TENANT}/identities:whoami?resource={}", encoded(AP)),
         ),
+        (
+            "GET",
+            "/authority/v1/revocations?page_token=after".to_owned(),
+        ),
+        ("POST", "/authority/v1/revocations/hosts".to_owned()),
     ]
     .into_iter()
     .map(|(method, path)| (method.to_owned(), path))
@@ -532,6 +548,12 @@ fn every_management_call_reaches_the_route_the_api_names() {
         })
     );
     assert_eq!(body(24)["allow_widen"], true);
+    let last = seen.last().expect("the Host's revocation");
+    assert_eq!(last.idempotency_key.as_deref(), Some("k19"));
+    assert_eq!(
+        body(seen.len() - 1),
+        serde_json::json!({ "identifier": HOST })
+    );
 }
 
 /// A refusal reads as every Permguard API answers it, and a name that would change the path is

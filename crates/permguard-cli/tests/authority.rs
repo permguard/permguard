@@ -2563,6 +2563,73 @@ fn admin_token(endpoint: &str, ca: &str, administrator: &Issued) -> String {
     .access_token
 }
 
+/// The client library over `scheme`, `https` for REST and `grpcs` for gRPC, with the
+/// administrator's token bound to its certificate.
+fn managing(
+    scheme: &str,
+    served: &Served,
+    ca: &str,
+) -> Box<dyn permguard_client::authority::Management + Send + Sync> {
+    let port = served.address.port();
+    let token = admin_token(
+        &format!("https://localhost:{port}"),
+        ca,
+        &served.administrator,
+    );
+    permguard_client::authority::management(
+        &format!("{scheme}://localhost:{port}"),
+        &permguard_client::TlsOptions {
+            ca_file: Some(PathBuf::from(ca)),
+            cert_file: Some(served.administrator.certificate.clone()),
+            key_file: Some(served.administrator.key.clone()),
+            token: Some(permguard_peer_client::tls::Secret::new(token.into_bytes())),
+            ..permguard_client::TlsOptions::default()
+        },
+        Box::new(permguard_peer_client::narrate::Silent),
+    )
+    .expect("the Authority Plane's management")
+}
+
+/// `req1-iam-community.md` Revocation, Host compromised: the client reads the revocations and
+/// revokes a Host over REST and over gRPC, the same calls and the same answers; a key sent again
+/// answers what it did, and a second revocation is refused.
+#[test]
+fn the_client_reads_the_revocations_and_revokes_a_host_over_both_transports() {
+    let dir = scratch("client-revocations");
+    let (ca, certificate, key) = pki(&dir);
+    let served = serve(&dir, &certificate, &key, true);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let transports = ["https", "grpcs"].map(|scheme| managing(scheme, &served, &ca));
+    for (at, client) in transports.iter().enumerate() {
+        let host = format!("{AUTHORITY_PLANE_ROOT}/host/01a26437-4af8-7cdf-a862-9ef8d58f9ab{at}");
+        let asked = format!("revoke-{at}");
+        let revoked = client.revoke_host(&asked, &host).expect("revoked");
+        assert_eq!(revoked.revocation.revoked, "host");
+        assert_eq!(
+            revoked.revocation.identifier.as_deref(),
+            Some(host.as_str())
+        );
+        assert_eq!(revoked.answer.state, "committed");
+        assert_eq!(
+            client.revoke_host(&asked, &host).expect("the same change"),
+            revoked
+        );
+        let again = client
+            .revoke_host(&format!("again-{at}"), &host)
+            .expect_err("revoked already");
+        assert_eq!(again.reason, "conflict", "{again:?}");
+        // Either transport reads what either wrote.
+        for reading in &transports {
+            let listed = reading.revocations(None).expect("listed");
+            assert_eq!(listed.revision, revoked.answer.revision);
+            assert_eq!(listed.revocations.len(), at + 1);
+            assert!(listed.revocations.contains(&revoked.revocation));
+            assert_eq!(listed.next_page_token, "");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An `x509` Identity Source file, as `identity-sources create --file` reads it: its name and its
 /// anchor `anchor`, a file the CLI reads.
 fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {
