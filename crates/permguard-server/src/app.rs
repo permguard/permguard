@@ -24,7 +24,7 @@ use permguard_core::{
     SecretStore, ServerHost, Service, Storage, Value,
 };
 
-use permguard_runtime::{Composition, MembershipsPart, StreamReadsPart};
+use permguard_runtime::Composition;
 
 /// The command line that drives a composed server: its parser, its offline commands, its exit
 /// statuses. A binary's, selected with `cli`.
@@ -93,13 +93,6 @@ impl App {
     ) -> Self {
         Self {
             composition: Composition::new(identity, build_settings, server, storage, audit)
-                // How this Host, as a member, reaches the Control Planes its spaces follow: each
-                // session with the token of the space it acts for, the server proved by its
-                // credential as the identifier the space's configuration names.
-                .with_host_part(Box::new(StreamReadsPart))
-                .with_host_part(Box::new(MembershipsPart::reaching(
-                    permguard_outbound::peer::connector,
-                )))
                 // How this Host reaches the Audit and Inventory Plane its platform record names
                 // when they run elsewhere: on their Peer API, each proved under `platform.anchor`.
                 .with_shared_peers(permguard_outbound::shared_planes::peers)
@@ -330,6 +323,15 @@ impl App {
         witness: Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>,
     ) -> Self {
         self.composition = self.composition.with_checkpoint_witness(witness);
+
+        self
+    }
+
+    /// Gives the Host `part`, in the place of the one of its name when it has one: what the Planes
+    /// of this server bring to the Host beside their own state
+    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)).
+    pub fn with_host_part(mut self, part: Box<dyn permguard_host::composition::HostPart>) -> Self {
+        self.composition = self.composition.with_host_part(part);
 
         self
     }

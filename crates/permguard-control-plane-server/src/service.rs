@@ -92,6 +92,11 @@ impl PlaneModule for ControlPlaneModule {
         "control plane"
     }
 
+    /// It admits the Data Planes that follow it, which are its Host's members.
+    fn host_parts(&self) -> Vec<Box<dyn permguard_host::composition::HostPart>> {
+        permguard_server::plane::memberships()
+    }
+
     /// Another Control Plane, for another space of this Host: each keeps its catalog, ledgers and
     /// fences in its own space, composed by a module of its own (`req1-iam-community.md` Host:
     /// `control-plane/billing` and `control-plane/payments` share a Host).

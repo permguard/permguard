@@ -29,6 +29,8 @@ use permguard_core::{
     BoxFuture, BuildSettings, Config, Metrics, PlaneContext, PlaneTask, ProductIdentity,
     ServerContext, Service, TlsSettings, ready,
 };
+use permguard_host::composition::HostPart;
+use permguard_runtime::{MembershipsPart, StreamReadsPart};
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::keys::KeyService;
 use permguard_std::metrics::Registry;
@@ -226,6 +228,13 @@ pub trait PlaneModule: Send + Sync + 'static {
         let _ = context;
 
         None
+    }
+
+    /// What this plane brings to the Host beside its own state: the parts that answer the
+    /// operations the Host alone does not, and run their work over it. A part several planes bring
+    /// is given to the Host once. The default brings [`memberships`], as every server has them.
+    fn host_parts(&self) -> Vec<Box<dyn HostPart>> {
+        memberships()
     }
 
     /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
@@ -984,6 +993,9 @@ impl PlaneServer {
 
         // Each selected plane declares itself to the Host before any service starts.
         for plane in &self.planes {
+            for part in plane.module.host_parts() {
+                app = app.with_host_part(part);
+            }
             let module = plane.module();
             app = app.with_plane_declaration(move |config| {
                 (plane_enabled(config, module.id()) && !module.dormant(config)).then(|| {
@@ -1055,6 +1067,18 @@ impl PlaneServer {
 
         app
     }
+}
+
+/// The memberships of a Host and the reads of its streams, as a server brings them: as a member, it
+/// reaches the Control Planes its spaces follow, each session with the token of the space it acts
+/// for, the server proved by its credential as the identifier the space's configuration names.
+pub fn memberships() -> Vec<Box<dyn HostPart>> {
+    vec![
+        Box::new(StreamReadsPart),
+        Box::new(MembershipsPart::reaching(
+            permguard_outbound::peer::connector,
+        )),
+    ]
 }
 
 /// A plane's background service, started only when the runtime selects its plane.

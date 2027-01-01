@@ -55,6 +55,12 @@ is cut.
   The plain values of `permguard_host::api` and the report of `permguard_host::gc` are in `permguard_host_core::operations`: `host`, `membership` and `streams`.
   `permguard_host::api::config::effective` takes the place of `Effective::of`.
   No document changes: each field is written as it was.
+- **For Rust callers, a Host is composed of parts, and its memberships are one.**
+  A part is a `permguard_host::composition::HostPart`: it opens over what the Planes opened, answers the Host's facade, and runs beside the server.
+  `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_runtime::MembershipsPart::reaching`.
+  A `PlaneModule` names the parts its Plane brings in `host_parts`; the default brings the memberships and the reads of the streams, as every server had them.
+  The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, which a service reads with `ServerContext::extension`, and no longer `HostApi`'s.
+  `EvidenceDrain` and `print_receipt` are in `permguard_runtime::drain`.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

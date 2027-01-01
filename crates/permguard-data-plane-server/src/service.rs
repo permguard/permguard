@@ -171,6 +171,11 @@ impl PlaneModule for DataPlaneModule {
         "data plane"
     }
 
+    /// It follows its Control Plane as a member of that Host.
+    fn host_parts(&self) -> Vec<Box<dyn permguard_host::composition::HostPart>> {
+        permguard_server::plane::memberships()
+    }
+
     /// Another Data Plane, for another space of this Host: each decides from its own mirrors,
     /// records its own decisions and follows its own Control Plane through the memberships of its
     /// own space (`req1-iam-community.md` Host, Kinds: one Host may run Data Planes of different
