@@ -34,7 +34,7 @@ mod connection;
 mod days;
 mod hints;
 pub mod import;
-mod plane;
+mod owner;
 mod prefix;
 pub mod restore;
 mod stores;
@@ -47,9 +47,9 @@ use permguard_core::secrets::SecretStore;
 use permguard_host::backend::Shared;
 
 pub use connection::{Connected, connect, database, mode};
+pub use owner::{Handle, Owner, OwnerOf, Unpaused, never_dormant, schemas, served};
 /// The checks of the tables' versions, which refuse a database an earlier release set up.
 pub use permguard_host_postgres::database as tables;
-pub use plane::{Handle, Owner, OwnerOf, Unpaused, never_dormant, schemas, served};
 pub use prefix::{DEPLOYMENT_MARKER, claim_home, claim_prefix};
 pub use stores::{audit, shared, trails};
 
