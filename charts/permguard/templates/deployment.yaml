@@ -56,11 +56,12 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "permguard.componentLabels" (dict "root" $ "component" $component) | nindent 8 }}
+        {{- include "permguard.unversioned" (include "permguard.componentLabels" (dict "root" $ "component" $component)) | nindent 8 }}
       annotations:
-        # The configuration's own hash, so a ConfigMap change rolls the pods. Without it, editing
-        # configuration changes nothing until something unrelated happens to restart them.
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        # This workload's own configuration, so a change of it rolls its pods and a change of
+        # another's does not. Without it, editing configuration changes nothing until something
+        # unrelated happens to restart them.
+        checksum/config: {{ include "permguard.workloadConfig" (dict "root" $ "label" $label "component" $component) | sha256sum }}
         {{- include "permguard.metricsAnnotations" (dict "root" $ "telemetryPort" $plane.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" $ }}
@@ -291,9 +292,9 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "permguard.componentLabels" (dict "root" . "component" "all-in-one") | nindent 8 }}
+        {{- include "permguard.unversioned" (include "permguard.componentLabels" (dict "root" . "component" "all-in-one")) | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/config: {{ include "permguard.allInOneConfig" . | sha256sum }}
         {{- include "permguard.metricsAnnotations" (dict "root" . "telemetryPort" .Values.allInOne.ports.telemetry) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "permguard.serviceAccountName" . }}

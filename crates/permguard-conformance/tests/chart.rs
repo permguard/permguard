@@ -8118,6 +8118,167 @@ fn an_egress_proxy_the_authority_plane_refuses_at_start_is_refused() {
     );
 }
 
+/// The Pod template of every workload of `rendered`, by the workload's name: a Pod is replaced when,
+/// and only when, a byte of it changes.
+fn pod_templates(rendered: &Rendered) -> BTreeMap<String, String> {
+    ["Deployment", "StatefulSet"]
+        .into_iter()
+        .flat_map(|kind| rendered.all(kind))
+        .map(|workload| {
+            let name = workload["metadata"]["name"].as_str().expect("a name");
+            (
+                name.trim_start_matches("permguard-").to_owned(),
+                workload["spec"]["template"].to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Each Plane is a workload of its own, so that one is changed, upgraded or turned off with the
+/// others serving: a value of one Plane replaces its own Pods, and another's only where that one's
+/// server reads at start what changed, where another Plane is. Every other Pod template is byte for
+/// byte the one it was.
+#[test]
+fn a_change_of_one_plane_replaces_no_pod_of_another() {
+    const EVERY: [&str; 7] = [
+        "audit-plane",
+        "authority-plane",
+        "control-plane",
+        "data-plane-eu",
+        "data-plane-us",
+        "inventory-plane",
+        "platform-plane",
+    ];
+    let values = format!(
+        "{SHARED_PLANES}persistence: {{ enabled: true }}\ndataPlane:\n  groups:\n    - {{ name: eu, selector: \"plane/data/tenant/platform/profile/native/zone/eu/*\" }}\n    - {{ name: us, selector: \"plane/data/tenant/platform/profile/native/zone/us/*\" }}\n"
+    );
+    let templates = |extra: &[&str]| {
+        pod_templates(
+            &render_with(&values, extra).unwrap_or_else(|refused| panic!("{extra:?}: {refused}")),
+        )
+    };
+    let before = templates(&[]);
+    assert_eq!(before.keys().collect::<Vec<_>>(), EVERY);
+
+    for (change, replaced) in [
+        // Its own configuration, its own Pod.
+        (
+            "authorityPlane.extraConfig.log.level=debug",
+            &["authority-plane"][..],
+        ),
+        (
+            "controlPlane.extraConfig.log.level=debug",
+            &["control-plane"],
+        ),
+        (
+            "platformPlane.extraConfig.log.level=debug",
+            &["platform-plane"],
+        ),
+        ("auditPlane.extraConfig.log.level=debug", &["audit-plane"]),
+        (
+            "inventoryPlane.extraConfig.log.level=debug",
+            &["inventory-plane"],
+        ),
+        (
+            "dataPlane.groups[0].extraConfig.log.level=debug",
+            &["data-plane-eu"],
+        ),
+        (
+            "controlPlane.resources.limits.memory=1Gi",
+            &["control-plane"],
+        ),
+        (
+            "authorityPlane.credentials.host.secretName=other",
+            &["authority-plane"],
+        ),
+        ("auditPlane.tls.secretName=other", &["audit-plane"]),
+        // Turned off, each still named where it answered.
+        (
+            "authorityPlane.enabled=false,platformPlane.authority.url=https://permguard-authority-plane:8443",
+            &["authority-plane"],
+        ),
+        (
+            "auditPlane.enabled=false,platformPlane.audit.url=https://permguard-audit-plane:9443,platformPlane.audit.peer=https://permguard-audit-plane:5445",
+            &["audit-plane"],
+        ),
+        (
+            "inventoryPlane.enabled=false,platformPlane.inventory.url=https://permguard-inventory-plane:10443,platformPlane.inventory.peer=https://permguard-inventory-plane:5445",
+            &["inventory-plane"],
+        ),
+        (
+            "controlPlane.enabled=false,dataPlane.control.url=https://permguard-control-plane:5445,dataPlane.control.identifier=permguard://acme.com/global/eu-west-1/platform/control-plane/default",
+            &["control-plane"],
+        ),
+        (
+            "platformPlane.enabled=false,platform.url=https://permguard-platform-plane:11443",
+            &["platform-plane"],
+        ),
+        (
+            "dataPlane.enabled=false",
+            &["data-plane-eu", "data-plane-us"],
+        ),
+        // Another address: the Platform Plane publishes it, built once at its start, and every other
+        // Host reads it there again at each `platform.refresh`.
+        (
+            "authorityPlane.publicUrl=https://authority.example",
+            &["authority-plane", "platform-plane"],
+        ),
+        (
+            "auditPlane.ports.http=9555",
+            &["audit-plane", "platform-plane"],
+        ),
+        (
+            "inventoryPlane.ports.peer=5555",
+            &["inventory-plane", "platform-plane"],
+        ),
+        // The groups join the Control Plane they follow at their start, and read where it is there.
+        (
+            "controlPlane.ports.peer=5555",
+            &["control-plane", "data-plane-eu", "data-plane-us"],
+        ),
+        // Every Host is told where the Platform Plane is by its own file.
+        ("platformPlane.ports.http=11555", &EVERY),
+        // Shared on purpose.
+        ("logging.level=debug", &EVERY),
+    ] {
+        let after = templates(&["--set", change]);
+        let changed: Vec<&str> = before
+            .iter()
+            .filter(|(name, template)| after.get(*name) != Some(*template))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(changed, replaced, "{change}");
+        assert!(
+            after.keys().all(|name| before.contains_key(name)),
+            "{change}"
+        );
+    }
+
+    // Another version of the chart over the same images replaces nobody.
+    let directory = scratch("chart-of-tomorrow");
+    copy(&chart(), &directory);
+    let description = directory.join("Chart.yaml");
+    let text = std::fs::read_to_string(&description).expect("the chart's description");
+    let next = text
+        .lines()
+        .map(|line| match line.split_once(": ") {
+            Some((key @ ("version" | "appVersion"), _)) => format!("{key}: \"99.0.0\"\n"),
+            _ => format!("{line}\n"),
+        })
+        .collect::<String>();
+    assert_eq!(next.matches("99.0.0").count(), 2, "{next}");
+    std::fs::write(&description, next).expect("the chart's description is written");
+    let image = ["--set", "image.tag=0.4.5"];
+    let next = render_of(&directory, &values, &image).unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(pod_templates(&next), templates(&image));
+    assert!(
+        next.get("Deployment", "permguard-control-plane")["metadata"]["labels"]["helm.sh/chart"]
+            == "permguard-99.0.0",
+        "the workload itself names the chart"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// `scripts/chart-cluster-e2e.sh` takes and deletes no cluster it did not make: one of its name that
 /// is there already is refused, a name that is not the script's is refused, and a creation that
 /// fails is followed by no deletion. Every tool that reaches a cluster is a stub that writes down

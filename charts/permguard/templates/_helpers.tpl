@@ -258,12 +258,21 @@ spec:
 {{- end -}}
 
 {{/*
+Labels without the versions: what a Pod template and a claim template carry. The chart's version
+changes at every release, and on a Pod it would replace each one of the release where nothing of it
+changed; its image says which Permguard it runs. Takes the labels as YAML.
+*/}}
+{{- define "permguard.unversioned" -}}
+{{- toYaml (omit (fromYaml .) "helm.sh/chart" "app.kubernetes.io/version") -}}
+{{- end -}}
+
+{{/*
 The labels of a StatefulSet's claim template, which Kubernetes lets no update change: those of the
 workload without the versions, which the next chart would change, and those the StatefulSet was made
 with once it runs, whatever they are. Takes `(dict "root" $ "name" … "labels" …)`, the labels as YAML.
 */}}
 {{- define "permguard.claimTemplateLabels" -}}
-{{- $labels := omit (fromYaml .labels) "helm.sh/chart" "app.kubernetes.io/version" -}}
+{{- $labels := include "permguard.unversioned" .labels | fromYaml -}}
 {{- with (lookup "apps/v1" "StatefulSet" .root.Release.Namespace .name) -}}
 {{- $labels = (index .spec.volumeClaimTemplates 0).metadata.labels -}}
 {{- end -}}

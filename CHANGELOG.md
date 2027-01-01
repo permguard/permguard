@@ -43,6 +43,7 @@ is cut.
   `allInOne` describes its one workload, and a `storage.backend` of `postgresql-s3` stated for a Plane of its own beside it was ignored in silence, with the state on the all-in-one's volume.
   Every other value of a Plane's workload is still passed over there, so one values file serves both shapes, and the notes of the release name the `extraConfig`, the `extraEnv` and the `assurance` that are not in force.
   `authorityPlane.publicUrl`, new in this version, is the issuer of its Authority Plane too.
+- **A change of one Plane in the Helm chart, or of the chart's version alone, restarts no other workload than one that reads it at its start**: the Platform Plane, another Plane's address; a Data Plane group, that of the Control Plane it follows; every workload, the Platform Plane's.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.

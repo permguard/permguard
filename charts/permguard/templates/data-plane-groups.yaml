@@ -192,9 +192,11 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "permguard.groupLabels" (dict "root" $ "group" $g) | nindent 8 }}
+        {{- include "permguard.unversioned" (include "permguard.groupLabels" (dict "root" $ "group" $g)) | nindent 8 }}
         permguard.com/assurance-profile: {{ $g.assurance.profile }}
       annotations:
+        # This group's own configuration. Its `-identity` ConfigMap is not in it: a witness recorded
+        # is read by the replica that waits for it, and is not a reason to replace the others.
         checksum/config: {{ $configText | sha256sum }}
         {{- include "permguard.metricsAnnotations" (dict "root" $ "telemetryPort" $dp.ports.telemetry) | nindent 8 }}
     spec:
