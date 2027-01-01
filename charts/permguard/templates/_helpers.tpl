@@ -226,8 +226,13 @@ claim is written, the all-in-one's too. Takes `(dict "root" $ "component" …)`.
 
 Kept, as the claims of a data plane group are by their StatefulSet: it holds the Host's keys, its
 state and its trail, so Helm deletes it in no upgrade that turns its workload off, in no rollback to
-a revision without it and in no uninstall. Its deletion is an operation of its own. The workload
-turned on again, or the release installed again under its name, takes it back.
+a revision of 0.4.5 or later without it and in no uninstall of one. Its deletion is an operation of
+its own. The workload turned on again, or the release installed again under its name, takes it back.
+
+An upgrade and a rollback read the annotation of the live claim (`update`, pkg/kube/client.go of Helm
+4.3.3), so one 0.4.4 made is safe in the upgrade once it is annotated by hand. An uninstall reads that
+of the manifest stored with the release (`filterManifestsToKeep`, pkg/action/resource_policy.go), so
+after a rollback to 0.4.4 it deletes the claim.
 */}}
 {{- define "permguard.claim" -}}
 {{- $root := .root -}}

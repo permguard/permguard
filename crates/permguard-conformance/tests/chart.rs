@@ -115,6 +115,11 @@ fn scratch(tag: &str) -> PathBuf {
 struct Rendered(Vec<Value>);
 
 fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
+    render_of(&chart(), values, extra)
+}
+
+/// [`render_with`], of the chart in `chart`.
+fn render_of(chart: &Path, values: &str, extra: &[&str]) -> Result<Rendered, String> {
     let directory = scratch("values");
     let all_in_one = serde_norway::from_str::<Value>(values)
         .is_ok_and(|values| values["allInOne"]["enabled"] == true);
@@ -134,19 +139,24 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
         args.extend(["-f".to_owned(), path.display().to_string()]);
     }
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
-    let rendered = template(&args);
+    let rendered = template_of(chart, &args);
     let _ = std::fs::remove_dir_all(&directory);
     rendered
+}
+
+/// [`template_of`] the chart of this repository.
+fn template(args: &[String]) -> Result<Rendered, String> {
+    template_of(&chart(), args)
 }
 
 /// `helm template permguard <chart> <args>`: the rendered documents, the bootstrap bundle among
 /// them read and judged as `authority bootstrap` reads and judges it ([`judged`]), or helm's
 /// error.
-fn template(args: &[String]) -> Result<Rendered, String> {
+fn template_of(chart: &Path, args: &[String]) -> Result<Rendered, String> {
     let output = Command::new("helm")
         .arg("template")
         .arg("permguard")
-        .arg(chart())
+        .arg(chart)
         .args(args)
         .output()
         .expect("helm runs: install it and put it on the PATH");
@@ -1319,20 +1329,30 @@ fn cluster(objects: BTreeMap<String, Value>) -> String {
 /// [`render_with`] against a cluster that holds `objects`, as `helm install` and `helm upgrade`
 /// render; no kubeconfig of the machine is read.
 fn render_over(values: &str, objects: BTreeMap<String, Value>) -> Result<Rendered, String> {
+    render_of_over(&chart(), values, objects, &[])
+}
+
+/// [`render_over`], of the chart in `chart`, with `extra` arguments.
+fn render_of_over(
+    chart: &Path,
+    values: &str,
+    objects: BTreeMap<String, Value>,
+    extra: &[&str],
+) -> Result<Rendered, String> {
     let directory = scratch("kubeconfig");
     let config = directory.join("config");
     std::fs::write(&config, "apiVersion: v1\nkind: Config\n").expect("the kubeconfig is written");
-    let rendered = render_with(
-        values,
-        &[
-            "--dry-run=server",
-            "--disable-openapi-validation",
-            "--kube-apiserver",
-            &cluster(objects),
-            "--kubeconfig",
-            config.to_str().unwrap(),
-        ],
-    );
+    let server = cluster(objects);
+    let mut args = vec![
+        "--dry-run=server",
+        "--disable-openapi-validation",
+        "--kube-apiserver",
+        &server,
+        "--kubeconfig",
+        config.to_str().unwrap(),
+    ];
+    args.extend(extra);
+    let rendered = render_of(chart, values, &args);
     let _ = std::fs::remove_dir_all(&directory);
     rendered
 }
@@ -6814,6 +6834,167 @@ fn notes(values: &str) -> String {
     let text = String::from_utf8(output.stdout).expect("the notes are UTF-8");
     let (_, notes) = text.split_once("\nNOTES:\n").expect("the notes");
     notes.to_owned()
+}
+
+/// The notes of a render of `values` with `extra`, over a cluster that holds `objects` or over
+/// none: `helm template` prints no notes, so a copy of the chart renders them as a ConfigMap.
+fn notes_of(values: &str, objects: Option<BTreeMap<String, Value>>, extra: &[&str]) -> String {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("the directory is made");
+        for entry in std::fs::read_dir(from).expect("the chart is readable") {
+            let path = entry.expect("an entry").path();
+            let target = to.join(path.file_name().expect("a name"));
+            if path.is_dir() {
+                copy(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).expect("the file is copied");
+            }
+        }
+    }
+    let directory = scratch("chart-of-notes");
+    copy(&chart(), &directory);
+    let templates = directory.join("templates");
+    let text = std::fs::read_to_string(templates.join("NOTES.txt")).expect("the notes' template");
+    std::fs::write(
+        templates.join("_notes.tpl"),
+        format!("{{{{- define \"test.notes\" -}}}}\n{text}{{{{- end -}}}}\n"),
+    )
+    .expect("the notes' definition is written");
+    std::fs::write(
+        templates.join("notes.yaml"),
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: { name: notes }\ndata: { notes: {{ include \"test.notes\" . | toJson }} }\n",
+    )
+    .expect("the notes' ConfigMap is written");
+    let rendered = match objects {
+        Some(objects) => render_of_over(&directory, values, objects, extra),
+        None => render_of(&directory, values, extra),
+    }
+    .unwrap_or_else(|error| panic!("the chart renders: {error}"));
+    let _ = std::fs::remove_dir_all(&directory);
+    rendered.get("ConfigMap", "notes")["data"]["notes"]
+        .as_str()
+        .expect("the notes are text")
+        .to_owned()
+}
+
+/// An upgrade whose live release ran an Authority Plane up to 0.4.4, in the Control Plane's Pod or
+/// in the all-in-one, is told what goes before it and after it, in order. One that reads no cluster
+/// is told in a line where that is written; one that finds nothing of the kind, and an install,
+/// are told nothing.
+#[test]
+fn an_upgrade_is_told_what_the_authority_plane_of_before_needs() {
+    const STEPS: &str = "This release ran an Authority Plane of 0.4.4";
+    const LINE: &str = "Upgrading from 0.4.4 or earlier";
+    let live = |component: &str, version: &str, config: &str| {
+        let name = format!("permguard-{component}");
+        BTreeMap::from([(
+            format!("/api/v1/namespaces/pg/configmaps/{name}"),
+            json!({
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {
+                    "name": name,
+                    "namespace": "pg",
+                    "labels": {
+                        "app.kubernetes.io/managed-by": "Helm",
+                        "app.kubernetes.io/version": version,
+                    },
+                    "annotations": {
+                        "meta.helm.sh/release-name": "permguard",
+                        "meta.helm.sh/release-namespace": "pg",
+                    },
+                },
+                "data": { "config.yml": config },
+            }),
+        )])
+    };
+    let split = format!("persistence: {{ enabled: true }}\n{SHARED_PLANES}");
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    let upgrade: &[&str] = &["--is-upgrade"];
+    let before = "controlPlane: {}\nauthorityPlane: {}\n";
+
+    let said = notes_of(
+        &split,
+        Some(live("control-plane", "0.4.4", before)),
+        upgrade,
+    );
+    let steps = [
+        STEPS,
+        "in its control-plane workload",
+        "the revoked Hosts last",
+        "copy its volume",
+        "permguard host spaces remove",
+        "neither `--wait` nor `--atomic`",
+        "permguard authority bootstrap",
+        "at once the revoked Hosts",
+        "authority trust --identity sha256:<fingerprint>",
+    ];
+    let mut from = 0;
+    for step in steps {
+        let at = said[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("`{step}`, after what goes before it: {said}"));
+        from += at;
+    }
+    assert!(!said.contains(LINE), "{said}");
+
+    // On a database nothing is taken off a volume: none of 0.4.4 is read.
+    let database = format!("{before}storage:\n  backend: postgresql-s3\n");
+    let said = notes_of(
+        &split,
+        Some(live("control-plane", "0.4.4", &database)),
+        upgrade,
+    );
+    assert!(said.contains("each a new schema and prefix"), "{said}");
+    assert!(!said.contains("permguard host spaces remove"), "{said}");
+
+    // The all-in-one keeps its Host's identity: no Host is asked to confirm another.
+    let said = notes_of(
+        &all_in_one,
+        Some(live("all-in-one", "0.4.4", before)),
+        upgrade,
+    );
+    assert!(said.contains(STEPS), "{said}");
+    assert!(said.contains("in its all-in-one workload"), "{said}");
+    assert!(!said.contains("authority trust --identity"), "{said}");
+
+    // Nothing of the cluster is known: a line, and no claim about the release.
+    for values in [&split, &all_in_one] {
+        for said in [
+            notes_of(values, None, upgrade),
+            notes_of(values, Some(BTreeMap::new()), upgrade),
+        ] {
+            assert_eq!(said.matches(LINE).count(), 1, "{said}");
+            assert!(!said.contains(STEPS), "{said}");
+        }
+    }
+
+    // Known, and not concerned; and an install, whatever it finds.
+    for (values, objects, extra) in [
+        (
+            &split,
+            Some(live("control-plane", "0.4.5", "controlPlane: {}\n")),
+            upgrade,
+        ),
+        // Its Authority Plane ran elsewhere already.
+        (
+            &split,
+            Some(live("control-plane", "0.4.4", "controlPlane: {}\n")),
+            upgrade,
+        ),
+        (
+            &all_in_one,
+            Some(live("all-in-one", "0.4.5", before)),
+            upgrade,
+        ),
+        (&split, None, &[]),
+        (&all_in_one, None, &[]),
+    ] {
+        let said = notes_of(values, objects, extra);
+        assert!(!said.contains(STEPS) && !said.contains(LINE), "{said}");
+    }
 }
 
 /// The notes tell how the volumes outlive the release where it keeps one, and say nothing of them

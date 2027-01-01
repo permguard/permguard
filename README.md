@@ -842,7 +842,11 @@ The workloads of the Platform Plane and of the Authority Plane take Secrets alon
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
 Each of the single workloads keeps its state on its own volume or, for the Authority, Control, Audit and Inventory Plane, in its `storage`, a PostgreSQL database and an S3 bucket, and the chart refuses at render what its server refuses of either at start.
 Two workloads in one database state a `schema` each, and in one bucket a `prefix` each, neither inside the other's: the chart refuses two Hosts on one of them.
-No upgrade, rollback or uninstall deletes a volume: each holds its Host's keys, its state and its trail.
+From 0.4.5 no upgrade, no rollback between its own revisions and no uninstall deletes a volume: each holds its Host's keys, its state and its trail.
+A claim 0.4.4 made is kept only once it says so: before the upgrade, run `kubectl annotate pvc <name> helm.sh/resource-policy=keep` on each, and turn no workload off in that same upgrade.
+A rollback to 0.4.4 undoes it, and an uninstall then deletes the volumes of the single workloads.
+Helm 3 does not roll back to a revision whose volume was kept meanwhile: turn the workload on again with an upgrade.
+The Authority Plane of a release of 0.4.4 moves by hand, in steps before and after the upgrade: the [changelog](CHANGELOG.md) gives their order.
 `kubectl get pvc --selector app.kubernetes.io/instance=<release>` lists what a release left, and `kubectl delete pvc` deletes it.
 The same release, installed again in its namespace, takes its volumes back, and a release of another name is refused them with the commands that hand them over.
 `authorityPlane.enabled: false` runs no Authority Plane, in a workload of its own or in the all-in-one: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.

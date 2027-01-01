@@ -3,6 +3,57 @@ Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */ -}}
 Permguard {{ .Chart.AppVersion }} is installed as {{ .Release.Name }}.
+{{- /*
+Up to 0.4.4 the Authority Plane ran in the Control Plane's Pod or in the all-in-one, and its state
+moves by hand. An upgrade renders before it applies, so what is read here is the release that ran:
+the Control Plane's configuration named the Authority Plane, as no later chart's does, and the
+all-in-one's ConfigMap carries the version that wrote it. Read by name alone, the kind Helm itself
+writes: no permission is asked that the upgrade has not. Nothing read, nothing is claimed.
+*/ -}}
+{{- if .Release.IsUpgrade }}
+{{- $known := false }}
+{{- $ran := "" }}
+{{- $database := false }}
+{{- range $component := list "control-plane" "all-in-one" }}
+{{- with (lookup "v1" "ConfigMap" $.Release.Namespace (printf "%s-%s" (include "permguard.fullname" $) $component)) }}
+{{- $known = true }}
+{{- $config := dig "data" "config.yml" "" . }}
+{{- $named := regexMatch "(?m)^authorityPlane:" $config }}
+{{- $version := dig "metadata" "labels" "app.kubernetes.io/version" "" . }}
+{{- if and $named (or (eq $component "control-plane") (regexMatch "^0\\.([0-3]\\.[0-9]+|4\\.[0-4])$" $version)) }}{{ $ran = $component }}{{ $database = contains "backend: postgresql-s3" $config }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if $ran }}
+
+This release ran an Authority Plane of 0.4.4 or earlier in its {{ $ran }} workload. This version starts
+an empty one{{ if eq $ran "control-plane" }}, in a workload of its own{{ end }}. What it held moves in this order, in the changelog of 0.4.5 and on
+https://docs.permguard.com:
+
+  Before the upgrade
+  1. With the version that ran: export its Identity Sources, its identities and its audit trails, and
+     the revoked Hosts last.
+{{- if $database }}
+  2. Give the Control, Authority, Audit and Inventory Plane each a new schema and prefix, and export what
+     the Control Plane holds too: no database of 0.4.4 is read.
+{{- else }}
+  2. Stop the {{ $ran }} and copy its volume, the only way back. Then take the Authority Plane off that
+     volume with this version's `permguard host spaces remove`.
+{{- end }}
+  3. Upgrade with neither `--wait` nor `--atomic`, `--rollback-on-failure` in Helm 4: the new Authority
+     Plane waits for a credential issued with the host_id it makes.
+
+  After it
+  4. Run `permguard authority bootstrap`, as below, then apply the exports and at once the revoked Hosts.
+{{- if eq $ran "control-plane" }}
+  5. On every Host that keeps its state, confirm the new Authority Plane's Host. Until then that Host
+     accepts no token:
+       permguard host --host <Host> authority trust --identity sha256:<fingerprint>
+{{- end }}
+{{- else if not $known }}
+
+Upgrading from 0.4.4 or earlier: what its Authority Plane held moves by hand, before and after the upgrade, as the changelog of 0.4.5 says.
+{{- end }}
+{{- end }}
 
 {{ if .Values.allInOne.enabled -}}
 The all-in-one runtime:

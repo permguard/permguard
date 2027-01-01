@@ -1075,8 +1075,10 @@ securityContext:
 # Data plane groups state their own storage under `dataPlane.groupDefaults.persistence`, and take
 # `size` and `storageClass` from here when they leave them empty.
 #
-# Every claim is kept: an upgrade that turns its workload off, a rollback and an uninstall leave it,
-# with the keys in it, and its deletion is an operation of its own (`kubectl delete pvc`, NOTES.txt).
+# Every claim is kept: an upgrade that turns its workload off, a rollback between revisions of 0.4.5
+# or later and an uninstall leave it, with the keys in it, and its deletion is an operation of its own
+# (`kubectl delete pvc`, NOTES.txt). One that 0.4.4 made is kept once it is annotated
+# `helm.sh/resource-policy=keep`: by hand before the upgrade, which turns no workload off.
 # The same release, installed again in its namespace, takes it back; a release of another name is
 # refused it, with the commands that hand it over.
 #

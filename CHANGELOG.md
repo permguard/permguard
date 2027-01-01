@@ -46,8 +46,11 @@ is cut.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.
-  An uninstall leaves them: list them with `kubectl get pvc --selector app.kubernetes.io/instance=<release>`, and delete them with `kubectl delete pvc` once nothing needs them.
+  From a release of this version on, no such upgrade, no rollback between its own revisions and no uninstall deletes them: list them with `kubectl get pvc --selector app.kubernetes.io/instance=<release>`, and delete them with `kubectl delete pvc` once nothing needs them.
   The same release installed again in its namespace takes them back, and a release of another name is refused them, and the names kept in `<fullname>-names`, with the commands that hand them over.
+  A claim 0.4.4 made has no annotation until this version is applied, so annotate it before the upgrade, and turn no workload off in that same upgrade: `kubectl annotate pvc <name> helm.sh/resource-policy=keep`.
+  After a rollback to 0.4.4 an uninstall deletes the claims again, annotated by hand or not: Helm reads the manifest it stored.
+  Helm 3 does not roll back to a revision whose claim was kept meanwhile, and says `no PersistentVolumeClaim with the name "…" found`: turn the workload on again with an upgrade there.
 - **An upgrade of the Helm chart no longer changes the claim template of a StatefulSet.**
   The template carried the chart's version among its labels, and Kubernetes refuses an update of it, so an upgrade to another version failed for every Data Plane group that keeps a volume and for `persistence.perReplica`, with `updates to statefulset spec for fields other than … are forbidden`.
   A new StatefulSet's names no version, and one that runs keeps the labels it was made with.
@@ -62,6 +65,21 @@ is cut.
   `helm upgrade --reuse-values` holds none of the new defaults and is refused: upgrade with `--reset-then-reuse-values`, or with the release's own values file.
   The Authority Plane signs under its own Host's keys: outside development state them in `authorityPlane.extraConfig.operations.keys`, as `values-production.yaml` does, or it signs no token.
   An autoscaled Control Plane no longer scales the Authority Plane with it: on `storage.backend: postgresql-s3` state `authorityPlane.replicaCount`.
+- **An upgrade of a Helm release of 0.4.4 that ran the Authority Plane takes steps of its own, before and after it.**
+  The Authority Plane starts empty, and its state moves by hand: **export it first, with 0.4.4 running**, for nothing reads it afterwards.
+  The Control Plane and the all-in-one keep their volume, and with it their Host's identity, the ledgers, the grants and the memberships.
+  1. With 0.4.4 running, export the Identity Sources and the identities, of `platform` and of each tenant, then the audit trails, and last the revoked Hosts.
+  2. Annotate the claims of 0.4.4 with `helm.sh/resource-policy=keep`, and turn no workload off in this upgrade.
+  3. Stop the Control Plane, or the all-in-one, and copy its volume: it is the only way back.
+  4. Take the Authority Plane off that volume with this version's `permguard host spaces remove`, never with that of 0.4.4.
+  5. Upgrade with `--reset-then-reuse-values` or the release's own values file, and **neither `--wait` nor `--atomic`**, `--rollback-on-failure` in Helm 4: the new Authority Plane waits for a credential issued with the `host_id` it makes, and the second would roll the release back.
+  6. Run `permguard authority bootstrap`, apply the exports without their `revision:`, and at once the revoked Hosts.
+  7. On every Host that keeps its state, `permguard host --host <Host> authority trust --identity sha256:<fingerprint>`, with the fingerprint of the new Authority Plane's Host: until then that Host accepts no token.
+     The all-in-one keeps its Host's identity, so neither it nor a Host that follows it takes this step.
+
+  On `storage.backend: postgresql-s3` no database of 0.4.4 is read: each workload states a new `schema` and a new `prefix`, and what the Control Plane held is exported and imported too.
+  The notes of the upgrade say these steps where the release that ran can be read, and `helm upgrade --dry-run=server` prints them before anything is applied.
+  The whole procedure, with the commands and the way back from each step, is on [docs.permguard.com](https://docs.permguard.com).
 - **The Helm chart refuses what two workloads would share, and what a workload's server does not take.**
   Two Hosts on one PostgreSQL schema, or on one prefix of a bucket or one inside the other's, are refused at render, wherever the values, `extraConfig` or `extraEnv` say so: an upgrade that gives the Authority Plane the Control Plane's database states a `schema` and a `prefix` for it.
   A workload other than the all-in-one runs its own Plane alone: another one named in its `runtime.planes` is refused, and so is a section of another Plane in its `extraConfig`, or a variable of another Plane in its `extraEnv`.
