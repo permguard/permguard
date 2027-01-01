@@ -53,6 +53,12 @@ impl Tasks {
         left
     }
 
+    /// The name of each task, in the order they were given.
+    #[cfg(test)]
+    pub fn names(&self) -> Vec<&'static str> {
+        self.0.iter().map(|(name, _)| *name).collect()
+    }
+
     fn abort(&self) {
         for (_, task) in &self.0 {
             task.abort();

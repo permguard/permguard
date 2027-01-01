@@ -200,3 +200,73 @@ pub(in crate::composition) async fn drive(
         own,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::config::{SETTING_EVENTS_PULL_MAX_STALENESS, SETTING_EVENTS_PULL_MODE};
+    use permguard_host::composition::Declaration;
+
+    use super::super::super::testing::TestHost;
+
+    /// A Host whose Data Planes are a list imports their history on a pass of its own when an entry
+    /// asks for `shared-bounded`, whatever the Host's own configuration, which holds no entry's
+    /// settings; without one, the memberships' pass brings it.
+    #[tokio::test]
+    async fn the_history_of_a_shared_bounded_entry_of_a_list_has_a_pass_of_its_own() {
+        for (name, mode, a_pass) in [
+            ("import-bounded", "shared-bounded", true),
+            ("import-eventual", "shared-eventual", false),
+        ] {
+            let host = TestHost::new(name);
+            host.administered();
+            host.signing();
+            let composition = host
+                .with_data_plane(Declaration::receives_imports)
+                .with_keys_factory(permguard_offline::factories::key_manager_for)
+                .with_declared_settings([
+                    SETTING_EVENTS_PULL_MODE,
+                    SETTING_EVENTS_PULL_MAX_STALENESS,
+                ]);
+            let config = host.config(&composition, &[]).with_plane_instances(
+                "data",
+                vec![
+                    host.data_plane(&composition, "local", &[]),
+                    host.data_plane(
+                        &composition,
+                        "asking",
+                        &[
+                            (SETTING_EVENTS_PULL_MODE, mode),
+                            (SETTING_EVENTS_PULL_MAX_STALENESS, "20s"),
+                        ],
+                    ),
+                ],
+            );
+            let (storage, identified) = host.identified_with(&composition, &config);
+            let declared = [Declaration::new("data")];
+            let capabilities = composition
+                .open_capabilities(&declared, &storage, &identified)
+                .expect("the capabilities");
+
+            let prepared = composition
+                .prepare(
+                    &host.file(),
+                    &declared,
+                    &storage,
+                    &identified,
+                    &capabilities,
+                )
+                .await
+                .expect("prepared");
+
+            let passes = prepared.tasks.names();
+            assert!(passes.contains(&"the memberships' pass"), "{passes:?}");
+            assert_eq!(
+                passes.contains(&"the history's import"),
+                a_pass,
+                "{name}: {passes:?}"
+            );
+        }
+    }
+}

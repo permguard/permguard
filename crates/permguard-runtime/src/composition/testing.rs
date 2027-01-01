@@ -138,6 +138,26 @@ impl TestHost {
         std::fs::write(self.file(), stated + sections).expect("the configuration file");
     }
 
+    /// Gives this Host an Operations API, which no test binds.
+    pub(super) fn administered(&self) {
+        let (cert, key) = (
+            self.directory.join("listener.pem"),
+            self.directory.join("listener.key"),
+        );
+        permguard_host::credential::testing::write_credential(
+            &cert,
+            &key,
+            "permguard://cluster.local/global/local-region/platform/host/listener",
+        )
+        .expect("what its listener would show");
+        self.stating(&format!(
+            "admin:\n  addr: 127.0.0.1:0\n  tls:\n    cert: {}\n    key: {}\n    \
+             client_auth: credential\n",
+            cert.display(),
+            key.display()
+        ));
+    }
+
     pub(super) fn file(&self) -> PathBuf {
         self.directory.join("config.yml")
     }
@@ -211,13 +231,26 @@ impl TestHost {
 
     /// This Host with a Data Plane and its own ring, as the phases before its capabilities leave it.
     pub(super) fn identified(&self, composition: &Composition) -> (OpenedStorage, Identified) {
+        self.signing();
+        self.identified_with(composition, &self.data_plane(composition, "default", &[]))
+    }
+
+    /// Gives this Host its own ring.
+    pub(super) fn signing(&self) {
         self.stating(
             "operations:\n  keys:\n    enabled: true\n    publish_ahead: 10m\n    \
              rotate_every: 1h\n    retain: 90d\n",
         );
-        let config = self.data_plane(composition, "default", &[]);
+    }
+
+    /// This Host under `config`, as the phases before its capabilities leave it.
+    pub(super) fn identified_with(
+        &self,
+        composition: &Composition,
+        config: &Config,
+    ) -> (OpenedStorage, Identified) {
         let storage = composition
-            .open_storage(&config, &self.file())
+            .open_storage(config, &self.file())
             .expect("the storage");
         let identified = composition
             .open_identity(&storage, &mut std::io::sink())

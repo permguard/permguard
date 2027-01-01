@@ -328,21 +328,7 @@ mod tests {
     /// A Host with an Operations API and a Data Plane, on its volume.
     fn host(name: &str) -> TestHost {
         let host = TestHost::new(name);
-        let (cert, key) = (
-            host.file().with_file_name("listener.pem"),
-            host.file().with_file_name("listener.key"),
-        );
-        permguard_host::credential::testing::write_credential(
-            &cert,
-            &key,
-            "permguard://cluster.local/global/local-region/platform/host/admin",
-        )
-        .expect("what its listener would show");
-        host.stating(&format!(
-            "admin:\n  addr: 127.0.0.1:0\n  tls:\n    cert: {}\n    key: {}\n    client_auth: credential\n",
-            cert.display(),
-            key.display()
-        ));
+        host.administered();
         host
     }
 

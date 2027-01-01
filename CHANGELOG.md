@@ -103,7 +103,8 @@ is cut.
   The batch stays as it is, no signer is recorded for it, and `host.stream.signer_unknown` says so in the Host's log.
 - **Each entry of a `controlPlane` or a `dataPlane` list keeps and imports evidence by its own settings.**
   Before, with the section written as a list, of one entry too, these were read from the Host's own configuration, which holds none of an entry's.
-  `controlPlane.decisions.accept`: an entry's ceiling was not applied, and its store kept what each producer recorded in clear; now a batch that carries more is refused `batch_not_accepted`, as with one Control Plane.
+  `controlPlane.decisions.accept`: an entry's ceiling was not applied, and its store kept what each producer recorded in clear; now a batch that carries more is answered `unverifiable` and nothing of it is kept, as with one Control Plane.
+  The Host's log says why, `host.stream.not_admitted`.
   Records already kept stay as they are.
   `dataPlane.events.pull.ledgers`: an entry's ledgers were not imported; now they are.
   `dataPlane.events.pull.mode: shared-bounded` with its `max_staleness`: an entry's history was imported once a minute, so a bound below that refused decisions `history_stale`; now the Host imports for all of them every half of the tightest bound.
