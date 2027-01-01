@@ -3188,7 +3188,8 @@ fn a_span_a_crash_lost_is_appended_for_the_key_that_signed_its_batch() {
 /// A last batch a crash left without its span, signed by a key the ring does not hold: 0.4.4 sealed
 /// the batches of every Data Plane of a Host under the first one's keys, and each has its own since
 /// iteration 6. The stream goes on: it is sealed, measured and shipped, the batch kept as it was,
-/// and no span claims a key nobody can state.
+/// and no span claims a key nobody can state. The batch itself is still refused wherever it is
+/// read: by the consumer, whatever keys are registered there, and by `streams verify`.
 #[test]
 fn a_batch_without_its_span_by_a_key_the_ring_never_held_stops_nothing() {
     let host = Host::new("foreign-span");
@@ -3233,6 +3234,58 @@ fn a_batch_without_its_span_by_a_key_the_ring_never_held_stops_nothing() {
             .iter()
             .any(|key| key.kid == span.kid)
     );
+
+    // The consumer: the Plane's key set does not state the key, so it is refused even where the
+    // key is registered for another Plane, and nothing of the run is acknowledged.
+    let unknown = batch::SealedBatch::decode(&bytes)
+        .expect("a batch")
+        .kid()
+        .expect("its key");
+    let consumer = consumer_on(&host);
+    let everything = permguard_core::authz::Selector::exactly(ledger(1));
+    let local = subscribed_by(
+        permguard_host::membership::local::LOCAL_MEMBERSHIP,
+        &everything,
+        1,
+    );
+    let registered = [keys_in(&own), keys_of(&host)].concat();
+    assert_eq!(
+        pump_under(&reopened, &consumer, &host, &local, registered),
+        vec![Outcome::Unverifiable]
+    );
+    assert_eq!(
+        consumer
+            .acked(&ledger(1), host.identity.host_id(), run)
+            .expect("read"),
+        0
+    );
+
+    // `streams verify`, under the keys of the Plane: the batch is a finding, by its key; with the
+    // keys of the ring that sealed it, the stream is sound.
+    drop(reopened);
+    let verified = |rings: &[&Ring]| {
+        let mut keys = super::verify::Keys::default();
+        for ring in rings {
+            let document = ring.export_document().expect("the ring exports");
+            keys.keys.extend(
+                super::verify::Keys::from_document(&document, DATA_ATTEST)
+                    .expect("the keys")
+                    .keys,
+            );
+        }
+        super::verify::verify_directory(&dir, &keys, &[descriptor()]).expect("checked")
+    };
+    let report = verified(&[&own]);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.contains(&format!("signed by the unknown key `{unknown}`"))),
+        "{}",
+        report.render()
+    );
+    let report = verified(&[&own, &host.attest]);
+    assert!(report.sound(), "{}", report.render());
 }
 
 /// WP-5.2, after the review: a batch stops before its records would pass the file's bound, one

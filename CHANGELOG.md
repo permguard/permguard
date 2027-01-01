@@ -101,6 +101,8 @@ is cut.
 - **A batch sealed by a key its Plane's key set never held stops nothing after it.**
   A Host of several Data Planes that crashed on 0.4.4 between a batch and the record of its signer would, once upgraded, have sealed nothing more of that stream: the start went on, and a decision log that must record refused every decision.
   The batch stays as it is, no signer is recorded for it, and `host.stream.signer_unknown` says so in the Host's log.
+  It is refused wherever it is read, as before: by the Control Plane, and by `streams verify` under the Plane's keys.
+  After a batch whose signer is recorded, `host streams signers` shows that signer for it too; nothing is verified by what it shows.
 - **Each entry of a `controlPlane` or a `dataPlane` list keeps and imports evidence by its own settings.**
   Before, with the section written as a list, of one entry too, these were read from the Host's own configuration, which holds none of an entry's.
   `controlPlane.decisions.accept`: an entry's ceiling was not applied, and its store kept what each producer recorded in clear; now a batch that carries more is answered `unverifiable` and nothing of it is kept, as with one Control Plane.
