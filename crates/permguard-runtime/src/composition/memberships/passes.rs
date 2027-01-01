@@ -1,0 +1,202 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What keeps the memberships of a Host while it runs: each pass is a task beside the server.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use permguard_host::composition::Backend;
+use permguard_host::secrets::Coordinator;
+
+use super::super::capabilities::Capabilities;
+use super::super::context::HostContext;
+use super::super::identity::Identified;
+use super::super::storage::OpenedStorage;
+use super::Served;
+use crate::tasks::Tasks;
+
+/// The zone keys this Host's Planes read, which the zone pass reloads.
+pub(in crate::composition) struct DeliveredZoneKeys {
+    /// Those delivered to each space as a member.
+    pub(in crate::composition) received: crate::zone::SpaceKeys,
+    pub(in crate::composition) keyrings: crate::zone::Keyrings,
+    /// What derives those of the one Control Plane's space of this Host, when it runs one.
+    pub(in crate::composition) own: Option<Coordinator>,
+}
+
+/// Runs the passes over `memberships` on `tasks`, once `registered` says each space is known at the
+/// Control Plane it follows, and ships what an incomplete drain left.
+pub(in crate::composition) async fn drive(
+    context: &HostContext<'_>,
+    storage: &OpenedStorage,
+    identified: &Identified,
+    capabilities: &Capabilities,
+    memberships: &Served,
+    registered: Option<tokio::sync::watch::Receiver<usize>>,
+    tasks: &mut Tasks,
+) -> Result<DeliveredZoneKeys> {
+    let config = &identified.config;
+    let (sides, space_secrets, coordinators) = (
+        &capabilities.memberships.sides,
+        &capabilities.memberships.secrets,
+        &capabilities.memberships.coordinators,
+    );
+    // Members silent past their thresholds suspended, then revoked (WP-4.6).
+    if !memberships.coordinating.is_empty() {
+        tasks.spawn(
+            "the dormancy pass",
+            crate::dormancy::drive(memberships.coordinating.clone(), storage.jobs.clone()),
+        );
+    }
+    // A Data Plane's space whose `dataPlane.control` now names another Control Plane drops
+    // everything it kept of the cluster it left, before it serves, receives a zone key or
+    // joins (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5): the join
+    // at start comes after this, toward the Control Plane named.
+    if let Some(api) = memberships.api.as_ref() {
+        for side in sides.following() {
+            let plane_id = side.space.plane_id();
+            let cluster = permguard_host::composition::ClusterData {
+                tenants: permguard_host::composition::TenantData::of_space(
+                    match storage.backend.open() {
+                        Backend::Volume(volume) => Some(volume.root().to_path_buf()),
+                        Backend::Shared(_) => None,
+                    },
+                    side.space.clone(),
+                    space_secrets.get(&plane_id).cloned(),
+                ),
+                consumers: capabilities
+                    .planes
+                    .streams
+                    .of_space(&plane_id)
+                    .map(|served| {
+                        served
+                            .consumers()
+                            .map(|(_, consumer)| {
+                                Arc::clone(consumer)
+                                    as Arc<dyn permguard_host::composition::StreamConsumerReads>
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            api.leave_other_cluster(plane_id, &cluster)
+                .map_err(|refusal| {
+                    anyhow::anyhow!(
+                        "{}",
+                        refusal.error().map(ToString::to_string).unwrap_or_default()
+                    )
+                })
+                .with_context(|| {
+                    format!(
+                        "dropping what `{}` kept of the cluster it left",
+                        side.space.identifier()
+                    )
+                })?;
+        }
+    }
+    // The zone keys each side that follows a Control Plane is granted as a member, received
+    // and confirmed into its own space's secrets, under each key's tenant (WP-4.7).
+    let received: std::collections::BTreeMap<_, _> = sides
+        .following()
+        .filter_map(|side| {
+            let plane_id = side.space.plane_id();
+            space_secrets.get(&plane_id).map(|secrets| {
+                let witnesses = match storage.backend.open() {
+                    Backend::Volume(volume) => permguard_host::secrets::Witnesses::open(volume),
+                    Backend::Shared(shared) => Ok(permguard_host::secrets::Witnesses::new(
+                        Arc::clone(&shared.witnesses),
+                    )),
+                };
+                witnesses.map(|witnesses| {
+                    (
+                        plane_id,
+                        Arc::new(permguard_host::secrets::ZoneKeys::new(
+                            Arc::clone(secrets),
+                            witnesses,
+                        )),
+                    )
+                })
+            })
+        })
+        .collect::<Result<_, _>>()
+        .context("opening the delivered zone keys")?;
+    // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
+    // delivered to each space as a member, reloaded at every zone pass, and for every purpose
+    // none delivered those the Control Plane's space of this Host derives, when it runs one
+    // (BUG-0344). Each space its own keyring (Host Space Capabilities, Secrets).
+    let own = match coordinators.values().collect::<Vec<_>>().as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    };
+    let keyrings = crate::zone::Keyrings::of(sides);
+    if let Some(api) = &memberships.api {
+        tasks.spawn(
+            "the zone keys' pass",
+            crate::zone::drive(
+                Arc::clone(api),
+                sides.clone(),
+                received.clone(),
+                keyrings.clone(),
+                own.clone(),
+            ),
+        );
+    }
+    // Each Data Plane joins, at start, the Control Plane `dataPlane.control` names, inside the
+    // grants there (Memberships, step 2), once its space registered there (SEC-002), and only
+    // after it dropped what it kept of a cluster it left (step 5, above).
+    if let Some(api) = &memberships.api {
+        for joining in
+            crate::join::drive(Arc::clone(api), context.server.health().clone(), registered)?
+        {
+            tasks.spawn("the join of a space", joining);
+        }
+    }
+    // Streams an incomplete drain left are shipped again before the Host leaves Load
+    // (WP-5.8, owner decision): one pass within the drain budget.
+    if let Some(api) = memberships.api.as_ref() {
+        crate::shipping::resume(api, config.shutdown_drain_timeout()).await;
+    }
+    // One shipper for the memberships' ship tasks and the local ones, woken by every durable
+    // append (iteration 04, WP-31.3): what is decided reaches its Control Plane within the
+    // linger, not at a pass.
+    if let Some(shipping) = memberships.api.as_ref().and_then(|api| {
+        crate::shipping::drive_observed(
+            Arc::clone(api),
+            config.ship_linger(),
+            Some(crate::shipping::Observing {
+                health: context.server.health().clone(),
+                metrics: context.server.metrics().clone(),
+                objective: storage.objectives.evidence_freshness,
+            }),
+        )
+    }) {
+        tasks.spawn("the streams' shipper", shipping);
+    }
+    // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
+    // the membership pass leaves the import to it (BUG-0130). Each space states its own, in
+    // the configuration of its Plane.
+    let bound = crate::imports::bound_of(
+        identified
+            .placed
+            .iter()
+            .map(|placed| placed.served.config.as_ref()),
+    );
+    if let Some(api) = &memberships.api {
+        if let Some(bound) = bound {
+            tasks.spawn(
+                "the history's import",
+                crate::imports::drive(Arc::clone(api), bound),
+            );
+        }
+        tasks.spawn(
+            "the memberships' pass",
+            crate::memberships::drive(Arc::clone(api), bound.is_none()),
+        );
+    }
+    Ok(DeliveredZoneKeys {
+        received,
+        keyrings,
+        own,
+    })
+}

@@ -720,18 +720,19 @@
       "reason": "the shipping of a Host's own audit trail"
     },
     {
-      "source": "crates/permguard-runtime/src/composition.rs",
-      "within": ["authorization_for"],
+      "source": "crates/permguard-runtime/src/composition/context/authority.rs",
+      "within": ["open_authority", "authorization_for"],
       "names": {
-        "authority plane": 1
+        "authority plane": 3
       },
       "part": "authorization",
       "reason": "how a Host reaches and trusts the Authority Plane"
     },
     {
-      "source": "crates/permguard-runtime/src/composition.rs",
-      "within": ["platform_record"],
+      "source": "crates/permguard-runtime/src/composition/context/authority.rs",
+      "within": ["open_authority", "platform_record"],
       "names": {
+        "audit plane": 1,
         "platform plane": 1
       },
       "part": "platform",
@@ -756,24 +757,23 @@
       "reason": "the shipping of a Host's own audit trail"
     },
     {
-      "source": "crates/permguard-runtime/src/composition.rs",
-      "within": ["serve_composed"],
+      "source": "crates/permguard-runtime/src/composition/context/registering.rs",
+      "within": ["registering"],
       "names": {
-        "authority plane": 2
+        "audit plane": 1,
+        "inventory plane": 2
       },
-      "part": "authorization",
-      "reason": "how a Host reaches and trusts the Authority Plane"
+      "part": "platform",
+      "reason": "the shipping of a Host's own audit trail and the reports every Host makes"
     },
     {
-      "source": "crates/permguard-runtime/src/composition.rs",
-      "within": ["serve_composed"],
+      "source": "crates/permguard-runtime/src/composition/context/watches.rs",
+      "within": ["read_the_platform"],
       "names": {
-        "audit plane": 2,
-        "inventory plane": 2,
         "platform plane": 2
       },
       "part": "platform",
-      "reason": "the platform record, with the shipping of a Host's own audit trail and the reports every Host makes"
+      "reason": "the platform record"
     },
     {
       "source": "crates/permguard-runtime/src/objectives.rs",
@@ -1120,12 +1120,16 @@
       "names": {
         "control attest": 1,
         "control plane": 1,
-        "control planes": 3,
-        "data plane": 1,
         "mirror": 12,
         "mirrors": 3,
-        "policy mirror": 1,
-        "zone secrets": 1
+        "policy mirror": 1
+      }
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition/context/registering.rs",
+      "until": "WP-05",
+      "names": {
+        "control planes": 2
       }
     },
     {
@@ -1133,6 +1137,15 @@
       "until": "WP-05",
       "names": {
         "control planes": 1
+      }
+    },
+    {
+      "source": "crates/permguard-runtime/src/composition/memberships/served.rs",
+      "until": "WP-05",
+      "names": {
+        "control planes": 1,
+        "data plane": 1,
+        "zone secrets": 1
       }
     },
     {

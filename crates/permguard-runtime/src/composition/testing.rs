@@ -9,6 +9,7 @@
 //! | somebody waiting for a stop | [`TestHost::stops_listened_to`] |
 //! | the claim on the volume     | [`TestHost::claimed`]           |
 //! | a file of the volume open   | [`TestHost::open_files`]        |
+//! | a task running              | [`TestHost::left_nothing`]      |
 
 #![allow(clippy::expect_used)]
 
@@ -253,6 +254,28 @@ impl TestHost {
             .collect::<Vec<_>>();
         held.sort();
         held
+    }
+
+    /// Waits until the runtime runs no more than `tasks` and the process holds no file of this Host
+    /// open but those of `files`: a dropped phase aborts its tasks, which end at their next turn.
+    pub(super) async fn left_nothing(&self, tasks: usize, files: &[String], why: &str) {
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let left = || -> (usize, Vec<String>) {
+            let held = self.open_files().into_iter();
+            (
+                runtime.num_alive_tasks().saturating_sub(tasks),
+                held.filter(|file| !files.contains(file)).collect(),
+            )
+        };
+        let mut now = left();
+        for _ in 0..50 {
+            if now == (0, Vec::new()) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            now = left();
+        }
+        panic!("{why}: {} tasks running, and open {:?}", now.0, now.1);
     }
 
     /// How many futures wait for this Host's stop.

@@ -254,6 +254,10 @@
       "reason": "the process's composition root: where the Host's stores are opened on the volume it claimed"
     },
     {
+      "path": "crates/permguard-runtime/src/composition/context/watches.rs",
+      "reason": "when the volume this process claimed was created, read from its `VOLUME_ID` for the objectives' watch"
+    },
+    {
       "path": "crates/permguard-runtime/src/composition/identity/host.rs",
       "reason": "the Host identity opened on the volume this process claimed, and the file its witness is mounted in"
     },

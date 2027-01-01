@@ -1,7 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The memberships of a Host: the side each of its spaces takes of them.
+//! The memberships of a Host, in the three turns a start takes them in:
+//!
+//! | Turn      | What it does                                                                     |
+//! | --------- | -------------------------------------------------------------------------------- |
+//! | [`open`]  | opens the side each space takes of them, and the secrets it keeps                |
+//! | [`serve`] | serves the sessions of the members, and the API they are administered by         |
+//! | [`drive`] | runs the passes that keep them: leases, zone keys, joins, shipping and imports   |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +21,12 @@ use permguard_host_core::ids::PlaneId;
 
 use super::identity::Identified;
 use super::storage::OpenedStorage;
+
+mod passes;
+mod served;
+
+pub(super) use passes::{DeliveredZoneKeys, drive};
+pub(super) use served::{Served, serve};
 
 /// The memberships of this Host, open and recovered.
 pub(super) struct Memberships {
