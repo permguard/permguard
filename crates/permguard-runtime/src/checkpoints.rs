@@ -35,7 +35,7 @@ pub async fn sweep(engine: Arc<Engine>, jobs: permguard_host::jobs::Jobs, every:
         interval.tick().await;
         let (engine, jobs) = (Arc::clone(&engine), jobs.clone());
         // One instance sweeps the trails an interval: the job's lease (WP-28.2).
-        match tokio::task::spawn_blocking(move || {
+        match permguard_host::blocking::hand_over(move || {
             let mut swept = Ok(Vec::new());
             jobs.run(JOB, every, &mut || {
                 swept = engine.sweep();

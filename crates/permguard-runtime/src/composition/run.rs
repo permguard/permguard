@@ -9,6 +9,7 @@ use permguard_core::{BoxFuture, Config};
 
 use super::Composition;
 use super::planes::Registered;
+use crate::tasks::say_left;
 
 impl Composition {
     /// Serves what `registered` holds until `shutdown` resolves, the run fails, or the Host is
@@ -60,11 +61,12 @@ impl Composition {
             .await;
         // A stop asked has one budget for all of it. A start that failed has used its own to
         // release what it started: what is left of it here is the least a release is given.
-        let deadline = match asked.get() {
-            Some(asked) => *asked + config.shutdown_timeout(),
-            None => tokio::time::Instant::now() + permguard_core::config::MIN_SHUTDOWN_RELEASE,
+        let tasks = registered.prepared.tasks;
+        let left = match asked.get() {
+            Some(asked) => tasks.finish(*asked + config.shutdown_timeout()).await,
+            None => tasks.release().await,
         };
-        let outcome = ended(outcome, registered.prepared.tasks.finish(deadline).await);
+        let outcome = ended(outcome, left);
         if let Some(reason) = registered
             .prepared
             .context
@@ -84,15 +86,10 @@ impl Composition {
 /// How a run that answered `outcome` ended, once `left`, the tasks still running at the end of its
 /// budget, are told: a stop that left one is incomplete, and a failure stays the failure it was.
 fn ended(outcome: Result<()>, left: Vec<&'static str>) -> Result<()> {
+    say_left(&left);
     if left.is_empty() {
         return outcome;
     }
-    tracing::warn!(
-        event.name = "server.tasks_left",
-        component = "server",
-        tasks = %left.join("; "),
-        "what runs beside the server did not end within the shutdown budget"
-    );
     outcome?;
     Err(anyhow::Error::new(permguard_core::IncompleteDrain {
         unfinished: left

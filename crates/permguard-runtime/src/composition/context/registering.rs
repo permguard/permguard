@@ -15,6 +15,7 @@ use super::super::memberships::Served;
 use super::super::storage::OpenedStorage;
 use super::HostContext;
 use crate::registering::Driven;
+use crate::tasks::Tasks;
 
 impl Composition {
     /// Starts it, when this Host has any, and answers how many of its spaces are registered at the
@@ -26,6 +27,7 @@ impl Composition {
         identified: &Identified,
         capabilities: &Capabilities,
         memberships: &Served,
+        tasks: &mut Tasks,
     ) -> Result<Option<(Driven, tokio::sync::watch::Receiver<usize>)>> {
         let (time, config, exchange) = (&storage.time, &identified.config, &context.exchange);
         // The Host's work at the Audit and Inventory Plane its platform record names, in this
@@ -115,7 +117,7 @@ impl Composition {
                     )
                 })
                 .collect();
-            let driven = crate::registering::drive(Driving {
+            let driving = Driving {
                 identity: Arc::clone(&identified.identity),
                 store,
                 jobs: storage.jobs.clone(),
@@ -214,7 +216,8 @@ impl Composition {
                 at_control_planes,
                 lifecycle: context.server.health().lifecycle().clone(),
                 metrics: context.server.metrics().clone(),
-            });
+            };
+            let driven = crate::registering::drive(driving, tasks);
             Ok((driven, registered_at_control))
         })
         .transpose()

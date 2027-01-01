@@ -53,6 +53,8 @@ use permguard_host::membership::registration::record::{EarlierEpoch, Generation}
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
+use crate::tasks::Tasks;
+
 /// The single job the registrations run as on a shared Host: one instance at a time, under its
 /// lease and with its generation.
 const JOB: &str = "host-registrations";
@@ -627,7 +629,7 @@ fn report(
 
 /// The pass, stopped when dropped.
 pub struct Driven(
-    tokio::task::JoinHandle<()>,
+    tokio::task::AbortHandle,
     Arc<Driving>,
     /// Held by a pass while it runs: what the close waits for, so no batch of a pass under way
     /// reopens a session after the last heartbeat.
@@ -664,7 +666,7 @@ impl Driven {
         let (_waiting, cut) = tokio::sync::oneshot::channel();
         // Off the async workers, as every pass: it reads and writes the Host's trails.
         let closed =
-            tokio::task::spawn_blocking(move || close(&driving, &runtime, ship_until, cut));
+            permguard_host::blocking::hand_over(move || close(&driving, &runtime, ship_until, cut));
         if let Err(error) = closed.await {
             tracing::error!(
                 event.name = "host.audit_ship_close_failed",
@@ -774,13 +776,13 @@ fn proving(driving: &Driving) -> Option<u64> {
 /// Identity Sources a Control Plane is proved under are held or change, and every
 /// `audit.ship_interval` after; `audit.ship` alone while a backlog drains; the report at once and
 /// every `inventory.report_interval` after.
-pub fn drive(driving: Driving) -> Driven {
+pub fn drive(driving: Driving, tasks: &mut Tasks) -> Driven {
     let driving = Arc::new(driving);
     let held = Arc::clone(&driving);
     let passing = Arc::new(tokio::sync::Mutex::new(()));
     let running = Arc::clone(&passing);
     Driven(
-        tokio::spawn(async move {
+        tasks.spawn("the pass at the shared Planes", async move {
             let mut looks = tokio::time::interval(LOOK);
             looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut reached: Reached = (None, None, 0);
@@ -823,7 +825,7 @@ pub fn drive(driving: Driving) -> Driven {
                 // Taken before the pass is handed to its thread, so a close waits for every pass
                 // handed over, one its thread has not begun included.
                 let running = Arc::clone(&running).lock_owned().await;
-                match tokio::task::spawn_blocking(move || {
+                match permguard_host::blocking::hand_over(move || {
                     let _running = running;
                     pass(&held, &runtime, due)
                 })
@@ -1049,14 +1051,11 @@ mod tests {
             .shipping
             .bounded(1, permguard_host::audit::ship::LOOK_AHEAD);
         let link = Arc::clone(&keeping) as Arc<dyn AuditPlane>;
-        let _driven = drive(driving(
-            &world,
-            shipping,
-            &asking,
-            link,
-            Jobs::on_volume(),
-            EVERY,
-        ));
+        let mut tasks = Tasks::default();
+        let _driven = drive(
+            driving(&world, shipping, &asking, link, Jobs::on_volume(), EVERY),
+            &mut tasks,
+        );
         let kept = || kept(&keeping).map(|through| through + 1);
         let registered = || asking.asked.load(Ordering::SeqCst);
 
@@ -1088,14 +1087,11 @@ mod tests {
         secured(&engine, "before the pass");
         let keeping = Arc::new(Keeping::default());
         let link = Arc::clone(&keeping) as Arc<dyn AuditPlane>;
-        let driven = drive(driving(
-            &world,
-            shipping,
-            &asking(),
-            link,
-            Jobs::on_volume(),
-            EVERY,
-        ));
+        let mut tasks = Tasks::default();
+        let driven = drive(
+            driving(&world, shipping, &asking(), link, Jobs::on_volume(), EVERY),
+            &mut tasks,
+        );
         tokio::time::sleep(LOOK / 2).await;
         assert_eq!(kept(&keeping), Some(0), "the pass");
         secured(&engine, "before the stop");
@@ -1146,7 +1142,11 @@ mod tests {
                 kept: AtomicBool::new(false),
             });
             let jobs = Jobs(Arc::clone(&shared) as Arc<dyn SingleJobs>);
-            let driven = drive(driving(&world, shipping, &asking(), link, jobs, EVERY));
+            let mut tasks = Tasks::default();
+            let driven = drive(
+                driving(&world, shipping, &asking(), link, jobs, EVERY),
+                &mut tasks,
+            );
             tokio::time::sleep(LOOK / 2).await;
             assert!(shared.kept.load(Ordering::SeqCst), "held between passes");
             secured(&engine, "before the stop");
@@ -1212,7 +1212,7 @@ mod tests {
         ));
         // Driving, no pass made yet: the close alone reaches the Audit Plane.
         let driven = Driven(
-            tokio::spawn(std::future::pending()),
+            tokio::spawn(std::future::pending::<()>()).abort_handle(),
             Arc::clone(&held),
             Arc::default(),
         );

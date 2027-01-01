@@ -66,7 +66,7 @@ async fn watch_every(
         }
         running.store(true, Ordering::SeqCst);
         let (asking, done) = (Arc::clone(&ready), Arc::clone(&running));
-        let check = tokio::task::spawn_blocking(move || {
+        let check = permguard_host::blocking::hand_over(move || {
             // Cleared however the check ends, a panic included: a check that cannot answer
             // is retried at the next pass, never held running for ever.
             let _done = Done(done);

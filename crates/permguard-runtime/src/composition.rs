@@ -1244,7 +1244,9 @@ impl Composition {
         let prepared = self
             .prepare(config_file, &declared, &storage, &identified, &capabilities)
             .await?;
-        let registered = self.register_planes(&storage, &identified, &capabilities, prepared)?;
+        let registered = self
+            .register_planes(&storage, &identified, &capabilities, prepared)
+            .await?;
 
         self.run(shutdown, &identified.config, registered).await
     }

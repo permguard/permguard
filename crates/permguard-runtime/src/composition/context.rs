@@ -26,7 +26,7 @@ use super::identity::Identified;
 use super::memberships;
 use super::storage::OpenedStorage;
 use crate::registering::Driven;
-use crate::tasks::Tasks;
+use crate::tasks::{Tasks, say_left};
 use crate::time::HostClockObserver;
 use authority::Authority;
 use exchange::Exchange;
@@ -50,6 +50,16 @@ pub(super) struct Prepared<'a> {
     /// What tells readiness and the trail of the clock's anomalies.
     _clock_observer: Arc<HostClockObserver>,
     pub(super) context: HostContext<'a>,
+}
+
+impl Prepared<'_> {
+    /// Ends what runs beside the server of a start that failed for `error`, and gives `error` back:
+    /// whoever starts next in this process finds nothing of this one still at work.
+    pub(super) async fn released(self, error: anyhow::Error) -> anyhow::Error {
+        drop(self.registering);
+        say_left(&self.tasks.release().await);
+        error
+    }
 }
 
 /// What every Plane and service of this Host reads, and what it was made of.
@@ -78,6 +88,32 @@ impl Composition {
 
         // What runs beside the server from here on, ended on every way out of this start.
         let mut tasks = Tasks::default();
+        let prepared = self
+            .made_ready(
+                config_file,
+                declared,
+                storage,
+                identified,
+                capabilities,
+                &mut tasks,
+            )
+            .await;
+        if prepared.is_err() {
+            say_left(&tasks.release().await);
+        }
+        prepared
+    }
+
+    /// [`Composition::prepare`], with every task it starts in `tasks` until it answers.
+    async fn made_ready<'a>(
+        &'a self,
+        config_file: &Path,
+        declared: &[Declaration],
+        storage: &OpenedStorage,
+        identified: &'a Identified,
+        capabilities: &Capabilities,
+        tasks: &mut Tasks,
+    ) -> Result<Prepared<'a>> {
         // Registered for exactly as long as the server runs. An app may serve more than once in a
         // process — a test certainly does — and a handler left behind by the previous run would be
         // a second listener for the same signal.
@@ -92,9 +128,16 @@ impl Composition {
         if let Some(api) = &memberships.api {
             context.server = context.server.with_host_handles(Arc::clone(api) as _);
         }
-        let clock_observer = self.watch_the_host(&context, storage, identified, &mut tasks)?;
+        let clock_observer = self.watch_the_host(&context, storage, identified, tasks)?;
         let (registering, registered) = self
-            .registering(&context, storage, identified, capabilities, &memberships)?
+            .registering(
+                &context,
+                storage,
+                identified,
+                capabilities,
+                &memberships,
+                tasks,
+            )?
             .unzip();
         watches::watch_the_storage(
             &context,
@@ -103,7 +146,7 @@ impl Composition {
             identified,
             capabilities,
             &memberships,
-            &mut tasks,
+            tasks,
         );
         let platform_client = self.read_the_platform(&context, storage, identified)?;
         let zone_keys = memberships::drive(
@@ -113,11 +156,11 @@ impl Composition {
             capabilities,
             &memberships,
             registered,
-            &mut tasks,
+            tasks,
         )
         .await?;
         Ok(Prepared {
-            tasks,
+            tasks: std::mem::take(tasks),
             registering,
             zone_keys,
             _platform_client: platform_client,
@@ -451,7 +494,8 @@ mod tests {
 
     /// ISO-014: refused at its start, by its memberships and once its watches run, the phase leaves
     /// nothing running and nothing of the volume open, and the same process prepares the Host next.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// On one thread, so a task that was only asked to end has not when the refusal comes back.
+    #[tokio::test]
     async fn iso_014_a_host_that_is_not_made_ready_leaves_nothing_running() {
         let host = host("context-refuse");
         let composition = composition(&host);
@@ -488,6 +532,7 @@ mod tests {
                 .err()
                 .expect(why);
             assert!(format!("{refused:#}").contains(why), "{refused:#}");
+            assert_eq!(running.num_alive_tasks(), tasks, "{why}");
             drop(capabilities);
             host.left_nothing(tasks, &files, why).await;
         }

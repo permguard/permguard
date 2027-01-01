@@ -84,7 +84,7 @@ pub async fn watch(quota: Quota, health: permguard_core::Health, metrics: permgu
         let measure = pass.is_multiple_of(MEASURE_EVERY);
         pass = pass.wrapping_add(1);
         // A walk of the volume and a statvfs: off the async threads.
-        let Ok(usage) = tokio::task::spawn_blocking(move || {
+        let Ok(usage) = permguard_host::blocking::hand_over(move || {
             if measure {
                 measuring.remeasure()?;
             }

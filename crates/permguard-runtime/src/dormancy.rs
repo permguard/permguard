@@ -22,7 +22,7 @@ pub async fn drive(coordinating: Vec<Arc<Coordinating>>, jobs: permguard_host::j
         interval.tick().await;
         let (passing, jobs) = (coordinating.clone(), jobs.clone());
         // One instance applies dormancy a pass: the job's lease (WP-28.2).
-        match tokio::task::spawn_blocking(move || {
+        match permguard_host::blocking::hand_over(move || {
             let mut moved = 0;
             jobs.run(JOB, PASS, &mut || {
                 // Each Control Plane's space, its own members.

@@ -64,7 +64,7 @@ async fn deliver(
         plane.clone(),
         peer.to_owned(),
     );
-    tokio::task::spawn_blocking(move || {
+    permguard_host::blocking::hand_over(move || {
         deliver_now(&sources, &anchor, &plane, &peer, space, path, &body)
     })
     .await

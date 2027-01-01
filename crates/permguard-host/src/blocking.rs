@@ -69,6 +69,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use permguard_core::metrics::{Label, Metric, Metrics, SECONDS as BUCKETS, labels};
 use permguard_core::{ApiError, ErrorClass, codes};
 
+pub use followed::{Followed, followed, hand_over};
+
+mod followed;
+
 /// The metrics of one pool.
 #[derive(Debug)]
 struct Instruments {
@@ -765,7 +769,7 @@ impl Blocking {
         // The decision path's scope does not cross onto a blocking thread by itself (TS-4).
         let carried = permguard_core::egress::carried();
         let statements = self.statements;
-        let done = tokio::task::spawn_blocking(move || {
+        let done = hand_over(move || {
             let _permit = permit;
             match statements {
                 Some(bound) => permguard_core::statement_bound::within(bound, || carried.run(work)),

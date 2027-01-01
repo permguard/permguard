@@ -417,7 +417,7 @@ impl PeerConnector {
         let sources = Arc::clone(&self.sources);
         let trust = Arc::clone(&self.trust);
         let target = target.clone();
-        tokio::task::spawn_blocking(move || presenting(&sources, trust, &target))
+        permguard_host::blocking::hand_over(move || presenting(&sources, trust, &target))
             .await
             .map_err(|error| unreachable_peer(format!("reading the session's credential: {error}")))
             .and_then(|made| made)

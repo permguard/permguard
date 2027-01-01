@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use permguard_core::{KeyManager, PlaneInstance};
-use permguard_host::composition::Host;
+use permguard_host::composition::{Host, Registration};
 
 use super::Composition;
 use super::capabilities::{Capabilities, Rings};
@@ -35,22 +35,53 @@ impl Composition {
     /// Every selected Plane registers before any service starts, so its state opens with its
     /// handles in place, and two Planes claiming one thing stop the start. A kind whose
     /// section is a list registers once per entry, each Plane under its key and in its space.
-    pub(super) fn register_planes<'a>(
+    pub(super) async fn register_planes<'a>(
         &self,
         storage: &OpenedStorage,
         identified: &Identified,
         capabilities: &Capabilities,
         prepared: Prepared<'a>,
     ) -> Result<Registered<'a>> {
-        let config = &identified.config;
-        let host = composed::composed(storage, identified, capabilities, &prepared)?;
+        let host = match composed::composed(storage, identified, capabilities, &prepared) {
+            Ok(host) => host,
+            Err(error) => return Err(prepared.released(error).await),
+        };
         let mut prepared = recovery::watched(
             storage,
             identified,
             capabilities,
             maintained(&capabilities.rings, prepared),
         );
-        let mut server = prepared.context.server;
+        let registrations = match self.registrations(&host, identified, capabilities, &prepared) {
+            Ok(registrations) => registrations,
+            Err(error) => return Err(prepared.released(error).await),
+        };
+        for (plane, instance, registration) in registrations {
+            prepared.context.server = prepared
+                .context
+                .server
+                .with_plane_handles(instance.key, Arc::new(registration))
+                .with_plane_instance(plane, instance);
+        }
+        Ok(Registered {
+            _host: host,
+            prepared,
+        })
+    }
+
+    /// Each selected Plane registered with `host`: its kind, the Plane, its handles.
+    fn registrations(
+        &self,
+        host: &Host,
+        identified: &Identified,
+        capabilities: &Capabilities,
+        prepared: &Prepared<'_>,
+    ) -> Result<Vec<(&'static str, PlaneInstance, Registration)>> {
+        let (config, lifecycle) = (
+            &identified.config,
+            prepared.context.server.health().lifecycle(),
+        );
+        let mut registrations = Vec::new();
         for declare in &self.plane_declarations {
             let Some((plane, _, _)) = declare(config) else {
                 continue;
@@ -62,7 +93,7 @@ impl Composition {
                 let key = instance.key;
                 // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
                 // reports, whatever it binds later.
-                server.health().lifecycle().enter(
+                lifecycle.enter(
                     key,
                     permguard_core::lifecycle::Kind::Plane,
                     required,
@@ -74,7 +105,7 @@ impl Composition {
                 if let (Some(restored), Some(space)) = (&prepared.context.restored, instance.space)
                     && restored.awaits(space.plane_id())
                 {
-                    server.health().lifecycle().wait(
+                    lifecycle.wait(
                         key,
                         permguard_host::restore::RESTORE_NOT_RECONCILED,
                         format!(
@@ -89,23 +120,15 @@ impl Composition {
                 let registration = host
                     .register_in(key, declaration)
                     .with_context(|| format!("registering the {key} plane with the Host"))?;
-                server = server
-                    .with_plane_handles(key, Arc::new(registration))
-                    .with_plane_instance(
-                        plane,
-                        PlaneInstance {
-                            key,
-                            config: instance.config,
-                            state: capabilities.planes.states.get(key).cloned().flatten(),
-                        },
-                    );
+                let instance = PlaneInstance {
+                    key,
+                    config: instance.config,
+                    state: capabilities.planes.states.get(key).cloned().flatten(),
+                };
+                registrations.push((plane, instance, registration));
             }
         }
-        prepared.context.server = server;
-        Ok(Registered {
-            _host: host,
-            prepared,
-        })
+        Ok(registrations)
     }
 }
 
@@ -190,6 +213,7 @@ mod tests {
                 prepared(&composition, &host, &storage, &identified, &capabilities).await;
             let registered = composition
                 .register_planes(&storage, &identified, &capabilities, prepared)
+                .await
                 .expect(turn);
 
             let server = &registered.prepared.context.server;
@@ -216,8 +240,9 @@ mod tests {
 
     /// ISO-014: refused as the Host is composed, and by a second Plane claiming what the first
     /// holds, the phase leaves nothing running and nothing of the volume open, and the same process
-    /// registers the Planes next.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// registers the Planes next. On one thread, so a task that was only asked to end has not when
+    /// the refusal comes back.
+    #[tokio::test]
     async fn iso_014_planes_that_are_not_registered_leave_nothing_running() {
         let host = host("planes-refuse");
         let composition = composition(&host);
@@ -242,12 +267,28 @@ mod tests {
             let capabilities = refusing
                 .open_capabilities(&declared, &storage, &identified)
                 .expect("the capabilities");
-            let prepared = prepared(&refusing, &host, &storage, &identified, &capabilities).await;
+            let mut prepared =
+                prepared(&refusing, &host, &storage, &identified, &capabilities).await;
+            let (entered, entering) = tokio::sync::oneshot::channel();
+            let working = Arc::new(());
+            let held = Arc::clone(&working);
+            prepared.tasks.spawn("a pass", async move {
+                let pass = permguard_host::blocking::hand_over(move || {
+                    let _held = held;
+                    entered.send(()).expect("somebody waits");
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                });
+                pass.await.expect("the pass");
+            });
+            entering.await.expect("the pass runs");
             let refused = refusing
                 .register_planes(&storage, &identified, &capabilities, prepared)
+                .await
                 .err()
                 .expect(why);
             assert!(format!("{refused:#}").contains(why), "{refused:#}");
+            assert_eq!(running.num_alive_tasks(), tasks, "{why}");
+            assert_eq!(Arc::strong_count(&working), 1, "{why}: a pass still runs");
             drop(capabilities);
             host.left_nothing(tasks, &files, why).await;
             if unusable {
@@ -261,6 +302,7 @@ mod tests {
         let prepared = prepared(&composition, &host, &storage, &identified, &capabilities).await;
         composition
             .register_planes(&storage, &identified, &capabilities, prepared)
+            .await
             .expect("the next start");
     }
 }

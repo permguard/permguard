@@ -4,17 +4,22 @@
 //! The tasks a start leaves running beside the server: one owner, so every way out of it ends them
 //! all (ISO-014).
 //!
-//! | The way out                           | What ends them                                         |
-//! | ------------------------------------- | ------------------------------------------------------ |
-//! | the run returned, a stop or a failure | [`Tasks::finish`], which waits and names what is left  |
-//! | the start failed before anything ran  | the owner dropped, which aborts and cannot wait        |
+//! | The way out                            | What ends them                                        |
+//! | -------------------------------------- | ----------------------------------------------------- |
+//! | the stop was asked                     | [`Tasks::finish`], which waits and names what is left |
+//! | the run failed, or the start before it | [`Tasks::release`], which waits for their threads too |
+//! | the start was given up                 | the owner dropped, which aborts and cannot wait       |
 //!
 //! An abort ends a task at its next `.await`. It never stops a call that blocks its thread, nor one
-//! a task had given to a blocking thread: that one runs to its end.
+//! a task had given to a blocking thread: that one runs to its end. A process that stops leaves
+//! those to its exit, a delivery to a Plane that does not answer among them; one whose start failed
+//! may start again, on the volume they still hold.
 
 use std::time::Duration;
 
-use tokio::task::JoinHandle;
+use permguard_core::config::MIN_SHUTDOWN_RELEASE;
+use permguard_host::blocking::{Followed, followed};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 /// The least time an ended task is given to have its turn: far more than an idle one needs, and too
@@ -23,17 +28,40 @@ const TURN: Duration = Duration::from_millis(100);
 
 /// The running tasks, each with the name a stop calls it by.
 #[derive(Default)]
-pub struct Tasks(Vec<(&'static str, JoinHandle<()>)>);
+pub struct Tasks(Vec<Running>);
+
+struct Running {
+    name: &'static str,
+    task: JoinHandle<()>,
+    /// The threads it handed work to, when it was started here.
+    followed: Option<Followed>,
+}
 
 impl Tasks {
-    /// Runs `work` until this owner ends it.
-    pub fn spawn(&mut self, name: &'static str, work: impl Future<Output = ()> + Send + 'static) {
-        self.hold(name, tokio::spawn(work));
+    /// Runs `work` until this owner ends it, or whoever takes the answer does before.
+    pub fn spawn(
+        &mut self,
+        name: &'static str,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> AbortHandle {
+        let (work, followed) = followed(work);
+        let task = tokio::spawn(work);
+        let abort = task.abort_handle();
+        self.0.push(Running {
+            name,
+            task,
+            followed: Some(followed),
+        });
+        abort
     }
 
     /// Takes `task`, already running, to end it with the others.
     pub fn hold(&mut self, name: &'static str, task: JoinHandle<()>) {
-        self.0.push((name, task));
+        self.0.push(Running {
+            name,
+            task,
+            followed: None,
+        });
     }
 
     /// Ends every task and waits for each until `deadline`: the names of those still running then.
@@ -45,9 +73,30 @@ impl Tasks {
         self.abort();
         let deadline = deadline.max(Instant::now() + TURN);
         let mut left = Vec::new();
-        for (name, task) in &mut self.0 {
-            if tokio::time::timeout_at(deadline, task).await.is_err() {
-                left.push(*name);
+        for running in &mut self.0 {
+            let ended = tokio::time::timeout_at(deadline, &mut running.task).await;
+            if ended.is_err() {
+                left.push(running.name);
+            }
+        }
+        left
+    }
+
+    /// Ends every task of a start that failed, and waits for each and for the threads it handed
+    /// work to, [`MIN_SHUTDOWN_RELEASE`] for all of them: the names of those still running then.
+    pub async fn release(mut self) -> Vec<&'static str> {
+        self.abort();
+        let deadline = Instant::now() + MIN_SHUTDOWN_RELEASE;
+        let mut left = Vec::new();
+        for running in &mut self.0 {
+            let ended = tokio::time::timeout_at(deadline, async {
+                let _ = (&mut running.task).await;
+                if let Some(followed) = &mut running.followed {
+                    followed.ended().await;
+                }
+            });
+            if ended.await.is_err() {
+                left.push(running.name);
             }
         }
         left
@@ -56,13 +105,25 @@ impl Tasks {
     /// The name of each task, in the order they were given.
     #[cfg(test)]
     pub fn names(&self) -> Vec<&'static str> {
-        self.0.iter().map(|(name, _)| *name).collect()
+        self.0.iter().map(|running| running.name).collect()
     }
 
     fn abort(&self) {
-        for (_, task) in &self.0 {
-            task.abort();
+        for running in &self.0 {
+            running.task.abort();
         }
+    }
+}
+
+/// Says which tasks, those of `left`, were still running at the end of what their end was given.
+pub fn say_left(left: &[&'static str]) {
+    if !left.is_empty() {
+        tracing::warn!(
+            event.name = "server.tasks_left",
+            component = "server",
+            tasks = %left.join("; "),
+            "what runs beside the server did not end within the shutdown budget"
+        );
     }
 }
 
@@ -75,6 +136,11 @@ impl Drop for Tasks {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use permguard_host::blocking::hand_over;
 
     use super::*;
 
@@ -111,6 +177,37 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         assert_eq!(tasks.finish(deadline).await, [""; 0]);
+    }
+
+    /// A start that failed waits for the thread a task handed work to, and names the task whose
+    /// thread has not ended a second later.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn iso_014_a_release_waits_for_the_threads_its_tasks_handed_work_to() {
+        for (holds, left) in [(false, vec![]), (true, vec!["a pass"])] {
+            let (entered, running) = tokio::sync::oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let ended = Arc::new(AtomicBool::new(false));
+            let ending = Arc::clone(&ended);
+            let mut tasks = Tasks::default();
+            tasks.spawn("waits", std::future::pending());
+            tasks.spawn("a pass", async move {
+                let pass = hand_over(move || {
+                    entered.send(()).expect("somebody waits");
+                    let _ =
+                        held.recv_timeout(Duration::from_millis(if holds { 60_000 } else { 200 }));
+                    ending.store(true, Ordering::SeqCst);
+                });
+                pass.await.expect("the pass");
+            });
+            running.await.expect("the pass runs");
+
+            let began = Instant::now();
+            assert_eq!(tasks.release().await, left);
+
+            assert_eq!(ended.load(Ordering::SeqCst), !holds);
+            assert_eq!(began.elapsed() >= MIN_SHUTDOWN_RELEASE, holds);
+            drop(release);
+        }
     }
 
     /// The owner dropped, for a way out that cannot wait, ends its tasks all the same.

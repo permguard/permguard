@@ -92,7 +92,7 @@ pub async fn drive(
             jobs.clone(),
         );
         // One instance collects the streams an hour: the job's lease (WP-28.2).
-        match tokio::task::spawn_blocking(move || {
+        match permguard_host::blocking::hand_over(move || {
             let mut deleted = Vec::new();
             jobs.run(JOB, PASS, &mut || {
                 deleted = pass(&handles, &engine, now);

@@ -430,7 +430,7 @@ pub fn drive(
             let measuring = Arc::clone(&sources);
             let watching = Arc::clone(&stalls);
             let Ok(mut measures) =
-                tokio::task::spawn_blocking(move || measure(&measuring, &watching)).await
+                permguard_host::blocking::hand_over(move || measure(&measuring, &watching)).await
             else {
                 continue;
             };
