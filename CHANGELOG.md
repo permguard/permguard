@@ -122,6 +122,9 @@ is cut.
   What was not released in time is logged as `server.start_release_incomplete`; the exit status is the failed start's, as before.
 - **A Plane that fails partway through its start closes the listeners it had already bound.**
   An optional Plane with separate HTTP and gRPC addresses kept the first listener open when the second could not bind, answering `plane_not_ready` for as long as the server ran.
+- **For Rust callers, a Host that ended or did not start no longer charges what is written below its volume to its quota.**
+  Before, a process that outlives its Host kept that volume's quota, with the directory open, and a write there could still be refused by it.
+  `permguard_host_core::storage::gate::install` answers what holds the charge, and dropping it ends it, in place of `uninstall`.
 - **The audit records of a stop share `shutdown.timeout`, and one that is not written makes the drain incomplete.**
   Before, an audit store that stopped answering held the process past the budget, until the orchestrator killed it.
   It keeps no service running either: every service stops and the storage is released while the records are written, in their order.

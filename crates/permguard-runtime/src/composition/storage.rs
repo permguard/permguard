@@ -20,6 +20,7 @@ use permguard_host::backend::Shared;
 use permguard_host::composition::Declaration;
 use permguard_host::jobs::Jobs;
 use permguard_host::time::TimeGuard;
+use permguard_host_core::storage::gate;
 use permguard_host_core::storage::qualify::Standing;
 use permguard_host_core::storage::quota::Quota;
 use permguard_host_core::storage::volume::Volume;
@@ -51,6 +52,8 @@ pub(super) enum HostBackend {
 
 /// The volume this process claimed, and what was judged of it.
 pub(super) struct ClaimedVolume {
+    /// Its writes charged to its quota.
+    _charged: gate::Installed,
     pub(super) quota: Quota,
     pub(super) standing: Standing,
     pub(super) volume: Volume,
@@ -190,9 +193,10 @@ impl Composition {
             generation = volume.generation(),
             "this process holds the volume"
         );
-        let (time, standing, quota) = self.judged_volume(config, &volume, settings)?;
+        let (time, standing, quota, charged) = self.judged_volume(config, &volume, settings)?;
         Ok((
             ClaimedVolume {
+                _charged: charged,
                 quota,
                 standing,
                 volume,
@@ -213,6 +217,7 @@ impl Composition {
         Arc<permguard_host::time::TimeGuard>,
         permguard_host_core::storage::qualify::Standing,
         permguard_host_core::storage::quota::Quota,
+        gate::Installed,
     )> {
         // A volume restored for forensics is never served, nor one a `clone` run left under way
         // (D-1166); another restore is logged (WP-7.9).
@@ -269,7 +274,7 @@ impl Composition {
         })?;
         // Every write of this volume through the storage primitives is charged to it from here
         // on, whichever crate writes (BUG-0062).
-        permguard_host_core::storage::gate::install(volume.root(), host_quota.clone());
+        let charged = gate::install(volume.root(), host_quota.clone());
 
         // No layout this build does not read is served at all (WP-1.9): the rings' own, which
         // this build lays out (WP-3.1), and those of the Planes it runs, each at the one version
@@ -284,7 +289,7 @@ impl Composition {
         permguard_host_core::storage::layout::check_servable(volume, &layouts).with_context(
             || format!("checking the layouts on {}", config.working_dir().display()),
         )?;
-        Ok((time, standing, host_quota))
+        Ok((time, standing, host_quota, charged))
     }
 
     /// The backend this Host shares with its other instances, never one a restore keeps from being
@@ -546,8 +551,13 @@ mod tests {
 
         let held = host.claimed().expect_err("claimed twice");
         assert!(format!("{held:#}").contains("LOCK is held"), "{held:#}");
+        assert!(gate::scope_for(&host.volume()).is_some(), "not charged");
         let clock = Arc::downgrade(&storage.time);
         drop(storage);
+        assert!(
+            gate::scope_for(&host.volume()).is_none(),
+            "still charged to the quota of a start that ended"
+        );
         assert_eq!(Weak::strong_count(&clock), 0, "the clock is still held");
         host.claimed().expect("the claim is given back");
         opened(&host, &composition).expect("opens again in the same process");
@@ -573,6 +583,10 @@ mod tests {
         for (why, refusing) in refusals {
             let refused = opened(&host, &refusing).err().expect("refused");
             assert!(format!("{refused:#}").contains(why), "{refused:#}");
+            assert!(
+                gate::scope_for(&host.volume()).is_none(),
+                "{why}: still charged to the quota of a start that failed"
+            );
             host.claimed().expect("the claim is given back");
         }
 

@@ -262,7 +262,7 @@ fn every_primitive_writing_below_an_installed_volume_is_held_to_its_quota() {
         },
     )
     .expect("the quota");
-    gate::install(&root, quota.clone());
+    let installed = gate::install(&root, quota.clone());
 
     let any = |_: &[u8]| true;
     assert_eq!(
@@ -309,7 +309,7 @@ fn every_primitive_writing_below_an_installed_volume_is_held_to_its_quota() {
     );
     assert_eq!(journal.next_index(), frames, "nothing was appended");
 
-    gate::uninstall(&root);
+    drop(installed);
     publish_immutable(&dir, "after", &[6u8; 12 * 1024], &any, &any)
         .expect("uninstalled: nothing is charged");
 }

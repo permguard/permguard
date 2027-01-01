@@ -34,20 +34,32 @@ use crate::areas;
 /// The volumes whose quotas the primitives charge, by root.
 static INSTALLED: RwLock<Vec<(PathBuf, Quota)>> = RwLock::new(Vec::new());
 
-/// Charges every later write below `root` to `quota`: what the composition root calls once the
-/// volume's quota is open. A root installed again is charged to its latest quota.
-pub fn install(root: &Path, quota: Quota) {
+/// The writes below a root charged to its quota, until this is dropped.
+#[derive(Debug)]
+#[must_use = "the writes are charged for as long as this is held"]
+pub struct Installed {
+    root: PathBuf,
+}
+
+/// Charges the writes below `root` to `quota`, for as long as what it answers is held: what the
+/// composition root calls once the volume's quota is open, and holds no longer than its claim on
+/// that volume. A root has one quota at a time.
+pub fn install(root: &Path, quota: Quota) -> Installed {
     let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
     installed.retain(|(held, _)| held != root);
     installed.push((root.to_path_buf(), quota));
+    Installed {
+        root: root.to_path_buf(),
+    }
 }
 
-/// Stops charging writes below `root`.
-pub fn uninstall(root: &Path) {
-    INSTALLED
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(held, _)| held != root);
+impl Drop for Installed {
+    fn drop(&mut self) {
+        INSTALLED
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(held, _)| *held != self.root);
+    }
 }
 
 /// The scope a write in `dir` is charged to, when an installed volume holds it.
@@ -103,7 +115,7 @@ mod tests {
             Limit::default(),
         )
         .expect("a quota");
-        install(&root, quota);
+        let installed = install(&root, quota);
         assert!(scope_for(&root.join("host").join("authz")).is_some());
         assert!(scope_for(&root.join("data")).is_some());
         assert!(scope_for(&std::env::temp_dir().join("elsewhere")).is_none());
@@ -121,7 +133,7 @@ mod tests {
         );
         let space_data = scope_for(&space.join("data")).expect("a scope");
         assert_eq!(format!("{space_data:?}"), format!("{ordinary:?}"));
-        uninstall(&root);
+        drop(installed);
         assert!(scope_for(&root.join("data")).is_none());
     }
 }

@@ -120,7 +120,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         Limit::default(),
     )
     .expect("the quota");
-    gate::install(&zones_root, quota);
+    let installed = gate::install(&zones_root, quota);
     let full = fault::inject(
         &zones_root,
         Fault::DiskFull {
@@ -185,7 +185,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     )
     .await
     .expect("and the next change too");
-    gate::uninstall(&zones_root);
+    drop(installed);
     drop(volume);
 }
 
