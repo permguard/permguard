@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A member's `control` coordinator replaced or released (iteration 05, decision C10): each step
-//! the existing operation, audited as itself, under `membership.admin`.
+//! the existing operation, audited as itself, under `membership.admin` on the Host, which a token
+//! for the Host carries (`--host`): a release ends the coordinators of every side of the Host, a
+//! replace names the space it is about when several follow one.
 //!
 //! | Route                                          | Grant              | Answer                              |
 //! | ---------------------------------------------- | ------------------ | ----------------------------------- |
@@ -23,7 +25,8 @@ use permguard_core::authz::{Actor, Principal, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::{
-    DOMAIN, HostApi, MemberView, Mutation, REVOKE_RUN, Refusal, failure, invalid, refusal_of,
+    DOMAIN, HostApi, MemberView, MembershipService, Mutation, REVOKE_RUN, Refusal, failure,
+    invalid, refusal_of,
 };
 use crate::membership::AUDIT_REVOKED;
 use crate::operations::journal::Initiator;
@@ -54,6 +57,10 @@ pub struct ReplaceControl {
     /// Revokes even when a stream is still behind, its records left in the trail.
     #[serde(default)]
     pub abandon_unshipped: bool,
+    /// The identifier of the space whose coordinator is replaced: wanted on a Host where several
+    /// spaces follow a Control Plane, and that space's own when given on any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 /// `POST /host/v1/memberships/control/release`.
@@ -132,6 +139,48 @@ fn reason_of(reason: &str) -> Result<(), Refusal> {
 }
 
 impl HostApi {
+    /// The side whose coordinator a replace is about: the one of the space `named`, which follows
+    /// a Control Plane, or the only one that follows one. A Host has one answer for who may
+    /// replace, `membership.admin` on itself, so which of its spaces is meant is in the request
+    /// and never in the token.
+    pub(super) fn replaced_side(&self, named: Option<&str>) -> Result<&MembershipService, Refusal> {
+        let following: Vec<&MembershipService> =
+            self.sides().filter(|side| side.control.is_some()).collect();
+        let spaces = || {
+            following
+                .iter()
+                .map(|side| side.space.identifier().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match (named, following.as_slice()) {
+            // No space follows a Control Plane: a Host of one side says which, as ever.
+            (_, []) => match self.sides().collect::<Vec<_>>().as_slice() {
+                [_, _, ..] => Err(invalid(
+                    "no space of this Host follows a coordinator its configuration names",
+                )),
+                _ => self.memberships(),
+            },
+            (None, [only]) => Ok(only),
+            (None, _) => Err(invalid(format!(
+                "several spaces of this Host follow a coordinator ({}): name the one whose \
+                 coordinator is replaced in `space`",
+                spaces()
+            ))),
+            (Some(named), _) => following
+                .iter()
+                .find(|side| side.space.identifier().to_string() == named)
+                .copied()
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "no space of this Host named `{named}` follows a coordinator: `space` is \
+                         one of {}",
+                        spaces()
+                    ))
+                }),
+        }
+    }
+
     /// `POST /host/v1/memberships/control/replace`: once the space's configuration names its new
     /// Control Plane (`dataPlane.control`), waits until no stream is behind its subscriptions,
     /// revokes every `control` membership of the coordinator in force, then joins the new one
@@ -142,8 +191,9 @@ impl HostApi {
         actor: &Actor,
         replace: ReplaceControl,
     ) -> Result<ControlReplaced, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side_of(actor)?;
+        let admitted = self.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
+        let memberships = self.replaced_side(replace.space.as_deref())?;
+        let connector = Self::connector_of(memberships)?;
         memberships.store.catch_up();
         Mutation {
             idempotency: replace.idempotency.clone(),
@@ -201,7 +251,7 @@ impl HostApi {
                 ),
             ));
         }
-        let behind = self.drain_shipping(timeout).await?;
+        let behind = self.drain_shipping(memberships, timeout).await?;
         if !behind.is_empty() && !replace.abandon_unshipped {
             let named: Vec<String> = behind
                 .iter()
@@ -371,15 +421,19 @@ impl HostApi {
     }
 
     /// `POST /host/v1/memberships/control/release`: ends every `control` membership this Host
-    /// holds as a member, its coordinator asked, `orphaned` when it does not acknowledge
+    /// holds as a member, of every side that follows a coordinator, its coordinator asked, `orphaned` when it does not acknowledge
     /// (iteration 05, decision C10). Nothing recorded is deleted.
     pub async fn release_control(
         &self,
         actor: &Actor,
         release: ReleaseControl,
     ) -> Result<ControlReleased, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let admitted = self.admit_host(actor, operations::MEMBERSHIP_ADMIN)?;
+        let sides = self.sides_now();
+        if sides.is_empty() {
+            // No store is open: refused as every other membership call is.
+            self.memberships()?;
+        }
         Mutation {
             idempotency: release.idempotency.clone(),
             expected_revision: None,
@@ -387,16 +441,18 @@ impl HostApi {
         .validated()?;
         reason_of(&release.reason)?;
         let mut ended = Vec::new();
-        for id in memberships.store.live_control().keys() {
-            ended.push(
-                self.end_control(
-                    &admitted.principal,
-                    &release.idempotency,
-                    id,
-                    &release.reason,
-                )
-                .await?,
-            );
+        for side in sides {
+            for id in side.store.live_control().keys() {
+                ended.push(
+                    self.end_control(
+                        &admitted.principal,
+                        &release.idempotency,
+                        id,
+                        &release.reason,
+                    )
+                    .await?,
+                );
+            }
         }
         Ok(ControlReleased { ended })
     }
@@ -497,17 +553,19 @@ impl HostApi {
         })
     }
 
-    /// Ships until no stream is behind its required subscriptions or `timeout` passed: the
-    /// streams still behind. A Host whose identity a reset retired ships nothing, so every
+    /// Ships until no stream of the side `memberships` is behind its required subscriptions or
+    /// `timeout` passed: those still behind. Another space's streams go to another coordinator,
+    /// which this replace leaves in force: they neither hold it back nor are abandoned by it. A Host whose identity a reset retired ships nothing, so every
     /// stream behind stays so. Without the runtime's pause it judges after one pass, so a
     /// stream behind then refuses the replace rather than waiting on nothing.
-    async fn drain_shipping(
+    pub(super) async fn drain_shipping(
         &self,
+        memberships: &MembershipService,
         timeout: Duration,
     ) -> Result<Vec<crate::composition::Unshipped>, Refusal> {
-        if !self.ships_streams() {
+        let Some(engine) = memberships.shipping.as_ref() else {
             return Ok(Vec::new());
-        }
+        };
         let unavailable = |error: String| {
             Refusal::new(
                 ErrorClass::Unavailable,
@@ -521,7 +579,7 @@ impl HostApi {
             if !self.identity_retired() {
                 self.ship_due().await;
             }
-            let behind = self.streams_behind().map_err(unavailable)?;
+            let behind = engine.behind().map_err(unavailable)?;
             let left = deadline.saturating_duration_since(Instant::now());
             let pause = self.pause.get();
             if behind.is_empty() || left.is_zero() {

@@ -83,10 +83,11 @@ service MembershipService {
   // `POST /host/v1/memberships/{id}/sync`: this Host, as a member, fetches its manifests (WP-4.1).
   rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
   // `POST /host/v1/memberships/control/replace`: this Host, as a member, moves to the `control`
-  // coordinator its configuration names now, inside its grants (iteration 05, C10).
+  // coordinator its configuration names now, inside its grants (iteration 05, C10). A token for the
+  // Host, whichever of its spaces is meant.
   rpc ReplaceControl(ReplaceControlRequest) returns (ReplaceControlResponse);
   // `POST /host/v1/memberships/control/release`: this Host, as a member, ends every `control`
-  // membership (iteration 05, C10).
+  // membership, of each of its spaces (iteration 05, C10). A token for the Host.
   rpc ReleaseControl(ReleaseControlRequest) returns (ReleaseControlResponse);
 }
 
@@ -950,6 +951,9 @@ message ReplaceControlRequest {
   // 60 unless given, at most 3600.
   optional uint64 drain_timeout_seconds = 9;
   bool abandon_unshipped = 10;
+  // The identifier of the space whose coordinator is replaced: wanted when several spaces of the
+  // Host follow a Control Plane, `invalid_argument` with their identifiers without it.
+  optional string space = 11;
 }
 message ReplaceControlResponse {
   repeated ControlEnded ended = 1;

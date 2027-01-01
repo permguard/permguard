@@ -720,6 +720,33 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
             refused.said
         );
     }
+    // The coordinators this Host's Data Planes follow are the Host's own to leave, on a Host that
+    // keeps the memberships of several spaces: asked with the Host's token, of every space for a
+    // release, which finds none before the grant below, and of the one that follows for a replace.
+    let control = |args: &[&str]| {
+        let mut line = vec!["host", "members", "control"];
+        line.extend_from_slice(args);
+        line.extend_from_slice(&["--reason", "moved"]);
+        cli.host(ports.operations, &line)
+    };
+    let released = control(&["release", "--host", &first_host]);
+    ok(&released, "released under the Host's token");
+    assert_eq!(released.report["ended"], serde_json::json!([]));
+    let refused = control(&["release", "--space", DATA_PLANE]);
+    assert_eq!(refused.status, 64, "{}", refused.said);
+    for named in [&[][..], &["--space", DATA_PLANE][..]] {
+        let mut args = vec!["replace", "--host", first_host.as_str()];
+        args.extend_from_slice(named);
+        let replaced = control(&args);
+        assert_eq!(
+            replaced.code, "membership_conflict",
+            "admitted, with nothing to replace yet: {}",
+            replaced.said
+        );
+    }
+    let elsewhere = control(&["replace", "--host", &first_host, "--space", BILLING]);
+    assert_eq!(elsewhere.code, "invalid_argument", "{}", elsewhere.said);
+    assert!(elsewhere.said.contains(DATA_PLANE), "{}", elsewhere.said);
     // A key set of the space, with the space's token: its keys' states, under `keys.read`.
     let rings = cli.host(
         ports.operations,

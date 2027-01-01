@@ -64,6 +64,9 @@ pub(crate) enum Takes {
     Space,
     /// A key set, the Host's or a space's: either.
     Either,
+    /// The Host's own, of one of its spaces: `--host`, what the token is for, and `--space`, which
+    /// of them, sent with the request.
+    HostNamingSpace,
     /// An offline command, or one through no Operations API: neither.
     Neither,
 }
@@ -71,6 +74,24 @@ pub(crate) enum Takes {
 impl About {
     /// `--host`, a `host` identifier, and `--space`, a Plane's, read; one at most.
     pub fn parse(host: Option<&str>, space: Option<&str>) -> Result<Self, Failure> {
+        let about = Self::read(host, space)?;
+        about.one()?;
+        Ok(about)
+    }
+
+    /// Refuses `--host` and `--space` named together.
+    fn one(&self) -> Result<(), Failure> {
+        if self.host.is_some() && self.space.is_some() {
+            return Err(Failure::usage(
+                "a call is about the Host or one of its spaces: name --host or --space, not both",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `--host`, a `host` identifier, and `--space`, a Plane's, read: [`Self::only`] says whether
+    /// the command takes both.
+    fn read(host: Option<&str>, space: Option<&str>) -> Result<Self, Failure> {
         use permguard_core::identifier::{Kind, PermguardId};
         let host = host
             .map(|named| {
@@ -101,11 +122,6 @@ impl About {
                     })
             })
             .transpose()?;
-        if host.is_some() && space.is_some() {
-            return Err(Failure::usage(
-                "a call is about the Host or one of its spaces: name --host or --space, not both",
-            ));
-        }
         Ok(Self { host, space })
     }
 
@@ -116,6 +132,9 @@ impl About {
                 "`{command}` takes no {flag}: {why}"
             )))
         };
+        if takes != Takes::HostNamingSpace {
+            self.one()?;
+        }
         match takes {
             Takes::Host if self.space.is_some() => {
                 refused("--space", "it is about the Host's own, named by --host")
@@ -149,6 +168,20 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
             action: IdentityAction::Provision { .. } | IdentityAction::Reset { .. },
         } => ("host identity", Takes::Neither),
         HostAction::Identity { .. } => ("host identity", Takes::Host),
+        // A member's coordinator is its Host's to leave: `membership.admin` on the Host, whose
+        // token names no space.
+        HostAction::Members {
+            action:
+                MembersAction::Control {
+                    action: MemberControlAction::Replace { .. },
+                },
+        } => ("host members control replace", Takes::HostNamingSpace),
+        HostAction::Members {
+            action:
+                MembersAction::Control {
+                    action: MemberControlAction::Release { .. },
+                },
+        } => ("host members control release", Takes::Host),
         HostAction::Members { .. } => ("host members", Takes::Space),
         // Every stream the Host keeps, its own listing: `GET /host/v1/streams` is the Host's.
         HostAction::Streams {
@@ -191,7 +224,7 @@ pub fn host_command(
         About::parse(named.0, None)?.only("host spaces remove", Takes::Neither)?;
         return spaces_remove(globals, server_config, named.1, confirm, trace);
     }
-    let about = &About::parse(named.0, named.1)?;
+    let about = &About::read(named.0, named.1)?;
     let (command, taken) = takes(&action);
     about.only(command, taken)?;
     match action {
@@ -1464,19 +1497,20 @@ fn members(
                 drain_timeout,
                 abandon_unshipped,
             } => {
-                let host = online_host_about(globals, trace, about.resource())?;
+                let host = online_host_about(globals, trace, about.host.as_ref())?;
                 let answer = host
                     .replace_control(&ReplaceControl {
                         idempotency: idempotency(),
                         reason,
                         drain_timeout_seconds: drain_timeout,
                         abandon_unshipped,
+                        space: about.space.as_ref().map(ToString::to_string),
                     })
                     .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             }
             MemberControlAction::Release { reason } => {
-                let answer = online_host_about(globals, trace, about.resource())?
+                let answer = online_host_about(globals, trace, about.host.as_ref())?
                     .release_control(&ReleaseControl {
                         idempotency: idempotency(),
                         reason,
@@ -2712,5 +2746,38 @@ mod about_tests {
         assert!(host.only("host holds", Takes::Neither).is_err());
         assert!(space.only("host holds", Takes::Neither).is_err());
         assert!(About::default().only("host holds", Takes::Neither).is_ok());
+    }
+
+    /// `host members control`: a replace is the Host's and may name which of its spaces, a release
+    /// is the Host's alone; every other command refuses the two together.
+    #[test]
+    fn a_control_replace_names_the_host_and_its_space() {
+        use crate::args::{HostAction, MemberControlAction, MembersAction};
+        let control = |action| HostAction::Members {
+            action: MembersAction::Control { action },
+        };
+        let replace = control(MemberControlAction::Replace {
+            reason: "moved".to_owned(),
+            drain_timeout: None,
+            abandon_unshipped: false,
+        });
+        let release = control(MemberControlAction::Release {
+            reason: "moved".to_owned(),
+        });
+        let both = About::read(Some(HOST), Some(SPACE))
+            .unwrap_or_else(|failure| panic!("{}", failure.message));
+        let (host, space) = (about(Some(HOST), None), about(None, Some(SPACE)));
+        let (command, taken) = super::takes(&replace);
+        for named in [&both, &host, &space] {
+            assert!(named.only(command, taken).is_ok(), "{named:?}");
+        }
+        let (command, taken) = super::takes(&release);
+        assert!(host.only(command, taken).is_ok());
+        for named in [&both, &space] {
+            assert!(named.only(command, taken).is_err(), "{named:?}");
+        }
+        for taken in [Takes::Host, Takes::Space, Takes::Either, Takes::Neither] {
+            assert!(both.only("host status", taken).is_err(), "{taken:?}");
+        }
     }
 }

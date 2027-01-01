@@ -2748,6 +2748,60 @@ fn host_members_name_the_space_their_call_is_about() {
     );
 }
 
+/// `host members control`: a member's coordinator is its Host's own to leave, so both commands
+/// take `--host`; a replace sends the space it is about with the request, and a release, which
+/// ends every one, refuses a space before anything is sent.
+#[test]
+fn host_members_control_names_the_host_and_a_replace_its_space() {
+    const SPACE: &str =
+        "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01";
+    let stub = serve_owned(HashMap::new());
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("members-control");
+    let host =
+        format!("permguard://cluster.local/global/local-region/platform/host/{TRUST_HOST_ID}");
+    let control = |args: &[&str]| {
+        let mut line = vec!["--host-endpoint", &endpoint, "host", "members", "control"];
+        line.extend_from_slice(args);
+        line.extend_from_slice(&["--reason", "moved"]);
+        run(&dir, &line)
+    };
+    let refused = control(&["release", "--space", SPACE]);
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("--host"), "{}", stderr(&refused));
+    assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
+
+    control(&["release", "--host", &host]);
+    control(&["replace", "--host", &host]);
+    control(&["replace", "--host", &host, "--space", SPACE]);
+    let requests: Vec<(String, serde_json::Value)> = stub
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| request.strip_prefix("POST /host/v1/memberships/control/"))
+        .filter_map(|request| request.split_once(' '))
+        .map(|(action, body)| {
+            (
+                action.to_owned(),
+                serde_json::from_str(body).expect("a JSON body"),
+            )
+        })
+        .collect();
+    let spaces: Vec<(&str, Option<&str>)> = requests
+        .iter()
+        .map(|(action, body)| (action.as_str(), body["space"].as_str()))
+        .collect();
+    assert_eq!(
+        spaces,
+        [
+            ("release", None),
+            ("replace", None),
+            ("replace", Some(SPACE))
+        ]
+    );
+}
+
 /// The JSON refusal a command printed under `-o json`: its code and its message.
 fn refusal(output: &Output) -> (String, String) {
     let refused: serde_json::Value = serde_json::from_slice(&output.stderr)

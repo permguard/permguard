@@ -2907,6 +2907,7 @@ fn replace_of(
         reason: "moved to another Control Plane".to_owned(),
         drain_timeout_seconds,
         abandon_unshipped,
+        space: None,
     }
 }
 

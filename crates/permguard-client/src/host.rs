@@ -1369,6 +1369,7 @@ impl Host for GrpcHost {
                         reason: request.reason.clone(),
                         drain_timeout_seconds: request.drain_timeout_seconds,
                         abandon_unshipped: request.abandon_unshipped,
+                        space: request.space.clone(),
                     }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;

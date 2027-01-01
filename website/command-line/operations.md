@@ -225,6 +225,7 @@ Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones 
 | `host identity provision` `reset`      | volume         |           | provisioning and emergency reset                                   |
 | `host grants bootstrap`                | volume         |           | the Host's one recovery principal                                  |
 | `host members`                         | Operations API | `--space` | grants, and the memberships' approval and lifecycle                |
+| `host members control`                 | Operations API | `--host`  | the Control Plane a member follows, replaced or released           |
 | `host keys`                            | Operations API | either    | key rings, rotation, revocation and the verification bundle        |
 | `host audit`                           | Operations API | `--space` | audit trails, signed checkpoints and exports                       |
 | `host audit copy`                      | configuration  |           | the trails a stopped server keeps in PostgreSQL and S3, copied     |
@@ -242,17 +243,17 @@ Each section below names the operation its commands ask, on the Host or on the s
 Every `host` subcommand also takes `--server-config <FILE>`: the server's configuration file, read with the environment as the server reads them, which says where the volume's keys are kept and how they are opened.
 Without it they are the `development` custody's plaintext files.
 
-A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
+A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most but for `members control replace`:
 
-| Option                 | Names                                                                             | Taken by                                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/platform/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential` |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                     |
+| Option                 | Names                                                                             | Taken by                                                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/platform/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential`, `members control` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                                | `members` but `control`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                          |
 
 The token is asked for that destination, and the operation is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
 A credential that obtains its tokens, an SVID or a JWT, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
 `keys list` and `streams list` list everything the Host keeps, its own: `--host`.
-A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `host spaces remove` alone takes `--space` as a plane id.
+A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `members control replace` takes the two, its token the Host's; `host spaces remove` alone takes `--space` as a plane id.
 
 ## Plan, then run
 
@@ -569,8 +570,8 @@ permguard host --space <IDENTIFIER> members revoke plan [OPTIONS] --reason <REAS
 permguard host --space <IDENTIFIER> members revoke run [OPTIONS] --confirm-file <FILE> <ID>
 permguard host --space <IDENTIFIER> members sessions [OPTIONS] [ID]
 permguard host --space <IDENTIFIER> members verify [OPTIONS] <ID>
-permguard host --space <IDENTIFIER> members control replace [OPTIONS] --reason <REASON>
-permguard host --space <IDENTIFIER> members control release [OPTIONS] --reason <REASON>
+permguard host --host <IDENTIFIER> members control replace [OPTIONS] [--space <IDENTIFIER>] --reason <REASON>
+permguard host --host <IDENTIFIER> members control release [OPTIONS] --reason <REASON>
 ```
 
 | Command                              | What it does                                                                                    | Asks               |
@@ -588,13 +589,15 @@ permguard host --space <IDENTIFIER> members control release [OPTIONS] --reason <
 | `sessions`                           | lists live task sessions, for one member or for all                                             | `membership.read`  |
 | `verify`                             | proves a member now, or schedules its next inbound proof                                        | `membership.read`  |
 | `control replace`                    | on the member: moves to the Control Plane its configuration names now, once its streams shipped | `membership.admin` |
-| `control release`                    | on the member: ends every `control` membership it holds, its coordinator asked                  | `membership.admin` |
+| `control release`                    | on the member: ends every `control` membership of its Host, each coordinator asked              | `membership.admin` |
 
-Each operation is asked on the space's selector, and the permission `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
+Each operation is asked on the space's selector, `control replace` and `control release` on the Host, and the permission `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
 
 | Flag                               | Meaning                                                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `--space <IDENTIFIER>`             | the space whose side answers, its token asked for it; required by `grants`                                |
+| `--space <IDENTIFIER>`             | `control replace`: the space whose Control Plane is left, wanted when several spaces follow one           |
+| `--host <IDENTIFIER>`              | `control replace`, `control release`: the Host, its token asked for it                                    |
 | `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                               |
 | `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form, with the tenant                          |
 | `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                  |
@@ -628,7 +631,9 @@ permguard host --space $SPACE members list
 permguard host --space $SPACE members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host --space $SPACE members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host --space $SPACE members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
-permguard host --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 members control replace --reason "move to us-east"
+HOST=permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+permguard host --host $HOST members control replace --reason "move to us-east"
+permguard host --host $HOST members control replace --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --reason "move to us-east"
 ```
 
 A Data Plane holds two memberships with its Control Plane, one per tree: `policy.mirror` on the `plane/control/…` selector pulls the ledgers, `decisions.ship` on the `plane/data/…` selector pushes the decision logs.
@@ -637,14 +642,17 @@ Every selector names the tenant and the profile, `plane/<plane>/tenant/<tenant>/
 A grant with no parent lies inside the selector of its maker's own `members.grant`; one made under a parent keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth, refused `grant_outside_lineage` otherwise.
 What a grant allows is the intersection of its whole lineage, read again at every join, lease and session: a grant suspended, revoked or expired stops every grant and membership under it at its next check.
 
-`--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync` and `control`; its token is asked for it.
+`--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync`; its token is asked for it.
+Which coordinator a member follows is its Host's own: `control replace` and `control release` ask `membership.admin` on the Host, with `--host`, and a token for a space is refused.
+`control release` ends the `control` memberships of every space of the Host.
+`control replace` moves one space: on a Host where several follow a Control Plane, `--space` beside `--host` names it, refused `invalid_argument` with their identifiers without it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.
 
 A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
 `grants create` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
 
 The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a space holds them with one coordinator, the Control Plane its configuration names, and a join that would add a second is refused `membership_conflict`; two spaces of one Host may follow two Control Planes.
-`control replace` waits until every stream has shipped, revokes the coordinator in force and joins the one the configuration names now; one that cannot ship in time is refused `control_not_drained` and changes nothing.
+`control replace` waits until every stream of the space has shipped, revokes the coordinator in force and joins the one the configuration names now; one that cannot ship in time is refused `control_not_drained` and changes nothing.
 
 On a member, `list` and `get` show each task of a live membership in `task_leases`, as the last lease this Host kept for it stands, with `lease_expires_at` and `grace_until`.
 A task is `unleased` until a session leases it, `live` while its lease runs, `grace` once the lease expired and until the offline grace the coordinator signed (`offline_grace_seconds`) ends, then `offline`.

@@ -2434,9 +2434,13 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
     assert!(api.import_origins(&ledger).is_err());
 }
 
-/// A stream engine whose subscriptions the coordinator refused, as a test sets them.
+/// A stream engine whose subscriptions the coordinator refused, as a test sets them, and whose
+/// streams in the second field are behind them.
 #[derive(Default)]
-struct Refusing(std::sync::Mutex<Vec<crate::composition::RefusedShipping>>);
+struct Refusing(
+    std::sync::Mutex<Vec<crate::composition::RefusedShipping>>,
+    Vec<crate::composition::Unshipped>,
+);
 
 impl crate::composition::StreamShipping for Refusing {
     fn due(&self, _: &crate::composition::Subscribed<'_>) -> Result<Vec<String>, String> {
@@ -2473,6 +2477,10 @@ impl crate::composition::StreamShipping for Refusing {
 
     fn refused(&self) -> Result<Vec<crate::composition::RefusedShipping>, String> {
         Ok(self.0.lock().expect("lock").clone())
+    }
+
+    fn behind(&self) -> Result<Vec<crate::composition::Unshipped>, String> {
+        Ok(self.1.clone())
     }
 }
 
@@ -3566,5 +3574,163 @@ async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side()
         permguard_host_core::ids::PlaneId::from_bytes([0x62; 16]),
         "the member's side, never the coordinator's"
     );
+    drop(volume);
+}
+
+/// `req1-iam-community.md` Operations API (`membership.admin` on the Host), on a Host where two
+/// Data Planes each follow their own Control Plane: the Host's token is what a replace and a
+/// release ask, and a token for a space carries neither. A replace is told which space it is
+/// about, refused `invalid_argument` naming those that follow a coordinator when it is not, and
+/// waits for that space's streams alone; a release ends the coordinators of both.
+#[tokio::test]
+async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_them_all() {
+    use crate::api::testing::{DATA_PLANE, admin_toward, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+    const SHOP: &str = "permguard://cluster.local/global/local-region/platform/data-plane/shop";
+    const IDLE: &str = "permguard://cluster.local/global/local-region/platform/control-plane/idle";
+
+    let root = scratch("members-control-two-followers");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (first, second) = (Host::new("two-control-c1"), Host::new("two-control-c2"));
+    let (one, two) = (Host::new("two-control-m1"), Host::new("two-control-m2"));
+    for (id, coordinator, member) in [(0x71, &first, &one), (0x72, &second, &two)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    member,
+                    vec![decisions("plane/data/*")],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    let data = Arc::clone(&api.memberships[0]);
+    let side = |plane: u8,
+                identifier: &str,
+                store: &Arc<crate::membership::Store>,
+                follows: Option<&Host>,
+                behind: Vec<crate::composition::Unshipped>| {
+        Arc::new(MembershipService {
+            space: crate::spaces::Space::new(
+                permguard_host_core::ids::PlaneId::from_bytes([plane; 16]),
+                permguard_core::identifier::PermguardId::parse(identifier).expect("an identifier"),
+            )
+            .expect("a space"),
+            store: Arc::clone(store),
+            contracts: Arc::clone(&data.contracts),
+            connector: None,
+            control: follows.map(
+                |control| permguard_core::planes::settings::FollowedControl {
+                    url: "https://coordinator:7443".to_owned(),
+                    identifier: control.control_space().identifier().clone(),
+                },
+            ),
+            appraisal: crate::membership::appraisal::tests::appraisal(),
+            live: Arc::default(),
+            shipping: Some(Arc::new(Refusing(std::sync::Mutex::default(), behind))
+                as Arc<dyn crate::composition::StreamShipping>),
+            importing: None,
+        })
+    };
+    let stuck = crate::composition::Unshipped {
+        stream: "data/decisions".to_owned(),
+        resource: "plane/data/tenant/platform/profile/native/zone/acme/ledger/main".to_owned(),
+        tail: 10,
+        truncate_safe: 4,
+    };
+    api.memberships = vec![
+        side(0x31, IDLE, &data.store, None, Vec::new()),
+        side(0x32, DATA_PLANE, &one.store, Some(&first), Vec::new()),
+        side(0x33, SHOP, &two.store, Some(&second), vec![stuck.clone()]),
+    ];
+
+    // What a token carries: the Host's own operation, toward the Host.
+    let operator = bearer(
+        "two-control-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let replace = |space: Option<&str>| ReplaceControl {
+        idempotency: permguard_core::idempotency::Idempotency::keyed("two-replace".to_owned()),
+        reason: "moved".to_owned(),
+        drain_timeout_seconds: Some(1),
+        abandon_unshipped: false,
+        space: space.map(str::to_owned),
+    };
+    let release = || ReleaseControl {
+        idempotency: permguard_core::idempotency::Idempotency::keyed("two-release".to_owned()),
+        reason: "decommissioned".to_owned(),
+    };
+    let status = |member: &Host, id: u8| member.store.membership(&[id; 16]).expect("held").status;
+
+    // A token for a space, whatever it carries, is none for the Host.
+    for refused in [
+        api.replace_control(&admin_toward(SHOP), replace(Some(SHOP)))
+            .await
+            .map(drop)
+            .expect_err("a space's token"),
+        api.release_control(&admin_toward(SHOP), release())
+            .await
+            .map(drop)
+            .expect_err("a space's token"),
+    ] {
+        assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+    }
+
+    // Which coordinator is not guessed, and a space that follows none is not one.
+    for unnamed in [None, Some(IDLE), Some("shop")] {
+        let refused = api
+            .replace_control(&operator, replace(unnamed))
+            .await
+            .expect_err("which space?");
+        assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
+        let said = format!("{refused:?}");
+        assert!(said.contains(DATA_PLANE) && said.contains(SHOP), "{said}");
+    }
+    for space in [DATA_PLANE, SHOP] {
+        let named = api.replaced_side(Some(space)).expect("it follows one");
+        assert_eq!(named.space.identifier().to_string(), space);
+    }
+    // The other space's stuck stream neither holds this one back nor is abandoned by it.
+    assert_eq!(
+        api.drain_shipping(&api.memberships[1], std::time::Duration::ZERO)
+            .await
+            .expect("judged"),
+        Vec::new()
+    );
+    assert_eq!(
+        api.drain_shipping(&api.memberships[2], std::time::Duration::ZERO)
+            .await
+            .expect("judged"),
+        vec![stuck]
+    );
+    assert_eq!(status(&one, 0x71), Status::Pending, "nothing ended yet");
+    assert_eq!(status(&two, 0x72), Status::Pending, "nothing ended yet");
+
+    // Released: both, each `orphaned` as no coordinator can be asked from here.
+    let released = api
+        .release_control(&operator, release())
+        .await
+        .expect("released");
+    let ended: Vec<&str> = released
+        .ended
+        .iter()
+        .map(|ended| ended.membership_id.as_str())
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            Uuid::from_bytes([0x71; 16]).to_string(),
+            Uuid::from_bytes([0x72; 16]).to_string()
+        ]
+    );
+    assert_eq!(status(&one, 0x71), Status::Orphaned);
+    assert_eq!(status(&two, 0x72), Status::Orphaned);
     drop(volume);
 }

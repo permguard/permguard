@@ -751,6 +751,7 @@ impl MembershipService for Served {
                         reason: asked.reason,
                         drain_timeout_seconds: asked.drain_timeout_seconds,
                         abandon_unshipped: asked.abandon_unshipped,
+                        space: asked.space,
                     },
                 )
                 .await

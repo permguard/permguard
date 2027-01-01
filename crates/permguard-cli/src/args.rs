@@ -537,12 +537,13 @@ pub enum Command {
         /// The Host a call through the Operations API is about, by its identifier,
         /// `…/host/<host_id>`: its token's resource, for what is the Host's own (its identity,
         /// keys, configuration, status, plans, backups, credentials, its trust of the Authority
-        /// Plane).
+        /// Plane, and the coordinators it follows, `members control`).
         #[arg(long, global = true, value_name = "IDENTIFIER")]
         host: Option<String>,
         /// The space a call through the Operations API is about, by its Plane's identifier: its
         /// token's resource, for its memberships and grants (the coordinator's space), its streams,
-        /// its audit trails, its imports and its key sets; for `host spaces remove`, the space
+        /// its audit trails, its imports and its key sets; for `members control replace`, beside
+        /// --host, the space whose coordinator is replaced; for `host spaces remove`, the space
         /// removed, by its plane id.
         #[arg(long, global = true, value_name = "SPACE")]
         space: Option<String>,
@@ -2649,7 +2650,7 @@ pub enum MemberControlAction {
     /// Every stream ships until its subscriptions acknowledged it, the coordinator in force is
     /// revoked and the new one joined, inside its grants.
     #[command(
-        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nExamples:\n  permguard host members control replace --reason \"moved to eu-2\"\n  permguard host members control replace --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
+        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nThe token is asked for the Host, `--host`. When several spaces of the Host follow a Control Plane, `--space` names the one that moves.\n\nExamples:\n  permguard host members control replace --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --reason \"moved to eu-2\"\n  permguard host members control replace --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --space permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
     )]
     Replace {
         /// The accountable reason, recorded with each revocation.
@@ -2665,10 +2666,11 @@ pub enum MemberControlAction {
     },
     /// End every `control` membership this Host holds, its coordinator asked.
     ///
+    /// Those of each of its spaces: the token is asked for the Host, `--host`, and no space is named.
     /// A membership whose coordinator does not acknowledge ends here as `orphaned`; nothing
     /// recorded is deleted.
     #[command(
-        after_help = "Examples:\n  permguard host members control release --reason decommissioned\n  permguard host members control release --reason decommissioned -o json"
+        after_help = "Examples:\n  permguard host members control release --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --reason decommissioned\n  permguard host members control release --host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --reason decommissioned -o json"
     )]
     Release {
         /// The accountable reason, recorded with each revocation.

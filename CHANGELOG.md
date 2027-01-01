@@ -169,6 +169,13 @@ is cut.
   Now the Planes the build carries and the configuration selects get a credential and a name, and no other; one the configuration leaves dormant gets none.
   What a volume of an earlier version keeps for other Planes stays there and is read no more: no identity is attested for a Plane that does not run on the server.
   For Rust callers, the function `with_provisioner` takes, and `permguard_std::provision::prepare`, are handed the spaces the process runs, each a `permguard_host::credential::HostedSpace`; `permguard_host::credential::Space` has two fields more, `development_host` and `development_people`.
+- **`host members control replace` and `control release` work with a token.**
+  Both are asked under `membership.admin` on the Host, and the command line could only ask for a space's token, which carries nothing on the Host: every token was refused, and only the Host's certificate ran them.
+  They now take `--host`, as what is the Host's own does; with neither option the certificate runs them as before.
+  `release` ends the `control` memberships of every space of the Host, and refuses `--space` before anything is sent, with status `64`.
+  `replace` takes `--space` beside `--host`, and needs it when several spaces of the Host follow a Control Plane: without it, or with one that follows none, it is refused `invalid_argument`, naming those that do.
+  It waits for the streams of that space alone; before, another space's unshipped records held it.
+  `ReplaceControl` has a field more, `space`, optional, over REST and gRPC.
 
 ## [0.4.4] - 2026-12-30
 

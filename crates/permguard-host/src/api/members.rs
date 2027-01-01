@@ -16,7 +16,8 @@
 //! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
 //! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
 //! | `POST /host/v1/memberships/{id}/sync`          | `membership.admin` | the member's view of the membership      |
-//! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended                    |
+//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | one space's memberships ended and joined |
+//! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended, of every side     |
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
 //! proven peer session (the `PeerChannel`); a listing never carries a token, a proof, a key or a
@@ -2798,16 +2799,6 @@ impl HostApi {
             .revoke(crate::operations::journal::Initiator::of(principal), id)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// The member side a call is about, the space its token is for, with the client it reaches
-    /// its coordinator with.
-    fn member_side_of(
-        &self,
-        actor: &Actor,
-    ) -> Result<(&MembershipService, &dyn Connector), Refusal> {
-        let memberships = self.memberships_of(actor)?;
-        Ok((memberships, Self::connector_of(memberships)?))
     }
 
     /// The coordinator a Data Plane's side joins: the Control Plane its configuration names

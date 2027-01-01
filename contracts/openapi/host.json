@@ -5995,10 +5995,10 @@
       "post": {
         "operationId": "replaceControl",
         "summary": "Replace the control coordinator",
-        "description": "Under `membership.admin` on the Host (iteration 05, C10). Once the space's configuration names its new Control Plane (`dataPlane.control`), this Host, as a member, waits until every stream is acknowledged by its subscriptions, revokes each `control` membership of the coordinator in force, asking it and recording `orphaned` when it does not acknowledge, then joins the Control Plane its configuration names, with its space's token, inside the grants there. Each revocation is audited as `revoke/run` is, with the reason; a check that fails or a drain that does not complete changes nothing.",
+        "description": "Under `membership.admin` on the Host (iteration 05, C10), with a token for the Host, never one for a space. Once the space's configuration names its new Control Plane (`dataPlane.control`), this Host, as a member, waits until every stream of that space is acknowledged by its subscriptions, revokes each `control` membership of the coordinator in force, asking it and recording `orphaned` when it does not acknowledge, then joins the Control Plane its configuration names, with its space's token, inside the grants there. Each revocation is audited as `revoke/run` is, with the reason; a check that fails or a drain that does not complete changes nothing. A Host where several spaces follow a Control Plane is told which in `space`; the others keep their coordinators.",
         "requestBody": {
           "required": true,
-          "description": "The reason, how long to drain, and whether to revoke with a stream still behind.",
+          "description": "The reason, how long to drain, whether to revoke with a stream still behind, and the space it is about.",
           "content": {
             "application/json": {
               "schema": {
@@ -6019,7 +6019,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); `space` is absent while several spaces of the Host follow a Control Plane, or names none that does (`invalid_argument`, naming those that do); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6114,7 +6114,7 @@
       "post": {
         "operationId": "releaseControl",
         "summary": "Release every control coordinator",
-        "description": "Under `membership.admin` on the Host (iteration 05, C10). This Host, as a member, ends every `control` membership it holds, asking each coordinator and recording `orphaned` when it does not acknowledge, as `revoke/run` does. Nothing recorded is deleted; a Host holding none answers an empty list.",
+        "description": "Under `membership.admin` on the Host (iteration 05, C10), with a token for the Host, never one for a space. This Host, as a member, ends every `control` membership it holds, of each of its spaces, asking each coordinator and recording `orphaned` when it does not acknowledge, as `revoke/run` does. Nothing recorded is deleted; a Host holding none answers an empty list.",
         "requestBody": {
           "required": true,
           "description": "The reason.",
@@ -13346,6 +13346,14 @@
             "type": "boolean",
             "description": "Revokes even with a stream still behind, its records kept in the trail and their count audited; false when absent.",
             "x-grpc-field": "abandon_unshipped"
+          },
+          "space": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identifier of the space whose coordinator is replaced: wanted when several spaces of the Host follow a Control Plane. Optional; `null` is absent.",
+            "x-grpc-field": "space"
           }
         },
         "required": [
