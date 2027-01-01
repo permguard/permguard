@@ -202,6 +202,7 @@ is cut.
   Where that one refuses the records, as it does not hold their ledger, those recorded until the space joins again wait with the others, and are carried after them.
   A record an earlier version deleted before it was carried is never counted as carried: `host.stream.run_unshipped` at WARN, and `degraded: evidence_shipping`, name its run and how many are gone.
   What such a server records while no membership exists at all follows `operations.streams.acknowledged_retention`, `0s` by default: once its own Control Plane is done with it a collection may delete it, and the first membership is sent what is left, the log and the health saying what is not.
+  How many records that is, and of which run, is kept on the volume before the carry goes past them: it is said again at every restart, wherever a stop cut the carry, and such a run is never taken for one its Control Plane acknowledged.
   Set it longer to keep it longer.
   A stream an identity reset left behind counts what waited for a carry in each of its runs, in `host.stream.retired_unshipped` and as `retired` in `host streams list`: before, its newest run alone, and nothing of it once the server's own Control Plane had it.
 - **On a Host of several spaces, a change to a membership is answered as done once it is.**

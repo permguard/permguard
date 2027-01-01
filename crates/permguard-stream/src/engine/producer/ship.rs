@@ -522,6 +522,10 @@ const ACKNOWLEDGED: &str = "ACKNOWLEDGED";
 /// The records of a run an ended membership fenced that were gone before a carry could read them,
 /// as [`Unheld`]: no coordinator gets them from this stream, and every process says so.
 const NOT_CARRIED: &str = "NOT_CARRIED";
+/// The records of a run no membership fenced that `acknowledged_retention` had deleted before a
+/// carry could read them, as [`Unheld`]: the local task was done with them, no membership's
+/// coordinator gets them from this stream, and every process says so.
+const COLLECTED: &str = "COLLECTED";
 /// The records the coordinator of the membership that fenced their run refused, as [`Unheld`]: it
 /// holds no such ledger. They are not sent again, and not taken for its own.
 const REFUSED: &str = "REFUSED";
@@ -1035,7 +1039,7 @@ impl<C: RecordCodec> Producer<C> {
         }
         self.take_over(physical, subscribed)?;
         // A carry begun is finished, here or after a restart (BUG-0115).
-        self.carry_pending(physical, subscribed)
+        self.carry_pending(physical)
     }
 
     /// Drops from `physical` every subscription of `membership_id` but those of `task_ids`, what
@@ -1350,11 +1354,7 @@ impl<C: RecordCodec> Producer<C> {
     /// Carries every run marked, one after the other in the order they were written. The next is
     /// put under way only once the one before it is done with, and leaves the list after that:
     /// a restart between any two writes resumes with the same runs in the same order.
-    fn carry_pending(
-        &self,
-        physical: &Physical,
-        subscribed: &Subscribed<'_>,
-    ) -> Result<(), StreamError> {
+    fn carry_pending(&self, physical: &Physical) -> Result<(), StreamError> {
         let Some(rebase) = self.carrier() else {
             return Ok(());
         };
@@ -1385,7 +1385,7 @@ impl<C: RecordCodec> Producer<C> {
             {
                 return Ok(());
             }
-            self.carry_run(physical, subscribed, &rebase, carry)?;
+            self.carry_run(physical, &rebase, carry)?;
             let writer = physical.writer();
             let waiting: Vec<Carry> = pending_carries(&writer.dir)?
                 .into_iter()
@@ -1414,7 +1414,6 @@ impl<C: RecordCodec> Producer<C> {
     fn carry_run(
         &self,
         physical: &Physical,
-        subscribed: &Subscribed<'_>,
         rebase: &composition::Rebase,
         carry: Carry,
     ) -> Result<(), StreamError> {
@@ -1432,21 +1431,24 @@ impl<C: RecordCodec> Producer<C> {
         let through = held
             .as_ref()
             .map_or(through, |(_, _, last_seq, ..)| through.max(*last_seq));
-        // Deleted under `acknowledged_retention` with no membership to hold it back, once the local
-        // task was done with it: accepted by that setting, so said and not kept.
+        // What of it is gone was deleted under `acknowledged_retention` with no membership to hold
+        // it back, once the local task was done with it, or is of a membership that ended.
         let own = held
             .as_ref()
             .is_some_and(|(_, fence, ..)| fence.is_none_or(|fence| fence == LOCAL_MEMBERSHIP));
+        let gone = if own { COLLECTED } else { NOT_CARRIED };
         let mut named = {
             let writer = physical.writer();
             let named = carried_runs(&writer.dir)?.contains(&run);
             if done >= through && !named {
                 // Empty, the run is nobody's to name; with records not found, or refused, it is
                 // named there.
-                let lost = unheld(&writer.dir, NOT_CARRIED)?
-                    .iter()
-                    .chain(&unheld(&writer.dir, REFUSED)?)
-                    .any(|lost| lost.run == run);
+                let mut lost = false;
+                for name in [NOT_CARRIED, COLLECTED, REFUSED] {
+                    lost |= unheld(&writer.dir, name)?
+                        .iter()
+                        .any(|lost| lost.run == run);
+                }
                 return if through > 0 && !lost {
                     note_acknowledged(&writer.dir, &[run])
                 } else {
@@ -1464,7 +1466,7 @@ impl<C: RecordCodec> Producer<C> {
             )
             .map_err(StreamError::from)
         };
-        let (mut records, mut missing) = (0u64, 0u64);
+        let mut records = 0u64;
         while done < through {
             let page = self.produced_records(&resource, &run, done + 1, CARRY_PAGE)?;
             // The next record there is: past `through` when none is left.
@@ -1473,16 +1475,8 @@ impl<C: RecordCodec> Producer<C> {
                 .first()
                 .map_or(through + 1, |(seq, _)| (*seq).min(through + 1));
             if found > done + 1 {
-                if !own {
-                    note_unheld(
-                        &physical.writer().dir,
-                        NOT_CARRIED,
-                        run,
-                        done + 1,
-                        found - 1,
-                    )?;
-                }
-                missing += found - 1 - done;
+                // Before the marker moves past them: a stop in between names them again.
+                note_unheld(&physical.writer().dir, gone, run, done + 1, found - 1)?;
                 done = found - 1;
                 keep(done)?;
             }
@@ -1512,16 +1506,6 @@ impl<C: RecordCodec> Producer<C> {
                 done = seq;
                 keep(done)?;
             }
-        }
-        if missing > 0 && own {
-            self.state_lost(
-                physical,
-                subscribed,
-                &run,
-                missing,
-                "deleted under `acknowledged_retention` before a membership covered the stream, \
-                 once the local task was done with them",
-            );
         }
         if records > 0 {
             tracing::info!(
@@ -1579,6 +1563,7 @@ impl<C: RecordCodec> Producer<C> {
         let acknowledged = acknowledged_runs(&physical.writer().dir)?;
         // One of which nothing was left to carry is said below, with what was not found of it.
         let lost = unheld(&physical.writer().dir, NOT_CARRIED)?;
+        let collected = unheld(&physical.writer().dir, COLLECTED)?;
         // And one of which the coordinator of an ended membership refused a part, whatever was
         // carried of the rest. Without a carrier nothing was: the whole run is said, below.
         let refused = match self.carrier() {
@@ -1606,7 +1591,7 @@ impl<C: RecordCodec> Producer<C> {
                 || carried.contains(run)
                 || carrying.iter().any(|carry| carry.run == *run)
                 || acknowledged.contains(run)
-                || lost.iter().any(|lost| lost.run == *run)
+                || lost.iter().chain(&collected).any(|lost| lost.run == *run)
             {
                 continue;
             }
@@ -1629,6 +1614,16 @@ impl<C: RecordCodec> Producer<C> {
                 &lost.run,
                 lost.records,
                 "of a membership that ended, and deleted before they were carried",
+            );
+        }
+        for lost in collected {
+            self.state_lost(
+                physical,
+                subscribed,
+                &lost.run,
+                lost.records,
+                "deleted under `acknowledged_retention` before a membership covered the stream, \
+                 once the local task was done with them",
             );
         }
         Ok(())

@@ -11370,16 +11370,28 @@ fn what_the_local_task_had_deleted_before_a_membership_is_said() {
         .iter()
         .map(|run| run.run)
         .collect();
+    // The first append of the carry fails: the one after it, and a restart, say the same.
+    producer.carry_with(Arc::new(|_, _, _| Err("no space left".to_owned())));
+    producer.due(&new).expect_err("nothing was carried");
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    let said = |producer: &Producer<Text>| {
+        let lost = lost_on_health(producer);
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(
+            lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
+                && lost[0].contains("acknowledged_retention")
+                && lost[0].ends_with("once the local task was done with them"),
+            "{lost:?}"
+        );
+    };
     pump_as(&producer, &consumer, &host, &new);
     assert_eq!(texts_past(&producer, &before), ["kept"]);
-    let lost = lost_on_health(&producer);
-    assert_eq!(lost.len(), 1, "{lost:?}");
-    assert!(
-        lost[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
-            && lost[0].contains("acknowledged_retention")
-            && lost[0].ends_with("once the local task was done with them"),
-        "{lost:?}"
-    );
+    said(&producer);
+    drop(producer);
+    let producer = host.sealer();
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
+    producer.due(&new).expect("due");
+    said(&producer);
 }
 
 /// A stream an identity reset retired counts what its membership's coordinator never had, in every

@@ -825,7 +825,8 @@ The batches as they were sealed first stay on the Host until it has reached it: 
 
 On a server that runs a Control Plane beside the Data Plane, what is recorded while no membership exists at all goes to that Control Plane alone, which holds it where it holds the ledger and refuses it where it does not.
 A collection, hourly and at each start, deletes it from the Data Plane once `operations.streams.acknowledged_retention` has passed since that one was done with it, `0s` by default, and a membership joined later is sent what is left.
-Set it longer to keep it longer; `host.stream.run_unshipped` in the log and `degraded: evidence_shipping` say how many records the new membership is not sent.
+Set it longer, before the join, to keep it longer.
+`host.stream.run_unshipped` in the log and `degraded: evidence_shipping` say how many records the new membership is not sent, and say it again after every restart: nothing brings those records back, so the Host stays `degraded` from that join on.
 
 ## host imports
 

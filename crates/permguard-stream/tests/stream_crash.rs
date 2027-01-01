@@ -377,6 +377,95 @@ fn child_carries_two_stuck_runs() {
     take_over(&carrying(&host));
 }
 
+/// What the local task was done with, and a collection deleted, before the first membership came:
+/// wherever the process dies in the carry of what is left of that run, whether a record is left or
+/// none, every restart after it says how many its coordinator is not sent, and the run is never
+/// named as held by one.
+#[test]
+fn what_was_deleted_before_a_membership_is_said_wherever_its_carry_stopped() {
+    use permguard_host::composition::StreamShipping as _;
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK};
+    use permguard_stream::engine::ingest::{Answer, Outcome};
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let clock = i64::try_from(permguard_core::time::unix_now()).expect("in range");
+    let resource = ledger(1).to_string();
+    let local = permguard_host::composition::Subscribed {
+        task_id: LOCAL_TASK,
+        ..shipping(LOCAL_MEMBERSHIP, 1, &covering)
+    };
+    let mut stopped = 0;
+    for left in [0, 1] {
+        for point in CARRY_POINTS {
+            for hit in 1.. {
+                let root = support::scratch("carry-collected-crash");
+                let run = {
+                    let (host, ..) = open(&root, clock);
+                    let producer = host.sealer();
+                    producer.due(&local).expect("due");
+                    let append = |record: String| {
+                        producer
+                            .append(&ledger(1), &record)
+                            .expect("appended")
+                            .run_id
+                    };
+                    let run = (0..3)
+                        .map(|at| append(format!("gone-{at}")))
+                        .fold([0; 16], |_, run| run);
+                    producer.due(&local).expect("due");
+                    let shipment = producer
+                        .next(&local, &resource, 448 * 1024, u64::MAX)
+                        .expect("next")
+                        .expect("a batch");
+                    let whole = Answer::of(Outcome::Ok, 3).encode().expect("encodes");
+                    producer
+                        .answered(&local, &resource, &shipment, &whole)
+                        .expect("answered");
+                    let passed = permguard_host::streams::Pass::run(&producer, 0, &|_| Ok(()))
+                        .expect("a pass")
+                        .expect("no other pass");
+                    assert!(passed.iter().any(|stream| stream.batches > 0));
+                    for at in 0..left {
+                        append(format!("kept-{at}"));
+                    }
+                    run
+                };
+                let status = child("child_carries_two_stuck_runs", &root, clock, point, hit);
+                let died = aborted(status);
+                assert!(died || status.success(), "{point} {hit}: {status}");
+
+                let what = format!("{left} left, {point} {hit}");
+                for restart in 0..2 {
+                    let (host, ..) = open(&root, clock);
+                    let producer = carrying(&host);
+                    take_over(&producer);
+                    let said: Vec<String> = producer
+                        .refused()
+                        .expect("read")
+                        .into_iter()
+                        .map(|refused| refused.state)
+                        .collect();
+                    assert_eq!(said.len(), 1, "{what}, restart {restart}: {said:?}");
+                    assert!(
+                        said[0].starts_with(&format!("3 record(s) of run {} ", hex(&run)))
+                            && said[0].contains("acknowledged_retention"),
+                        "{what}, restart {restart}: {said:?}"
+                    );
+                    assert!(
+                        !host.producer_dir(&ledger(1)).join("ACKNOWLEDGED").exists(),
+                        "{what}: nobody has it whole"
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&root);
+                if !died {
+                    break;
+                }
+                stopped += 1;
+            }
+        }
+    }
+    assert!(stopped > 20, "{stopped} deaths");
+}
+
 /// The records the child appends once the membership ended.
 const LATE: [&str; 2] = ["late-1", "late-2"];
 
