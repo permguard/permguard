@@ -40,6 +40,12 @@ use crate::tasks::contracts::Contracts;
 use crate::time::TimeGuard;
 
 /// A capability of the whole Host.
+///
+/// A part is code the program trusts as it trusts the Host. Whoever composes the binary chooses the
+/// parts it takes, and what is linked in it runs in one process: a Plane that brings a part reaches
+/// what the part is handed, the facade it runs its own mutations over ([`PartApi`]) among it. What
+/// holding the two apart gives is that a Plane reaches nothing of another's by mistake, and that
+/// the composition shows which parts a binary has.
 pub trait HostPart: Send + Sync {
     /// What it is told apart by: a Host has one of each name, and refuses to start with two different
     /// ones.

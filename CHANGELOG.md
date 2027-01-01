@@ -69,7 +69,8 @@ is cut.
   What a Host follows is asked of any part: `authz::bootstrap::Joined` is `Coordinators`, and `inventory::SpaceMemberships` is `Followed`.
   A service of the Host reads it with `ServerContext::host_handles`, where each `with_host_handles` adds one handle more; a Plane reads none of them.
   On `postgresql-s3`, `backend::Shared::host_handle` finds what the Host, its parts and its offline commands alone use, the connection and the memberships of every space among them: a Plane finds neither there with `Shared::handle` nor among its context's extensions, where `ShippedState` and `ShipLag` are no longer either.
-  A part runs its own mutations through `permguard_host::api::PartApi`, which the composition makes for it alone.
+  A part runs its own mutations through `permguard_host::api::PartApi`, which the composition hands it.
+  A part is trusted as the Host is: whoever composes the binary chooses it, and a Plane that brings one reaches what the part is handed.
   A Control Plane finds where it hands its registrations with `Registration::registration_slot`.
   `EvidenceDrain` and `print_receipt` are in `permguard_runtime::drain`.
   A Host that writes streams and runs no part that reads them signs no drain receipt: it could not say what its volume still holds.

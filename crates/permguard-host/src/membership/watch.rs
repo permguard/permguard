@@ -11,6 +11,9 @@
 //! [`HEARTBEAT`]. A queue past [`MAX_WATCH_KEYS`] keys ends the watch `watch_overflow`; a fence,
 //! a membership no longer active or the lease's expiry end it too. A hint carries no policy and
 //! grants nothing: the member runs its ordinary round.
+//!
+//! [`Hub`]: crate::tasks::watch::Hub
+//! [`MAX_WATCH_KEYS`]: crate::tasks::watch::MAX_WATCH_KEYS
 
 use crate::tasks::watch::Queue;
 use std::sync::Arc;

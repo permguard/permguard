@@ -88,7 +88,7 @@ pub struct CheckpointOrigin {
 pub struct Checkpoint {
     pub coordinator: HostId,
     pub resource: String,
-    /// The digest of the required-origin set, [`revision`].
+    /// The digest of the required-origin set.
     pub revision: [u8; 32],
     /// By `host_id`, each once; every required origin, a new one with no run.
     pub origins: Vec<CheckpointOrigin>,

@@ -268,7 +268,11 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// What this plane brings to the Host beside its own state: the parts that answer the
     /// operations the Host alone does not, and run their work over it. A part several planes bring
     /// is the same instance of each, and the Host runs it once: two different ones of a name refuse
-    /// the start. Every Plane says its own, [`memberships_and_streams`] those every server of Permguard has.
+    /// the start. Every Plane says its own, [`memberships_and_streams`] those every server of
+    /// Permguard has.
+    ///
+    /// A part is trusted as the Host is ([`HostPart`]): whoever composes the binary chooses it with
+    /// the Plane, which reaches what the part it brings is handed.
     fn host_parts(&self) -> Vec<Arc<dyn HostPart>>;
 
     /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a

@@ -22,8 +22,10 @@ use crate::operations::mutation::{Applied, Applying, Engine, Failure};
 /// What the facade does for a part of the Host, beside what it answers everybody.
 ///
 /// Nothing here authorizes: a part first admits its caller ([`HostApi::admit`] and those beside it).
-/// The composition makes one for each part it serves, and hands it to nobody else: no Plane and no
-/// surface holds one.
+/// A part that works over one is trusted as the Host is ([`HostPart`]): whoever composes the binary
+/// chooses it, and a Plane that brings a part reaches what the part is handed, this among it.
+///
+/// [`HostPart`]: crate::composition::HostPart
 #[derive(Clone, Debug)]
 pub struct PartApi(pub(super) Arc<HostApi>);
 
