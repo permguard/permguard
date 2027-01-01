@@ -95,6 +95,17 @@ impl PlaneAddresses {
         self.grpc
     }
 
+    /// Whether either listener has an address under `config`: a Plane that is dormant without a
+    /// listener of its own is, when neither has. One whose `enabled` does not read counts as on,
+    /// the start refusing it by its setting.
+    pub fn listening(&self, config: &Config) -> bool {
+        [self.http, self.grpc].into_iter().any(|listener| {
+            listener.resolve(config).map_or(true, |addr| {
+                addr.is_some_and(|addr| !addr.trim().is_empty())
+            })
+        })
+    }
+
     /// Where the HTTP listener reads its TLS material from.
     pub const fn http_tls(&self) -> PlaneTls {
         self.http_tls

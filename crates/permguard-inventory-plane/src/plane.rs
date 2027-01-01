@@ -58,12 +58,7 @@ impl Composition {
 /// Whether it has a listener of its own: without one it is dormant, as every Plane is that is
 /// given no address, and keeps and serves nothing.
 fn listening(config: &permguard_core::Config) -> bool {
-    let keys = PlaneSettingKeys::INVENTORY;
-    [keys.http().addr, keys.grpc().addr].into_iter().any(|key| {
-        config
-            .setting(key)
-            .is_some_and(|address| !address.trim().is_empty())
-    })
+    PlaneSettingKeys::INVENTORY.addresses().listening(config)
 }
 
 /// Whether the Inventory Plane, though selected, has nothing to serve under `config`.

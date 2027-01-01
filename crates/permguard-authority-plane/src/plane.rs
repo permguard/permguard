@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Result;
 use permguard_core::identifier::PermguardId;
 use permguard_core::planes::discovery::{PlaneName, plane_http_base};
-use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
+use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, Declaration, IdentitySourcesV1, RingCustody,
@@ -147,10 +147,7 @@ pub fn issuer_of(config: &permguard_core::Config) -> Option<String> {
 /// Whether the Authority Plane has a listener of its own: without one it is dormant, as every
 /// Plane is that is given no address, and serves and signs nothing.
 fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneName::AUTHORITY).is_some()
-        || config
-            .setting(SETTING_AUTHORITY_GRPC_ADDR)
-            .is_some_and(|address| !address.trim().is_empty())
+    PlaneSettingKeys::AUTHORITY.addresses().listening(config)
 }
 
 /// What opens a space's stores on the shared backend, by its plane id: built by the composition
@@ -1113,7 +1110,10 @@ impl PlaneTask for ListsService {
 mod dormancy_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::planes::settings::{PlaneSettingKeys, SETTING_AUTHORITY_HTTP_ADDR};
+    use permguard_core::planes::settings::{
+        PlaneSettingKeys, SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_GRPC_ENABLED,
+        SETTING_AUTHORITY_HTTP_ADDR,
+    };
     use permguard_core::{BuildSettings, Config};
 
     use super::dormant;
@@ -1145,6 +1145,15 @@ mod dormancy_tests {
     #[test]
     fn an_authority_plane_with_no_listener_is_dormant() {
         assert!(dormant(&config_with(&[])));
+        let off = |enabled| {
+            config_with(&[
+                (SETTING_AUTHORITY_GRPC_ENABLED, enabled),
+                (SETTING_AUTHORITY_GRPC_ADDR, "127.0.0.1:8444"),
+            ])
+        };
+        assert!(dormant(&off("false")), "turned off");
+        assert!(!dormant(&off("true")));
+        assert!(!dormant(&off("perhaps")), "the start's to refuse");
     }
 }
 

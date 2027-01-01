@@ -125,6 +125,8 @@ is cut.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
   Before, it did those of every Plane its binary carries: an all-in-one server that runs the Control Plane made the tables of the Authority, Audit and Inventory Planes too.
   A Plane that `runtime.planes` leaves out, or that has no listener and is dormant, has no tables made; tables an earlier start made for it stay as they are, and are not read.
+- **An Authority, Audit or Inventory Plane whose listeners are all turned off is dormant.**
+  Before, one with an address beside `enabled: false` was taken for one that listens: the Inventory Plane with its HTTP listener off, or any of the three with its gRPC listener off, was given a space, or its start was refused for what a served Plane needs, and nothing was reached at it.
 - **An offline command on `postgresql-s3` reads which Planes the server runs, and is refused when the configuration does not say.**
   `permguard database`, `host identity provision`, `host grants bootstrap`, `host spaces remove`, `host audit copy`, `authority bootstrap`, `evidence rotate-cursor-root`, `migrate import`, `backup verify` and `restore` need `runtime.planes` in the file `--server-config` names, and are refused without it with status `64`, before they connect.
   A server still runs every Plane its binary carries when it is left out.
