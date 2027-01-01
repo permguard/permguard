@@ -867,6 +867,41 @@ fn test_a_header_bound_below_8k_is_refused() {
     assert_eq!(floor.limits().header_bytes(), 8192);
 }
 
+/// D-050: a body bound above what every request in flight shares is refused at start naming both
+/// settings, whichever of the two the configuration gives; the two equal are served.
+#[test]
+fn test_a_body_bound_above_the_bytes_in_flight_is_refused() {
+    for given in [
+        &[(SETTING_LIMITS_BODY_BYTES, "32m")][..],
+        &[(SETTING_LIMITS_INFLIGHT_BODY_BYTES, "512k")][..],
+        &[
+            (SETTING_LIMITS_BODY_BYTES, "8m"),
+            (SETTING_LIMITS_INFLIGHT_BODY_BYTES, "4m"),
+        ][..],
+    ] {
+        let refused = Config::from_layers(
+            build_settings(),
+            NO_DECLARED,
+            Layers::new().with_file(pairs(given)),
+        )
+        .expect_err("a body no request could carry");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains(SETTING_LIMITS_BODY_BYTES)
+                && said.contains(SETTING_LIMITS_INFLIGHT_BODY_BYTES),
+            "{said}"
+        );
+    }
+
+    let equal = config(
+        &[(SETTING_LIMITS_BODY_BYTES, "32m")],
+        &[(SETTING_LIMITS_INFLIGHT_BODY_BYTES, "32m")],
+        &[],
+    );
+    assert_eq!(equal.limits().body_bytes(), 32 * 1024 * 1024);
+    assert_eq!(equal.limits().inflight_body_bytes(), 32 * 1024 * 1024);
+}
+
 /// BUG-0357: a Host id, a fingerprint or an endpoint holding a space or a line break would be read
 /// as more coordinators, endpoints or pins than the file has, so it is refused naming the key.
 #[test]

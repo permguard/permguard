@@ -257,7 +257,7 @@ impl Limits {
         self
     }
 
-    /// Bounds how many bytes one request body may carry.
+    /// Bounds how many body bytes every request in flight carries together.
     pub fn with_inflight_body_bytes(mut self, bytes: usize) -> Self {
         self.inflight_body_bytes = bytes;
         self
@@ -341,7 +341,16 @@ impl Limits {
         self.body_bytes
     }
 
-    /// How many body bytes the surface holds in flight at once: never less than one body.
+    /// The body bound and the bytes in flight, where the first is above the second: what a
+    /// configuration is refused for at start.
+    pub(crate) fn body_past_in_flight(&self) -> Option<(usize, usize)> {
+        (self.body_bytes > self.inflight_body_bytes)
+            .then_some((self.body_bytes, self.inflight_body_bytes))
+    }
+
+    /// How many body bytes the surface holds in flight at once: never less than one body, which a
+    /// plane whose protocol needs a larger one raises above the configured bound
+    /// (`PlaneModule::limits`).
     pub fn inflight_body_bytes(&self) -> usize {
         self.inflight_body_bytes.max(self.body_bytes)
     }

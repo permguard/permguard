@@ -5684,6 +5684,14 @@ impl Config {
                     as usize,
             );
         }
+        if let Some((body, in_flight)) = self.limits.body_past_in_flight() {
+            bail!(
+                "{SETTING_LIMITS_BODY_BYTES} is {body} bytes and \
+                 {SETTING_LIMITS_INFLIGHT_BODY_BYTES}, what every request in flight shares, \
+                 {in_flight}: one body of the most bytes would never fit, so set the second to \
+                 {body} or more"
+            );
+        }
 
         if let Some(value) = settings.get(SETTING_SHUTDOWN_TIMEOUT) {
             self.shutdown_timeout = parse_duration(value)
