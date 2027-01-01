@@ -23,6 +23,7 @@
 //! | [`reporting`]   | the Host's report to its Inventory Plane, else a heartbeat                    |
 //! | [`memberships`] | the member side's pass: sync, shipping and import                             |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
+//! | [`drain`]       | what a Host ships as it stops, and the receipt of a recovery drain            |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
 //! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
 //! | [`tasks`]       | the owner of what a start leaves running, ended on every way out             |
@@ -39,6 +40,7 @@ pub mod checkpoints;
 pub mod composition;
 pub mod credential;
 pub mod dormancy;
+pub mod drain;
 pub mod host;
 pub mod imports;
 pub mod join;

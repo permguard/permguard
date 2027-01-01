@@ -419,7 +419,7 @@ impl Embedded {
                 .with_service(Box::new(Following))
                 // What this Host owes its coordinator is shipped before it stops, or the stop
                 // says it was not: registered after the Plane, so it drains once the Plane did.
-                .with_service(Box::new(permguard_runtime::shipping::EvidenceDrain))
+                .with_service(Box::new(permguard_runtime::drain::EvidenceDrain))
         })
     }
 

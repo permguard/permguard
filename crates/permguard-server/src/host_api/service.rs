@@ -190,7 +190,7 @@ impl Service for OperationsApiService {
                 && context.config().shutdown_recover_drain()
                 && let Some(api) = context.host_handles::<HostApi>()
             {
-                crate::shipping::print_receipt(&api)?;
+                permguard_runtime::drain::print_receipt(&api)?;
             }
             Ok(match (surfaces, shipped) {
                 (Drained::Complete, Drained::Complete) => Drained::Complete,
