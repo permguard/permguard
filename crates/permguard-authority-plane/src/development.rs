@@ -759,11 +759,20 @@ mod tests {
             shared_planes(&config(&runs_here)).expect("read").audit,
             kept
         );
-        assert_eq!(
-            shared_planes(&config(&[])).expect("read").audit,
-            plane("audit-plane/default"),
-            "a name kept for a Plane that does not run here names nobody"
-        );
+        for elsewhere in [
+            vec![],
+            // An address beside `enabled: false` is no listener: the server keeps it dormant.
+            vec![
+                (PlaneSettingKeys::AUDIT.http().addr, "127.0.0.1:9443"),
+                (PlaneSettingKeys::AUDIT.http().enabled, "false"),
+            ],
+        ] {
+            assert_eq!(
+                shared_planes(&config(&elsewhere)).expect("read").audit,
+                plane("audit-plane/default"),
+                "a name kept for a Plane that does not run here names nobody: {elsewhere:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

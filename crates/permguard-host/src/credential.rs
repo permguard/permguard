@@ -355,18 +355,15 @@ pub fn in_development(
 }
 
 /// Whether this process runs the Plane `plane`, its settings `keys`: selected by `runtime.planes`
-/// and given a listener, so not dormant: the hosting [`in_development`] takes.
+/// and not dormant, by the rule every Plane's own `dormant` reads: the hosting
+/// [`in_development`] takes.
 pub fn runs_here(
     config: &Config,
     plane: &str,
     keys: permguard_core::planes::settings::PlaneSettingKeys,
 ) -> bool {
     permguard_core::planes::discovery::plane_enabled(config, plane)
-        && [keys.http().addr, keys.grpc().addr].into_iter().any(|key| {
-            config
-                .setting(key)
-                .is_some_and(|address| !address.trim().is_empty())
-        })
+        && keys.addresses().listening(config)
 }
 
 /// The Host's identifier in development, `…/platform/host/<host_id>`, its name its `host_id`.

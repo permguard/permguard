@@ -367,6 +367,15 @@ inventory:
         Some(&parsed),
     )
     .expect("an Inventory Plane with no listener runs elsewhere");
+    startup_check(
+        &developing(&[
+            (SETTING_AUDIT_PLANE_NAME, "lab-a"),
+            (listening, "127.0.0.1:10443"),
+            (PlaneSettingKeys::INVENTORY.http().enabled, "false"),
+        ]),
+        Some(&parsed),
+    )
+    .expect("an address beside `enabled: false` is no listener, and the server keeps it dormant");
     // A volume of 0.4.4 keeps a name for it all the same, made by the first start.
     let names = dir.join(permguard_host::credential::NAMES);
     std::fs::create_dir_all(&names).expect("the names' directory");
