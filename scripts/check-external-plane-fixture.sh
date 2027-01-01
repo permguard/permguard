@@ -109,6 +109,13 @@ if ! output="$(cargo test --manifest-path "${MANIFEST}" --features test-postgres
     printf 'error: the external server on postgresql-s3 failed\n' >&2
     exit 1
 fi
+# The same here: where no server is named the test passes without serving, so a run of none means
+# that it is no longer there, not that it was skipped.
+if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed'; then
+    printf '%s\n' "${output}" >&2
+    printf 'error: the external server on postgresql-s3 ran no test\n' >&2
+    exit 1
+fi
 if [ -n "${PERMGUARD_TEST_POSTGRES:-}" ] && [ -n "${PERMGUARD_TEST_S3:-}" ]; then
     printf '    its table: kept on PostgreSQL beside the tables of the Host\n'
 else

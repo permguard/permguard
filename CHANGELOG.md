@@ -162,6 +162,8 @@ is cut.
   Of a trail the Audit Plane holds with no seal at all and no security mutation, a settlement now records the last record held, which it did not record before.
   The restore marker and the backups keep their format: a settlement recorded by an earlier version is read as it is, and a trail with no seal then is asked once more, then recorded.
   An earlier version reads what this one records, and stays as strict as it was.
+- **`scripts/check-external-plane-fixture.sh` fails when the test of the external Plane's table did not run.**
+  Before, only its first run was refused when it tested nothing.
 
 ## [0.4.4] - 2026-12-30
 
