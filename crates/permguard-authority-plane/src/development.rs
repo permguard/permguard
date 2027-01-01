@@ -110,9 +110,10 @@ impl SharedPlanes {
 
 /// The Audit and the Inventory Plane as this process's Host names each in development (WP-11,
 /// fresh eyes 1), the same names a development Platform Plane's record must name, which its start
-/// checks: the identifier its stated credential proves, or the name its configuration states or its
-/// volume keeps ([`permguard_host::credential::name_in_development`]); `default`, the shipped name,
-/// for one named nowhere here, run by another process.
+/// checks: the identifier its stated credential proves, the name its configuration states, or the
+/// one the volume keeps for a Plane that runs here
+/// ([`permguard_host::credential::name_in_development`]); `default`, the shipped name, for any other,
+/// run by another process.
 pub fn shared_planes(config: &permguard_core::Config) -> Result<SharedPlanes, String> {
     use permguard_core::planes::settings::PlaneSettingKeys;
     use permguard_host::credential::{self, InDevelopment};
@@ -665,8 +666,8 @@ mod tests {
 
     /// WP-11 (fresh eyes 1): the member identities name the Audit and the Inventory Plane this
     /// process's Host names in development, the same names a development Platform Plane's record
-    /// must name: the name each one's configuration states, or the UUID v7 its volume keeps;
-    /// `default`, the shipped name, only for one named nowhere here.
+    /// must name: the name each one's configuration states, or the UUID v7 its volume keeps when it
+    /// runs here; `default`, the shipped name, for any other.
     #[test]
     fn the_members_name_the_audit_and_inventory_planes_the_host_names() {
         use permguard_core::planes::settings::{
@@ -753,7 +754,16 @@ mod tests {
         let kept = name_in_development(&config(&[]), &AUDIT_PLANE, 1_767_225_600_000, [7; 10])
             .expect("named and kept");
         assert_ne!(kept, plane("audit-plane/default"));
-        assert_eq!(shared_planes(&config(&[])).expect("read").audit, kept);
+        let runs_here = [(PlaneSettingKeys::AUDIT.http().addr, "127.0.0.1:9443")];
+        assert_eq!(
+            shared_planes(&config(&runs_here)).expect("read").audit,
+            kept
+        );
+        assert_eq!(
+            shared_planes(&config(&[])).expect("read").audit,
+            plane("audit-plane/default"),
+            "a name kept for a Plane that does not run here names nobody"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

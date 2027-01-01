@@ -367,6 +367,20 @@ inventory:
         Some(&parsed),
     )
     .expect("an Inventory Plane with no listener runs elsewhere");
+    // A volume of 0.4.4 keeps a name for it all the same, made by the first start.
+    let names = dir.join(permguard_host::credential::NAMES);
+    std::fs::create_dir_all(&names).expect("the names' directory");
+    std::fs::write(
+        names.join("inventory-plane"),
+        "0198a3b4-4af8-7cdf-a862-9ef8d58f9abf\n",
+    )
+    .expect("a kept name");
+    startup_check(
+        &developing(&[(SETTING_AUDIT_PLANE_NAME, "lab-a")]),
+        Some(&parsed),
+    )
+    .expect("a name kept for a Plane that runs elsewhere names nobody");
+    std::fs::remove_dir_all(&names).expect("the kept name is removed");
     let said = startup_check(
         &developing(&[
             (SETTING_AUDIT_PLANE_NAME, "lab-a"),

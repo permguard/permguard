@@ -36,7 +36,8 @@
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
 //! ├── tls/<space>.{pem,key}                 the credential of the Host and of each Plane it runs, when
 //! │                                         none is configured: its one URI SAN its development
-//! │                                         identifier (`permguard_host::credential`)
+//! │                                         identifier (`permguard_host::credential`); none is made
+//! │                                         for a Plane the process does not run
 //! ├── tls/administrator.{pem,key}           beside the Authority Plane's, the person who administers
 //! │                                         it: an identity of `platform` of type `administration`
 //! └── tls/developer.{pem,key}               and the person who develops on it: an identity of
@@ -68,7 +69,7 @@ use tracing::{info, warn};
 
 use permguard_core::identifier::{HostId, PermguardId};
 use permguard_core::{Config, SecretProvider};
-use permguard_host::credential;
+use permguard_host::credential::{self, HostedSpace};
 
 /// The `component` every record of provisioning carries.
 const COMPONENT: &str = "provision";
@@ -130,7 +131,10 @@ impl Volume {
 ///
 /// Called before the configuration is validated, so that validation sees the finished picture and
 /// reports what is still missing in the same terms whether it was generated or supplied.
-pub fn prepare(config: &Config) -> Result<()> {
+///
+/// `planes` are the spaces of the Planes this process runs, which the composition answers: no
+/// other Plane is named or given a credential.
+pub fn prepare(config: &Config, planes: &[HostedSpace]) -> Result<()> {
     let volume = Volume::of(config);
 
     // The volume exists whatever else happens: it is where the server keeps what it keeps, and one
@@ -169,7 +173,7 @@ pub fn prepare(config: &Config) -> Result<()> {
     // Beside certificates the volume holds and provisioning did not make, no credential is
     // made: the start then names the credential each Plane lacks.
     let credentials = if signs_its_own(&volume) {
-        credentials_wanted(config)?
+        credentials_wanted(planes)?
     } else {
         Vec::new()
     };
@@ -178,30 +182,31 @@ pub fn prepare(config: &Config) -> Result<()> {
         let identifier = name_in_development(config, space)?;
         prepare_credential(&volume, space, identifier.as_str())?;
     }
-    // Beside the development Authority Plane, the two people its local authority attests.
-    if credentials.contains(&credential::AUTHORITY_PLANE) {
-        for person in credential::DEVELOPMENT_PEOPLE {
-            let identifier = PermguardId::parse(person.identifier).with_context(|| {
-                format!(
-                    "the development person `{}` is no Permguard ID",
-                    person.identifier
-                )
-            })?;
-            let common_name = identifier.object_id().with_context(|| {
-                format!(
-                    "the development person `{}` names no identity",
-                    person.identifier
-                )
-            })?;
-            attest(
-                &volume,
-                person.development,
-                common_name.as_str(),
-                person.identifier,
-                &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
-                &[],
-            )?;
-        }
+    // The people the local authority attests beside one of them.
+    for person in credentials
+        .iter()
+        .flat_map(|space| space.development_people)
+    {
+        let identifier = PermguardId::parse(person.identifier).with_context(|| {
+            format!(
+                "the development person `{}` is no Permguard ID",
+                person.identifier
+            )
+        })?;
+        let common_name = identifier.object_id().with_context(|| {
+            format!(
+                "the development person `{}` names no identity",
+                person.identifier
+            )
+        })?;
+        attest(
+            &volume,
+            person.development,
+            common_name.as_str(),
+            person.identifier,
+            &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+            &[],
+        )?;
     }
 
     Ok(())
@@ -229,53 +234,16 @@ fn name_in_development(
         .map_err(|error| anyhow::anyhow!(error))
 }
 
-/// The Planes that run in this process with no credential of their own configured: provisioning
-/// makes each one, so it knows its identifier.
-fn credentials_wanted(config: &Config) -> Result<Vec<credential::Space>> {
-    let hosted = |plane: &str| {
-        config
-            .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
-            .is_none_or(|planes| planes.split(',').map(str::trim).any(|named| named == plane))
-    };
-    let mut wanted = Vec::new();
-    for plane in [
-        "platform",
-        "authority",
-        "audit",
-        "control",
-        "data",
-        "inventory",
-    ] {
-        let Some(space) = credential::Space::of_plane(plane) else {
-            continue;
-        };
-        if !hosted(plane) {
-            continue;
-        }
-        let states_one = |config: &Config| -> Result<bool> {
-            Ok(
-                permguard_core::credential::Credential::stated(space.keys, |key| {
-                    config.setting(key)
-                })?
-                .is_some(),
-            )
-        };
-        // A kind whose section is a list runs one space per entry, each read from its own
-        // configuration: a development credential is made only when one of them states none, as
-        // for a section given as a mapping. One every entry's credential replaces is never made,
-        // nor its Plane named.
-        let every_one_stated = match config.plane_instances(plane) {
-            [] => states_one(config)?,
-            instances => {
-                let mut stated = true;
-                for instance in instances {
-                    stated &= states_one(instance)?;
-                }
-                stated
-            }
-        };
-        if !every_one_stated {
-            wanted.push(space);
+/// The spaces of `planes` with no credential of their own configured: provisioning makes each one,
+/// so it knows its identifier. A kind whose section is a list has a space per entry and one
+/// development credential, made when one of them states none.
+fn credentials_wanted(planes: &[HostedSpace]) -> Result<Vec<credential::Space>> {
+    let mut wanted: Vec<credential::Space> = Vec::new();
+    for HostedSpace { space, config } in planes {
+        let stated =
+            permguard_core::credential::Credential::stated(space.keys, |key| config.setting(key))?;
+        if stated.is_none() && !wanted.contains(space) {
+            wanted.push(*space);
         }
     }
     Ok(wanted)
@@ -463,21 +431,8 @@ fn prepare_credential(volume: &Volume, space: &credential::Space, identifier: &s
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ],
-        &[development_name(space.kind)],
+        &[space.development_host],
     )
-}
-
-/// The DNS name of a space's credential in development: `localhost`, but the Audit and the
-/// Inventory Plane's, which the Peer API serves beside the Control Plane's on one listener and
-/// each space that serves there has its own name (APIs), `audit-plane.localhost` and
-/// `inventory-plane.localhost`, loopback names (RFC 6761).
-fn development_name(kind: permguard_core::identifier::Kind) -> &'static str {
-    use permguard_core::identifier::Kind;
-    match kind {
-        Kind::AuditPlane => "audit-plane.localhost",
-        Kind::InventoryPlane => "inventory-plane.localhost",
-        _ => "localhost",
-    }
 }
 
 /// Writes a credential of `identifier`, its one URI SAN, beside the DNS names `names`, signed by

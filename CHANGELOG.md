@@ -164,6 +164,11 @@ is cut.
   An earlier version reads what this one records, and stays as strict as it was.
 - **`scripts/check-external-plane-fixture.sh` fails when the test of the external Plane's table did not run.**
   Before, only its first run was refused when it tested nothing.
+- **A server makes development material only for the Planes it runs.**
+  With `autogenerate` and no `runtime.planes`, a server of one Plane wrote a credential and kept a name for every Plane of Permguard, and on `postgresql-s3`, where no volume keeps a name, it asked for the names of Planes it does not contain: `permguard-control-plane` did not start without `auditPlane.name`.
+  Now the Planes the build carries and the configuration selects get a credential and a name, and no other; one the configuration leaves dormant gets none.
+  What a volume of an earlier version keeps for other Planes stays there and is read no more: no identity is attested for a Plane that does not run on the server.
+  For Rust callers, the function `with_provisioner` takes, and `permguard_std::provision::prepare`, are handed the spaces the process runs, each a `permguard_host::credential::HostedSpace`; `permguard_host::credential::Space` has two fields more, `development_host` and `development_people`.
 
 ## [0.4.4] - 2026-12-30
 

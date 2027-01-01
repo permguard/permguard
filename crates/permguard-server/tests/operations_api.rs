@@ -3022,7 +3022,7 @@ async fn speak_tls(
 async fn the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring() {
     let root = scratch("listener");
     let config = listener_config(&root, "127.0.0.1:0", true);
-    permguard_std::provision::prepare(&config).expect("the material is generated");
+    permguard_std::provision::prepare(&config, &[]).expect("the material is generated");
     config
         .validate()
         .expect("a loopback development listener over plain TLS validates");
@@ -3092,7 +3092,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
 
     let root = scratch("listener-no-facade");
     let configured = listener_config(&root, "127.0.0.1:0", true);
-    permguard_std::provision::prepare(&configured).expect("the material is generated");
+    permguard_std::provision::prepare(&configured, &[]).expect("the material is generated");
     let context = ServerContext::new(identity, &configured, &storage, &audit);
     let refused = OperationsApiService::new()
         .start(&context)
@@ -3117,7 +3117,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
     // for a composition that skipped validation.
     let root = scratch("listener-plain-off-loopback");
     let exposed = listener_config(&root, "0.0.0.0:0", true);
-    permguard_std::provision::prepare(&exposed).expect("the material is generated");
+    permguard_std::provision::prepare(&exposed, &[]).expect("the material is generated");
     let context = ServerContext::new(identity, &exposed, &storage, &audit)
         .with_host_handles(facade("listener-plain-off-loopback-facade"));
     let refused = OperationsApiService::new()

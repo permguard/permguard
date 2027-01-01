@@ -18,6 +18,7 @@ use permguard_core::volume::VolumeConfig;
 use permguard_core::{Config, SecretStore};
 use permguard_host::backend::Shared;
 use permguard_host::composition::{Backend, Declaration};
+use permguard_host::credential::HostedSpace;
 use permguard_host::jobs::Jobs;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::storage::gate;
@@ -131,7 +132,12 @@ impl Composition {
         };
 
         if let Some(provisioner) = &self.provisioner {
-            provisioner(&config).with_context(|| {
+            let planes: Vec<HostedSpace> = self
+                .plane_configs(&config)
+                .into_iter()
+                .map(|(_, space, config)| HostedSpace { space, config })
+                .collect();
+            provisioner(&config, &planes).with_context(|| {
                 format!("preparing the volume at {}", config.working_dir().display())
             })?;
         }
@@ -595,7 +601,7 @@ mod tests {
             (
                 "preparing the volume",
                 host.composition()
-                    .with_provisioner(|_| bail!("no material")),
+                    .with_provisioner(|_, _| bail!("no material")),
             ),
             (
                 "its secrets are not read",

@@ -234,7 +234,8 @@ type ShutdownFactory = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 ///
 /// Runs before validation, so validation sees the finished picture and reports what is still missing
 /// in the same words whether it was generated or supplied.
-type Provisioner = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
+type Provisioner =
+    Box<dyn Fn(&Config, &[permguard_host::credential::HostedSpace]) -> Result<()> + Send + Sync>;
 
 /// Writes the Host's own credential once its identity is open, its name being the `host_id`: the
 /// development provisioning a build that serves registers, so the runtime links none itself.
@@ -378,13 +379,17 @@ impl Composition {
         self
     }
 
-    /// Supplies the step that prepares the volume before anything is validated.
+    /// Supplies the step that prepares the volume before anything is validated. It is handed the
+    /// spaces of the Planes this process runs, each with the configuration it is read from.
     ///
     /// A build that registers none simply never creates anything, which is the right behaviour for
     /// one that is always given its material.
     pub fn with_provisioner<F>(mut self, provisioner: F) -> Self
     where
-        F: Fn(&Config) -> Result<()> + Send + Sync + 'static,
+        F: Fn(&Config, &[permguard_host::credential::HostedSpace]) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
     {
         self.provisioner = Some(Box::new(provisioner));
 

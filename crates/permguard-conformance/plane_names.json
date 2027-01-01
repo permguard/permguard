@@ -1821,14 +1821,14 @@
         "PERMGUARD_CONTROL": 2,
         "PERMGUARD_DATA": 2,
         "PERMGUARD_INVENTORY_PLANE": 2,
-        "audit plane": 8,
+        "audit plane": 9,
         "authority plane": 8,
         "authority_…": 2,
         "control plane": 8,
         "control_…": 2,
         "data plane": 7,
         "data_…": 2,
-        "inventory plane": 8,
+        "inventory plane": 9,
         "platform plane": 8
       }
     },
@@ -1964,21 +1964,6 @@
       "names": {
         "control plane": 1,
         "data plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-std/src/provision.rs",
-      "until": "WP-08",
-      "names": {
-        "\"audit\"": 1,
-        "\"authority\"": 1,
-        "\"control\"": 1,
-        "\"data\"": 1,
-        "\"inventory\"": 1,
-        "\"platform\"": 1,
-        "audit plane": 2,
-        "authority plane": 1,
-        "inventory plane": 2
       }
     },
     {

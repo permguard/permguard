@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 use permguard_core::identifier::HostId;
 use permguard_core::{BuildSettings, Config, Layers};
+use permguard_host::credential::{
+    AUDIT_PLANE, AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, HostedSpace, INVENTORY_PLANE, PLANES,
+    Space,
+};
 use permguard_std::provision::{Volume, prepare};
 
 /// A volume location nothing else is using.
@@ -62,6 +66,17 @@ fn generating(root: &Path, extra: &[(&str, &str)]) -> Config {
     config(&pairs)
 }
 
+/// The spaces of `planes` under `config`, as the composition of a process that runs them answers.
+fn running(config: &Config, planes: &[Space]) -> Vec<HostedSpace> {
+    planes
+        .iter()
+        .map(|space| HostedSpace {
+            space: *space,
+            config: std::sync::Arc::new(config.clone()),
+        })
+        .collect()
+}
+
 #[test]
 fn test_the_volume_is_created_even_when_nothing_may_be_generated() {
     let root = volume("bare");
@@ -70,7 +85,7 @@ fn test_the_volume_is_created_even_when_nothing_may_be_generated() {
         root.to_str().expect("a UTF-8 path"),
     )]);
 
-    prepare(&config).expect("the volume is prepared");
+    prepare(&config, &[]).expect("the volume is prepared");
 
     // The directory is where the server keeps what it keeps; creating it grants no trust. Every
     // Plane keeps its files in its space, which the Host creates: no `data/` (Files on the volume).
@@ -85,7 +100,7 @@ fn test_a_secret_is_generated_when_generation_is_allowed() {
     let root = volume("secret");
     let config = generating(&root, &[]);
 
-    prepare(&config).expect("the volume is prepared");
+    prepare(&config, &[]).expect("the volume is prepared");
 
     let secret = root.join("operations/secrets").join("audit-pseudonym");
     let material = fs::read_to_string(&secret).expect("the secret is there");
@@ -100,8 +115,8 @@ fn test_two_runs_never_produce_the_same_secret() {
     let first = volume("random-a");
     let second = volume("random-b");
 
-    prepare(&generating(&first, &[])).expect("the first volume");
-    prepare(&generating(&second, &[])).expect("the second volume");
+    prepare(&generating(&first, &[]), &[]).expect("the first volume");
+    prepare(&generating(&second, &[]), &[]).expect("the second volume");
 
     assert_ne!(
         fs::read_to_string(first.join("operations/secrets/audit-pseudonym"))
@@ -122,7 +137,7 @@ fn test_what_is_already_there_is_never_overwritten() {
     )
     .expect("writing the secret");
 
-    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    prepare(&generating(&root, &[]), &[]).expect("the volume is prepared");
 
     assert_eq!(
         fs::read_to_string(root.join("operations/secrets/audit-pseudonym"))
@@ -186,20 +201,24 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
         ),
     )
     .expect("the config builds");
-    prepare(&planes).expect("the volume is prepared");
+    prepare(&planes, &running(&planes, &[CONTROL_PLANE, DATA_PLANE]))
+        .expect("the volume is prepared");
     assert!(
         !without.join("tls/server.pem").exists(),
         "nothing asked for TLS"
     );
 
     let with = volume("tls");
-    prepare(&generating(
-        &with,
-        &[
-            ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
-            ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
-        ],
-    ))
+    prepare(
+        &generating(
+            &with,
+            &[
+                ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
+                ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
+            ],
+        ),
+        &[],
+    )
     .expect("the volume is prepared");
 
     for file in ["tls/ca.pem", "tls/server.pem", "tls/server.key"] {
@@ -238,7 +257,9 @@ fn attested(path: &Path) -> (String, (bool, bool)) {
 #[test]
 fn test_the_local_authority_attests_the_administrator_and_the_developer() {
     let root = volume("identities");
-    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    let config = generating(&root, &[]);
+    let planes = running(&config, &[AUTHORITY_PLANE]);
+    prepare(&config, &planes).expect("the volume is prepared");
     let (authority, usage) = attested(&root.join("tls/authority-plane.pem"));
     assert_eq!(usage, (true, true), "a space's: client and server");
     let expected = [
@@ -273,7 +294,7 @@ fn test_the_local_authority_attests_the_administrator_and_the_developer() {
         }
     }
     let made = fs::read(root.join("tls/developer.pem")).expect("the developer reads");
-    prepare(&generating(&root, &[])).expect("prepared again");
+    prepare(&config, &planes).expect("prepared again");
     assert_eq!(
         fs::read(root.join("tls/developer.pem")).expect("the developer reads"),
         made,
@@ -292,7 +313,9 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
         permguard_core::planes::settings::SETTING_DATA_NAME,
         "default",
     )];
-    prepare(&generating(&root, &named)).expect("the volume is prepared");
+    let config = generating(&root, &named);
+    let hosted = [AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE];
+    prepare(&config, &running(&config, &hosted)).expect("the volume is prepared");
     let generated = fs::read_to_string(root.join("operations/state/names/control-plane"))
         .expect("the Control Plane's name is kept");
     let generated = permguard_core::identifier::Name::parse(generated.trim_end()).expect("a name");
@@ -347,7 +370,8 @@ fn test_the_authority_plane_run_here_is_given_a_credential_by_the_local_authorit
         format!("permguard://cluster.local/global/local-region/platform/host/{host_id}")
     );
     let made = fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads");
-    prepare(&generating(&root, &[])).expect("prepared again");
+    let config = generating(&root, &[]);
+    prepare(&config, &running(&config, &hosted)).expect("prepared again");
     assert_eq!(
         fs::read(root.join("tls/authority-plane.pem")).expect("the credential reads"),
         made,
@@ -390,9 +414,15 @@ fn test_a_kind_whose_every_listed_space_states_its_credential_is_given_none_and_
         ]);
         generating(&root, &pairs)
     };
-    let listed = generating(&root, &shared)
-        .with_plane_instances("control", vec![entry("billing"), entry("payments")]);
-    prepare(&listed).expect("the volume is prepared");
+    let listed = |entries: [Config; 2]| {
+        entries
+            .iter()
+            .flat_map(|entry| running(entry, &[CONTROL_PLANE]))
+            .collect::<Vec<_>>()
+    };
+    let config = generating(&root, &shared);
+    prepare(&config, &listed([entry("billing"), entry("payments")]))
+        .expect("the volume is prepared");
     assert!(
         !root.join("tls/control-plane.pem").exists(),
         "no credential made"
@@ -402,11 +432,8 @@ fn test_a_kind_whose_every_listed_space_states_its_credential_is_given_none_and_
         "no Control Plane named"
     );
 
-    let unstated = generating(&root, &shared).with_plane_instances(
-        "control",
-        vec![entry("billing"), generating(&root, &shared)],
-    );
-    let refused = prepare(&unstated).expect_err("an entry with no credential, named nothing");
+    let refused = prepare(&config, &listed([entry("billing"), config.clone()]))
+        .expect_err("an entry with no credential, named nothing");
     assert!(
         format!("{refused:#}").contains("PERMGUARD_CONTROL_NAME is required on `postgresql-s3`"),
         "{refused:#}"
@@ -420,13 +447,16 @@ fn test_half_a_set_of_certificates_is_refused_rather_than_completed() {
     fs::write(root.join("tls/server.pem"), "-----BEGIN CERTIFICATE-----\n").expect("writing");
     fs::write(root.join("tls/server.key"), "-----BEGIN PRIVATE KEY-----\n").expect("writing");
 
-    let error = prepare(&generating(
-        &root,
-        &[
-            ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
-            ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
-        ],
-    ))
+    let error = prepare(
+        &generating(
+            &root,
+            &[
+                ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
+                ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
+            ],
+        ),
+        &[],
+    )
     .expect_err("the set is incomplete");
 
     // Signing a server certificate with an authority that is no longer there verifies against
@@ -447,7 +477,7 @@ fn test_nothing_is_generated_without_permission() {
         ("PERMGUARD_SECRETS_PROVIDER", "directory"),
     ]);
 
-    prepare(&config).expect("the volume is prepared");
+    prepare(&config, &[]).expect("the volume is prepared");
 
     assert!(
         !root.join("operations/secrets/audit-pseudonym").exists(),
@@ -539,7 +569,8 @@ fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
             ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
         ],
     );
-    prepare(&config).expect("the volume is prepared");
+    prepare(&config, &running(&config, &PLANES.map(|(_, space)| space)))
+        .expect("the volume is prepared");
     permguard_std::provision::prepare_host_credential(
         &config,
         HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a Host's id"),
@@ -613,7 +644,8 @@ fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
             ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
         ],
     );
-    prepare(&config).expect("the volume is prepared");
+    prepare(&config, &running(&config, &PLANES.map(|(_, space)| space)))
+        .expect("the volume is prepared");
     permguard_std::provision::prepare_host_credential(
         &config,
         HostId::parse_hyphenated("01a26437-4af8-7cdf-a862-9ef8d58f9abf").expect("a Host's id"),
@@ -655,4 +687,53 @@ fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
             String::from_utf8_lossy(&verified.stderr)
         );
     }
+}
+
+/// A process makes material for the Planes it runs alone: no other Plane is given a credential nor
+/// named on its volume, and on `postgresql-s3`, where a Plane nothing names is refused, it asks for
+/// the names of no other.
+#[test]
+fn only_the_planes_a_process_runs_are_named_and_given_a_credential() {
+    let absent = |root: &Path, planes: &[Space]| {
+        for space in planes {
+            let kind = space.kind.as_str();
+            let (certificate, key) = space.development;
+            for file in [certificate, key, &format!("operations/state/names/{kind}")] {
+                assert!(!root.join(file).exists(), "{file} was made");
+            }
+        }
+    };
+
+    let root = volume("one-plane");
+    let config = generating(&root, &[]);
+    prepare(&config, &running(&config, &[CONTROL_PLANE])).expect("the volume is prepared");
+    assert!(root.join("tls/control-plane.pem").is_file());
+    absent(
+        &root,
+        &[AUTHORITY_PLANE, AUDIT_PLANE, DATA_PLANE, INVENTORY_PLANE],
+    );
+    for person in permguard_host::credential::DEVELOPMENT_PEOPLE {
+        let certificate = person.development.0;
+        assert!(!root.join(certificate).exists(), "{certificate} was made");
+    }
+
+    let root = volume("one-plane-shared");
+    let backend = (
+        permguard_core::config::SETTING_STORAGE_BACKEND,
+        "postgresql-s3",
+    );
+    let name = (
+        permguard_core::planes::settings::SETTING_CONTROL_NAME,
+        "default",
+    );
+    let named = generating(&root, &[backend, name]);
+    prepare(&named, &running(&named, &[CONTROL_PLANE])).expect("only its own name is asked for");
+    absent(&root, &[AUDIT_PLANE, DATA_PLANE, INVENTORY_PLANE]);
+
+    let unnamed = generating(&volume("one-plane-unnamed"), &[backend]);
+    let refused = prepare(&unnamed, &running(&unnamed, &[CONTROL_PLANE])).expect_err("unnamed");
+    assert!(
+        format!("{refused:#}").contains("PERMGUARD_CONTROL_NAME is required on `postgresql-s3`"),
+        "{refused:#}"
+    );
 }

@@ -81,6 +81,12 @@ pub struct Space {
     /// Where provisioning writes its credential in development, below the working directory: the
     /// certificate and the key.
     pub development: (&'static str, &'static str),
+    /// The DNS name of that credential, a loopback one (RFC 6761): `localhost`, but for the two
+    /// Planes the Peer API serves beside the Control Plane's on one listener, where each space has
+    /// its own (`req1-iam-community.md` APIs).
+    pub development_host: &'static str,
+    /// The people provisioning attests beside it in development.
+    pub development_people: &'static [Person],
     /// Its identifier in development, a Plane's that is one per partition and never named; `None`
     /// for the Host, whose name is its `host_id`, and for a Plane that is an instance, whose name
     /// the Host gives it ([`name_in_development`]).
@@ -97,6 +103,8 @@ pub const HOST: Space = Space {
     keys: permguard_core::config::HOST_CREDENTIAL,
     kind: Kind::Host,
     development: ("tls/host.pem", "tls/host.key"),
+    development_host: "localhost",
+    development_people: &[],
     development_identifier: None,
     name: None,
 };
@@ -108,6 +116,8 @@ pub const AUTHORITY_PLANE: Space = Space {
     keys: AUTHORITY_CREDENTIAL,
     kind: Kind::AuthorityPlane,
     development: ("tls/authority-plane.pem", "tls/authority-plane.key"),
+    development_host: "localhost",
+    development_people: &DEVELOPMENT_PEOPLE,
     development_identifier: Some(
         "permguard://cluster.local/global/local-region/platform/authority-plane",
     ),
@@ -121,6 +131,8 @@ pub const CONTROL_PLANE: Space = Space {
     keys: CONTROL_CREDENTIAL,
     kind: Kind::ControlPlane,
     development: ("tls/control-plane.pem", "tls/control-plane.key"),
+    development_host: "localhost",
+    development_people: &[],
     development_identifier: None,
     name: Some(SETTING_CONTROL_NAME),
 };
@@ -132,6 +144,8 @@ pub const DATA_PLANE: Space = Space {
     keys: DATA_CREDENTIAL,
     kind: Kind::DataPlane,
     development: ("tls/data-plane.pem", "tls/data-plane.key"),
+    development_host: "localhost",
+    development_people: &[],
     development_identifier: None,
     name: Some(SETTING_DATA_NAME),
 };
@@ -144,6 +158,8 @@ pub const PLATFORM_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::PLATFORM.credential(),
     kind: Kind::PlatformPlane,
     development: ("tls/platform-plane.pem", "tls/platform-plane.key"),
+    development_host: "localhost",
+    development_people: &[],
     development_identifier: Some(
         "permguard://cluster.local/global/local-region/platform/platform-plane",
     ),
@@ -158,6 +174,8 @@ pub const AUDIT_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.credential(),
     kind: Kind::AuditPlane,
     development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
+    development_host: "audit-plane.localhost",
+    development_people: &[],
     development_identifier: None,
     name: Some(SETTING_AUDIT_PLANE_NAME),
 };
@@ -170,9 +188,19 @@ pub const INVENTORY_PLANE: Space = Space {
     keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.credential(),
     kind: Kind::InventoryPlane,
     development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
+    development_host: "inventory-plane.localhost",
+    development_people: &[],
     development_identifier: None,
     name: Some(SETTING_INVENTORY_PLANE_NAME),
 };
+
+/// A space this process runs, with the configuration its settings are read from: its own of an
+/// entry, where the section of its kind is a list.
+#[derive(Debug, Clone)]
+pub struct HostedSpace {
+    pub space: Space,
+    pub config: std::sync::Arc<Config>,
+}
 
 /// A person the local authority issues a credential to beside the development Authority Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,8 +319,8 @@ pub fn development_identifier(
 pub enum InDevelopment {
     /// Its configuration states its credential, which names it: not provisioning's to name.
     Stated,
-    /// The name its configuration states or its volume keeps, the one provisioning writes into its
-    /// development credential.
+    /// The name its configuration states or, for a Plane that runs here, its volume keeps: the one
+    /// provisioning writes into its development credential.
     Named(PermguardId),
     /// Run here with no credential and no name: provisioning generates its name, a UUID v7, at
     /// this start, so nothing can name it before.
@@ -312,6 +340,12 @@ pub fn in_development(
 ) -> Result<InDevelopment, String> {
     if stated(config, space)?.is_some() {
         return Ok(InDevelopment::Stated);
+    }
+    // A name the volume alone keeps is the one of the Plane that runs here. Up to 0.4.4 every
+    // process kept one for each Plane there is, and no other Plane is known by it.
+    let elsewhere = !hosted && space.name.is_some() && stated_name(config, space)?.is_none();
+    if elsewhere {
+        return Ok(InDevelopment::Elsewhere);
     }
     Ok(match development_identifier(config, space)? {
         Some(identifier) => InDevelopment::Named(identifier),

@@ -229,13 +229,17 @@ impl App {
         self
     }
 
-    /// Supplies the step that prepares the volume before anything is validated.
+    /// Supplies the step that prepares the volume before anything is validated. It is handed the
+    /// spaces of the Planes this process runs, each with the configuration it is read from.
     ///
     /// A build that registers none simply never creates anything, which is the right behaviour for
     /// one that is always given its material.
     pub fn with_provisioner<F>(mut self, provisioner: F) -> Self
     where
-        F: Fn(&Config) -> Result<()> + Send + Sync + 'static,
+        F: Fn(&Config, &[permguard_host::credential::HostedSpace]) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
     {
         self.composition = self.composition.with_provisioner(provisioner);
 
