@@ -495,8 +495,9 @@ pub enum MutationError<E> {
     Indeterminate(E),
     /// The journal could not be written before anything was applied: nothing was.
     Unavailable(String),
-    /// A backup barrier holds new mutations (WP-7.8): nothing was applied, and the same request
-    /// succeeds once the backup is finalized or aborted.
+    /// New mutations are held: by a backup barrier (WP-7.8), a backend that does not answer, or
+    /// the work this one's turn follows ([`Engine::in_turn`]). Nothing was applied, and the same
+    /// request succeeds once what holds them ended.
     Quiesced(String),
 }
 
@@ -579,6 +580,15 @@ pub trait Engine: Send + Sync {
 
     /// The gate of the subsystem `name`, one per name for the life of the engine.
     fn subsystem(&self, name: &str) -> Subsystem;
+
+    /// This engine, each of its operations first waiting for its turn at `table`, alone, before
+    /// it reads anything: what the operation then checks and applies on is what the units that
+    /// hold a turn there beside each other committed, and they wait for it. The turn ends with
+    /// the operation's unit of work, however that ends. `Err` from an engine whose units of work
+    /// wait at no table.
+    fn in_turn(&self, table: &'static str) -> Result<Arc<dyn Engine>, String> {
+        Err(format!("this engine gives no turn at `{table}`"))
+    }
 
     /// Whether a backup barrier holds new mutations now. An engine of a backend with no volume
     /// has no barrier, and answers that none holds.

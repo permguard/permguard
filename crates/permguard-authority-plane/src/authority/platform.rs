@@ -7,7 +7,7 @@
 //! | Part           | Rule                                                                         |
 //! | -------------- | ---------------------------------------------------------------------------- |
 //! | when           | at every document the Host reads, by every replica: the first that reads a new one records it, the others find it recorded |
-//! | the row        | written in one transaction that takes the tokens' revision row exclusively, so no token issued beside it reads the state before, from the active Plane its state holds ([`crate::successions::plan`]) |
+//! | the row        | written in one change made in its turn among the tokens ([`crate::issuing`]), so no token issued beside it reads the state before, from the active Plane its state holds ([`crate::successions::plan`]) |
 //! | a restore      | the document read by this process after the volume's restore recorded, which lets tokens toward an Audit or Inventory Plane be issued again |
 //! | audit          | every row a security mutation: the space's next `security_seq`, its record whole in the platform's trail |
 

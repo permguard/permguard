@@ -268,7 +268,7 @@ impl Authority {
         if by_assertion {
             self.assertion_type(request)?;
         }
-        // What costs is checked before the row is taken, once.
+        // What costs is checked before the issue takes its turn, once.
         self.precheck(&presented, now)?;
         let issued = self
             .issuing

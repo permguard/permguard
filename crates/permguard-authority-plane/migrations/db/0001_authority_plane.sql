@@ -4,6 +4,9 @@ CREATE TABLE permguard_authority_revisions (
     revision bigint NOT NULL CHECK (revision >= 0),
     PRIMARY KEY (plane_id, store)
 );
+CREATE TABLE permguard_authority_issuing (
+    never boolean NOT NULL CHECK (false)
+);
 CREATE TABLE permguard_authority_tenant_revisions (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
     store text NOT NULL,

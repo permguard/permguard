@@ -32,7 +32,22 @@ use crate::state::postgres::PostgresTable;
 use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
+// Each marked as this file is, which is how the checks that read the sources know test code.
+#[cfg(test)]
 mod certificates;
+#[cfg(test)]
+mod turns;
+
+/// An issue under way, as another replica's: its turn beside the others, held until it is dropped.
+pub(crate) fn issue_under_way(
+    database: &permguard_postgres::Database,
+) -> Arc<permguard_postgres::Unit> {
+    database
+        .begin_in_turn(permguard_postgres::database::Turn::side_by_side(
+            crate::issuing::TABLE,
+        ))
+        .expect("the turn of an issue")
+}
 
 /// Waits until `many` sessions of the server wait for what the unit `held` holds.
 pub(crate) fn waiting_for(
@@ -61,6 +76,31 @@ pub(crate) fn waiting_for(
         assert!(
             started.elapsed() < std::time::Duration::from_secs(120),
             "{waiting} of {many} sessions wait"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How many sessions of the server wait for their turn among the tokens.
+pub(crate) fn turns_awaited(database: &permguard_postgres::Database) -> i64 {
+    database
+        .write(|unit| {
+            unit.query_one(
+                "SELECT count(*) FROM pg_locks WHERE relation = $1::text::regclass AND NOT granted",
+                &[&crate::issuing::TABLE],
+            )
+            .map(|row| row.get::<_, i64>(0))
+        })
+        .expect("the locks read")
+}
+
+/// Waits until a session of the server waits for its turn among the tokens.
+pub(crate) fn waiting_a_turn(database: &permguard_postgres::Database) {
+    let started = std::time::Instant::now();
+    while turns_awaited(database) == 0 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "no session waits for its turn"
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -1353,8 +1393,8 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
 /// Authority Plane replicas issue tokens concurrently while what they issue changes): two
 /// replicas, each with a pool of its own over one database, issue side by side, and a change that
 /// alters what `/token` issues orders against every issue. Many issues run at once on both, each
-/// drawing its own list entry. While a transaction holds the tokens' revision row in share mode,
-/// as an issue under way does, both replicas still issue, so no issue waits for another; an
+/// drawing its own list entry. While a transaction holds its turn beside the others, as an issue
+/// under way does, both replicas still issue, so no issue waits for another; an
 /// identity suspended on one replica waits for it, and once it commits no token either replica
 /// issued for the identity, before it or beside it, is left valid, and neither issues one again.
 #[test]
@@ -1440,14 +1480,8 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     entries.dedup();
     assert_eq!(entries.len(), 12, "no list entry drawn twice");
 
-    // An issue under way, as a third replica's: the row held in share mode until it ends.
-    let held = first.begin().expect("a unit of work");
-    held.execute(
-        "SELECT revision FROM permguard_authority_revisions
-         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
-        &[&crate::state::postgres::space(&first).as_bytes().as_slice()],
-    )
-    .expect("the row held in share mode");
+    // An issue under way, as a third replica's: its turn held until it ends.
+    let held = issue_under_way(&first);
     std::thread::scope(|scope| {
         // Both replicas issue beside it: no issue waits for another.
         let (beside, issued_beside) = mpsc::channel();

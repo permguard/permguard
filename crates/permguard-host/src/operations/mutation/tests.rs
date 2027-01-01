@@ -1145,6 +1145,22 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// An engine whose units of work wait at no table says so when it is asked for a turn: a change
+/// that must follow others is then never made as if it did.
+#[test]
+fn an_engine_of_a_volume_gives_no_turn_at_a_table() {
+    let root = scratch("turn");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = Arc::new(open(&volume, &Arc::new(Trail::default()), &time));
+    let refused = crate::composition::MutationHandle::new(engine, "ledger").in_turn("turns");
+    assert_eq!(
+        refused.expect_err("no turn"),
+        "this engine gives no turn at `turns`"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Decision E26: the operations of one subsystem apply one at a time, a read made consistent
 /// with them waits for the one applying, and an operation of no subsystem waits for none.
 #[test]

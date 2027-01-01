@@ -1500,6 +1500,7 @@ sections:
       - crates/permguard-postgres/tests/silence.rs::an_address_that_does_not_answer_leaves_the_next_its_share
       - crates/permguard-postgres/tests/silence.rs::a_statement_of_this_crate_s_own_is_answered_within_the_wait
       - crates/permguard-postgres/tests/silence.rs::a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent
+      - crates/permguard-postgres/tests/silence.rs::a_database_that_goes_silent_while_a_turn_is_waited_for_is_told_as_silent
       - crates/permguard-postgres/tests/silence.rs::a_unit_rolled_back_on_a_silent_connection_gives_its_place_back
       - crates/permguard-postgres/tests/silence.rs::a_listener_on_a_silent_database_tells_it_and_stops
       - crates/permguard-postgres/tests/silence.rs::a_server_that_refuses_tls_is_never_spoken_to_in_the_clear

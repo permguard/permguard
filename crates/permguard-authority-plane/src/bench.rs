@@ -111,7 +111,7 @@ struct Pausing {
 }
 
 impl Pausing {
-    /// How long a held read waits to be let go before it goes on by itself: under the row the
+    /// How long a held read waits to be let go before it goes on by itself: in its turn the
     /// change that would let it go waits for the issue, so the issue goes on alone.
     const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -124,7 +124,7 @@ impl Pausing {
         }
     }
 
-    /// Holds the next covering read: the issue's admission, under the row.
+    /// Holds the next covering read: the issue's admission, in its turn.
     fn arm(&self) {
         self.armed.store(1, Ordering::SeqCst);
     }
@@ -2856,9 +2856,8 @@ fn a_change_that_leaves_no_proved_administrator_is_refused() {
 }
 
 /// SEC-044, and an identity's change and its tokens as one step: a token's issue reads its
-/// identity under the tokens' revision row, and before the token is written the identity is
-/// suspended. The suspension takes the row exclusively, so it waits for the issue, then revokes
-/// the token it wrote: no token of a suspended identity is left valid.
+/// identity in its turn, and before the token is written the identity is suspended. The suspension
+/// is made in a turn alone, so it waits for the issue, then revokes the token it wrote: no token of a suspended identity is left valid.
 #[test]
 fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
     let bench = bench("gate");
@@ -2869,7 +2868,7 @@ fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
     std::thread::scope(|scope| {
         bench.identities.arm();
         let issuing = scope.spawn(|| bench.authority.issue_token(&asked, "192.0.2.1"));
-        // The issue has read the identity, active, under the row, and holds there.
+        // The issue has read the identity, active, in its turn, and holds there.
         bench.identities.wait_reached();
         let suspending = scope.spawn(|| {
             bench.authority.set_identity_state(

@@ -825,6 +825,12 @@ impl Authority {
             .unwrap_or_default();
         let kinds =
             crate::identity_sources::kinds::served(&parts.kinds).map_err(TokenError::Invalid)?;
+        // Every change is made in its turn among the tokens, whatever its domain.
+        let mutations = parts
+            .mutations
+            .map(|handle| parts.issuing.ordering(handle))
+            .transpose()
+            .map_err(TokenError::Invalid)?;
         Ok(Self {
             kinds,
             inherited,
@@ -850,7 +856,7 @@ impl Authority {
             timing: ListTiming::of(parts.profile),
             profile: parts.profile,
             authorization: parts.authorization,
-            mutations: parts.mutations,
+            mutations,
             audit: parts.audit,
             trust: parts.trust,
             time: parts.time,
@@ -1594,7 +1600,7 @@ impl Authority {
         request: &R,
         target: &str,
         check: impl FnMut() -> Result<(), ChangeError>,
-        mut apply: impl FnMut(&Applying<'_>) -> Result<Applied<T>, Failure<ChangeError>>,
+        apply: impl FnMut(&Applying<'_>) -> Result<Applied<T>, Failure<ChangeError>>,
         rebuild: impl FnOnce(String) -> Result<T, Refusal>,
     ) -> Result<(T, bool), Refusal>
     where
@@ -1631,12 +1637,7 @@ impl Authority {
                     target: Some(target.to_owned()),
                 },
                 check,
-                |applying| {
-                    self.issuing
-                        .raise()
-                        .map_err(|error| Failure::Indeterminate(ChangeError::Unavailable(error)))?;
-                    apply(applying)
-                },
+                apply,
             )
             .map_err(mutation_refusal)?;
         drop(exclusive);

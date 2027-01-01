@@ -17,6 +17,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use permguard_host_postgres::time::PostgresClockMark;
+use permguard_postgres::database::Turn;
 use permguard_postgres::lease::{self, Lost};
 use permguard_postgres::{Config, Database, DbError, Failure, Tls};
 
@@ -1235,5 +1236,189 @@ fn a_scope_another_holds_is_refused_after_its_wait_under_a_shorter_request_bound
     assert!(
         waited >= Duration::from_millis(900),
         "the scope was waited for its whole wait, not the request's bound: {waited:?}"
+    );
+}
+
+/// The turns of the tests: a table that holds no row, and one of marks the units write and count.
+fn turns(database: &Database) {
+    database
+        .write(|unit| {
+            unit.batch_execute("CREATE TABLE turns (); CREATE TABLE marks (mark integer NOT NULL)")
+        })
+        .expect("the tables");
+}
+
+const BESIDE: Turn = Turn::side_by_side("turns");
+const ALONE: Turn = Turn::alone("turns");
+
+/// How many sessions wait for their turn.
+fn waiting(database: &Database) -> i64 {
+    database
+        .write(|unit| {
+            Ok(unit
+                .query_one(
+                    "SELECT count(*) FROM pg_locks
+                     WHERE relation = 'turns'::regclass AND NOT granted",
+                    &[],
+                )?
+                .get(0))
+        })
+        .expect("the locks read")
+}
+
+fn until_waiting(database: &Database, many: i64) {
+    let started = std::time::Instant::now();
+    while waiting(database) < many {
+        assert!(started.elapsed() < Duration::from_secs(60), "none waits");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// D-047: a unit alone reads after its wait, so what the unit it waited for committed is in its
+/// snapshot and it is not run again. Units side by side run together, and one asked after the
+/// unit alone runs after it, and reads what it wrote.
+#[test]
+fn a_unit_in_its_turn_reads_what_it_waited_for_and_is_not_passed_over() {
+    let Some(server) = server("a_unit_in_its_turn_reads_what_it_waited_for_and_is_not_passed_over")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    turns(database);
+    let counted = |turn: Turn, runs: &AtomicUsize| {
+        database
+            .transaction_in_turn::<i64, ()>(turn, |unit| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let read: i64 = unit.query_one("SELECT count(*) FROM marks", &[])?.get(0);
+                unit.execute("INSERT INTO marks VALUES ($1)", &[&(read as i32)])?;
+                Ok(read)
+            })
+            .expect("the database answered")
+            .expect("counted")
+    };
+    let (alone, after) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let held = database.begin_in_turn(BESIDE).expect("a turn");
+    drop(database.begin_in_turn(BESIDE).expect("another beside it"));
+    std::thread::scope(|scope| {
+        let change = scope.spawn(|| counted(ALONE, &alone));
+        until_waiting(database, 1);
+        let later = scope.spawn(|| counted(BESIDE, &after));
+        until_waiting(database, 2);
+        held.execute("INSERT INTO marks VALUES (-1)", &[])
+            .expect("written");
+        held.commit().expect("committed");
+        drop(held);
+        assert_eq!(change.join().expect("ended"), 1, "what it waited for");
+        assert_eq!(later.join().expect("ended"), 2, "and what came before it");
+    });
+    assert_eq!(
+        (alone.into_inner(), after.into_inner()),
+        (1, 1),
+        "neither was run again"
+    );
+}
+
+/// D-047: a turn is given back by whatever ends its unit: a refusal, and a session the server
+/// ended, with nothing to clean.
+#[test]
+fn a_turn_is_given_back_when_its_unit_ends_however_it_ends() {
+    let Some(server) = server("a_turn_is_given_back_when_its_unit_ends_however_it_ends") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    turns(database);
+    let refused =
+        database.transaction_in_turn::<(), &str>(ALONE, |_| Err(Failure::Refused("not this time")));
+    assert_eq!(
+        refused.expect("the database answered"),
+        Err("not this time")
+    );
+    let held = database.begin_in_turn(ALONE).expect("given back");
+    let session: i32 = held
+        .query_one("SELECT pg_backend_pid()", &[])
+        .expect("read")
+        .get(0);
+    std::thread::scope(|scope| {
+        let next = scope.spawn(|| database.begin_in_turn(ALONE).map(drop));
+        until_waiting(database, 1);
+        database
+            .write(|unit| unit.execute("SELECT pg_terminate_backend($1)", &[&session]))
+            .expect("the session is ended");
+        next.join().expect("ended").expect("the next turn");
+    });
+}
+
+/// D-047: a turn is waited for as a scope is, and for half of a request's bound at most, so the
+/// refusal is the turn's and comes before the request ends; the work is not run, and is not tried
+/// again. Once it is given, the work's own statements wait as any statement does, within the
+/// request's bound. Inside a unit no turn is taken.
+#[test]
+fn a_turn_not_given_in_time_is_refused_and_bounds_nothing_after_it() {
+    let Some(server) = server("a_turn_not_given_in_time_is_refused_and_bounds_nothing_after_it")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    turns(&scratch.database);
+    let waiting = Database::connect(Config {
+        scope_wait: Duration::from_secs(1),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("another instance connects");
+    let ran = AtomicUsize::new(0);
+    let asked = |bound: Option<Duration>| {
+        let asked = || {
+            waiting.transaction_in_turn::<_, ()>(ALONE, |unit| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Ok((
+                    shown(unit, "statement_timeout")?,
+                    shown(unit, "lock_timeout")?,
+                ))
+            })
+        };
+        let started = std::time::Instant::now();
+        let answer = match bound {
+            Some(bound) => permguard_core::statement_bound::within(bound, asked),
+            None => asked(),
+        };
+        (answer, started.elapsed())
+    };
+    let held = scratch.database.begin_in_turn(BESIDE).expect("a turn");
+    for (bound, wait) in [
+        (None, Duration::from_secs(1)),
+        (Some(Duration::from_secs(1)), Duration::from_millis(500)),
+        (Some(Duration::from_secs(30)), Duration::from_secs(1)),
+    ] {
+        let (refused, took) = asked(bound);
+        let Err(DbError::NoTurn { turn, waited }) = refused else {
+            panic!("no turn, no answer: {refused:?}");
+        };
+        assert_eq!((turn, waited), (ALONE, wait));
+        assert!(
+            took >= wait && took < wait + Duration::from_secs(10),
+            "{took:?}"
+        );
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the work is not run");
+    drop(held);
+    let (given, _) = asked(Some(Duration::from_secs(30)));
+    assert_eq!(
+        given.expect("the database answered"),
+        Ok(("30s".to_owned(), "0".to_owned()))
+    );
+
+    let inside = waiting
+        .transaction::<_, ()>(|_| {
+            Ok(waiting
+                .transaction_in_turn::<(), ()>(ALONE, |_| Ok(()))
+                .map_err(|error| error.to_string()))
+        })
+        .expect("the database answered")
+        .expect("read");
+    assert!(
+        inside.is_err_and(|why| why.contains("not taken inside a unit")),
+        "a turn is the first thing of its own unit"
     );
 }

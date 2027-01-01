@@ -39,11 +39,10 @@ impl From<DbError> for StateError {
     }
 }
 
-/// Every store of the Authority Plane's space that keeps a revision row: its tokens, the issuing
-/// row every token takes, and each table of its state.
-const REVISED: [&str; 9] = [
+/// Every store of the Authority Plane's space that keeps a revision row: its tokens, and each
+/// table of its state.
+const REVISED: [&str; 8] = [
     "tokens",
-    "issuing",
     layout::IDENTITY_SOURCES,
     layout::IDENTITIES,
     crate::identities::MOVES,
@@ -57,9 +56,8 @@ const REVISED: [&str; 9] = [
 const TENANT_TABLES: [&str; 2] = [layout::tables::IDENTITY_SOURCES, layout::tables::IDENTITIES];
 
 /// Makes the revision rows of the Authority Plane's space `plane`, each at nothing, where the
-/// space has none yet: what its stores raise, and what every token and every change of what
-/// `/token` issues meet on. Run before any store of the space is used; run again, it changes
-/// nothing.
+/// space has none yet: what its stores raise. Run before any store of the space is used; run
+/// again, it changes nothing.
 pub fn open_space(database: &Database, plane: &PlaneId) -> Result<(), DbError> {
     let stores: Vec<&str> = REVISED.to_vec();
     database.write(|unit| {

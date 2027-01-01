@@ -141,7 +141,7 @@ impl Beside {
 }
 
 /// SEC-008: a CRL written on one replica while the other gives the certificate its first token
-/// waits for it, denies its key and ends the token.
+/// waits for it, reads the certificate that token was given on, denies its key and ends the token.
 #[test]
 fn sec_008_a_crl_on_one_replica_ends_what_another_issues_beside_it_on_postgresql() {
     let Some(beside) = Beside::new(
@@ -149,23 +149,20 @@ fn sec_008_a_crl_on_one_replica_ends_what_another_issues_beside_it_on_postgresql
     ) else {
         return;
     };
-    // An issue under way, as a third replica's: the row held in share mode until it ends.
+    // No token is written until this ends: the issue stops there, past the certificate it records.
     let held = beside.third.begin().expect("a unit of work");
-    held.execute(
-        "SELECT revision FROM permguard_authority_revisions
-         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
-        &[&crate::state::postgres::space(&beside.third)
-            .as_bytes()
-            .as_slice()],
-    )
-    .expect("the row held in share mode");
+    held.batch_execute("LOCK TABLE permguard_authority_tokens IN SHARE MODE")
+        .expect("the table held");
     std::thread::scope(|scope| {
-        let change = scope.spawn(|| beside.revoke(&beside.replicas[1]));
+        let issue = scope.spawn(|| beside.issue(&beside.replicas[0]));
         waiting_for(&beside.third, &held, 1);
-        // The change is under way, and waits; the other replica does not wait for it to end.
-        beside.issue(&beside.replicas[0]).expect("the first token");
-        assert_eq!(beside.state(), (0, 1));
+        let change = scope.spawn(|| beside.revoke(&beside.replicas[1]));
+        waiting_a_turn(&beside.third);
         drop(held);
+        issue
+            .join()
+            .expect("the issue ends")
+            .expect("the first token");
         change.join().expect("the change ends").expect("written");
     });
     assert_eq!(beside.state(), (1, 0), "the key denied, the token ended");

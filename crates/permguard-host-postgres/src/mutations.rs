@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! BEGIN
+//!   its turn, when the domain's operations take one: waited for before anything is read
 //!   the answer a retry learns, when the request id was applied inside the window
 //!   the caller's validation
 //!   the backup barrier: its scope held shared to the commit, refused while a backup holds it
@@ -54,7 +55,9 @@ use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::crash;
 use permguard_postgres::SqlState;
 
-use permguard_postgres::database::{ATTEMPTS, Database, OPTIMISTIC, SqlError, Unit, again, pause};
+use permguard_postgres::database::{
+    ATTEMPTS, Database, DbError, OPTIMISTIC, SqlError, Turn, Unit, again, pause,
+};
 
 /// How long an applied answer is kept for a retry: the file engine's window.
 pub const WINDOW: Duration = permguard_host::operations::mutation::WINDOW;
@@ -131,6 +134,8 @@ pub struct PostgresMutations {
     /// Where the intent records of the operations this engine committed last were written: what
     /// a receipt names, as on a volume (BUG-0095).
     intents: Arc<Mutex<RecentIntents>>,
+    /// What each attempt waits for before it reads anything ([`Engine::in_turn`]).
+    turn: Option<Turn>,
 }
 
 impl std::fmt::Debug for PostgresMutations {
@@ -144,6 +149,15 @@ impl std::fmt::Debug for PostgresMutations {
 
 fn unavailable(error: impl std::fmt::Display) -> Stopped {
     Stopped::Unavailable(error.to_string())
+}
+
+/// An attempt that did not begin: one whose turn was not given in time is asked again by the
+/// caller, which holds the same answer as under a backup barrier.
+fn not_begun(error: DbError) -> Stopped {
+    match error {
+        DbError::NoTurn { .. } => Stopped::Quiesced(error.to_string()),
+        error => unavailable(error),
+    }
 }
 
 fn kind(initiator: &Initiator) -> (&'static str, &str) {
@@ -225,6 +239,7 @@ impl PostgresMutations {
             projection,
             outage: permguard_host::backend::Outage::default(),
             intents: Arc::default(),
+            turn: None,
         }
     }
 
@@ -283,7 +298,11 @@ impl PostgresMutations {
         check: &mut dyn FnMut() -> bool,
         apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
     ) -> Result<Ended, Attempted> {
-        let unit = self.database.begin().map_err(unavailable)?;
+        let unit = match self.turn {
+            Some(turn) => self.database.begin_in_turn(turn),
+            None => self.database.begin(),
+        }
+        .map_err(not_begun)?;
         if !queued {
             let shared: bool = unit
                 .query_one(
@@ -667,6 +686,13 @@ impl Engine for PostgresMutations {
 
     fn subsystem(&self, name: &str) -> Subsystem {
         crate::gate::PostgresGate::subsystem(self.database.clone(), name)
+    }
+
+    fn in_turn(&self, table: &'static str) -> Result<Arc<dyn Engine>, String> {
+        Ok(Arc::new(Self {
+            turn: Some(Turn::alone(table)),
+            ..self.clone()
+        }))
     }
 
     /// Whether a backup barrier holds now, on any instance: read from the database, never kept,

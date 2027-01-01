@@ -1,29 +1,44 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The tokens' revision row (`req1-iam-community.md` Identities and permissions): every token is
-//! issued in a transaction that first takes it in share mode, then reads the identities, their
-//! assignments and the Identity Sources; every change that can alter what `/token` issues takes it
-//! exclusively and raises it.
-//! So tokens are issued side by side, a change waits for the issues under way and they for it,
-//! and a token is issued before a change, and revoked by it, or after it, under the new state.
+//! The order of the tokens and of what changes them (`req1-iam-community.md` Identities and
+//! permissions, SEC-044): every token is issued in a turn beside the others, in which it reads the
+//! identities, their assignments and the Identity Sources; every change that can alter what
+//! `/token` issues is made in a turn alone.
+//! So tokens are issued side by side, a change waits for the issues under way and those asked
+//! after it wait for the change, and a token is issued before a change, and revoked by it, or
+//! after it, under the new state.
 //!
-//! | Backend      | Share                                         | Exclusive                                  |
-//! | ------------ | --------------------------------------------- | ------------------------------------------ |
-//! | a volume     | a read lock of the process, its one writer    | the write lock, around the whole change    |
-//! | PostgreSQL   | `FOR SHARE` on the row, first in the token's serializable transaction | the row raised in the change's transaction |
+//! | Backend    | The turn of an issue                   | The turn of a change                             |
+//! | ---------- | -------------------------------------- | ------------------------------------------------ |
+//! | a volume   | a read lock of the process, its writer | the write lock, around the whole change          |
+//! | PostgreSQL | [`TABLE`] locked in `ROW SHARE` mode   | [`TABLE`] locked in `EXCLUSIVE` mode             |
+//!
+//! On PostgreSQL both locks are the first statement of their transaction and read nothing
+//! ([`permguard_postgres::database::Turn`]): a change reads what the issues it waited for
+//! committed, so it is made once, and the turns are given in the order they are asked, so tokens
+//! asked without a pause never pass it over. The transaction's end gives the turn back, a lost
+//! connection's too. A turn not given in time is refused, and nothing is read or written.
+//!
+//! [`TABLE`] holds no row and nothing else locks it. It is the database's, so the Authority
+//! Planes of two spaces in one database take their turns together.
 
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
+use permguard_host::composition::MutationHandle;
 use permguard_host_core::ids::PlaneId;
+use permguard_postgres::database::Turn;
 use permguard_postgres::{Database, Failure};
 
-/// The row every issue and every change of what `/token` issues meet on.
+/// The table every issue and every change take their turn at, on a shared database.
+pub const TABLE: &str = "permguard_authority_issuing";
+
+/// Where every issue and every change of what `/token` issues meet.
 pub enum Issuing {
     /// A volume: one writer, so a lock of the process orders them.
     Volume(RwLock<()>),
-    /// A shared database: the row `issuing` of `permguard_authority_revisions` of the Authority
-    /// Plane's space.
+    /// A shared database: [`TABLE`] orders them, whatever the instance. The Authority Plane's
+    /// space is named for [`Self::alone`].
     Database(Database, PlaneId),
 }
 
@@ -36,49 +51,54 @@ impl std::fmt::Debug for Issuing {
     }
 }
 
-/// What a change holds of the row on a volume until it ends; nothing on a database, where the
-/// row is the change's transaction's.
+/// The turn of a change on a volume, held until this is dropped; nothing on a database, where the
+/// turn is the change's transaction's.
 pub struct Exclusive<'a> {
     _held: Option<RwLockWriteGuard<'a, ()>>,
 }
 
 impl Issuing {
-    /// The row of a volume.
+    /// The order of a volume.
     pub fn volume() -> Self {
         Self::Volume(RwLock::new(()))
     }
 
-    /// Runs `issue` holding the row in share mode: beside every other issue, never beside a
-    /// change. On a database `issue` runs in one serializable transaction, its stores' reads and
-    /// writes in it, and runs again when the database could not serialize it; its refusal keeps
-    /// nothing. `Err` when the database did not answer.
+    /// Runs `issue` in a turn beside every other issue, never beside a change. On a database
+    /// `issue` runs in one serializable transaction, its stores' reads and writes in it, and runs
+    /// again when the database could not serialize it; its refusal keeps nothing. `Err` when the
+    /// database did not answer, or did not give the turn in time.
     pub fn share<T, E>(&self, issue: impl Fn() -> Result<T, E>) -> Result<Result<T, E>, String> {
         match self {
             Self::Volume(lock) => {
                 let _shared = lock.read().unwrap_or_else(PoisonError::into_inner);
                 Ok(issue())
             }
-            Self::Database(database, plane) => database
-                .transaction(|unit| {
-                    unit.execute(
-                        "SELECT revision FROM permguard_authority_revisions
-                         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
-                        &[&plane.as_bytes().as_slice()],
-                    )?;
+            Self::Database(database, _) => database
+                .transaction_in_turn(Turn::side_by_side(TABLE), |_| {
                     issue().map_err(Failure::Refused)
                 })
                 .map_err(|error| error.to_string()),
         }
     }
 
-    /// Takes the row exclusively for a change about to run: on a volume until the answer is
-    /// dropped, around the whole change.
+    /// Takes the turn of a change about to run, on a volume: held until the answer is dropped,
+    /// around the whole change. On a database [`Self::ordering`] gave it to the change's handle.
     pub fn exclusive(&self) -> Exclusive<'_> {
         match self {
             Self::Volume(lock) => Exclusive {
                 _held: Some(lock.write().unwrap_or_else(PoisonError::into_inner)),
             },
             Self::Database(..) => Exclusive { _held: None },
+        }
+    }
+
+    /// `changes`, each operation run on it made in a turn alone: on a database the first thing its
+    /// transaction takes, on a volume [`Self::exclusive`]'s. `Err` when its engine gives no turn
+    /// on a database: a change would be made beside the tokens.
+    pub fn ordering(&self, changes: MutationHandle) -> Result<MutationHandle, String> {
+        match self {
+            Self::Volume(_) => Ok(changes),
+            Self::Database(..) => changes.in_turn(TABLE),
         }
     }
 
@@ -102,25 +122,6 @@ impl Issuing {
                 .map_err(|error| error.to_string()),
         }
     }
-
-    /// Raises the row inside the change's own transaction, on a database: the change then waits
-    /// for every issue under way, and every issue after it reads what it committed. Nothing on a
-    /// volume, where [`Self::exclusive`] holds it.
-    pub fn raise(&self) -> Result<(), String> {
-        match self {
-            Self::Volume(_) => Ok(()),
-            Self::Database(database, plane) => database
-                .write(|unit| {
-                    unit.execute(
-                        "UPDATE permguard_authority_revisions SET revision = revision + 1
-                         WHERE plane_id = $1 AND store = 'issuing'",
-                        &[&plane.as_bytes().as_slice()],
-                    )
-                    .map(|_| ())
-                })
-                .map_err(|error| error.to_string()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -131,8 +132,8 @@ mod tests {
 
     use super::*;
 
-    /// SEC-044 on a volume: issues hold the row side by side, and a change waits for every issue
-    /// under way, and every issue after it waits for the change.
+    /// SEC-044 on a volume: issues run side by side, and a change waits for every issue under
+    /// way, and every issue after it waits for the change.
     #[test]
     fn sec_044_issues_run_side_by_side_and_a_change_orders_against_them() {
         let issuing = Arc::new(Issuing::volume());

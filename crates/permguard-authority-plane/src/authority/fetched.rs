@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the trust fetcher read, stored (`req1-iam-community.md` The bundle: an endpoint or a fixed
-//! root, Lock): a change of the Identity Sources, which takes the tokens' revision row
-//! exclusively, raises the sources' revision, revokes what the new material revokes and publishes
-//! the sources again, so every Plane gets the new roots. The network fetch ran before, never under
-//! the row.
+//! root, Lock): a change of the Identity Sources, made in its turn among the tokens
+//! ([`crate::issuing`]), which raises the sources' revision, revokes what the new material revokes
+//! and publishes the sources again, so every Plane gets the new roots. The network fetch ran
+//! before, never in the turn.
 //!
 //! | Material | Never back (SEC-013)                                                                |
 //! | -------- | ----------------------------------------------------------------------------------- |

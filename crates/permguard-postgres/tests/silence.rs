@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use permguard_postgres::database::Turn;
 use permguard_postgres::testing::unanswering::{Answers, PASSWORD, Server, within};
 use permguard_postgres::{Database, DbError, Tls};
 
@@ -148,6 +149,30 @@ fn a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent() {
     });
     assert_eq!(said(refused), "the database did not answer in 2s");
     assert_eq!(server.left_open(), 0);
+}
+
+/// The same while a turn is waited for, by a unit its caller ends and by one that is run.
+#[test]
+fn a_database_that_goes_silent_while_a_turn_is_waited_for_is_told_as_silent() {
+    type Ask = fn(&Database) -> Result<(), DbError>;
+    let asks: [Ask; 2] = [
+        |database| database.begin_in_turn(Turn::alone("turns")).map(|_| ()),
+        |database| {
+            database
+                .transaction_in_turn::<(), ()>(Turn::side_by_side("turns"), |_| Ok(()))
+                .map(|_| ())
+        },
+    ];
+    for ask in asks {
+        // The unit begins and the bound of the wait is answered, and the lock is not.
+        let server = Server::new(&[Answers::Statements(1), Answers::Statements(2)]);
+        let config = server.config(Tls::Disabled, WAIT);
+        let (refused, _) = within(LATE, move || {
+            ask(&Database::connect(config).expect("the first connection answers"))
+        });
+        assert_eq!(said(refused), "the database did not answer in 2s");
+        assert_eq!(server.left_open(), 0);
+    }
 }
 
 /// A unit dropped without a commit on a connection that stopped answering is given up within the

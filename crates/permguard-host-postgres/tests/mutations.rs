@@ -1238,3 +1238,87 @@ fn sec_027_an_outcome_record_carries_its_number_on_a_volume() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// D-047: an engine in its turn waits for the units side by side before an operation reads
+/// anything, so the operation is made once and its validation reads what they committed; one
+/// whose turn is not given is refused as under a barrier, nothing written, and the same request
+/// is applied once it is.
+#[test]
+fn an_operation_in_its_turn_is_made_once_and_refused_when_it_is_not_given() {
+    use permguard_postgres::database::Turn;
+    use std::time::Duration;
+
+    let Some(server) =
+        server("an_operation_in_its_turn_is_made_once_and_refused_when_it_is_not_given")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    domain(database);
+    database
+        .write(|unit| unit.batch_execute("CREATE TABLE turns ()"))
+        .expect("the turns' table");
+    let engine = permguard_host_postgres::testing::engine(
+        Database::connect(permguard_postgres::Config {
+            scope_wait: Duration::from_secs(2),
+            ..config(&server, Some(scratch.schema.clone()), 2)
+        })
+        .expect("the engine's instance connects"),
+    );
+    let engine = engine.in_turn("turns").expect("a database gives turns");
+    let (checks, read) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let asked = || {
+        engine.run_checked(
+            begin("alice", "request-1", "d1"),
+            || {
+                checks.fetch_add(1, Ordering::SeqCst);
+                Ok::<(), String>(())
+            },
+            |applying| {
+                let unit = applying.unit::<Unit>().expect("a unit of work");
+                let held: i64 = unit
+                    .query_one("SELECT count(*) FROM grants", &[])
+                    .expect("read")
+                    .get(0);
+                read.store(held as usize, Ordering::SeqCst);
+                grant(applying, "read")
+            },
+        )
+    };
+    let held = database
+        .begin_in_turn(Turn::side_by_side("turns"))
+        .expect("a turn");
+    let refused = asked().expect_err("the turn is held");
+    let MutationError::Quiesced(detail) = refused else {
+        panic!("refused as under a barrier, not {refused:?}");
+    };
+    assert!(
+        detail.contains("the work that holds `turns` did not end within 2s"),
+        "{detail}"
+    );
+    assert_eq!(checks.load(Ordering::SeqCst), 0, "nothing was read");
+    assert!(audited(database).is_empty(), "nothing in the trail");
+
+    std::thread::scope(|scope| {
+        let change = scope.spawn(asked);
+        while count(
+            database,
+            "SELECT count(*) FROM pg_locks WHERE relation = 'turns'::regclass AND NOT granted",
+        ) == 0
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        held.execute("INSERT INTO grants VALUES ('beside', '')", &[])
+            .expect("written beside it");
+        held.commit().expect("committed");
+        drop(held);
+        change.join().expect("ended").expect("applied");
+    });
+    assert_eq!(checks.load(Ordering::SeqCst), 1, "made once");
+    assert_eq!(
+        read.load(Ordering::SeqCst),
+        1,
+        "what it waited for is there"
+    );
+}

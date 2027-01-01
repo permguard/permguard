@@ -21,8 +21,8 @@
 //! when the list is asked for. Every change of a status raises the tokens' revision row, so those
 //! changes are applied one after another: a list's `changed_at` is never behind a change another
 //! transaction committed first. An issue raises nothing: it draws from a list's counter, so issues
-//! on different lists never meet, and run side by side under the issuing row its caller holds in
-//! share mode (`req1-iam-community.md` Identities and permissions).
+//! on different lists never meet, and run side by side in the turn each caller takes beside the
+//! others (`req1-iam-community.md` Identities and permissions, [`crate::issuing`]).
 //!
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.
@@ -1190,10 +1190,10 @@ mod tests {
         );
     }
 
-    /// SEC-044 between instances: a token is issued in a transaction that takes the issuing row
-    /// in share mode, the identity read and the token recorded in it, and a suspension raises the
-    /// row in its own operation, which ends the identity's tokens. Whichever instance each
-    /// reached and however they met, no token of a suspended identity is left valid.
+    /// SEC-044 between instances: a token is issued in a turn beside the others, the identity read
+    /// and the token recorded in it, and a suspension is made in a turn alone, in the operation
+    /// that ends the identity's tokens. Whichever instance each reached and however they met, no
+    /// token of a suspended identity is left valid, and the suspension is made at once.
     #[test]
     fn sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql() {
         use std::sync::Barrier;
@@ -1201,7 +1201,7 @@ mod tests {
         use permguard_core::authz::{Selector, operations};
         use permguard_host::composition::MutationHandle;
         use permguard_host::operations::journal::Initiator;
-        use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
+        use permguard_host::operations::mutation::{Applied, Begin, Failure};
         use permguard_host_postgres::testing::{config, scratch_for};
 
         use crate::identities::local::LocalDirectory;
@@ -1217,11 +1217,12 @@ mod tests {
             return;
         };
         let case = scratch_for(&server, 8, &[crate::database::SCHEMA]);
-        // Two instances: connections, stores, the issuing row and an engine each, over one
-        // database.
+        // Two instances: connections, stores, turns and an engine each, over one database.
         let instance = || {
             let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
                 .expect("an instance connects");
+            let issuing =
+                Issuing::Database(database.clone(), crate::state::postgres::space(&database));
             (
                 LocalDirectory::new(Arc::new(
                     PostgresTable::<Identity>::of_tenants(
@@ -1233,12 +1234,16 @@ mod tests {
                     .expect("a table of the tenants' data"),
                 )),
                 PostgresTokens::new(database.clone(), crate::state::postgres::space(&database)),
-                MutationHandle::over(
-                    Arc::new(permguard_host_postgres::testing::engine(database.clone())),
-                    crate::identities::DOMAIN,
-                )
-                .in_subsystem(crate::PLANE),
-                Issuing::Database(database.clone(), crate::state::postgres::space(&database)),
+                issuing
+                    .ordering(
+                        MutationHandle::over(
+                            Arc::new(permguard_host_postgres::testing::engine(database.clone())),
+                            crate::identities::DOMAIN,
+                        )
+                        .in_subsystem(crate::PLANE),
+                    )
+                    .expect("an engine that gives turns"),
+                issuing,
             )
         };
         let (issuer, suspender) = (instance(), instance());
@@ -1288,7 +1293,7 @@ mod tests {
             let barrier = Barrier::new(2);
             std::thread::scope(|threads| {
                 // One instance issues a token, the identity read and the token recorded in one
-                // transaction holding the row in share mode.
+                // transaction, in its turn beside the others.
                 threads.spawn(|| {
                     barrier.wait();
                     let (identities, tokens, _, issuing) = &issuer;
@@ -1298,7 +1303,7 @@ mod tests {
                             .map_err(|error| error.to_string())?;
                         let held = held.ok_or("gone")?;
                         // Long enough for the suspension to end between the read and the
-                        // issue, were the row not held from the one to the other.
+                        // issue, were the turn not held from the one to the other.
                         std::thread::sleep(std::time::Duration::from_millis(40));
                         if held.state == IdentityState::Active {
                             tokens
@@ -1319,13 +1324,13 @@ mod tests {
                         Ok::<(), String>(())
                     });
                 });
-                // The other suspends the identity and ends its tokens, in one operation that
-                // raises the row, run again while the database could not serialize it.
+                // The other suspends the identity and ends its tokens, in one operation made
+                // in its turn alone.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (identities, tokens, handle, issuing) = &suspender;
-                    loop {
-                        let ended = handle.run_checked::<(), String>(
+                    let (identities, tokens, handle, _) = &suspender;
+                    handle
+                        .run_checked::<(), String>(
                             Begin {
                                 domain: crate::identities::DOMAIN,
                                 operation: "authority.identities.suspend",
@@ -1336,7 +1341,6 @@ mod tests {
                             },
                             || Ok(()),
                             |applying| {
-                                issuing.raise().map_err(Failure::Indeterminate)?;
                                 identities
                                     .change(
                                         Some(applying),
@@ -1365,18 +1369,10 @@ mod tests {
                                     value: (),
                                 })
                             },
-                        );
-                        match ended {
-                            Ok(_) => break,
-                            // Nothing was kept: the same change again.
-                            Err(
-                                MutationError::Unavailable(_) | MutationError::Indeterminate(_),
-                            ) => {}
-                            Err(other) => {
-                                panic!("round {round}: the suspension answered {other:?}")
-                            }
-                        }
-                    }
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!("round {round}: the suspension answered {error:?}")
+                        });
                 });
             });
             let held = issuer.0.get(&reference).expect("read").expect("held");

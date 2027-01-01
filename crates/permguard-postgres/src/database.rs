@@ -25,6 +25,16 @@
 //! their statements wait as any statement does. A scope held across units ([`Database::hold`])
 //! is no unit of work and takes no bound either.
 //!
+//! # A turn taken before anything is read
+//!
+//! A `SERIALIZABLE` transaction reads from the moment of its first statement that reads, so one
+//! that reads and then waits for the work of others decides on what was there before they ended,
+//! and is run again for as long as others keep ending. A unit that must follow the work under way
+//! takes a [`Turn`] first: `LOCK TABLE` on a table of its own, which reads nothing, so what the
+//! unit reads is what they committed. The turns of one table are given in the order they are
+//! asked: a unit alone is never passed over by those side by side that come after it. The lock is
+//! the transaction's, so whatever ends the unit gives it back.
+//!
 //! # Fail closed
 //!
 //! A database that does not answer is [`DbError::Unavailable`], and nothing is answered from a
@@ -163,6 +173,8 @@ pub enum DbError {
     /// The work runs under a lease that is no longer this instance's (decision E27): it expired
     /// and another took it, so nothing is written under it.
     Fenced(String),
+    /// The unit's [`Turn`] was not given within its bound: nothing was read or written.
+    NoTurn { turn: Turn, waited: Duration },
 }
 
 impl std::fmt::Display for DbError {
@@ -180,6 +192,12 @@ impl std::fmt::Display for DbError {
             Self::Fenced(lease) => write!(
                 formatter,
                 "the lease `{lease}` is no longer this instance's: nothing is written under it"
+            ),
+            Self::NoTurn { turn, waited } => write!(
+                formatter,
+                "the work that holds `{}` did not end within {waited:?}: nothing was read or \
+                 written, and the same request may be made again",
+                turn.table
             ),
         }
     }
@@ -615,11 +633,51 @@ impl Drop for Pool {
     }
 }
 
+/// What a unit of work waits for before it reads anything: its turn at a table that holds no row
+/// and is locked for this alone. Units side by side run together; a unit alone runs when they
+/// ended, and they after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    table: &'static str,
+    alone: bool,
+}
+
+impl Turn {
+    /// A turn at `table` beside every other that is not alone.
+    pub const fn side_by_side(table: &'static str) -> Self {
+        Self {
+            table,
+            alone: false,
+        }
+    }
+
+    /// A turn at `table` beside no other.
+    pub const fn alone(table: &'static str) -> Self {
+        Self { table, alone: true }
+    }
+
+    /// The lock that is this turn: `ROW SHARE` conflicts with `EXCLUSIVE` and not with itself.
+    fn statement(self) -> String {
+        let mode = if self.alone { "EXCLUSIVE" } else { "ROW SHARE" };
+        format!("LOCK TABLE {} IN {mode} MODE", self.table)
+    }
+}
+
 /// How a transaction reads what others commit while it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Isolation {
     Serializable,
     ReadCommitted,
+}
+
+/// What a unit of work does before the work it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First<'a> {
+    Reads,
+    /// Takes this scope, and holds it to its end.
+    Holds(&'a str),
+    /// Waits for this turn.
+    Takes(Turn),
 }
 
 /// One unit of work: a transaction that is open on a connection of its own, until it is
@@ -658,6 +716,25 @@ impl Unit {
             ended: std::sync::atomic::AtomicBool::new(false),
             failed: Mutex::new(None),
         })
+    }
+
+    /// Waits for `turn`, `wait` at most, as the first thing the unit does: neither statement
+    /// reads, so the unit reads from after the wait.
+    fn take_turn(&self, turn: Turn, wait: Duration) -> Result<(), DbError> {
+        self.set(&format!(
+            "SET LOCAL lock_timeout = {}",
+            wait.as_millis().max(1)
+        ))?;
+        let lock = turn.statement();
+        match self.with(Bound::Beyond(wait), async |client| {
+            client.batch_execute(&lock).await
+        }) {
+            Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+                return Err(DbError::NoTurn { turn, waited: wait });
+            }
+            taken => taken?,
+        }
+        Ok(self.set("SET LOCAL lock_timeout = 0")?)
     }
 
     /// What a statement of the unit failed with, when the database could not serialize it with
@@ -1237,6 +1314,22 @@ impl Database {
         Ok(unit)
     }
 
+    /// [`Database::begin`], the unit first waiting for `turn`.
+    pub fn begin_in_turn(&self, turn: Turn) -> Result<Arc<Unit>, DbError> {
+        let unit = Arc::new(Unit::begin(self.take()?, Isolation::Serializable)?);
+        unit.take_turn(turn, self.turn_wait())?;
+        bound_statements(&unit)?;
+        self.fence(&unit)?;
+        Ok(unit)
+    }
+
+    /// How long a [`Turn`] is waited for: as a scope is, and for half of the request's bound at
+    /// most when a request waits, so that the refusal is answered before the request ends.
+    fn turn_wait(&self) -> Duration {
+        let wait = self.pool.config.scope_wait;
+        permguard_core::statement_bound::current().map_or(wait, |bound| wait.min(bound / 2))
+    }
+
     /// Opens one `READ COMMITTED` unit of work for a caller that ends it itself: a subsystem's
     /// gate, whose holder waits for the one before it and then reads what that one committed.
     pub fn begin_read_committed(&self) -> Result<Arc<Unit>, DbError> {
@@ -1463,7 +1556,16 @@ impl Database {
         &self,
         work: impl Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
-        self.run(Isolation::Serializable, None, &work)
+        self.run(Isolation::Serializable, First::Reads, &work)
+    }
+
+    /// [`Database::transaction`], each attempt first waiting for `turn`.
+    pub fn transaction_in_turn<T, E>(
+        &self,
+        turn: Turn,
+        work: impl Fn(&Unit) -> Result<T, Failure<E>>,
+    ) -> Result<Result<T, E>, DbError> {
+        self.run(Isolation::Serializable, First::Takes(turn), &work)
     }
 
     /// Runs `work` in one unit of work that holds `scope` from its first statement to its end:
@@ -1479,31 +1581,31 @@ impl Database {
         scope: &str,
         work: impl Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
-        self.run(Isolation::ReadCommitted, Some(scope), &work)
+        self.run(Isolation::ReadCommitted, First::Holds(scope), &work)
     }
 
     fn run<T, E>(
         &self,
         isolation: Isolation,
-        scope: Option<&str>,
+        first: First<'_>,
         work: &dyn Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
-        blocking(|| self.run_here(isolation, scope, work))
+        blocking(|| self.run_here(isolation, first, work))
     }
 
     fn run_here<T, E>(
         &self,
         isolation: Isolation,
-        scope: Option<&str>,
+        first: First<'_>,
         work: &dyn Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
         // Inside a unit of work of this thread, the work is part of it: it is not committed
         // here and not run again. What it refuses keeps nothing, as when it runs alone: the
         // unit goes back to where the work began, and goes on from there.
         if let Some(unit) = self.entered() {
-            if scope.is_some() {
+            if first != First::Reads {
                 return Err(DbError::Unavailable(
-                    "a scope is not taken inside a unit of work".to_owned(),
+                    "a scope or a turn is not taken inside a unit of work".to_owned(),
                 ));
             }
             unit.mark(JOINED)?;
@@ -1523,7 +1625,12 @@ impl Database {
             };
         }
         {
-            // A scoped unit takes its turn in this process first, holding no connection.
+            let (scope, turn) = match first {
+                First::Reads => (None, None),
+                First::Holds(scope) => (Some(scope), None),
+                First::Takes(turn) => (None, Some(turn)),
+            };
+            // A scoped unit takes its place in this process first, holding no connection.
             let _turn = scope
                 .map(|scope| self.scope_turn(scope, self.pool.config.scope_wait))
                 .transpose()?;
@@ -1562,6 +1669,10 @@ impl Database {
                             taken => taken?,
                         };
                         unit.set("SET LOCAL lock_timeout = 0")?;
+                    }
+                    if let Some(turn) = turn {
+                        unit.take_turn(turn, self.turn_wait())
+                            .map_err(|error| Failure::Refused(Err(error)))?;
                     }
                     // A request's bound from here, once the scope is held: it never shortens
                     // the scope's wait, nor changes how a scope held too long is refused.

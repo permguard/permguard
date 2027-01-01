@@ -991,7 +991,7 @@ fn sec_008_a_crl_written_beside_an_issue_denies_the_key_of_its_certificate() {
             rewrite(bench, "acme-ca", listing);
             let _ = ended.send(());
         });
-        // The change runs as far as it can: to the row the issue holds.
+        // The change runs as far as it can: to the turn the issue holds.
         let _ = change.recv_timeout(Pausing::HELD_FOR);
         bench.identities.release();
         issuing

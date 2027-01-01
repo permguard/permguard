@@ -3099,6 +3099,14 @@ impl MutationHandle {
         }
     }
 
+    /// This handle, its operations and those of every handle made from it first waiting for their
+    /// turn at `table` ([`crate::operations::mutation::Engine::in_turn`]): `Err` when its engine
+    /// gives none.
+    pub fn in_turn(mut self, table: &'static str) -> Result<Self, String> {
+        self.engine = self.engine.in_turn(table)?;
+        Ok(self)
+    }
+
     /// Runs `read` while no operation of this handle's subsystem applies: what it reads of the
     /// subsystem's stores is as one operation left them, never between two of its writes. A
     /// handle in no subsystem runs it as it is.

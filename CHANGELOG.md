@@ -351,6 +351,12 @@ is cut.
 - **A certificate whose serial number is written longer than DER allows no longer escapes its CRL.**
   A CRL names a certificate by the octets of its serial number, so a CA that wrote `00 05` for `05` gave a certificate no CRL found.
   Such a certificate is refused at `/token`, and such a CRL when it is given or read; a serial number of more than 20 octets, and one for the sign, is refused too (RFC 5280, 4.1.2.2).
+- **On `postgresql-s3`, a change of the Authority Plane is made while tokens are being asked for.**
+  Before, one client asking for tokens without a pause was enough for a change to be refused `mutation_unrecorded`, and a source could not be disabled, nor given a CRL, meanwhile.
+  A change now waits for the tokens under way, then reads and is made once; the tokens asked after it wait for it, as they always did on a volume.
+  A token is issued wholly before a change or wholly after it, as before.
+  A change, or a token, that waits longer than half of `limits.request_timeout` is refused, `503`, and nothing of it is done: ask again.
+  In one database the Authority Planes of several spaces wait for each other.
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.
