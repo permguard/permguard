@@ -221,9 +221,9 @@ who set it was asking for.
 {{- /*
 Each workload runs its own Plane alone, but the all-in-one: another Plane named in its
 `runtime.planes` is one its server does not hold, or one that would share its Host. And each takes
-its own Plane's settings alone: a section of another Plane is one its server refuses, or one no
-Plane of the all-in-one reads. The sections of each are the chart's own list, held to the shipped
-configurations by `chart.rs`.
+its own Plane's settings alone, in `extraConfig` or in `extraEnv`: another Plane's is one its server
+refuses, or one no Plane of the all-in-one reads. The sections of each are the chart's own list,
+held to what the servers take by `chart.rs`.
 */ -}}
 {{- if .Values.allInOne.enabled }}
 {{- include "permguard.checkAllInOnePlanes" . }}
@@ -262,6 +262,10 @@ configurations by `chart.rs`.
 {{- fail (printf "%s.extraConfig states `%s`, which its server does not take: it belongs in the extraConfig of %s. Remove it here." $unit.label $section (join ", " $labels)) }}
 {{- end }}
 {{- end }}
+{{- include "permguard.checkVariables" (dict "unit" $unit "planes" (list $plane)) }}
+{{- if eq $plane "data" }}
+{{- include "permguard.checkGroupBackend" (dict "unit" $unit) }}
+{{- end }}
 {{- else }}
 {{- $planes := (include "permguard.allInOnePlanes" $ | fromJson).planes }}
 {{- range $section, $labels := $readers }}
@@ -271,6 +275,7 @@ configurations by `chart.rs`.
 {{- fail (printf "allInOne.extraConfig states `%s`, and no Plane the all-in-one runs (%s) reads it. Remove it, or name its Plane in allInOne.extraConfig.runtime.planes." $section (join ", " $planes)) }}
 {{- end }}
 {{- end }}
+{{- include "permguard.checkVariables" (dict "unit" $unit "planes" $planes) }}
 {{- end }}
 {{- end }}
 
@@ -491,7 +496,11 @@ them would serve in the clear, refused here, at render, rather than shipped.
 {{- /* The Authority Plane's listener serves its credential where its key is a file (`permguard.listenerTls`). */ -}}
 {{- $credential := ternary (dig "credentials" "authority" dict $plane) dict (eq $component "authorityPlane") }}
 {{- $elsewhere := ternary " This release runs the partition's Authority Plane: where another runs it, set authorityPlane.enabled=false." "" (eq $component "authorityPlane") }}
-{{- if not (and $credential.secretName (not $credential.key)) }}
+{{- if and $credential.secretName (not $credential.key) }}
+{{- if or $plane.tls.secretName $plane.tls.terminatedUpstream }}
+{{- fail (printf "%s.tls states %s, and its listener serves %s.credentials.authority, whose key is a file of its Secret: nothing would read the other. Remove %s.tls.secretName and %s.tls.terminatedUpstream, or keep that credential's key in the Host's custody (%s.credentials.authority.key)." $component (ternary "a Secret to serve TLS with" "that TLS is terminated upstream" (ne (toString $plane.tls.secretName) "")) $component $component $component $component) }}
+{{- end }}
+{{- else }}
 {{- if and $plane.tls.secretName $plane.tls.terminatedUpstream }}
 {{- fail (printf "%s.tls names a Secret to serve TLS with and says TLS is terminated upstream: state one of them." $component) }}
 {{- end }}

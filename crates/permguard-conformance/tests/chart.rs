@@ -3998,7 +3998,7 @@ fn every_credential_is_stated_and_from_production_its_key_is_in_custody() {
             .is_some()
     );
     let development = render(
-        "developmentMode: true\nauthorityPlane:\n  assurance: { profile: development }\n  credentials: { authority: { key: \"\" } }\ncontrolPlane:\n  assurance: { profile: development }\n  credentials: { control: { key: \"\" } }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
+        "developmentMode: true\nauthorityPlane:\n  assurance: { profile: development }\n  tls: { secretName: \"\" }\n  credentials: { authority: { key: \"\" } }\ncontrolPlane:\n  assurance: { profile: development }\n  credentials: { control: { key: \"\" } }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
     );
     let config = development.config("permguard-control-plane");
     assert_eq!(
@@ -4013,6 +4013,23 @@ fn every_credential_is_stated_and_from_production_its_key_is_in_custody() {
             "key": "/etc/permguard-credentials/authority/tls.key"
         })
     );
+    // So its `tls` would be read by nobody there, and is refused.
+    for (tls, what) in [
+        ("secretName: authority-tls", "a Secret to serve TLS with"),
+        (
+            "secretName: \"\", terminatedUpstream: true, trustedProxies: [10.0.0.0/8]",
+            "that TLS is terminated upstream",
+        ),
+    ] {
+        refused(
+            &format!(
+                "developmentMode: true\nauthorityPlane:\n  assurance: {{ profile: development }}\n  tls: {{ {tls} }}\n  credentials: {{ authority: {{ key: \"\" }} }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\ndataPlane: {{ groupDefaults: {{ assurance: {{ profile: development }} }} }}\n"
+            ),
+            &format!(
+                "authorityPlane.tls states {what}, and its listener serves authorityPlane.credentials.authority, whose key is a file of its Secret: nothing would read the other."
+            ),
+        );
+    }
     let generated = render(
         "autogenerate: true\ncontrolPlane:\n  credentials: { host: { secretName: \"\" }, control: { secretName: \"\" } }\nauthorityPlane:\n  credentials: { host: { secretName: \"\" }, authority: { secretName: \"\" } }\n",
     );
@@ -5810,6 +5827,220 @@ fn a_section_its_server_refuses_is_refused_at_render() {
         refused(values, why);
     }
     render("controlPlane: { extraConfig: { runtime: { planes: [control] } } }\n");
+}
+
+/// D-029: each workload's server takes its own Plane's variables, and refuses to start on another
+/// Plane's (`Config::check_environment`), so one stated in `extraEnv` is refused at render; and so
+/// is one of a Plane the all-in-one does not run, which nothing there would read. The names are
+/// those the Planes declare. What Permguard's clients read is no setting: every server passes over
+/// it, and so does the chart.
+#[test]
+fn another_planes_variable_is_refused_of_every_workload() {
+    use permguard_core::config::CLIENT_VARIABLES;
+    use permguard_core::planes::settings::PlaneSettingKeys;
+
+    let planes = [
+        ("authority", PlaneSettingKeys::AUTHORITY),
+        ("audit", PlaneSettingKeys::AUDIT),
+        ("control", PlaneSettingKeys::CONTROL),
+        ("data", PlaneSettingKeys::DATA),
+        ("inventory", PlaneSettingKeys::INVENTORY),
+        ("platform", PlaneSettingKeys::PLATFORM),
+    ];
+    let environment = |workload: &str, names: &[&str]| {
+        let stated: Vec<String> = names
+            .iter()
+            .map(|name| format!("{{ name: {name}, value: \"1.3\" }}"))
+            .collect();
+        let stated = format!("extraEnv: [{}]", stated.join(", "));
+        if workload == "data" {
+            format!("{SHARED_PLANES}dataPlane: {{ {stated} }}\n")
+        } else {
+            beside(&format!("{workload}Plane"), &stated)
+        }
+    };
+    for (workload, own) in planes {
+        let label = if workload == "data" {
+            "dataPlane.groups[default]".to_owned()
+        } else {
+            format!("{workload}Plane")
+        };
+        for (plane, keys) in planes {
+            if plane == workload {
+                continue;
+            }
+            let names = keys.settings();
+            // One is enough of each prefix, which the names below are held to.
+            let tried: Vec<&str> = names
+                .into_iter()
+                .filter(|name| name.ends_with("_HTTP_ADDR") || name.ends_with("_RECOVERY"))
+                .collect();
+            assert!(!tried.is_empty(), "{plane}");
+            for name in tried {
+                let why = if (workload, plane) == ("control", "authority") {
+                    format!(
+                        "controlPlane.extraEnv sets {name}, which is now of authorityPlane.extraEnv"
+                    )
+                } else {
+                    format!(
+                        "{label}.extraEnv sets {name}, a setting of the Plane `{plane}`, and this workload runs {workload}: its server does not take it."
+                    )
+                };
+                refused(&environment(workload, &[name]), &why);
+            }
+        }
+        // Its own, and what a client reads.
+        let own: Vec<&str> = own
+            .settings()
+            .into_iter()
+            .filter(|name| name.ends_with("_TLS_MIN_VERSION"))
+            .collect();
+        assert!(!own.is_empty(), "{workload}");
+        render(&environment(workload, &own));
+        if workload != "control" {
+            render(&environment(workload, CLIENT_VARIABLES_OF_A_PLANE));
+        }
+    }
+
+    // The chart's prefixes are every Plane's names, and reach no variable of the Host's.
+    let prefixes = [
+        ("authority", vec!["PERMGUARD_AUTHORITY_"]),
+        (
+            "audit",
+            vec!["PERMGUARD_AUDIT_PLANE_", "PERMGUARD_AUDIT_RECOVERY"],
+        ),
+        ("control", vec!["PERMGUARD_CONTROL_"]),
+        ("data", vec!["PERMGUARD_DATA_"]),
+        ("inventory", vec!["PERMGUARD_INVENTORY_PLANE_"]),
+        ("platform", vec!["PERMGUARD_PLATFORM_PLANE_"]),
+    ];
+    for ((plane, keys), (named, prefixes)) in planes.iter().zip(&prefixes) {
+        assert_eq!(plane, named);
+        for name in keys.settings() {
+            assert!(
+                prefixes.iter().any(|prefix| name.starts_with(prefix)),
+                "{plane} declares {name}, which the chart's check does not know: {prefixes:?}"
+            );
+        }
+    }
+    let clients: BTreeSet<&str> = CLIENT_VARIABLES
+        .iter()
+        .copied()
+        .filter(|name| {
+            prefixes
+                .iter()
+                .flat_map(|(_, prefixes)| prefixes)
+                .any(|prefix| name.starts_with(prefix))
+        })
+        .collect();
+    assert_eq!(
+        clients,
+        CLIENT_VARIABLES_OF_A_PLANE.iter().copied().collect(),
+        "the clients' variables under a Plane's prefix are those the chart passes over"
+    );
+
+    // The all-in-one: every Plane's, but of one it does not run.
+    let all_in_one = |stated: &str| {
+        ALL_IN_ONE
+            .replace("PERSISTS", "true")
+            .replace("PROFILE", "production")
+            .replace(
+                "allInOne: { enabled: true,",
+                &format!("allInOne: {{ {stated}, enabled: true,"),
+            )
+    };
+    let audit = "extraEnv: [{ name: PERMGUARD_AUDIT_PLANE_HTTP_TLS_MIN_VERSION, value: \"1.3\" }]";
+    render(&all_in_one(audit));
+    refused(
+        &(all_in_one(&format!(
+            "{audit}, extraConfig: {{ runtime: {{ planes: [control, data] }} }}"
+        ))
+        .replace("platform: { url: \"\" }\n", "")
+            + "authorityPlane: { enabled: false }\n"),
+        "allInOne.extraEnv sets PERMGUARD_AUDIT_PLANE_HTTP_TLS_MIN_VERSION, a setting of the Plane `audit`, and this workload runs control, data:",
+    );
+}
+
+/// What Permguard's clients read under a Plane's prefix, which no server reads and none refuses.
+const CLIENT_VARIABLES_OF_A_PLANE: &[&str] = &[
+    "PERMGUARD_AUTHORITY_TLS_CA_FILE",
+    "PERMGUARD_AUTHORITY_TLS_SERVER_NAME",
+    "PERMGUARD_CONTROL_PLANE",
+    "PERMGUARD_CONTROL_PLANE_ENDPOINT",
+    "PERMGUARD_DATA_PLANE",
+    "PERMGUARD_DATA_PLANE_ENDPOINT",
+];
+
+/// A Data Plane's server registers no shared backend and refuses to start on one
+/// (`permguard_runtime::composition::storage`), so a group that states it is refused at render,
+/// wherever it says so.
+#[test]
+fn a_data_plane_group_has_no_other_backend_than_its_volume() {
+    for (stated, at) in [
+        (
+            "extraConfig: { storage: { backend: postgresql-s3 } }",
+            "extraConfig.storage.backend is postgresql-s3",
+        ),
+        (
+            "extraEnv: [{ name: PERMGUARD_STORAGE_BACKEND, value: postgresql-s3 }]",
+            "extraEnv PERMGUARD_STORAGE_BACKEND is postgresql-s3",
+        ),
+        (
+            "extraEnv: [{ name: PERMGUARD_STORAGE_BACKEND, valueFrom: { secretKeyRef: { name: s, key: k } } }]",
+            "extraEnv PERMGUARD_STORAGE_BACKEND is taken from elsewhere (valueFrom)",
+        ),
+    ] {
+        let why = |group: &str| {
+            format!(
+                "dataPlane.groups[{group}].{at}, and a Data Plane's server has no other backend than `files`"
+            )
+        };
+        refused(&format!("dataPlane: {{ {stated} }}\n"), &why("default"));
+        refused(
+            &format!(
+                "dataPlane:\n  groups:\n    - {{ name: edge, selector: \"plane/data/*\", {stated} }}\n"
+            ),
+            &why("edge"),
+        );
+    }
+    render(
+        "dataPlane: { extraConfig: { storage: { backend: files } }, extraEnv: [{ name: PERMGUARD_STORAGE_BACKEND, value: files }] }\n",
+    );
+}
+
+/// The Authority Plane's gRPC on a port of its own is a listener its server binds: each is open
+/// where it is named, and nothing refuses it.
+#[test]
+fn the_authority_planes_grpc_may_have_a_port_of_its_own() {
+    let rendered = render("authorityPlane: { ports: { grpc: 8444 } }\n");
+    let public = &rendered.config("permguard-authority-plane")["authorityPlane"]["public"];
+    assert_eq!(public["http"]["addr"], "0.0.0.0:8443");
+    assert_eq!(public["grpc"]["addr"], "0.0.0.0:8444");
+    assert_eq!(public["grpc"]["tls"], public["http"]["tls"]);
+    let ports = |list: &Value, key: &str| -> BTreeSet<i64> {
+        list.as_array()
+            .expect("the ports")
+            .iter()
+            .filter_map(|port| port[key].as_i64())
+            .collect()
+    };
+    let pod = &rendered.get("Deployment", "permguard-authority-plane")["spec"]["template"]["spec"]
+        ["containers"][0]["ports"];
+    let service = &rendered.get("Service", "permguard-authority-plane")["spec"]["ports"];
+    assert_eq!(
+        ports(pod, "containerPort"),
+        BTreeSet::from([5443, 8443, 8444])
+    );
+    assert_eq!(ports(service, "port"), BTreeSet::from([8443, 8444]));
+    let policy = rendered.get("NetworkPolicy", "permguard-authority-plane");
+    assert!(
+        policy["spec"]["ingress"]
+            .as_array()
+            .expect("the rules")
+            .iter()
+            .any(|rule| ports(&rule["ports"], "port").contains(&8444)),
+        "{policy:#}"
+    );
 }
 
 /// What every token names as its issuer and the Platform Plane publishes is the address the

@@ -778,7 +778,8 @@ authorityPlane:
     backend: files
     postgresql: { host: "", port: 5432, database: "", user: "", passwordRef: "", schema: "", ca: "" }
     s3: { endpoint: "", region: "", bucket: "", prefix: "", accessKey: "", secretRef: "", encryption: "", ca: "" }
-  # REST and gRPC on one port. No Peer API: no Host dials one on the Authority Plane's.
+  # REST and gRPC on one port by default; a `grpc` of its own makes a listener of its own. No Peer
+  # API port: no Host dials one on the Authority Plane's.
   ports:
     http: 8443
     grpc: 8443

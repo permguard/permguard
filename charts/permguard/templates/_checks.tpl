@@ -372,6 +372,55 @@ deployment states the digests of a release as one list, every image's.
 {{- end -}}
 
 {{/*
+The variables of one workload that set another Plane's settings: a server registers its own Planes'
+alone and refuses to start on any other, and the all-in-one would read none of a Plane it does not
+run. The prefixes are those of each Plane's keys (`permguard_core::planes::settings`), and what
+Permguard's clients read, which every server passes over, is no setting. Takes
+`(dict "unit" $unit "planes" $planes)`, `planes` those the workload runs.
+*/}}
+{{- define "permguard.checkVariables" -}}
+{{- $unit := .unit }}
+{{- $planes := .planes }}
+{{- $prefixes := dict
+      "authority" (list "PERMGUARD_AUTHORITY_")
+      "control" (list "PERMGUARD_CONTROL_")
+      "data" (list "PERMGUARD_DATA_")
+      "platform" (list "PERMGUARD_PLATFORM_PLANE_")
+      "audit" (list "PERMGUARD_AUDIT_PLANE_" "PERMGUARD_AUDIT_RECOVERY")
+      "inventory" (list "PERMGUARD_INVENTORY_PLANE_") }}
+{{- $clients := list "PERMGUARD_AUTHORITY_TLS_CA_FILE" "PERMGUARD_AUTHORITY_TLS_SERVER_NAME" "PERMGUARD_CONTROL_PLANE" "PERMGUARD_CONTROL_PLANE_ENDPOINT" "PERMGUARD_DATA_PLANE" "PERMGUARD_DATA_PLANE_ENDPOINT" }}
+{{- range $e := ($unit.extraEnv | default list) }}
+{{- $name := toString $e.name }}
+{{- range $plane, $of := $prefixes }}
+{{- range $prefix := $of }}
+{{- if and (hasPrefix $prefix $name) (not (has $name $clients)) (not (has $plane $planes)) }}
+{{- fail (printf "%s.extraEnv sets %s, a setting of the Plane `%s`, and this workload runs %s: its server does not take it. Remove it here, and state it where that Plane runs." $unit.label $name $plane (join ", " $planes)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+A Data Plane group's backend: its server registers no other than `files` and refuses to start, and
+each of its replicas keeps what it mirrors and records on its volume. Takes the group's unit.
+*/}}
+{{- define "permguard.checkGroupBackend" -}}
+{{- $unit := .unit }}
+{{- $stated := dict "extraConfig.storage.backend" (toString (dig "storage" "backend" "" ($unit.extraConfig | default dict))) }}
+{{- range $e := ($unit.extraEnv | default list) }}
+{{- if eq (toString $e.name) "PERMGUARD_STORAGE_BACKEND" }}
+{{- $_ := set $stated "extraEnv PERMGUARD_STORAGE_BACKEND" (ternary "taken from elsewhere (valueFrom)" (trim (toString ($e.value | default ""))) (hasKey $e "valueFrom")) }}
+{{- end }}
+{{- end }}
+{{- range $where, $backend := $stated }}
+{{- if not (has $backend (list "" "files")) }}
+{{- fail (printf "%s.%s is %s, and a Data Plane's server has no other backend than `files`: each replica keeps its state on its volume. Remove it." $unit.label $where $backend) }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 One issuer. The Authority Plane this release runs names `permguard.authorityUrl` in every token, and
 the partition's record names it to every Host: two addresses, and every Host refuses every token. So
 `platformPlane.authority.url` is the other release's or product's, or that same one, and the
