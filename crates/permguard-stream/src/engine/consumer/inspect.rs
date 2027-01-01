@@ -56,6 +56,16 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
         self.descriptor.plane == plane && self.descriptor.stream_type == stream_type
     }
 
+    fn shipped_by(&self) -> Option<(permguard_host_core::manifest::TaskType, u64)> {
+        self.descriptor
+            .task
+            .map(|task| (task.contract.task_type, task.contract.version))
+    }
+
+    fn ring(&self) -> &'static str {
+        self.descriptor.ring
+    }
+
     fn view(&self) -> Result<StreamView, String> {
         let mut resources: Vec<ResourceState> = Vec::new();
         for (key, _) in self.runs()?.warn_and_go_on(&self.keeper()) {

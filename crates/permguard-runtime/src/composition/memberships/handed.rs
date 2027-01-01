@@ -188,7 +188,7 @@ fn beside(
             let signed_under = host
                 .plane_of(&space)?
                 .declaration
-                .task_ring(served_locally)?;
+                .task_ring(served_locally.task_type, served_locally.version)?;
             host.rings
                 .iter()
                 .find(|(keeper, ring, _)| *keeper == space && *ring == signed_under)

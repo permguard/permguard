@@ -1250,16 +1250,6 @@ impl<C: RecordCodec> Consumer<C> {
 }
 
 impl<C: RecordCodec> permguard_host::streams::StreamIngest for Consumer<C> {
-    fn shipped_by(&self) -> Option<(permguard_host_core::manifest::TaskType, u64)> {
-        self.descriptor
-            .task
-            .map(|task| (task.contract.task_type, task.contract.version))
-    }
-
-    fn ring(&self) -> &'static str {
-        self.descriptor.ring
-    }
-
     fn ingest(
         self: std::sync::Arc<Self>,
         keys: std::sync::Arc<dyn permguard_host::composition::MemberKeys>,

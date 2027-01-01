@@ -11,6 +11,7 @@ use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
 
 use crate::api::streams::StreamReads;
+use permguard_host_core::manifest::TaskType;
 use permguard_host_core::operations::streams::{
     AnchorView, Frontier, GapEntry, RecordPage, RunSigners, StreamView, SubscriptionView,
 };
@@ -21,6 +22,10 @@ pub trait Inspect: Send + Sync {
     fn role(&self) -> &'static str;
     /// Whether the handle's descriptor is `plane/stream_type`.
     fn serves(&self, plane: &str, stream_type: &str) -> bool;
+    /// The task that ships the stream's batches, and its version; `None` for a stream no task ships.
+    fn shipped_by(&self) -> Option<(TaskType, u64)>;
+    /// The ring the stream's batches are signed under, by its kind.
+    fn ring(&self) -> &'static str;
     fn view(&self) -> Result<StreamView, String>;
     /// What a producer keeps under a name that is no producer's id, by its stream and path:
     /// [`Inspect::view`] goes on without it. A consumer answers none: its copies are not this Host's

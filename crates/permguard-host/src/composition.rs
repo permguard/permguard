@@ -500,11 +500,18 @@ impl Declaration {
         )
     }
 
-    /// The ring this Plane signs what it sends of `contract` under; `None` when it declared none.
-    pub fn task_ring(&self, contract: &crate::tasks::contracts::Contract) -> Option<RingId> {
+    /// The ring this Plane signs what it sends of the version `version` of `task` under; `None` when
+    /// it declared none.
+    pub fn task_ring(
+        &self,
+        task: permguard_host_core::manifest::TaskType,
+        version: u64,
+    ) -> Option<RingId> {
         self.provided
             .iter()
-            .find(|task| task.contract == contract)
+            .find(|provided| {
+                (provided.contract.task_type, provided.contract.version) == (task, version)
+            })
             .map(|task| task.ring)
     }
 

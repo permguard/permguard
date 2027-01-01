@@ -22,7 +22,6 @@ use crate::composition::{
     StreamConsumerReads, StreamEngine, StreamImport, StreamShipping, Subscribed, Unshipped, Wake,
 };
 use crate::tasks::handler::TaskHandler;
-use permguard_host_core::manifest::TaskType;
 
 /// A stream a Plane of this Host writes.
 pub trait Produced: StreamAppender + StreamShipping + Pass + Inspect {}
@@ -37,13 +36,6 @@ impl<T: StreamConsumerReads + StreamIngest + Pass + Inspect> Consumed for T {}
 /// How a consumer takes what is shipped to it, and tells the other instances of a backend they
 /// share that it did.
 pub trait StreamIngest: Send + Sync {
-    /// The task whose messages bring the stream's batches, and its version; `None` for a stream no
-    /// task ships.
-    fn shipped_by(&self) -> Option<(TaskType, u64)>;
-
-    /// The ring the stream's batches are signed under, by its kind.
-    fn ring(&self) -> &'static str;
-
     /// The handler of that task: each batch verified under what `keys` registered, and kept when
     /// `receipt`, the check of the Plane that keeps the stream, takes it.
     fn ingest(

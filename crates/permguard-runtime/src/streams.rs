@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use permguard_host::composition::Declaration;
-use permguard_host::streams::{Role, Served};
+use permguard_host::streams::{Inspect, Role, Served};
 use permguard_host_core::ids::PlaneId;
 
 /// What the Planes of a Host opened, in the order they did.
@@ -28,7 +28,9 @@ struct Held {
 impl HostStreams {
     /// Holds what the Plane of `declaration` opened in `space`. Refused when it opened a stream it
     /// did not declare, on the side it did not declare, one under a name its descriptor does not
-    /// have, or one twice: nobody could say whose records those are.
+    /// have, or one twice: nobody could say whose records those are. Refused too when it declared
+    /// that it signs the task that ships a stream under a ring that is not the stream's: nobody would
+    /// verify what the task brings.
     pub(crate) fn hold(
         &mut self,
         space: Option<PlaneId>,
@@ -44,7 +46,7 @@ impl HostStreams {
             bail!("the {plane} plane opened its streams twice");
         }
         let mut opened = BTreeSet::new();
-        let mut checked = |name: &str, role: Role, serves: &dyn Fn(&str, &str) -> bool| {
+        let mut checked = |name: &str, role: Role, stream: &dyn Inspect| {
             if !declaration.keeps_stream(name, role) {
                 match declaration.sides_of_stream(name).next() {
                     Some(declared) => bail!(
@@ -58,24 +60,31 @@ impl HostStreams {
             }
             if !name
                 .split_once('/')
-                .is_some_and(|(plane, stream_type)| serves(plane, stream_type))
+                .is_some_and(|(plane, stream_type)| stream.serves(plane, stream_type))
             {
                 bail!("the {plane} plane opened under `{name}` a stream that is not that one");
             }
             if !opened.insert((name.to_owned(), role)) {
                 bail!("the {plane} plane opened two {role}s of the stream `{name}`");
             }
+            if let Some((task, version)) = stream.shipped_by()
+                && let Some(ring) = declaration.task_ring(task, version)
+                && ring.as_str() != stream.ring()
+            {
+                bail!(
+                    "the {plane} plane declares that it signs the task `{task}` under `{}`, \
+                     and the stream `{name}` the task ships is signed under `{}`",
+                    ring.as_str(),
+                    stream.ring()
+                );
+            }
             Ok(())
         };
         for (name, producer) in served.producers() {
-            checked(name, Role::Producer, &|plane, stream_type| {
-                producer.serves(plane, stream_type)
-            })?;
+            checked(name, Role::Producer, producer.as_ref())?;
         }
         for (name, consumer) in served.consumers() {
-            checked(name, Role::Consumer, &|plane, stream_type| {
-                consumer.serves(plane, stream_type)
-            })?;
+            checked(name, Role::Consumer, consumer.as_ref())?;
         }
         if !served.is_empty() {
             self.0.push(Held {
@@ -137,25 +146,33 @@ pub(crate) mod tests {
     use permguard_core::authz::Resource;
     use permguard_core::identifier::{HostId, Tenant};
     use permguard_host::composition::{
-        ConsumedPage, ConsumedRun, MemberKeys, RunReceipt, StreamConsumerReads, Wake,
+        ConsumedPage, ConsumedRun, MemberKeys, RingId, RunReceipt, StreamConsumerReads, Wake,
     };
     use permguard_host::streams::descriptor::testing::produced;
-    use permguard_host::streams::{
-        Inspect, Pass, PassAudit, Passed, StreamDescriptor, StreamIngest,
-    };
+    use permguard_host::streams::{Pass, PassAudit, Passed, StreamDescriptor, StreamIngest};
+    use permguard_host::tasks::contracts::Contract;
     use permguard_host::tasks::handler::TaskHandler;
     use permguard_host_core::manifest::TaskType;
     use permguard_host_core::operations::streams::{
         AnchorView, Frontier, RecordPage, RunSigners, StreamView, SubscriptionView,
     };
 
-    /// A consumer of the stream `<0>/<1>` that keeps nothing, and counts the batches it
-    /// heard another instance took.
-    pub(crate) struct Empty(&'static str, &'static str, AtomicUsize);
+    /// A consumer of the stream `<0>/<1>` that keeps nothing, and counts the batches it heard
+    /// another instance took; the task `.3` ships it, under `fixture.ring`.
+    pub(crate) struct Empty(
+        &'static str,
+        &'static str,
+        AtomicUsize,
+        Option<(TaskType, u64)>,
+    );
 
     impl Empty {
         pub(crate) fn of(plane: &'static str, stream_type: &'static str) -> Self {
-            Self(plane, stream_type, AtomicUsize::new(0))
+            Self(plane, stream_type, AtomicUsize::new(0), None)
+        }
+
+        fn shipped_by(self, task: (TaskType, u64)) -> Self {
+            Self(self.0, self.1, self.2, Some(task))
         }
 
         /// How many batches it heard another instance took.
@@ -193,12 +210,6 @@ pub(crate) mod tests {
     }
 
     impl StreamIngest for Empty {
-        fn shipped_by(&self) -> Option<(TaskType, u64)> {
-            None
-        }
-        fn ring(&self) -> &'static str {
-            "fixture.ring"
-        }
         fn ingest(
             self: Arc<Self>,
             _: Arc<dyn MemberKeys>,
@@ -230,6 +241,12 @@ pub(crate) mod tests {
         }
         fn serves(&self, plane: &str, stream_type: &str) -> bool {
             (self.0, self.1) == (plane, stream_type)
+        }
+        fn shipped_by(&self) -> Option<(TaskType, u64)> {
+            self.3
+        }
+        fn ring(&self) -> &'static str {
+            "fixture.ring"
         }
         fn view(&self) -> Result<StreamView, String> {
             Err("nothing is kept".to_owned())
@@ -357,6 +374,37 @@ pub(crate) mod tests {
                 keeping("fixture/receipts", "fixture", "receipts"),
             )
             .expect("both sides declared");
+    }
+
+    /// What a Plane says it signs a task under is what the stream the task ships is signed under: a
+    /// member would otherwise verify its batches under a ring that signed none of them.
+    #[test]
+    fn a_task_is_signed_under_the_ring_of_the_stream_it_ships() {
+        static SHIP: Contract = Contract {
+            task_type: TaskType::named("fixture.ship"),
+            version: 1,
+            provider: permguard_host_core::manifest::Role::Member,
+            kind: None,
+            messages: "the fixture's",
+        };
+        let opened = |ring: &'static str| {
+            let declaration = fixture().provides_task(SHIP.signed_under(RingId::new(ring)));
+            let stream =
+                Empty::of("fixture", "receipts").shipped_by((SHIP.task_type, SHIP.version));
+            HostStreams::default().hold(
+                None,
+                &declaration,
+                Served::default().with_consumer("fixture/receipts", Arc::new(stream)),
+            )
+        };
+
+        opened("fixture.ring").expect("one ring");
+        assert_eq!(
+            opened("fixture.other").expect_err("two rings").to_string(),
+            "the fixture plane declares that it signs the task `fixture.ship` under \
+             `fixture.other`, and the stream `fixture/receipts` the task ships is signed under \
+             `fixture.ring`"
+        );
     }
 
     /// The Plane of a space reaches the streams of that space alone, and a Plane that runs in none
