@@ -120,6 +120,12 @@ is cut.
 - **For Rust callers, a Plane that runs in no space may keep tables on `postgresql-s3`.**
   `permguard_host_postgres_s3::Plane::kind` is an `Option`: `None` for such a Plane, `Some` of the kind it was before.
   An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
+- **A database another release set up is told as one.**
+  Its first migration is compared before any other, so it is no longer refused as one a newer release migrated, and the refusal says what to do: `the database was set up by Permguard 0.4.4 or earlier, and this release does not read it`.
+  `permguard database status` says `set up by another release`, and answers `set_up_otherwise: true` in JSON, where `missing`, `changed` and `newer` are then absent; its exit status is `2`, as for any tables that are not the build's.
+  For Rust callers, `permguard_database::schema::Refusal` has the case `SetUpOtherwise`, which `Changed` was before for a first migration, and `Status` the field `set_up_otherwise`.
+- **A database of 0.1.35 to 0.1.39 is refused before anything is written.**
+  Those releases recorded their versions in a table of their own, `permguard_schema`: a start read the database as empty, added the table of versions, then failed on the first table that was there.
 
 ### Fixed
 

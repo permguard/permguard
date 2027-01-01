@@ -21,6 +21,7 @@ publish = false
 test-support = ["permguard-postgres/test-support", "permguard-database/test-support"]
 
 [dependencies]
+anyhow.workspace = true
 permguard-core.workspace = true
 # The versions of the Host's tables, kept as every other owner's are.
 permguard-database.workspace = true

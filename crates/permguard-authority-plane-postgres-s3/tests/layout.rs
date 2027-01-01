@@ -112,7 +112,7 @@ fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
     assert!(
         matches!(
             refused,
-            schema::Refusal::Changed {
+            schema::Refusal::SetUpOtherwise {
                 scope: "authority",
                 ..
             }

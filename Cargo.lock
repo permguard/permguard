@@ -3184,6 +3184,7 @@ dependencies = [
 name = "permguard-host-postgres"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "permguard-core",
  "permguard-database",
  "permguard-host",

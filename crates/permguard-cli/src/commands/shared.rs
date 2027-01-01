@@ -254,6 +254,10 @@ struct DatabaseOwner {
     /// The versions this build has that the tables lack.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missing: Vec<u32>,
+    /// Whether another release set the tables up, which this build reads nothing of; `changed` and
+    /// `newer` are then empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    set_up_otherwise: bool,
     /// The versions recorded with other statements than this build's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     changed: Vec<u32>,
@@ -322,23 +326,22 @@ fn database_on(
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
     let database = permguard_host_postgres_s3::database(config, secrets.as_deref())
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
-    let read = |database: &permguard_postgres::Database| {
-        owners
-            .iter()
-            .map(|owner| schema::status(database, owner))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| Failure::unavailable(format!("reading the tables' versions: {error}")))
-    };
     let mut applied = Vec::new();
     if let Some(backup) = &backup {
-        applied = schema::migrate_all(&database, &owners, backup.as_deref()).map_err(|error| {
-            Failure::not_passed(format!("nothing was migrated: {error}"), "database_blocked")
-        })?;
+        applied =
+            permguard_host_postgres_s3::tables::migrate_all(&database, &owners, backup.as_deref())
+                .map_err(|error| {
+                    Failure::not_passed(
+                        format!("nothing was migrated: {error:#}"),
+                        "database_blocked",
+                    )
+                })?;
         for (owner, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
             trace.say(format!("{owner}: applied {versions:?}"));
         }
     }
-    let statuses = read(&database)?;
+    let statuses = permguard_host_postgres_s3::tables::statuses(&database, &owners)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     let mut text = Vec::new();
     let mut current = true;
     let write =
@@ -363,6 +366,7 @@ fn database_on(
             version: status.current(),
             known: status.known,
             missing: status.pending.iter().map(|step| step.version).collect(),
+            set_up_otherwise: status.set_up_otherwise,
             changed: status.changed.clone(),
             newer: status.unknown.clone(),
             applied: applied

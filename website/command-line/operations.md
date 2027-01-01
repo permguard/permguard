@@ -1236,7 +1236,11 @@ permguard database migrate --server-config /etc/permguard/server.yaml --backup b
 ```
 
 The backup's name is recorded beside each version applied.
-Nothing is migrated when an owner's tables were changed, or are newer than the build's.
+Nothing is migrated when an owner's tables were changed, are newer than the build's, or were set up by another release.
+
+Tables another release set up are told by their first step: nothing converts them, and `status` says so.
+For the Host's, a database of Permguard 0.4.4 or earlier, a start, `database migrate` and every command that opens the backend are refused, and nothing is changed.
+Export the ledgers with the release that wrote it, then start this one on an empty schema, `storage.postgresql.schema`, and an empty prefix of the bucket, `storage.s3.prefix`.
 
 ## tenants fence
 

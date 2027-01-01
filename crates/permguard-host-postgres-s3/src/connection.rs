@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use permguard_core::Config;
 use permguard_core::secrets::{SecretRef, SecretStore};
-use permguard_database::schema::{self, Mode};
+use permguard_database::schema::Mode;
 use permguard_postgres::Database;
 use permguard_s3::{Bucket, Encryption, Put};
 
@@ -147,7 +147,7 @@ pub fn connect(
     let connection = config.storage_connection();
     let database = database(config, secrets)?;
     let mode = mode(config)?;
-    let applied = schema::check_all(&database, &owners(planes), mode)
+    let applied = permguard_host_postgres::database::check_all(&database, &owners(planes), mode)
         .context("checking the database's tables against this build's")?;
     for (scope, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
         tracing::info!(

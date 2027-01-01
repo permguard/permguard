@@ -47,6 +47,8 @@ use permguard_core::secrets::SecretStore;
 use permguard_host::backend::Shared;
 
 pub use connection::{Connected, connect, database, mode};
+/// The checks of the tables' versions, which refuse a database an earlier release set up.
+pub use permguard_host_postgres::database as tables;
 pub use plane::{Handle, Plane, Unpaused, owners};
 pub use prefix::{DEPLOYMENT_MARKER, claim_home, claim_prefix};
 pub use stores::{audit, shared, trails};

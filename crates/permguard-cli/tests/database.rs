@@ -36,7 +36,7 @@ fn json(output: &Output) -> serde_json::Value {
 struct Deployment {
     dir: PathBuf,
     config: PathBuf,
-    _schema: permguard_postgres::testing::Scratch,
+    schema: permguard_postgres::testing::Scratch,
 }
 
 impl Deployment {
@@ -99,7 +99,7 @@ impl Deployment {
         Some(Self {
             dir,
             config,
-            _schema: schema,
+            schema,
         })
     }
 
@@ -221,6 +221,55 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
         text.contains("migrate"),
         "the run is recorded as the command's: {text}"
     );
+}
+
+/// A database an earlier release set up is told as one: `status` and `plan` report it, exit 2,
+/// `migrate` refuses it with what to do instead, exit 2, and no owner gets a table.
+#[test]
+fn a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql() {
+    use permguard_database::{Migration, Schema, schema};
+
+    let Some(deployment) =
+        Deployment::new("a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql")
+    else {
+        return;
+    };
+    let earlier = Schema {
+        scope: "host",
+        name: "",
+        migrations: &[Migration {
+            version: 1,
+            name: "the host",
+            statements: include_str!(
+                "../../permguard-host-postgres/tests/data/v0.4.0/0001_host.sql"
+            ),
+        }],
+    };
+    schema::migrate(&deployment.schema.database, &earlier, schema::Origin::Start)
+        .expect("set up as 0.4.0 does");
+
+    let (code, status) = deployment.database(&["status"]);
+    assert_eq!(code, Some(2), "{status}");
+    let host = &status["owners"][0];
+    assert_eq!(host["owner"], "host");
+    assert_eq!(host["set_up_otherwise"], true, "{host}");
+    for absent in ["missing", "changed", "newer"] {
+        assert!(host.get(absent).is_none(), "{absent}: {host}");
+    }
+    let (code, plan) = deployment.database(&["plan"]);
+    assert_eq!(code, Some(2), "{plan}");
+
+    let refused = deployment.run(None, &["database", "migrate", "--backup", "snap-1"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    let said = stderr(&refused);
+    assert!(
+        said.contains("set up by Permguard 0.4.4 or earlier"),
+        "{said}"
+    );
+    assert!(said.contains("Nothing was changed"), "{said}");
+
+    let (_, after) = deployment.database(&["status"]);
+    assert_eq!(after, status, "the command changed nothing");
 }
 
 /// `database migrate` names the backup taken before it, or says `--no-backup`: neither is a usage

@@ -44,7 +44,6 @@ permguard-audit-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-inventory-plane-postgres-s3 = { workspace = true, optional = true }
 # The versions of the backend's tables, read and brought to the build's by `database`.
 permguard-database = { workspace = true, optional = true }
-permguard-postgres = { workspace = true, optional = true }
 # The object trees the Control Plane declares, which `restore` scans as `volume verify` does
 # (WP-7.9), and its catalog, which `restore reconcile` settles and `host holds add` reads.
 permguard-control-plane = { workspace = true, optional = true }
@@ -105,7 +104,6 @@ rego = ["permguard-languages/rego"]
 shared-backend = [
     "dep:permguard-database",
     "dep:permguard-host-postgres-s3",
-    "dep:permguard-postgres",
     "dep:permguard-authority-plane-postgres-s3",
     "dep:permguard-control-plane-postgres-s3",
     "dep:permguard-audit-plane-postgres-s3",

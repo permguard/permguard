@@ -160,6 +160,40 @@ fn what_blocks_one_owner_refuses_before_any_is_migrated() {
     assert!(control.applied.is_empty());
 }
 
+/// Tables another release set up are refused whatever it did to them after, under either mode and
+/// by the command, and the owners beside them, new to the schema, get no table.
+#[test]
+fn tables_another_release_set_up_are_refused_and_nothing_is_applied() {
+    let Some(server) = server("tables_another_release_set_up_are_refused_and_nothing_is_applied")
+    else {
+        return;
+    };
+    let scratch = scratch_with(&server, 2);
+    const LATER: &[Migration] = &[
+        OTHER[0],
+        Migration {
+            version: 2,
+            name: "later",
+            statements: "ALTER TABLE other ADD COLUMN text text;",
+        },
+    ];
+    schema::migrate(&scratch.database, &owner("host", LATER), Origin::Start).unwrap();
+    let owners = [owner("host", ONE), owner("streams", OTHER)];
+    let refusals = [
+        schema::check_all(&scratch.database, &owners, Mode::Auto).unwrap_err(),
+        schema::check_all(&scratch.database, &owners, Mode::Manual).unwrap_err(),
+        schema::migrate_all(&scratch.database, &owners, Some("snap-1")).unwrap_err(),
+    ];
+    for refused in refusals {
+        assert!(
+            matches!(refused, Refusal::SetUpOtherwise { scope: "host", .. }),
+            "{refused}"
+        );
+    }
+    let streams = schema::status(&scratch.database, &owners[1]).unwrap();
+    assert!(streams.applied.is_empty(), "{streams:?}");
+}
+
 #[test]
 fn an_edited_migration_is_refused() {
     let Some(server) = server("an_edited_migration_is_refused") else {

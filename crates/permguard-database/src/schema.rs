@@ -133,9 +133,25 @@ pub struct Status {
     pub changed: Vec<u32>,
     /// The versions recorded that this build does not know: a newer build migrated it.
     pub unknown: Vec<u32>,
+    /// Whether another release set the tables up, their first migration other than this build's:
+    /// no step leads from them to these, so what follows is not compared and the three lists
+    /// above are empty.
+    pub set_up_otherwise: bool,
 }
 
 impl Status {
+    /// This status, of tables another release set up.
+    #[must_use]
+    pub fn of_another_release(self) -> Self {
+        Self {
+            pending: Vec::new(),
+            changed: Vec::new(),
+            unknown: Vec::new(),
+            set_up_otherwise: true,
+            ..self
+        }
+    }
+
     /// The highest version recorded; none before the baseline.
     pub fn current(&self) -> Option<u32> {
         self.applied.iter().map(|applied| applied.version).max()
@@ -143,7 +159,11 @@ impl Status {
 
     /// Whether the scope is exactly at the build's version, nothing changed.
     pub fn current_with_build(&self) -> bool {
-        self.exists && self.pending.is_empty() && self.changed.is_empty() && self.unknown.is_empty()
+        self.exists
+            && !self.set_up_otherwise
+            && self.pending.is_empty()
+            && self.changed.is_empty()
+            && self.unknown.is_empty()
     }
 
     /// How a sentence names the owner's tables.
@@ -157,6 +177,13 @@ impl Status {
 pub enum Refusal {
     /// The schema does not exist, or the role cannot see it.
     NoSchema {
+        scope: &'static str,
+        schema: &'static str,
+    },
+    /// Another release set the tables up: the first migration recorded has other statements than
+    /// this build's, and no step leads from those tables to these
+    /// (`req1-iam-community.md` SEC-055).
+    SetUpOtherwise {
         scope: &'static str,
         schema: &'static str,
     },
@@ -175,9 +202,8 @@ pub enum Refusal {
         versions: Vec<u32>,
         known: u32,
     },
-    /// A migration recorded has other statements in this build: its first, the step that sets the
-    /// tables up, when another release set them up otherwise, which nothing converts
-    /// (`req1-iam-community.md` SEC-055); a later one when a released step was edited.
+    /// A migration recorded after the first has other statements in this build: a released step
+    /// was edited.
     Changed {
         scope: &'static str,
         schema: &'static str,
@@ -201,6 +227,13 @@ impl std::fmt::Display for Refusal {
                 formatter,
                 "the {} cannot be reached: the schema does not exist, or its role cannot use \
                  it; the database's administrator creates it",
+                label(scope, schema)
+            ),
+            Self::SetUpOtherwise { scope, schema } => write!(
+                formatter,
+                "the {} were set up by another release: the migration that sets them up has \
+                 other statements than this build's, and nothing reads or converts tables set up \
+                 otherwise; recreate the store, these tables empty, and start again",
                 label(scope, schema)
             ),
             Self::Behind {
@@ -231,17 +264,6 @@ impl std::fmt::Display for Refusal {
                  newer build migrated them, and an older one must not serve them",
                 label(scope, schema),
                 list(versions)
-            ),
-            Self::Changed {
-                scope,
-                schema,
-                versions,
-            } if versions.contains(&1) => write!(
-                formatter,
-                "the {} were set up by another release: the migration that sets them up has \
-                 other statements than this build's, and nothing reads or converts tables set up \
-                 otherwise; recreate the store, these tables empty, and start again",
-                label(scope, schema)
             ),
             Self::Changed {
                 scope,
@@ -308,7 +330,8 @@ fn read(unit: &Unit, schema: &Schema) -> Result<Status, SqlError> {
     Ok(compare(schema, exists, applied))
 }
 
-/// The status of `applied` against the build's steps.
+/// The status of `applied` against the build's steps: the step that sets the tables up first,
+/// since under another one no later version says anything.
 fn compare(schema: &Schema, exists: bool, applied: Vec<Applied>) -> Status {
     let steps = schema.steps();
     let pending = steps
@@ -324,13 +347,14 @@ fn compare(schema: &Schema, exists: bool, applied: Vec<Applied>) -> Status {
                 .any(|step| step.version == done.version && step.checksum() != done.checksum)
         })
         .map(|done| done.version)
-        .collect();
+        .collect::<Vec<_>>();
+    let set_up_otherwise = changed.contains(&1);
     let unknown = applied
         .iter()
         .filter(|done| !steps.iter().any(|step| step.version == done.version))
         .map(|done| done.version)
         .collect();
-    Status {
+    let status = Status {
         scope: schema.scope,
         schema: schema.name,
         exists,
@@ -339,6 +363,12 @@ fn compare(schema: &Schema, exists: bool, applied: Vec<Applied>) -> Status {
         pending,
         changed,
         unknown,
+        set_up_otherwise: false,
+    };
+    if set_up_otherwise {
+        status.of_another_release()
+    } else {
+        status
     }
 }
 
@@ -347,12 +377,18 @@ pub fn status(database: &Database, schema: &Schema) -> Result<Status, Refusal> {
     Ok(database.write(|unit| read(unit, schema))?)
 }
 
-/// What stops any migration, whatever the mode: no schema, a newer build's, an edited one.
-/// What keeps `status` from being served or migrated: no schema, versions newer than the build's,
-/// or versions recorded with other statements; `None` when only steps are missing, or none.
+/// What keeps `status` from being served or migrated, whatever the mode: no schema, tables another
+/// release set up, versions newer than the build's, or versions recorded with other statements;
+/// `None` when only steps are missing, or none.
 pub fn blocked(status: &Status) -> Option<Refusal> {
     if !status.exists {
         return Some(Refusal::NoSchema {
+            scope: status.scope,
+            schema: status.schema,
+        });
+    }
+    if status.set_up_otherwise {
+        return Some(Refusal::SetUpOtherwise {
             scope: status.scope,
             schema: status.schema,
         });
@@ -582,6 +618,12 @@ pub fn write_status(output: &mut dyn std::io::Write, status: &Status) -> std::io
                 .unwrap_or_default()
         )?;
     }
+    if status.set_up_otherwise {
+        writeln!(
+            output,
+            "  set up by another release: this build reads none of it, and nothing converts it"
+        )?;
+    }
     for step in &status.pending {
         writeln!(output, "  {:>4}  {:<32} missing", step.version, step.name)?;
     }
@@ -603,7 +645,7 @@ pub fn write_status(output: &mut dyn std::io::Write, status: &Status) -> std::io
 /// The SQL a run would execute for `status`, as `migrate plan` writes it: false when something
 /// blocks it.
 pub fn write_plan(output: &mut dyn std::io::Write, status: &Status) -> std::io::Result<bool> {
-    if !status.exists || !status.changed.is_empty() || !status.unknown.is_empty() {
+    if blocked(status).is_some() {
         writeln!(
             output,
             "-- {}: no plan: `migrate status` says what blocks it",
@@ -787,8 +829,16 @@ mod tests {
                 applied(1, "another release"),
             ],
         );
-        assert_eq!(status.changed, [1]);
-        let refusal = blocked(&status).expect("refused").to_string();
+        assert!(
+            status.set_up_otherwise && status.changed.is_empty(),
+            "{status:?}"
+        );
+        let refused = blocked(&status).expect("refused");
+        assert!(
+            matches!(refused, Refusal::SetUpOtherwise { scope: "iam", .. }),
+            "{refused}"
+        );
+        let refusal = refused.to_string();
         assert_eq!(
             refusal,
             "the schema `iam` were set up by another release: the migration that sets them up \
@@ -803,6 +853,41 @@ mod tests {
         .to_string();
         assert!(edited.contains("restore it and add a new one"), "{edited}");
         assert!(!edited.contains("recreate"), "{edited}");
+    }
+
+    /// Tables another release set up and then took further than this build knows are its tables,
+    /// not a newer build's: the first step is compared before any other. Right up to there, a
+    /// later version is a newer build's.
+    #[test]
+    fn another_first_step_is_told_before_a_version_this_build_does_not_know() {
+        let of = |first: &str| {
+            compare(
+                &schema(ONE),
+                true,
+                vec![
+                    applied(0, &BASELINE.checksum()),
+                    applied(1, first),
+                    applied(2, "later"),
+                ],
+            )
+        };
+        let otherwise = of("another release");
+        assert!(matches!(
+            blocked(&otherwise),
+            Some(Refusal::SetUpOtherwise { .. })
+        ));
+        assert!(otherwise.unknown.is_empty() && !otherwise.current_with_build());
+        let mut said = Vec::new();
+        assert!(!write_status(&mut said, &otherwise).unwrap());
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("set up by another release"), "{said}");
+        assert!(!said.contains("a newer one migrated"), "{said}");
+        let mut planned = Vec::new();
+        assert!(!write_plan(&mut planned, &otherwise).unwrap());
+
+        let newer = of(&ONE[0].checksum());
+        assert_eq!(newer.unknown, [2]);
+        assert!(matches!(blocked(&newer), Some(Refusal::Ahead { .. })));
     }
 
     #[test]
