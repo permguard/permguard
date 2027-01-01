@@ -432,7 +432,8 @@ pub async fn side_with(
     .expect("the memberships");
     // The keys the members registered here: filled once the coordinating space's registrations
     // are open, below.
-    let registered = Arc::new(permguard_host::composition::RegistrationSlot::default());
+    let registered =
+        Arc::new(permguard_host::membership::registrations::RegistrationSlot::default());
     let ship: Arc<dyn TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
             receipt: None,
@@ -582,6 +583,15 @@ pub async fn side_with(
             importing: None,
         })],
     });
+    // Its Peer API serves the registrations of its coordinating space, as the composition publishes.
+    let peer_planes = Arc::new(permguard_host::api::peer_planes::PeerServedPlanes::default());
+    peer_planes.publish(Arc::new(
+        permguard_host::membership::registrations::Registering {
+            identifier: coordinating.identifier.clone(),
+            registrations: Arc::clone(&coordinating.registrations),
+        },
+    ));
+    let api = api.with_peer_planes(peer_planes);
     // Every stream the Host ships, what a drain and the shipping watch judge.
     let api = match served {
         Some(served) => {

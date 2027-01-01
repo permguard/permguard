@@ -1,10 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Audit and Inventory Planes this Host runs, as other Hosts reach them on its Peer API
-//! (`req1-iam-community.md` APIs; Audit Plane; Inventory Plane; Key registration): every Host
-//! ships its trails and sends its reports to them there, and registers its keys there, each call
-//! with its own token and on a connection showing its credential.
+//! The Planes this Host runs that other Hosts reach on its Peer API (`req1-iam-community.md` APIs;
+//! Audit Plane; Inventory Plane; Key registration): every Host registers its keys there, ships its
+//! trails and sends its reports there, each call with its own token and on a connection showing its
+//! credential.
 //!
 //! | Route                                       | Under              | Answers                         |
 //! | ------------------------------------------- | ------------------ | ------------------------------- |
@@ -54,8 +54,8 @@ impl Delivery<'_> {
     }
 }
 
-/// An Audit or Inventory Plane of this Host, as its Peer API reaches it: every call with the
-/// verified token of its caller, `actor`, and the credential key its connection proves.
+/// A Plane of this Host, as its Peer API reaches it: every call with the verified token of its
+/// caller, `actor`, and what its connection showed.
 pub trait PeerServed: Send + Sync {
     /// The Plane's identifier: the `aud` a call for it carries.
     fn identifier(&self) -> &PermguardId;
@@ -66,11 +66,13 @@ pub trait PeerServed: Send + Sync {
     /// The Host's enrollment, with its own token: answers the registry's revision.
     fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal>;
 
-    /// A space's registration, or the Host's own, on a call proving `credential`.
+    /// A space's registration, or the Host's own, on a connection that showed `peer`: its
+    /// certificate's key is the credential key the call proves. What a connection that showed none
+    /// is answered is the Plane's own.
     fn register(
         &self,
         actor: &Actor,
-        credential: &CredentialKey,
+        peer: Option<&PeerIdentity>,
         registration: &[u8],
     ) -> Result<Registered, Refusal>;
 
@@ -84,8 +86,8 @@ pub trait PeerServed: Send + Sync {
     ) -> Result<Vec<u8>, Refusal>;
 }
 
-/// The shared Planes of this Host the Peer API serves, each published by its Plane's module once
-/// composed: a Plane not published yet is reached by no call.
+/// The Planes of this Host the Peer API serves, each published by what composes it: a Plane not
+/// published yet is reached by no call.
 #[derive(Default)]
 pub struct PeerServedPlanes(Mutex<Vec<Arc<dyn PeerServed>>>);
 
@@ -157,7 +159,7 @@ fn bytes(name: &str, text: &str) -> Result<Vec<u8>, Refusal> {
 }
 
 /// The credential key the connection proves: the key of the certificate `peer` showed.
-pub(super) fn credential_of(peer: Option<&PeerIdentity>) -> Result<CredentialKey, Refusal> {
+pub fn credential_of(peer: Option<&PeerIdentity>) -> Result<CredentialKey, Refusal> {
     let certificate = peer.and_then(|peer| peer.chain().first()).ok_or_else(|| {
         AccessDenial::forbidden(
             "the call needs the connection's certificate: its key is what the call proves",
@@ -168,16 +170,33 @@ pub(super) fn credential_of(peer: Option<&PeerIdentity>) -> Result<CredentialKey
     })
 }
 
+/// What `actor`'s access token is for: a call without one is refused `unauthenticated`.
+pub(super) fn audience_of(actor: &Actor) -> Result<&str, Refusal> {
+    let Actor::Authenticated(context) = actor else {
+        return Err(AccessDenial::unauthenticated("an access token is required").into());
+    };
+    context
+        .audience()
+        .ok_or_else(|| AccessDenial::unauthenticated("an access token is required").into())
+}
+
+/// The refusal of a call whose token is for `audience`, which names no Plane of this Host that
+/// takes registrations or sessions.
+pub(super) fn coordinates_nothing(audience: &str) -> Refusal {
+    AccessDenial::forbidden(format!(
+        "`{audience}` is no Control Plane of this Host that coordinates memberships"
+    ))
+    .into()
+}
+
 impl HostApi {
-    /// The shared Plane of this Host the token of `actor` is for, when it is one: `None` for a
-    /// token whose `aud` names no such Plane.
-    pub(super) fn peer_served(&self, actor: &Actor) -> Option<Arc<dyn PeerServed>> {
-        let Actor::Authenticated(context) = actor else {
-            return None;
-        };
-        context
-            .audience()
-            .and_then(|audience| self.peer_planes.of(audience))
+    /// The Plane of this Host `actor`'s token is for: a token for none is refused `forbidden`,
+    /// before any Plane reads anything of the call.
+    pub(super) fn peer_served(&self, actor: &Actor) -> Result<Arc<dyn PeerServed>, Refusal> {
+        let audience = audience_of(actor)?;
+        self.peer_planes
+            .of(audience)
+            .ok_or_else(|| coordinates_nothing(audience))
     }
 
     /// Delivers `delivery` to the Plane of its kind the token's `aud` names: any other `aud`
@@ -188,12 +207,7 @@ impl HostApi {
         peer: Option<&PeerIdentity>,
         delivery: Delivery<'_>,
     ) -> Result<Delivered, Refusal> {
-        let Actor::Authenticated(context) = actor else {
-            return Err(AccessDenial::unauthenticated("an access token is required").into());
-        };
-        let audience = context
-            .audience()
-            .ok_or_else(|| AccessDenial::unauthenticated("an access token is required"))?;
+        let audience = audience_of(actor)?;
         let kind = delivery.kind();
         let plane = self
             .peer_planes

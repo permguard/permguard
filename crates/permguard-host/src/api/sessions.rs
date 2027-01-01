@@ -18,8 +18,8 @@ use permguard_core::api::ErrorClass;
 use permguard_core::authz::Actor;
 use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsReport, codes};
 
+use super::peer_planes::{audience_of, coordinates_nothing};
 use super::{HostApi, Refusal};
-use crate::membership::registrations::ControlRegistrations;
 use crate::registration::keys::CredentialKey;
 use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
 
@@ -31,7 +31,7 @@ pub struct PeerSessions {
     /// The time, audit and metrics a session needs; without them, none is served.
     pub context: Option<Context>,
     /// The Control Plane spaces of this Host that coordinate, by their identifier: what a
-    /// session and a registration reach by their token's `aud`.
+    /// session reaches by its token's `aud`.
     pub spaces: Vec<CoordinatingSpace>,
 }
 
@@ -60,42 +60,13 @@ fn unserveable(message: impl Into<String>) -> Refusal {
 impl HostApi {
     /// The Control Plane space of this Host `actor`'s token is for: a token for no space that
     /// coordinates is refused `forbidden`, before any space reads anything of the call.
-    pub(super) fn coordinating_space(&self, actor: &Actor) -> Result<&CoordinatingSpace, Refusal> {
-        let Actor::Authenticated(context) = actor else {
-            return Err(AccessDenial::unauthenticated("an access token is required").into());
-        };
-        let audience = context
-            .audience()
-            .ok_or_else(|| AccessDenial::unauthenticated("an access token is required"))?;
+    fn coordinating_space(&self, actor: &Actor) -> Result<&CoordinatingSpace, Refusal> {
+        let audience = audience_of(actor)?;
         self.peer_sessions
             .spaces
             .iter()
             .find(|space| space.identifier.to_string() == audience)
-            .ok_or_else(|| {
-                AccessDenial::forbidden(format!(
-                    "`{audience}` is no Control Plane of this Host that coordinates memberships"
-                ))
-                .into()
-            })
-    }
-
-    /// The registrations of the Control Plane `actor`'s token is for, once its Plane opened them:
-    /// `unavailable` before, sent again.
-    pub(super) fn registrations_for(
-        &self,
-        actor: &Actor,
-    ) -> Result<Arc<ControlRegistrations>, Refusal> {
-        let space = self.coordinating_space(actor)?;
-        space.registrations.get().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                format!(
-                    "the registrations of `{}` are not open yet: send it again",
-                    space.identifier
-                ),
-            )
-        })
+            .ok_or_else(|| coordinates_nothing(audience))
     }
 
     /// The responder of one `PeerChannel` stream opened with `actor`'s token, on a connection that

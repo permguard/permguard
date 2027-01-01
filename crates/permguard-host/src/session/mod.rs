@@ -47,9 +47,9 @@ use permguard_core::metrics::{Metric, Metrics, labels};
 use permguard_core::tls::ServerTrust;
 
 use crate::audit::Engine;
-use crate::composition::RegistrationSlot;
 use crate::first_contact::SigningCredential;
 use crate::keys::registry::Registry;
+use crate::membership::registrations::RegistrationSlot;
 use crate::refusal::Refusal;
 use crate::registration::keys::CredentialKey;
 use crate::time::TimeGuard;

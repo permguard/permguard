@@ -349,7 +349,7 @@ pub fn coordinating(
             ),
         )
         .expect("the revocations read");
-    let slot = Arc::new(permguard_host::composition::RegistrationSlot::default());
+    let slot = Arc::new(permguard_host::membership::registrations::RegistrationSlot::default());
     slot.fill(Arc::clone(&registrations)).expect("filled once");
     trusted.coordinates(coordinator.space.identifier());
     (

@@ -30,7 +30,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
-use permguard_host::composition::{Registration, RevokedHosts};
+use permguard_host::composition::RevokedHosts;
+use permguard_host::membership::registrations::{RegistrationSlot, RegistrationSlots};
 use permguard_host::registration::report;
 use permguard_host::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
@@ -49,12 +50,12 @@ pub fn host_ids(revoked: &[PermguardId]) -> BTreeSet<HostId> {
 }
 
 /// The Control Plane as it learns the revocations: its identifier, the coordinator of the
-/// memberships its space coordinates, and its registration with the Host, which holds the
-/// registrations its space coordinates once it opened them.
+/// memberships its space coordinates, and the registrations its space coordinates once it opened
+/// them.
 struct Learns {
     identifier: PermguardId,
     coordinator: Arc<dyn RevokedHosts>,
-    registration: Arc<Registration>,
+    registrations: Option<Arc<RegistrationSlot>>,
 }
 
 impl Learning for Learns {
@@ -75,7 +76,7 @@ impl Learning for Learns {
             suspended.hosts, suspended.memberships
         );
         let mut changed = suspended.hosts + suspended.memberships;
-        if let Some(registrations) = self.registration.registrations_served() {
+        if let Some(registrations) = self.registrations.as_ref().and_then(|slot| slot.get()) {
             let revoked = registrations
                 .learn(revoked, initiator)
                 .map_err(|refusal| refusal.reason)?;
@@ -99,8 +100,9 @@ impl Learning for Learns {
     fn degraded(&self) -> bool {
         self.coordinator.degraded()
             || self
-                .registration
-                .registrations_served()
+                .registrations
+                .as_ref()
+                .and_then(|slot| slot.get())
                 .is_some_and(|registrations| registrations.degraded())
     }
 }
@@ -127,12 +129,16 @@ impl PlaneTask for Revocations {
             let Some(identifier) = context.identifier().cloned() else {
                 return Ok(());
             };
+            let registrations = registration
+                .space()
+                .zip(context.extension::<RegistrationSlots>())
+                .and_then(|(space, slots)| slots.0.get(&space.plane_id()).cloned());
             let watching = watch(
                 Parts::of(context),
                 Arc::new(Learns {
                     identifier,
                     coordinator,
-                    registration,
+                    registrations,
                 }),
                 context.config().revocation_refresh(),
                 COMPONENT,

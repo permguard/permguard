@@ -20,8 +20,8 @@ use permguard_audit_plane::{AuditPlane, Composition};
 use permguard_core::Refusal as Answer;
 use permguard_core::authz::Actor;
 use permguard_core::identifier::PermguardId;
-use permguard_core::{BoxFuture, ErrorClass, PlaneContext, PlaneTask, codes};
-use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
+use permguard_core::{BoxFuture, ErrorClass, PeerIdentity, PlaneContext, PlaneTask, codes};
+use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes, credential_of};
 use permguard_host::audit::ship::{
     Ack, AuditPlane as Link, Batch, Destination, Heartbeat, HeartbeatAck, Shipper,
 };
@@ -167,10 +167,11 @@ impl PeerServed for Served {
     fn register(
         &self,
         actor: &Actor,
-        credential: &CredentialKey,
+        peer: Option<&PeerIdentity>,
         registration: &[u8],
     ) -> Result<Registered, Answer> {
-        self.0.register_keys(actor, credential, registration)
+        self.0
+            .register_keys(actor, &credential_of(peer)?, registration)
     }
 
     fn deliver(

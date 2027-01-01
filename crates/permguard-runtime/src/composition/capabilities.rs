@@ -16,9 +16,8 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result};
 use permguard_host::audit::lag::ShipLag;
 use permguard_host::audit::ship::{ShippedFloor, ShippedState, ShippedStore, VolumeShipped};
-use permguard_host::composition::{
-    Backend, Declaration, FenceGate, RegistrationSlot, RevocationSlot, RunReceipts,
-};
+use permguard_host::composition::{Backend, Declaration, FenceGate, RevocationSlot, RunReceipts};
+use permguard_host::membership::registrations::RegistrationSlot;
 use permguard_host::operations::backup::BackupStore;
 use permguard_host::streams::Retention;
 use permguard_host_core::ids::PlaneId;

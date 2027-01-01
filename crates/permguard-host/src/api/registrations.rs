@@ -16,11 +16,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Actor;
-use permguard_core::{AccessDenial, ErrorClass, codes};
+use permguard_core::{ErrorClass, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::registration::keys::CredentialKey;
 use crate::registration::registrar::Registered;
 
 /// A Host's enrollment: the COSE_Sign1 `permguard.host.enrollment.v1`, base64url.
@@ -68,10 +67,7 @@ impl HostApi {
     /// `POST /host/v1/registrations/challenge`: a single-use challenge, under `hosts.enroll` or
     /// `members.join` toward the Plane the token is for.
     pub fn registration_challenge(&self, actor: &Actor) -> Result<RegistrationChallenge, Refusal> {
-        let challenge = match self.peer_served(actor) {
-            Some(plane) => plane.challenge(actor)?,
-            None => self.registrations_for(actor)?.challenge(actor)?,
-        };
+        let challenge = self.peer_served(actor)?.challenge(actor)?;
         Ok(RegistrationChallenge { challenge })
     }
 
@@ -79,10 +75,7 @@ impl HostApi {
     /// (`hosts.enroll`).
     pub fn enroll_host(&self, actor: &Actor, enroll: EnrollHost) -> Result<HostEnrolled, Refusal> {
         let enrollment = bytes("enrollment", &enroll.enrollment)?;
-        let revision = match self.peer_served(actor) {
-            Some(plane) => plane.enroll(actor, &enrollment)?,
-            None => self.registrations_for(actor)?.enroll(actor, &enrollment)?,
-        };
+        let revision = self.peer_served(actor)?.enroll(actor, &enrollment)?;
         Ok(HostEnrolled { revision })
     }
 
@@ -96,20 +89,7 @@ impl HostApi {
         register: RegisterKeys,
     ) -> Result<Registered, Refusal> {
         let registration = bytes("registration", &register.registration)?;
-        if let Some(plane) = self.peer_served(actor) {
-            let credential = super::peer_planes::credential_of(peer)?;
-            return plane.register(actor, &credential, &registration);
-        }
-        let registrations = self.registrations_for(actor)?;
-        let credential = peer
-            .and_then(|peer| peer.chain().first())
-            .map(|certificate| CredentialKey::of_certificate(certificate))
-            .transpose()
-            .map_err(|why| {
-                AccessDenial::forbidden(format!(
-                    "the connection's certificate does not read: {why}"
-                ))
-            })?;
-        registrations.register(actor, credential.as_ref(), &registration)
+        self.peer_served(actor)?
+            .register(actor, peer, &registration)
     }
 }

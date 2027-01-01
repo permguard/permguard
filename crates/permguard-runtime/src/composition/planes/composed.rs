@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_core::KeyManager;
 use permguard_host::api::members::SpaceSide;
-use permguard_host::composition::{Backend, Host, SpaceMembers};
+use permguard_host::composition::{Backend, Host, MemberKeys, SpaceMembers};
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::Side;
 use permguard_host::tasks::handler::{Deferred, TaskHandler};
@@ -225,7 +225,11 @@ fn members(
         members.run_receipts = capabilities.slots.run_receipts.get(&plane_id).cloned();
         members.tenant_fences = capabilities.slots.fences.get(&plane_id).cloned();
         members.revoked_hosts = capabilities.slots.revocations.get(&plane_id).cloned();
-        members.registrations = capabilities.slots.registrations.get(&plane_id).cloned();
+        members.member_keys = capabilities
+            .slots
+            .registrations
+            .get(&plane_id)
+            .map(|slot| Arc::clone(slot) as Arc<dyn MemberKeys>);
         // Its open task sessions, what its registrar tells a clone by (SEC-007).
         members.sessions = prepared.memberships.live.get(&plane_id).map(|live| {
             Arc::clone(live) as Arc<dyn permguard_host::registration::registrar::Sessions>

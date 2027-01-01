@@ -19,8 +19,8 @@ use std::sync::Arc;
 use permguard_core::Refusal as Answer;
 use permguard_core::authz::Actor;
 use permguard_core::identifier::PermguardId;
-use permguard_core::{BoxFuture, ErrorClass, PlaneContext, PlaneTask, codes};
-use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
+use permguard_core::{BoxFuture, ErrorClass, PeerIdentity, PlaneContext, PlaneTask, codes};
+use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes, credential_of};
 use permguard_host::inventory::{Ack, Destination, Heartbeat, InventoryPlane};
 use permguard_host::refusal::Refusal;
 use permguard_host::registration::host::{Coordinator, InProcess, Registrant};
@@ -141,9 +141,10 @@ impl PeerServed for Served {
     fn register(
         &self,
         _actor: &Actor,
-        _credential: &CredentialKey,
+        peer: Option<&PeerIdentity>,
         _registration: &[u8],
     ) -> Result<Registered, Answer> {
+        credential_of(peer)?;
         Err(invalid(KEYLESS))
     }
 

@@ -302,6 +302,12 @@ impl Composition {
         server = server.with_extension(
             Arc::clone(&capabilities.shipped.lag) as Arc<dyn std::any::Any + Send + Sync>
         );
+        // Where each Control Plane of this Host hands the registrations its space coordinates.
+        server = server.with_extension(Arc::new(
+            permguard_host::membership::registrations::RegistrationSlots(
+                capabilities.slots.registrations.clone(),
+            ),
+        ));
         let (server, exchange) =
             exchange::published(self, server, &authority, identified, capabilities)?;
         let recovery = authority

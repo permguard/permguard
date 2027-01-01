@@ -221,7 +221,7 @@ impl Composition {
     /// plane id, its changes in its mutation domain `registrations`, numbered by its space's
     /// `security_seq`.
     pub fn serve_registrations(&self, context: &PlaneContext<'_>) {
-        use permguard_host::membership::registrations::ControlRegistrations;
+        use permguard_host::membership::registrations::{ControlRegistrations, RegistrationSlots};
         use permguard_host::registration::registrar;
         use permguard_host::registration::store::SharedRegistrations;
 
@@ -264,7 +264,11 @@ impl Composition {
                 )),
                 config.revocation_max_staleness(),
             ));
-            if let Err(error) = registration.serve_registrations(served) {
+            if let (Some(slots), Some(space)) =
+                (context.extension::<RegistrationSlots>(), space_of(context))
+                && let Some(slot) = slots.0.get(&space)
+                && let Err(error) = slot.fill(served)
+            {
                 unserved(&error);
             }
         });

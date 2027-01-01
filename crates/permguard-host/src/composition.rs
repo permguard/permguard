@@ -1065,9 +1065,9 @@ pub struct SpaceMembers {
     /// Where its Control Plane hands the Hosts the Authority Plane revoked: the coordinator of the
     /// memberships the space coordinates fills it (Revocation, Host compromised).
     pub revoked_hosts: Option<Arc<RevocationSlot>>,
-    /// Where its Control Plane hands its registrations, which the Host's Peer API serves to the
-    /// Hosts and spaces that register there (Key registration).
-    pub registrations: Option<Arc<RegistrationSlot>>,
+    /// The keys the member spaces registered with the space, once its Control Plane serves its
+    /// registrations (Key registration).
+    pub member_keys: Option<Arc<dyn MemberKeys>>,
     /// The space's secrets by tenant on a backend that is not a volume, which deleting a tenant
     /// removes as a volume's `secrets/tenants/<tenant>/` goes (Tenants on the volume, steps 3 and
     /// 6): `None` on a volume, whose directory goes whole.
@@ -1640,7 +1640,7 @@ impl Host {
             zone_keys: None,
             tenant_fences: None,
             revoked_hosts: None,
-            registrations: None,
+            member_keys: None,
             secrets: None,
             sessions: None,
         };
@@ -1802,9 +1802,9 @@ impl Host {
                 .learns_revoked_hosts
                 .then(|| members.revoked_hosts.clone())
                 .flatten(),
-            registrations: declaration
+            member_keys: declaration
                 .coordinates_registrations
-                .then(|| members.registrations.clone())
+                .then(|| members.member_keys.clone())
                 .flatten(),
             sessions: declaration
                 .coordinates_registrations
@@ -1861,7 +1861,7 @@ pub struct Registration {
     import_receipts: Option<Arc<RunReceipts>>,
     tenant_fences: Option<Arc<FenceGate>>,
     revoked_hosts: Option<Arc<RevocationSlot>>,
-    registrations: Option<Arc<RegistrationSlot>>,
+    member_keys: Option<Arc<dyn MemberKeys>>,
     sessions: Option<Arc<dyn crate::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
@@ -2332,25 +2332,6 @@ impl Registration {
             .map(|slot| slot as Arc<dyn RevokedHosts>)
     }
 
-    /// Hands the Host, once, this Plane's registrations, which its Peer API serves from now on:
-    /// `false` when the Host composes no Peer API slot for the space.
-    pub fn serve_registrations(
-        &self,
-        registrations: Arc<crate::membership::registrations::ControlRegistrations>,
-    ) -> Result<bool, CompositionError> {
-        let Some(slot) = &self.registrations else {
-            return Ok(false);
-        };
-        slot.fill(registrations)
-            .map(|()| true)
-            .map_err(|error| CompositionError::Collision {
-                what: "registrations",
-                name: error,
-                first: "an earlier registration".to_owned(),
-                second: self.plane.clone(),
-            })
-    }
-
     /// The live task sessions of the memberships the Plane's space coordinates: what its
     /// registrations refuse another boot beside as a clone (SEC-007); `None` for a space whose
     /// Host composes no Peer API slot for it.
@@ -2361,16 +2342,7 @@ impl Registration {
     /// The keys the members of the Plane's space registered there, once its registrations are
     /// handed to the Host: `None` for a space whose Host composes no Peer API slot for it.
     pub fn member_keys(&self) -> Option<Arc<dyn MemberKeys>> {
-        self.registrations
-            .clone()
-            .map(|slot| slot as Arc<dyn MemberKeys>)
-    }
-
-    /// This Plane's registrations, once handed to the Host.
-    pub fn registrations_served(
-        &self,
-    ) -> Option<Arc<crate::membership::registrations::ControlRegistrations>> {
-        self.registrations.as_ref().and_then(|slot| slot.get())
+        self.member_keys.clone()
     }
 
     /// The member side of `policy.mirror` (WP-7.2a): `None` for a Plane that does not consume
@@ -3902,31 +3874,6 @@ impl RevokedHosts for RevocationSlot {
     }
 }
 
-/// The registrations a Control Plane's space coordinates, filled once its Plane opened them: what
-/// the Host's Peer API serves the Hosts and spaces that register there (`req1-iam-community.md`
-/// Key registration). Until it is filled, a call there is refused `unavailable`.
-#[derive(Default)]
-pub struct RegistrationSlot(
-    std::sync::OnceLock<Arc<crate::membership::registrations::ControlRegistrations>>,
-);
-
-impl RegistrationSlot {
-    /// `registrations` are served from now on; filled once.
-    pub fn fill(
-        &self,
-        registrations: Arc<crate::membership::registrations::ControlRegistrations>,
-    ) -> Result<(), String> {
-        self.0
-            .set(registrations)
-            .map_err(|_| "a Plane serves the space's registrations already".to_owned())
-    }
-
-    /// The registrations served, once filled.
-    pub fn get(&self) -> Option<Arc<crate::membership::registrations::ControlRegistrations>> {
-        self.0.get().cloned()
-    }
-}
-
 /// The keys a coordinating space verifies what a member signs with (`req1-iam-community.md` Key
 /// registration, step 3): those the member space's registrations registered here.
 pub trait MemberKeys: Send + Sync {
@@ -3944,42 +3891,6 @@ pub trait MemberKeys: Send + Sync {
     /// Every public key of `purpose` [`MemberKeys::check`] accepts of the space `plane_id`: what
     /// a coordinator signs into an import checkpoint for the origin it names.
     fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String>;
-}
-
-impl MemberKeys for RegistrationSlot {
-    /// Refused while the space's Plane serves no registrations: no key is accepted unchecked.
-    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String> {
-        let registrations = self
-            .get()
-            .ok_or("the space serves no registrations yet: no member key is accepted")?;
-        registrations
-            .registrar()
-            .check_key(plane_id, purpose, public)
-            .map_err(|refusal| refusal.reason)
-    }
-
-    fn identity(
-        &self,
-        host_id: &HostId,
-    ) -> Result<permguard_host_core::published::Verified, String> {
-        let registrations = self
-            .get()
-            .ok_or("the space serves no registrations yet: no member Host is known")?;
-        registrations
-            .registrar()
-            .enrolled_identity(host_id)
-            .map_err(|refusal| refusal.reason)
-    }
-
-    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
-        let registrations = self
-            .get()
-            .ok_or("the space serves no registrations yet: no member key is known")?;
-        registrations
-            .registrar()
-            .registered_keys(plane_id, purpose)
-            .map_err(|refusal| refusal.reason)
-    }
 }
 
 /// The tenant fences a coordinating Plane keeps (`req1-iam-community.md`, Tenants): what the work

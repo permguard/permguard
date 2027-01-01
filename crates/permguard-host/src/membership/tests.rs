@@ -1894,7 +1894,7 @@ pub(crate) mod protocol {
                         ),
                     )
                     .expect("the revocations read");
-                let slot = Arc::new(crate::composition::RegistrationSlot::default());
+                let slot = Arc::new(crate::membership::registrations::RegistrationSlot::default());
                 slot.fill(registrations).expect("filled once");
                 CoordinatingSpace {
                     identifier: host.control_space().identifier().clone(),

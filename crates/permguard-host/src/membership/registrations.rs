@@ -23,17 +23,20 @@
 //! `sub` and its connection's credential key name, and the live sessions of the Control Plane's
 //! side of the memberships are what tells another boot of a space from a clone (SEC-007).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::authz::{Actor, Principal, Resource};
-use permguard_core::identifier::PermguardId;
-use permguard_core::{AccessDenial, Refusal, codes};
+use permguard_core::identifier::{HostId, PermguardId};
+use permguard_core::{AccessDenial, ErrorClass, PeerIdentity, Refusal, codes};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+use crate::api::peer_planes::{Delivery, PeerServed};
 use crate::authz::Authorization;
+use crate::composition::MemberKeys;
 use crate::refusal;
 use crate::registration::keys::CredentialKey;
 use crate::registration::record::{Enrollment, Registration};
@@ -42,7 +45,8 @@ use crate::registration::revocations::{Freshness, Learnt, Revoked};
 use crate::session::record::Operation;
 use crate::session::{Admitted, Member};
 use crate::time::TimeGuard;
-use permguard_host_core::published::Presentation;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::published::{Presentation, Verified};
 
 /// The operation a Host enrolls under.
 pub const ENROLL: &str = "hosts.enroll";
@@ -323,6 +327,132 @@ impl ControlRegistrations {
     }
 }
 
+/// The registrations a Control Plane's space coordinates, filled once its Plane opened them: what
+/// the Host's Peer API serves the Hosts and spaces that register there (`req1-iam-community.md`
+/// Key registration). Until it is filled, a call there is refused `unavailable`.
+#[derive(Default)]
+pub struct RegistrationSlot(std::sync::OnceLock<Arc<ControlRegistrations>>);
+
+impl RegistrationSlot {
+    /// `registrations` are served from now on; filled once.
+    pub fn fill(&self, registrations: Arc<ControlRegistrations>) -> Result<(), String> {
+        self.0
+            .set(registrations)
+            .map_err(|_| "a Plane serves the space's registrations already".to_owned())
+    }
+
+    /// The registrations served, once filled.
+    pub fn get(&self) -> Option<Arc<ControlRegistrations>> {
+        self.0.get().cloned()
+    }
+}
+
+impl MemberKeys for RegistrationSlot {
+    /// Refused while the space's Plane serves no registrations: no key is accepted unchecked.
+    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is accepted")?;
+        registrations
+            .registrar()
+            .check_key(plane_id, purpose, public)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn identity(&self, host_id: &HostId) -> Result<Verified, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member Host is known")?;
+        registrations
+            .registrar()
+            .enrolled_identity(host_id)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is known")?;
+        registrations
+            .registrar()
+            .registered_keys(plane_id, purpose)
+            .map_err(|refusal| refusal.reason)
+    }
+}
+
+/// The slots of every space of this Host whose Control Plane serves registrations, by plane id:
+/// what such a Plane finds its own in, through its context.
+#[derive(Default)]
+pub struct RegistrationSlots(pub BTreeMap<PlaneId, Arc<RegistrationSlot>>);
+
+/// A Control Plane of this Host as its Peer API serves its registrations, from before they are
+/// open: a call is refused `unavailable` until they are.
+pub struct Registering {
+    pub identifier: PermguardId,
+    pub registrations: Arc<RegistrationSlot>,
+}
+
+impl Registering {
+    fn open(&self) -> Result<Arc<ControlRegistrations>, Refusal> {
+        self.registrations.get().ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Unavailable,
+                codes::common::UNAVAILABLE,
+                format!(
+                    "the registrations of `{}` are not open yet: send it again",
+                    self.identifier
+                ),
+            )
+        })
+    }
+}
+
+impl PeerServed for Registering {
+    fn identifier(&self) -> &PermguardId {
+        &self.identifier
+    }
+
+    fn challenge(&self, actor: &Actor) -> Result<String, Refusal> {
+        self.open()?.challenge(actor)
+    }
+
+    fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal> {
+        self.open()?.enroll(actor, enrollment)
+    }
+
+    /// A connection that showed no certificate proves no key, which the registrar judges.
+    fn register(
+        &self,
+        actor: &Actor,
+        peer: Option<&PeerIdentity>,
+        registration: &[u8],
+    ) -> Result<Registered, Refusal> {
+        let registrations = self.open()?;
+        let credential = peer
+            .and_then(|peer| peer.chain().first())
+            .map(|certificate| CredentialKey::of_certificate(certificate))
+            .transpose()
+            .map_err(|why| {
+                AccessDenial::forbidden(format!(
+                    "the connection's certificate does not read: {why}"
+                ))
+            })?;
+        registrations.register(actor, credential.as_ref(), registration)
+    }
+
+    /// Refused: no trail and no report is delivered to it.
+    fn deliver(&self, _: &Actor, _: &CredentialKey, _: Delivery<'_>) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(
+            ErrorClass::Validation,
+            codes::common::INVALID_ARGUMENT,
+            format!(
+                "`{}` takes registrations, never a delivery",
+                self.identifier
+            ),
+        ))
+    }
+}
+
 /// The principal of `actor`'s token: what an enrollment or a registration is bound to.
 fn principal_of(actor: &Actor) -> Result<&Principal, Refusal> {
     match actor {
@@ -582,6 +712,48 @@ mod tests {
         assert_eq!(held.host_id, host.identity.host_id());
         assert_eq!(held.identifier.as_str(), DATA_PLANE);
         assert_eq!(held.digest, registered.digest);
+    }
+
+    /// A Control Plane is served on the Peer API from before its registrations are open: every call
+    /// is refused `unavailable` until they are, then answered by them, a connection that showed no
+    /// certificate proving no key. It takes no delivery.
+    #[test]
+    fn a_control_plane_is_served_before_its_registrations_are_open() {
+        let root = scratch("control-served");
+        let slot = Arc::new(RegistrationSlot::default());
+        let served = Registering {
+            identifier: identifier(CONTROL_PLANE),
+            registrations: Arc::clone(&slot),
+        };
+        let host = TestHost::new(root.join("host"));
+        let space = data_space(&host);
+        for refused in [
+            served.challenge(&space_token()).expect_err("not open"),
+            served.enroll(&space_token(), b"").expect_err("not open"),
+            served
+                .register(&space_token(), None, b"")
+                .expect_err("not open"),
+        ] {
+            assert_eq!(code(&refused), codes::common::UNAVAILABLE);
+        }
+
+        let Coordinating {
+            control, _engine, ..
+        } = Coordinating::on(&root.join("control"));
+        let control = Arc::new(control);
+        slot.fill(Arc::clone(&control)).expect("once");
+        assert!(slot.fill(Arc::clone(&control)).is_err(), "only once");
+        served.challenge(&space_token()).expect("a challenge");
+        enroll(&control, &host).expect("enrolled");
+        let first = registration(&control, &host, &space, Generation::Claim(0), None, None);
+        let refused = served
+            .register(&space_token(), None, first.bytes())
+            .expect_err("no credential key proved");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        let refused = served
+            .deliver(&space_token(), &space.key, Delivery::Report(b""))
+            .expect_err("no delivery");
+        assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
     }
 
     /// SEC-002: no instance is registered without its Host's identity key and its own keys

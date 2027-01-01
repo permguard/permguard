@@ -1123,6 +1123,13 @@
       }
     },
     {
+      "source": "crates/permguard-host/src/api/peer_planes.rs",
+      "until": "WP-05",
+      "names": {
+        "control plane": 1
+      }
+    },
+    {
       "source": "crates/permguard-host/src/membership/actions.rs",
       "until": "WP-05",
       "names": {
@@ -1235,13 +1242,6 @@
         "\"data\"": 1,
         "membership.…": 4,
         "zone secrets": 2
-      }
-    },
-    {
-      "source": "crates/permguard-host/src/api/sessions.rs",
-      "until": "WP-05",
-      "names": {
-        "control plane": 1
       }
     },
     {

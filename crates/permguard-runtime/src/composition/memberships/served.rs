@@ -17,6 +17,7 @@ use permguard_host::backend::Shared;
 use permguard_host::composition::{ArrivalsRelayed, Backend, Declaration, StreamShipping};
 use permguard_host::membership::appraisal::Appraisal;
 use permguard_host::membership::local::{LocalKeys, LocalShipping, LocalTask};
+use permguard_host::membership::registrations::Registering;
 use permguard_host::membership::service::Coordinating;
 use permguard_host::membership::task::{LiveSessions, SharedSessions, TaskHandlers, Tasks};
 use permguard_host::session::CoordinatingSpace;
@@ -579,6 +580,11 @@ fn coordinated(
                     side.space.identifier()
                 )
             })?;
+        // Its Peer API serves its registrations from now on, refused until its Plane opens them.
+        context.exchange.peer_planes.publish(Arc::new(Registering {
+            identifier: side.space.identifier().clone(),
+            registrations: Arc::clone(&registrations),
+        }));
         spaces.push(CoordinatingSpace {
             identifier: side.space.identifier().clone(),
             plane_id,
