@@ -1,0 +1,147 @@
+{{/*
+Copyright (c) 2022 Nitro Agility S.r.l.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{/*
+The checks of `checks.yaml` that judge one workload, each given the workload it judges:
+`(dict "root" $ "label" … "plane" …)`, `label` the workload's key in the values and `plane` what
+the values say there. Each renders nothing, or refuses and names the value.
+*/}}
+
+{{/*
+Whether a workload's Host can keep its state in the shared `postgresql-s3` store: one that holds
+no Data Plane, which stays on its volume, and whose server carries the backend. Takes the
+workload's label; answers "true" or nothing.
+*/}}
+{{- define "permguard.takesSharedStore" -}}
+{{- if has . (list "controlPlane") }}true{{ end -}}
+{{- end -}}
+
+{{/*
+The backend a workload's values state, `files` unless stated.
+*/}}
+{{- define "permguard.storageBackend" -}}
+{{- if include "permguard.takesSharedStore" .label -}}
+{{- toString (dig "backend" "files" (.plane.storage | default dict)) -}}
+{{- else -}}
+files
+{{- end -}}
+{{- end -}}
+
+{{/*
+Who writes a workload's state: one process on a volume, several only on `postgresql-s3`.
+*/}}
+{{- define "permguard.checkWriters" -}}
+{{- $label := .label }}
+{{- $plane := .plane }}
+{{- $stated := include "permguard.storageBackend" . }}
+{{- $shared := eq $stated "postgresql-s3" }}
+{{- $autoscaling := $plane.autoscaling | default dict }}
+{{- /*
+The backend is stated once, in the workload's `storage.backend` (BUG-0386). The replica guard, the
+volume and the `identity` init container follow that value, while the server takes
+`extraConfig.storage.backend` over it and `PERMGUARD_STORAGE_BACKEND` over both: another backend
+stated there would run the process on a backend this chart did not shape it for.
+*/ -}}
+{{- if include "permguard.takesSharedStore" $label }}
+{{- $configured := toString (dig "storage" "backend" "" ($plane.extraConfig | default dict)) }}
+{{- if and $configured (ne $configured $stated) }}
+{{- fail (printf "%s.extraConfig.storage.backend is %s and %s.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in %s.storage.backend." $label $configured $label $stated $label) }}
+{{- end }}
+{{- range $e := ($plane.extraEnv | default list) }}
+{{- if and (eq (toString $e.name) "PERMGUARD_STORAGE_BACKEND") (ne (trim (toString ($e.value | default ""))) $stated) }}
+{{- fail (printf "%s.extraEnv sets PERMGUARD_STORAGE_BACKEND to %q and %s.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in %s.storage.backend." $label (toString ($e.value | default "")) $label $stated $label) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+Several instances share their secrets: what `autogenerate` mints is one instance's own, and the
+database, which records the material a secret's version was first seen with, refuses another's.
+They come from one Secret mounted in every instance.
+*/ -}}
+{{- if and $shared .root.Values.autogenerate (or (gt (int $plane.replicaCount) 1) $autoscaling.enabled) }}
+{{- fail (printf "%s on postgresql-s3 with several replicas and autogenerate=true: each instance would mint its own secrets, which the others refuse. Mount one Secret in every instance and set autogenerate=false" $label) }}
+{{- end }}
+{{- if not $shared }}
+{{- $authority := "a control plane's catalog, refs and key ring have one maintaining process: replicas either fight over one volume or diverge behind one Service. Keep it at 1, or keep its state on `postgresql-s3` (controlPlane.storage.backend)." }}
+{{- if gt (int $plane.replicaCount) 1 }}
+{{- fail (printf "%s.replicaCount=%v: %s" $label $plane.replicaCount $authority) }}
+{{- end }}
+{{- if and $autoscaling.enabled (gt (int $autoscaling.maxReplicas) 1) }}
+{{- fail (printf "%s.autoscaling scales to %v replicas: %s" $label $autoscaling.maxReplicas $authority) }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Where a workload keeps its state, and that its identity outlives its Pod.
+
+On the `postgresql-s3` backend (iteration 03, WP-28.1) its state is the database's and the
+bucket's, so it keeps no volume. Above `development` its identity is made offline in the database
+by the `identity` init container, the same for every instance (WP-28.5).
+
+Refused here before the server refuses it at start (BUG-0385): a volume, a connection stated in
+part, a bucket reached by `http://` outside `developmentMode`, an encryption that is not `managed`,
+`kms:<key>` or, under `developmentMode`, `none`, and no secret store to resolve `passwordRef` and
+`secretRef` from. A key in the `development` custody is refused with the other custody checks of
+`checks.yaml`. The endpoint, the encryption and the secret store are read as the server reads them:
+the environment over the configuration, `extraConfig` over the values. The server alone checks that
+a bucket or a database reached in the clear under `developmentMode` is on a loopback address.
+*/}}
+{{- define "permguard.checkState" -}}
+{{- $root := .root }}
+{{- $label := .label }}
+{{- $plane := .plane }}
+{{- $storage := $plane.storage | default dict }}
+{{- $backend := include "permguard.storageBackend" . | default "files" }}
+{{- $persists := include "permguard.persists" (dict "root" $root "plane" $plane) }}
+{{- if eq $backend "postgresql-s3" }}
+{{- if $persists }}
+{{- fail (printf "%s.storage.backend=postgresql-s3 keeps the Host's state in the database and the bucket, and no volume: set %s.persistence.enabled=false." $label $label) }}
+{{- end }}
+{{- range $key := list "host" "database" "user" }}
+{{- if not (get ($storage.postgresql | default dict) $key) }}
+{{- fail (printf "%s.storage.backend=postgresql-s3 needs %s.storage.postgresql.%s." $label $label $key) }}
+{{- end }}
+{{- end }}
+{{- range $key := list "endpoint" "region" "bucket" "accessKey" "secretRef" }}
+{{- if not (get ($storage.s3 | default dict) $key) }}
+{{- fail (printf "%s.storage.backend=postgresql-s3 needs %s.storage.s3.%s." $label $label $key) }}
+{{- end }}
+{{- end }}
+{{- $env := dict }}
+{{- range $e := ($plane.extraEnv | default list) }}
+{{- $_ := set $env (toString $e.name) (trim (toString ($e.value | default ""))) }}
+{{- end }}
+{{- $config := mergeOverwrite (include "permguard.storageConfig" $storage | fromYaml) (deepCopy ($plane.extraConfig | default dict)) }}
+{{- $endpoint := get $env "PERMGUARD_STORAGE_S3_ENDPOINT" | default (trim (toString (dig "storage" "s3" "endpoint" "" $config))) }}
+{{- if not (regexMatch "^https?://." $endpoint) }}
+{{- fail (printf "%s.storage.s3.endpoint is %q: the bucket is reached at `https://host:port`." $label $endpoint) }}
+{{- end }}
+{{- if and (hasPrefix "http://" $endpoint) (not $root.Values.developmentMode) }}
+{{- fail (printf "%s.storage.s3.endpoint is %q: a bucket is reached in the clear only under developmentMode, and only on a loopback address. Use `https://host:port`." $label $endpoint) }}
+{{- end }}
+{{- $encryption := get $env "PERMGUARD_STORAGE_S3_ENCRYPTION" | default (trim (toString (dig "storage" "s3" "encryption" "" $config))) | default "managed" }}
+{{- if and (eq $encryption "none") (not $root.Values.developmentMode) }}
+{{- fail (printf "%s.storage.s3.encryption is `none`: a bucket keeps what it is given unencrypted only under developmentMode. Use `managed` or `kms:<key>`." $label) }}
+{{- end }}
+{{- if not (or (has $encryption (list "managed" "none")) (regexMatch "^kms:.+" $encryption)) }}
+{{- fail (printf "%s.storage.s3.encryption is %q: `managed`, `kms:<key>` or, under developmentMode, `none`." $label $encryption) }}
+{{- end }}
+{{- $secrets := get $env "PERMGUARD_SECRETS_PROVIDER" | default (trim (toString (dig "operations" "secrets" "provider" "" $config))) }}
+{{- if has $secrets (list "" "none") }}
+{{- fail (printf "%s.storage.backend=postgresql-s3 resolves passwordRef and secretRef from the Host's secret store, and none is configured: set %s.extraConfig.operations.secrets (provider `directory`, its directory a Secret mounted through %s.extraVolumes)." $label $label $label) }}
+{{- end }}
+{{- else if ne $backend "files" }}
+{{- fail (printf "%s.storage.backend=%s is no backend: `files` or `postgresql-s3`." $label $backend) }}
+{{- end }}
+{{- /*
+The Host identity under `production` (TS-10): made offline once, and the Host started on its witness
+only, so the identity must outlive its Pod. A Host on an emptyDir would make a new one in every Pod,
+whose witness nobody could record before it starts. A group is refused that already, by the evidence
+it records from `production`.
+*/ -}}
+{{- if and (include "permguard.provisionsIdentity" (dict "assurance" $plane.assurance)) (not $persists) (ne $backend "postgresql-s3") }}
+{{- fail (printf "%s: from `production` the Host starts only on the witness of an identity made offline, which must outlive its Pod: set persistence.enabled (or %s.persistence.enabled)." $label $label) }}
+{{- end }}
+{{- end -}}

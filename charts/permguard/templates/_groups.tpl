@@ -367,7 +367,7 @@ The assurance values of the control plane or the all-in-one, resolved as a group
 
 {{/*
 Every Host this release configures, for the checks a configuration answers whatever its Plane:
-`{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "assurance", "tls"}]}` as JSON.
+`{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "backend", "assurance", "tls"}]}` as JSON.
 `kind` is `controlPlane`, `allInOne`, `platformPlane`, `auditPlane`, `inventoryPlane` or
 `dataPlane`; a data plane group's `label` is
 `dataPlane.groups[<name>]` and its configuration and environment are the merged ones. A unit's
@@ -388,6 +388,7 @@ rendering composes (`permguard.developmentConfig`), its values' `extraConfig` ov
       "extraConfig" (mergeOverwrite $development (deepCopy ($plane.extraConfig | default dict)))
       "extraEnv" ($plane.extraEnv | default list)
       "persists" $persists
+      "backend" (include "permguard.storageBackend" (dict "label" $kind "plane" $plane))
       "assurance" (include "permguard.planeAssurance" $plane | fromJson)
       "tls" ($plane.tls | default dict)
 ) -}}
@@ -402,6 +403,7 @@ rendering composes (`permguard.developmentConfig`), its values' `extraConfig` ov
       "extraConfig" $g.extraConfig
       "extraEnv" $g.extraEnv
       "persists" $g.persistence.enabled
+      "backend" "files"
       "assurance" $g.assurance
       "tls" $root.Values.dataPlane.tls
       "evidence" $g.evidence
