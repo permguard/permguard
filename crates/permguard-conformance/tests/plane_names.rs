@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The shared crates name no Plane (`req5-plane-isolation.md` ISO-003): no kind, ring, task,
+//! The shared crates name no Plane (`req-005-plane-isolation.md` ISO-003): no kind, ring, task,
 //! section, table or metric of one, outside what `plane_names.json` keeps on purpose and what it
 //! records until a package removes it ([`permguard_conformance::plane_names`]). `task check:planes`
 //! runs this test.

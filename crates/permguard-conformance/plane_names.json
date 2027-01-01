@@ -1,5 +1,5 @@
 {
-  "note": "What `task check:planes` finds in the shared crates (`req5-plane-isolation.md` ISO-003). `closed` names Planes on purpose, in the four parts rule 2 keeps, and stays; `other` is a word that means something else there; `exceptions` is what is still to go, with the package that removes it. Every entry says how many times a file, or the items of `within`, holds each name: a name none of them holds fails the check, one more of a name that is known too, and so does a count that is no longer the one found.",
+  "note": "What `task check:planes` finds in the shared crates (`req-005-plane-isolation.md` ISO-003). `closed` names Planes on purpose, in the four parts rule 2 keeps, and stays; `other` is a word that means something else there; `exceptions` is what is still to go, with the package that removes it. Every entry says how many times a file, or the items of `within`, holds each name: a name none of them holds fails the check, one more of a name that is known too, and so does a count that is no longer the one found.",
   "closed": [
     {
       "source": "crates/permguard-core/src/authz.rs",

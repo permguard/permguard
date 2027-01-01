@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The shared crates name no Plane (`req5-plane-isolation.md` Rules, 2; ISO-003).
+//! The shared crates name no Plane (`req-005-plane-isolation.md` Rules, 2; ISO-003).
 //!
 //! Every crate of the workspace has one [`Scope`]. This check reads the sources, the `build.rs`, the
 //! features and the migrations of the shared ones and of the capabilities, outside test code and

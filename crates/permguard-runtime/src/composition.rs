@@ -21,7 +21,7 @@
 //! No listener is bound here, no signal handler installed and no runtime created: the start runs
 //! on the Tokio runtime of whoever calls it.
 //!
-//! [`Composition::serve`] takes the phases of a start in turn (`req5-plane-isolation.md` The phases
+//! [`Composition::serve`] takes the phases of a start in turn (`req-005-plane-isolation.md` The phases
 //! of a start). Each is a module of its own and answers what it acquired, released in the reverse
 //! order when the start ends or a later phase fails.
 //!
