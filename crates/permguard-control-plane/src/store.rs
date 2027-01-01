@@ -30,7 +30,9 @@ use permguard_objects::digest::Digest;
 use permguard_objects::grammar::GrammarError;
 use permguard_objects::object::{Object, ObjectError};
 
-pub use files::{FileLedgers, FileObjectStore, object_check, testing};
+#[cfg(any(test, feature = "test-support"))]
+pub use files::testing;
+pub use files::{FileLedgers, FileObjectStore, object_check};
 
 /// One object as it sits on the shelf: what it is, how big, and how old.
 ///

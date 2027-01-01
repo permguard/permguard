@@ -72,12 +72,6 @@
     "registry": "permguard_host::membership::registry()"
   },
   {
-    "source": "crates/permguard-control-plane/src/store/files.rs",
-    "within": "offline_ref_engine",
-    "call": "Mutations::open_offline",
-    "registry": "permguard_host::audit::REGISTRY"
-  },
-  {
     "source": "crates/permguard-host-postgres-s3/src/import.rs",
     "within": "at_rest",
     "call": "Mutations::open_offline",

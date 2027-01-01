@@ -48,7 +48,8 @@ tracing.workspace = true
 [features]
 # The storage library's named crash points, for the crash test of a push (WP-7.12).
 crash-points = ["permguard-host/crash-points"]
-# The conformance suites of the store contracts, for the tests of every backend. Tests only.
+# The conformance suites of the store contracts, for the tests of every backend, and the offline
+# transactions a test writes a ref through. Tests only.
 test-support = []
 
 [[test]]

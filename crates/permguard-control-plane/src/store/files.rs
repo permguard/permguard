@@ -1035,9 +1035,9 @@ pub fn object_check(relative: &Path, stored: &[u8]) -> Option<bool> {
     )
 }
 
-/// What a test or an offline tool needs to write a ref the way the server does: through an offline
-/// mutation transaction of its own.
-#[doc(hidden)]
+/// What a test needs to write a ref the way the server does: through an offline mutation
+/// transaction of its own.
+#[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use std::path::Path;
     use std::sync::Arc;

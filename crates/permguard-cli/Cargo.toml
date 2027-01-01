@@ -130,6 +130,8 @@ permguard-authority-plane-server = { workspace = true, features = ["bin"] }
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["test-support"] }
+# The offline transactions the tests write a ref through, as the Control Plane does.
+permguard-control-plane = { workspace = true, features = ["test-support"] }
 # The Audit and Inventory Planes' stores, which the restore tests write in their spaces.
 permguard-audit-plane.workspace = true
 permguard-inventory-plane.workspace = true
