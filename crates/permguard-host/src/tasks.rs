@@ -27,6 +27,8 @@ pub mod member;
 pub mod progress;
 pub mod serving;
 pub mod shipping;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod watch;
 
 /// The most bytes a task message's body takes: inside one peer frame

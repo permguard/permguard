@@ -648,10 +648,14 @@ fn the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource() {
 fn each_keys_state_is_read_beside_the_published_set() {
     let mut api = facade_with("keys-states", vec![CONTROL_ATTEST]);
     // A ring whose next key falls due at once.
-    let host = crate::membership::tests::Host::new("keys-states-ring");
+    let volume = permguard_host_core::storage::volume::Volume::claim(
+        &crate::api::testing::scratch("keys-states-ring"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("claimed");
     let ring = Arc::new(
         crate::keys::ring::Ring::open(
-            host.volume(),
+            &volume,
             CONTROL_ATTEST,
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
             crate::keys::ring::Policy {

@@ -1387,6 +1387,50 @@ pub(crate) mod testing {
         (api, mutations, volume)
     }
 
+    /// An audit engine on `volume` sealing under the facade's `host.operations` ring, holding one
+    /// operations record: what a composed server hands the facade.
+    pub(crate) fn sealing(
+        api: &mut HostApi,
+        volume: &Volume,
+        registry: impl Into<Arc<[crate::audit::ActionSchema]>>,
+    ) -> Arc<crate::audit::Engine> {
+        let identity = api.identity.as_deref().expect("an identity");
+        let engine = Arc::new(
+            crate::audit::Engine::open(
+                volume,
+                registry,
+                crate::audit::Stamp {
+                    host_id: identity.host_id(),
+                    boot_id: identity.boot_id(),
+                    build: "test".to_owned(),
+                    config_revision: crate::audit::config_revision(std::iter::empty()),
+                },
+                Arc::clone(&api.time),
+                None,
+            )
+            .expect("the audit engine opens"),
+        );
+        let ring = api
+            .keys
+            .rings()
+            .iter()
+            .find(|ring| ring.id() == permguard_host_core::rings::HOST_OPERATIONS)
+            .cloned()
+            .expect("the operations ring");
+        engine.seal_with(ring);
+        engine
+            .append(
+                &permguard_core::AuditEvent::new(
+                    "server.start",
+                    permguard_core::Subject::System("host"),
+                ),
+                None,
+            )
+            .expect("an operations record");
+        api.audit = Some(Arc::clone(&engine));
+        engine
+    }
+
     /// The administrator: every operation on the Host, and what [`grant_to`] added.
     pub(crate) fn admin() -> Actor {
         admin_toward(HOST)

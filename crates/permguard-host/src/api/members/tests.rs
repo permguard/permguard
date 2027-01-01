@@ -3,6 +3,12 @@
 
 #![allow(clippy::expect_used)]
 
+// Said here too: the checks of the sources read a file as test code by what loads it.
+#[cfg(test)]
+mod reset;
+#[cfg(test)]
+mod verification;
+
 use super::testing::{change_side, give_sides, host_mut, reopen, reopen_with};
 use super::*;
 use crate::api::testing::{actor, admin, scratch};

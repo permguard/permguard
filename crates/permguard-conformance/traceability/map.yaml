@@ -337,7 +337,7 @@ sections:
       - crates/permguard-host/src/identity/tests.rs::a_rotation_extends_a_chain_that_verifies_from_the_first_fingerprint
       - crates/permguard-host/src/identity/tests.rs::a_retired_key_a_rotation_could_not_destroy_is_destroyed_by_the_next
       - crates/permguard-host/src/membership/task/tests.rs::a_sync_answered_by_another_host_marks_the_membership_until_its_coordinator_answers
-      - crates/permguard-host/src/api/reset/tests.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
+      - crates/permguard-host/src/api/members/tests/reset.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
       - crates/permguard-server/tests/peer_session.rs::a_members_normal_reset_is_acknowledged_by_its_coordinator
       - crates/permguard-host/src/membership/task/tests.rs::a_copied_volume_beside_the_original_suspends_the_membership_with_a_clone_alarm
   "1-architecture/2-architecture-server-host-identity.md#files-on-disk":
@@ -4811,7 +4811,7 @@ sections:
       - crates/permguard-host/src/api/identity.rs::the_identity_is_read_under_identity_read_and_verifies_from_its_first_key
       - crates/permguard-host/src/api/identity.rs::a_rotation_needs_identity_admin_states_its_epoch_and_is_replayed
       - crates/permguard-server/tests/peer_session.rs::two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both_ways
-      - crates/permguard-host/src/api/reset/tests.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
+      - crates/permguard-host/src/api/members/tests/reset.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
       - crates/permguard-host/src/api/mod.rs::the_ring_bindings_are_read_under_identity_read
   "7-contracts/8-contract-operations-peer-apis.md#membership":
     paths:

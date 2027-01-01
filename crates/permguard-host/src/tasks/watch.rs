@@ -224,7 +224,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::membership::contracts::POLICY_MIRROR;
+    use crate::tasks::testing::PULL;
 
     /// What a relay was asked to send.
     #[derive(Default)]
@@ -257,12 +257,9 @@ mod tests {
             head: "sha256:ab".to_owned(),
             counter: 3,
         };
-        hub.publish(POLICY_MIRROR.task_type, &resource, &hint);
-        hub.deliver(POLICY_MIRROR.task_type, &resource, &hint);
+        hub.publish(PULL.task_type, &resource, &hint);
+        hub.deliver(PULL.task_type, &resource, &hint);
         let sent = relay.0.lock().expect("held");
-        assert_eq!(
-            *sent,
-            vec![(POLICY_MIRROR.task_type, resource.to_string(), hint)]
-        );
+        assert_eq!(*sent, vec![(PULL.task_type, resource.to_string(), hint)]);
     }
 }

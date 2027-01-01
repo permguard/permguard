@@ -178,3 +178,6 @@ pub const ACTIONS: &[ActionSchema] = &[
 pub fn registry() -> Arc<[ActionSchema]> {
     crate::audit::registry_with(ACTIONS.iter().copied())
 }
+
+#[cfg(test)]
+mod tests;
