@@ -348,6 +348,10 @@ is cut.
 - **A stop ships what the Host owes even when its listener does not drain.**
   Before, an error of the Operations API's listener ended the drain before the decisions and events were shipped.
   The stop says every error and everything left behind, and exits with status `75` as before.
+- **A gap in the Host's own access trail is marked in it, as in every other.**
+  Access records queue for the trail, and what the queue cannot take is dropped, counted and marked by `audit.access_dropped`.
+  Before, the mark of the Host's own trail was refused as one of the Data Plane's and counted as a record lost, and the gap of a Data Plane beside another of its kind was marked in the Host's `plane/data` trail, without the Plane's id.
+  Each is now marked in the trail that has the gap, with the component and the Plane of the records it stands for, and a reader of the trail is told of it.
 
 ## [0.4.4] - 2026-12-30
 

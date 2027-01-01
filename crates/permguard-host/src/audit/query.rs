@@ -375,7 +375,7 @@ pub(crate) fn page(
                 break 'days;
             }
             bytes += size;
-            if record.action == "audit.access_dropped"
+            if record.action == super::ACCESS_DROPPED
                 && let Some(FactValue::Uint(count)) = record.facts.get("dropped")
             {
                 gaps.push(Gap::Dropped {

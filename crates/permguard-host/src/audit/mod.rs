@@ -253,6 +253,9 @@ pub const AUDIT_SUCCESSION_RECORDED: &str = "authority.succession.recorded";
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
 
+/// The mark of the records an access trail did not take, in that trail.
+const ACCESS_DROPPED: &str = "audit.access_dropped";
+
 /// Every action the Host records by itself, with its class (owner decisions of 2026-10-07). An
 /// engine is opened with these and the actions of the parts and the Planes the process runs
 /// ([`registry_with`]).
@@ -891,11 +894,11 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("mirror.tombstoned", Class::Operations, DATA),
     action("mirror.restored", Class::Operations, DATA),
     action("mirror.reaped", Class::Operations, DATA),
-    // The engine itself: the mark a gap in an access trail leaves, in that trail.
+    // The engine itself: the mark a gap in an access trail leaves, in that trail, whoever's it is.
     ActionSchema {
-        action: "audit.access_dropped",
+        action: ACCESS_DROPPED,
         class: Class::Access,
-        root: DATA,
+        root: HOST,
         facts: &[("dropped", FactType::Uint)],
         max_bytes: 8 * 1024,
         phases: false,
@@ -1082,6 +1085,16 @@ pub struct Stamp {
     pub config_revision: Digest,
 }
 
+/// An access trail: the space its records name, when they name one, and their resource.
+type AccessTrail = (Option<[u8; 16]>, String);
+
+/// The access records a trail did not take, until their mark is written in it.
+struct Gap {
+    dropped: u64,
+    /// The component the records not taken name, which their mark names too.
+    component: String,
+}
+
 struct Inner {
     /// The trails of the Host, on whatever backend keeps them.
     trails: Arc<dyn Trails>,
@@ -1097,8 +1110,8 @@ struct Inner {
     health: OnceLock<Health>,
     lost: AtomicU64,
     dropped: AtomicU64,
-    /// Drops not yet marked, by the resource of the access trail that has the gap.
-    pending_drops: Mutex<BTreeMap<String, u64>>,
+    /// Drops not yet marked, by the access trail that has the gap.
+    pending_drops: Mutex<BTreeMap<AccessTrail, Gap>>,
     /// How long `access` and `operations` day files are kept.
     retention: OnceLock<std::time::Duration>,
     /// What the export of each trail allows retention to delete (WP-5.9).
@@ -1976,18 +1989,20 @@ impl Engine {
                     self.inner.write_access(record);
                     return Ok(None);
                 };
-                let resource = record.resource.clone();
                 match sender.try_send(Box::new(record)) {
                     Ok(()) => {}
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    Err(TrySendError::Full(record) | TrySendError::Disconnected(record)) => {
                         self.inner.dropped.fetch_add(1, Ordering::SeqCst);
-                        *self
-                            .inner
+                        self.inner
                             .pending_drops
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .entry(resource)
-                            .or_default() += 1;
+                            .entry((record.plane_id, record.resource))
+                            .or_insert(Gap {
+                                dropped: 0,
+                                component: record.component,
+                            })
+                            .dropped += 1;
                     }
                 }
                 Ok(None)
@@ -2629,18 +2644,25 @@ impl Inner {
         let Some(schema) = self
             .registry
             .iter()
-            .find(|schema| schema.action == "audit.access_dropped")
+            .find(|schema| schema.action == ACCESS_DROPPED)
         else {
             return;
         };
-        for (resource, dropped) in pending {
-            let facts = [("dropped", Fact::Uint(dropped))];
-            let event = AuditEvent::new("audit.access_dropped", Subject::System("audit"))
-                .in_resource(&resource)
-                .with_facts(&facts);
-            match self.build(schema, &event, None) {
-                Ok(record) => self.write_or_count(record),
-                Err(error) => self.count_loss("audit.access_dropped", &error.to_string()),
+        for ((space, resource), gap) in pending {
+            let facts = [("dropped", Fact::Uint(gap.dropped))];
+            let mut event =
+                AuditEvent::new(ACCESS_DROPPED, Subject::System("audit")).with_facts(&facts);
+            if let Some(space) = space {
+                event = event.in_space(space);
+            }
+            // The resource is the dropped records' own, which their action admitted: the mark goes
+            // where they would have gone, below no root of its own.
+            match self.assemble(schema, &event, resource, None) {
+                Ok(record) => self.write_or_count(AuditRecord {
+                    component: gap.component,
+                    ..record
+                }),
+                Err(error) => self.count_loss(ACCESS_DROPPED, &error.to_string()),
             }
         }
     }

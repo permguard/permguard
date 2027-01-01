@@ -61,7 +61,7 @@ const TEST_REGISTRY: &[ActionSchema] = &[
     ActionSchema {
         action: "audit.access_dropped",
         class: Class::Access,
-        root: DATA,
+        root: HOST,
         facts: &[("dropped", FactType::Uint)],
         max_bytes: 8 * 1024,
         phases: false,
@@ -151,7 +151,7 @@ fn every_action_the_host_records_is_registered() {
         .iter()
         .find(|schema| schema.action == "audit.access_dropped")
         .expect("the gap mark");
-    assert_eq!((mark.class, mark.root), (Class::Access, DATA));
+    assert_eq!((mark.class, mark.root), (Class::Access, HOST));
 }
 
 #[test]
@@ -468,6 +468,12 @@ fn access_records_are_queued_and_a_drop_is_counted_and_marked_in_its_trail() {
         marked, dropped,
         "every drop is marked in the trail that has the gap"
     );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.component == "data-plane"),
+        "the mark names the component of the records it stands for"
+    );
     assert_eq!(
         records
             .iter()
@@ -490,6 +496,149 @@ fn access_records_are_queued_and_a_drop_is_counted_and_marked_in_its_trail() {
     assert_eq!(
         trail::verify(&access).expect("verifies"),
         records.len() as u64 + 1
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The marks of a gap in the access trail of `resource` that the trails directory `trails` keeps,
+/// with how many records each one counts.
+fn marks(trails: &Dir, resource: &str) -> Vec<(AuditRecord, u64)> {
+    let access = trail::directory(trails, Class::Access, resource, false).expect("the trail");
+    trail::verify(&access).expect("the trail verifies");
+    trail::days(&access)
+        .expect("listed")
+        .iter()
+        .flat_map(|day| trail::read_day(&access, day).expect("read"))
+        .filter(|record| record.action == "audit.access_dropped")
+        .map(|record| match record.facts["dropped"] {
+            record::FactValue::Uint(count) => (record, count),
+            ref other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The Host records in its own access trail each Operations API call a token allowed: a gap in it
+/// is marked in it, as in a Plane's, and a reader is told of it. Before, the mark was refused as
+/// one of the Data Plane's, and counted as a record lost.
+#[test]
+fn a_gap_in_the_hosts_own_access_trail_is_marked_in_it() {
+    let root = scratch("host-access");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = Engine::with_queue(&volume, REGISTRY, stamp(), time, None, 1).expect("opens");
+    {
+        // The writer cannot reach the trail: at most one record in its hands and one queued.
+        let _held = engine.files().creating(HOST);
+        for _ in 0..5 {
+            engine
+                .append(
+                    &AuditEvent::new(AUTHZ_TOKEN, Subject::Principal("alice")),
+                    None,
+                )
+                .expect("an access record never fails its caller");
+        }
+    }
+    engine.close();
+    let dropped = engine.dropped();
+    assert!(dropped >= 3, "{dropped}");
+    assert_eq!(engine.lost(), 0, "the mark is no record lost");
+
+    let marks = marks(engine.files().root(HOST), HOST);
+    assert_eq!(
+        marks.iter().map(|(_, count)| count).sum::<u64>(),
+        dropped,
+        "every drop is marked in the Host's trail"
+    );
+    for (mark, _) in &marks {
+        assert_eq!(
+            (mark.component.as_str(), mark.plane_id),
+            ("host", None),
+            "the mark is of the Host, as the records it stands for"
+        );
+    }
+    let told: u64 = engine
+        .read(Class::Access, HOST, &query::Query::default())
+        .expect("the trail reads")
+        .gaps
+        .iter()
+        .map(|gap| match gap {
+            query::Gap::Dropped { count, .. } => *count,
+            other => panic!("{other:?}"),
+        })
+        .sum();
+    assert_eq!(told, dropped, "a reader of the trail is told of the gap");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Two Data Planes of one Host keep a trail each: the gap of one is marked in its own trail, with
+/// its plane id, and never in the Host's.
+#[test]
+fn a_gap_of_a_plane_beside_another_of_its_kind_is_marked_in_its_own_trail() {
+    let root = scratch("apart-access");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let identifiers = ["billing", "payments"].map(|name| {
+        permguard_core::identifier::PermguardId::parse(&format!(
+            "permguard://cluster.local/global/local-region/platform/data-plane/{name}"
+        ))
+        .expect("an identifier")
+    });
+    let opened = crate::spaces::open(
+        &crate::spaces::VolumeSpaces::new(&volume),
+        &identifiers,
+        1_800_000_000_000,
+    )
+    .expect("the registry");
+    let spaces = identifiers
+        .each_ref()
+        .map(|identifier| opened.spaces.of(identifier).expect("its space").clone());
+    let (_, time) = guard();
+    let engine = Engine::with_queue(&volume, TEST_REGISTRY, stamp(), time, None, 1).expect("opens");
+    {
+        // The writer stands at the Host's trail of the same resource: what is recorded meanwhile
+        // is queued once, and then dropped.
+        let _held = engine.files().creating(DATA);
+        engine
+            .append(
+                &AuditEvent::new("authz.decision", Subject::Principal("alice")),
+                None,
+            )
+            .expect("a record naming no space");
+        for space in &spaces {
+            for _ in 0..4 {
+                engine
+                    .append(
+                        &AuditEvent::new("authz.decision", Subject::Principal("alice"))
+                            .in_space(*space.plane_id().as_bytes()),
+                        None,
+                    )
+                    .expect("an access record never fails its caller");
+            }
+        }
+    }
+    engine.close();
+    assert!(engine.dropped() >= 6, "{}", engine.dropped());
+    assert_eq!(engine.lost(), 0);
+
+    let mut told = 0;
+    for space in &spaces {
+        let trails = Dir::open(&root.join(space.directory()).join(DIRECTORY).join(TRAILS))
+            .expect("the space's trails");
+        let marks = marks(&trails, DATA);
+        let counted: u64 = marks.iter().map(|(_, count)| count).sum();
+        assert!(counted >= 2, "{space:?}: its own gap is marked: {counted}");
+        told += counted;
+        for (mark, _) in &marks {
+            assert_eq!(
+                (mark.component.as_str(), mark.plane_id),
+                ("data-plane", Some(*space.plane_id().as_bytes())),
+                "{space:?}: the mark is of the Plane whose records it stands for"
+            );
+        }
+    }
+    assert_eq!(told, engine.dropped(), "every drop is marked once");
+    assert!(
+        marks(engine.files().root(DATA), DATA).is_empty(),
+        "no gap of theirs is in the Host's trail"
     );
     let _ = std::fs::remove_dir_all(root);
 }

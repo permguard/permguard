@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 action | class | root | component | facts | bytes | phases
-audit.access_dropped | access | plane/data | data-plane | dropped: uint | 8192 | once
+audit.access_dropped | access | host | host | dropped: uint | 8192 | once
 audit.recovery.read | security | plane/audit | host | host_id: text 36, plane_id: text 36, trails: uint | 8192 | once
 authority.host.revoked | security | plane/authority | host | - | 8192 | phases
 authority.identities.applied | security | plane/authority | host | - | 8192 | phases
