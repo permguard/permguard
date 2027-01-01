@@ -17,7 +17,8 @@ use std::process::{Command, Output};
 const SCRIPT: &str = "check-external-plane-fixture.sh";
 
 /// A tree with the script and a `cargo` that links what the script asks for, and says `edition`
-/// tests passed in the first run and `table` in the one with the backend's feature.
+/// tests passed in the first run and `table` in the one with the backend's feature. What it links
+/// is more than a pipe holds, so a script that stops reading it at the first match is seen.
 fn tree(tag: &str, edition: u32, table: u32) -> PathBuf {
     let root = std::env::temp_dir().join(format!("pg-external-plane-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -40,7 +41,8 @@ fn tree(tag: &str, edition: u32, table: u32) -> PathBuf {
             r#"#!/bin/sh
 case "$*" in
     tree*) printf '%s\n' permguard_server permguard_runtime permguard_transport permguard_host \
-        permguard_data_plane_server permguard_data_plane ;;
+        permguard_data_plane_server permguard_data_plane
+        head -c 200000 /dev/zero | tr '\0' z ;;
     *test-postgresql-s3*) echo 'test result: ok. {table} passed; 0 failed' ;;
     *) echo 'test result: ok. {edition} passed; 0 failed' ;;
 esac
