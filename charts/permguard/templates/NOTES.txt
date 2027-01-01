@@ -120,8 +120,10 @@ The Server Host operations surface has a service of its own and is never part of
 service. It answers process discovery, liveness, readiness, version and metrics on
 its `telemetry` port, {{ if .Values.allInOne.enabled }}{{ .Values.allInOne.ports.telemetry }}{{ else }}5443 unless stated{{ end }}; metrics are under `/metrics`.
 {{- $fleeting := list }}
+{{- $keeps := false }}
 {{- range $unit := (include "permguard.configUnits" . | fromJson).units }}
 {{- if not (or $unit.persists (eq $unit.backend "postgresql-s3") (eq $unit.kind "dataPlane")) }}{{ $fleeting = append $fleeting $unit.label }}{{ end }}
+{{- if $unit.persists }}{{ $keeps = true }}{{ end }}
 {{- end }}
 {{- with $fleeting }}
 
@@ -130,7 +132,7 @@ NOTE: persistence is off for {{ join ", " . }}: each keeps its keys, its state a
       for anything issuing tokens somebody else verifies. Set `persistence.enabled=true` for a real
       installation.
 {{- end }}
-
+{{- if $keeps }}
 
 An uninstall leaves the volumes, and the keys, the state and the trail each holds. List them, and delete
 one once nothing needs what is in it:
@@ -139,6 +141,7 @@ one once nothing needs what is in it:
   kubectl --namespace {{ .Release.Namespace }} delete pvc <name>
 
 Installed again as {{ .Release.Name }} in {{ .Release.Namespace }}, the release takes them back.
+{{- end }}
 {{- with (lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-data-plane" (include "permguard.fullname" .))) }}
 
 NOTE: the claim {{ .metadata.name }} of the single-group data plane is kept and no longer mounted.

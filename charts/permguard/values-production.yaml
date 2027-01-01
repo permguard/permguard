@@ -41,7 +41,9 @@ controlPlane:
       memory: 1Gi
   podDisruptionBudget:
     # `maxUnavailable: 0` on a single replica: voluntary disruption waits for a human, which is the
-    # right trade for the component that holds the authority. One budget, named — nothing to unset.
+    # right trade for the component that holds the partition's policies. One budget, named — nothing
+    # to unset. Change it with `replicaCount`: with two or more, on `storage.backend: postgresql-s3`,
+    # it would only keep a node from draining, and `maxUnavailable: 1` leaves the others serving.
     enabled: true
     budget: maxUnavailable
     value: 0
@@ -85,7 +87,8 @@ authorityPlane:
     limits:
       memory: 1Gi
   podDisruptionBudget:
-    # As the control plane's: while its one replica is away no token is issued.
+    # As the control plane's: while its one replica is away no token is issued. Change it with
+    # `replicaCount` too: `maxUnavailable: 1` from two replicas on.
     enabled: true
     budget: maxUnavailable
     value: 0

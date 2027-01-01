@@ -1069,12 +1069,11 @@ securityContext:
 
 # Where every single workload, the Control, Platform, Authority, Audit and Inventory Plane and the
 # all-in-one, keeps its keys, its state and its trail: one claim each. A Control, Authority, Audit or
-# Inventory Plane on
-# `storage.backend: postgresql-s3` keeps none, and states `persistence: { enabled: false }`. From
-# `production` a workload keeps one or the other, since the identity its Host makes offline must
-# outlive its Pod, and the chart refuses an `emptyDir` there. Data plane groups state their own
-# storage under `dataPlane.groupDefaults.persistence`, and take `size` and `storageClass` from here
-# when they leave them empty.
+# Inventory Plane on `storage.backend: postgresql-s3` keeps none, and states
+# `persistence: { enabled: false }`. From `production` a workload keeps one or the other, since the
+# identity its Host makes offline must outlive its Pod, and the chart refuses an `emptyDir` there.
+# Data plane groups state their own storage under `dataPlane.groupDefaults.persistence`, and take
+# `size` and `storageClass` from here when they leave them empty.
 #
 # Every claim is kept: an upgrade that turns its workload off, a rollback and an uninstall leave it,
 # with the keys in it, and its deletion is an operation of its own (`kubectl delete pvc`, NOTES.txt).

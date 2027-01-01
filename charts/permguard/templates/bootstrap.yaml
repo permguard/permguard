@@ -93,6 +93,9 @@ Every Control Plane is named, `…/control-plane/default` as shipped, so the one
 {{- end }}
 {{- range $exact }}
 {{- $proof := include "permguard.exactProof" (dict "root" $ "identifier" (index . 1)) | fromJson }}
+{{- if and (not $proof.source) (eq (index . 1) $authority) }}
+{{- fail (printf "the bootstrap bundle proves %s by an x509 source, and platformPlane.infrastructure.sources names none: the Authority Plane is of the trust root and takes no SVID. State the CA certificate of platform.anchor in platformPlane.infrastructure.anchor.pem, which then proves the trust root, or name an x509 source." $authority) }}
+{{- end }}
 {{- if not $proof.source }}
 {{- fail (printf "the bootstrap bundle proves %s by an %s source, and platformPlane.infrastructure.sources names none: name one, or, for an SVID, its SPIFFE ID in platformPlane.infrastructure.svids and a spiffe source." (index . 1) $proof.kind) }}
 {{- end }}

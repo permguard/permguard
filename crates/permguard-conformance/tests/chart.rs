@@ -4883,6 +4883,14 @@ fn d29_the_infrastructures_sources_are_checked_at_render() {
         spiffe_only,
         "controlPlane.credentials.host is a certificate, of kind x509, and platformPlane.infrastructure.sources names no source of that kind",
     );
+    // Without the trust root's own anchor nothing proves the Authority Plane, which takes no SVID.
+    refused(
+        &format!(
+            "{}controlPlane:\n  credentials: {{ host: {{ secretName: \"\" }}, control: {{ secretName: \"\" }} }}\n  extraConfig: {{ credential: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }}, controlPlane: {{ credential: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }} }} }}\ndataPlane: {{ enabled: false }}\n",
+            spiffe_only.replace("    anchor: { pem: \"root\" }\n", "")
+        ),
+        "the bootstrap bundle proves permguard://acme.com/global/eu-west-1/platform/authority-plane by an x509 source, and platformPlane.infrastructure.sources names none: the Authority Plane is of the trust root and takes no SVID. State the CA certificate of platform.anchor in platformPlane.infrastructure.anchor.pem",
+    );
     let svid_control = format!(
         "{spiffe_only}controlPlane:\n  credentials: {{ host: {{ secretName: \"\" }}, control: {{ secretName: \"\" }} }}\n  extraConfig: {{ credential: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }}, controlPlane: {{ credential: {{ spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\" }} }} }} }}\n"
     );
@@ -6773,6 +6781,56 @@ fn a_planes_value_the_all_in_one_would_not_read_is_refused() {
             "{all_in_one}authorityPlane: {{ storage: {{ backend: postgresql-s3 }}, tls: {{ secretName: t }} }}\nauditPlane: {{ resources: {{ limits: {{ memory: 1Gi }} }} }}\n"
         ),
         "allInOne.enabled=true, and its one workload reads none of auditPlane.resources.limits.memory, authorityPlane.storage.backend, authorityPlane.tls.secretName: the all-in-one is described by `allInOne`",
+    );
+}
+
+/// What Helm prints once the release is in, `templates/NOTES.txt`, rendered with no cluster.
+fn notes(values: &str) -> String {
+    let directory = scratch("notes");
+    let mut args = vec!["install".to_owned(), "permguard".to_owned()];
+    args.push(chart().display().to_string());
+    args.extend(["--dry-run=client", "--namespace", "pg"].map(str::to_owned));
+    for (name, text) in [
+        ("base.yaml", BASE),
+        ("workloads.yaml", WORKLOADS),
+        ("values.yaml", values),
+    ] {
+        let file = directory.join(name);
+        std::fs::write(&file, text).expect("the values are written");
+        args.extend(["-f".to_owned(), file.display().to_string()]);
+    }
+    let output = Command::new("helm")
+        .args(&args)
+        // No cluster is asked anything, whichever one this machine names.
+        .env("KUBECONFIG", directory.join("none"))
+        .output()
+        .expect("helm runs: install it and put it on the PATH");
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).expect("the notes are UTF-8");
+    let (_, notes) = text.split_once("\nNOTES:\n").expect("the notes");
+    notes.to_owned()
+}
+
+/// The notes tell how the volumes outlive the release where it keeps one, and say nothing of them
+/// where it keeps none.
+#[test]
+fn the_notes_speak_of_volumes_where_there_are_some() {
+    const KEPT: &str = "An uninstall leaves the volumes";
+    let development = "developmentMode: true\nauthorityPlane: { assurance: { profile: development } }\ncontrolPlane: { assurance: { profile: development } }\n";
+    let none = format!("{development}dataPlane: {{ enabled: false }}\n");
+    assert!(!notes(&none).contains(KEPT));
+    assert!(notes(&format!("{none}persistence: {{ enabled: true }}\n")).contains(KEPT));
+    // A Data Plane group's alone.
+    assert!(
+        notes(&format!(
+            "{development}dataPlane: {{ groupDefaults: {{ assurance: {{ profile: development }} }} }}\n"
+        ))
+        .contains(KEPT)
     );
 }
 

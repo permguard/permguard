@@ -52,7 +52,7 @@ jobs:
   # once, here, and the macOS job runs that very image.
   # The four binaries every cluster and lab job below runs, built once — natively, with the
   # release's own cross toolchain, warm from the `release-linux_amd64` cache the release's Linux
-  # build shares — and the three e2e images and the lab image made from them in seconds. Before
+  # build shares — and the e2e images and the lab image made from them in seconds. Before
   # this, three jobs each compiled the workspace from scratch inside Docker, nine to twelve minutes
   # apiece with nothing cached, and the macOS lab waited for the Linux lab to finish to get its image.
   images:
