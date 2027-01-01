@@ -102,7 +102,11 @@ fn every_shipped_configuration_names_the_planes_it_serves() {
             );
             continue;
         };
-        let named: Vec<&str> = planes.split(',').map(str::trim).collect();
+        let named: Vec<&str> = planes
+            .split(',')
+            .map(str::trim)
+            .filter(|plane| !plane.is_empty())
+            .collect();
         assert!(!named.is_empty(), "{name} names no Plane");
         for (kind, section) in [
             ("platform", "platformPlane"),
