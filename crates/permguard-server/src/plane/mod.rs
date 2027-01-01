@@ -71,6 +71,41 @@ use discovery::{plane_enabled, plane_required};
 use factories::{audit_sink_for, key_manager_for, secret_store_for};
 
 /// A plane API bundle that can be hosted alone or beside other planes.
+///
+/// It says which parts of a Host it brings, none as well as any:
+///
+/// ```
+/// # use permguard_core::PlaneContext;
+/// # use permguard_server::plane::{PlaneModule, Routes};
+/// # struct Quiet;
+/// impl PlaneModule for Quiet {
+/// #   fn id(&self) -> &'static str { "quiet" }
+/// #   fn component(&self) -> &'static str { "quiet-plane" }
+/// #   fn description(&self) -> &'static str { "quiet plane" }
+/// #   fn http_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
+/// #   fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
+///     // Its id, its routes, and:
+///     fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
+///         Vec::new()
+///     }
+/// }
+/// ```
+///
+/// One that says nothing does not compile, so no part is ever brought for it unasked:
+///
+/// ```compile_fail
+/// # use permguard_core::PlaneContext;
+/// # use permguard_server::plane::{PlaneModule, Routes};
+/// # struct Quiet;
+/// impl PlaneModule for Quiet {
+/// #   fn id(&self) -> &'static str { "quiet" }
+/// #   fn component(&self) -> &'static str { "quiet-plane" }
+/// #   fn description(&self) -> &'static str { "quiet plane" }
+/// #   fn http_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
+/// #   fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
+///     // Its id and its routes alone.
+/// }
+/// ```
 pub trait PlaneModule: Send + Sync + 'static {
     /// Stable plane id used in runtime selection, for example `control`.
     fn id(&self) -> &'static str;
@@ -233,10 +268,8 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// What this plane brings to the Host beside its own state: the parts that answer the
     /// operations the Host alone does not, and run their work over it. A part several planes bring
     /// is the same instance of each, and the Host runs it once: two different ones of a name refuse
-    /// the start. The default brings [`memberships`], as every server has them.
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
-        memberships()
-    }
+    /// the start. Every Plane says its own, [`memberships`] those every server of Permguard has.
+    fn host_parts(&self) -> Vec<Arc<dyn HostPart>>;
 
     /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
     /// kind whose module gives one, each in its own space, its section in the configuration a list

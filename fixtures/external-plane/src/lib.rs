@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_host::composition::{Declaration, Opened, Opening, Registration, RingCustody};
+use permguard_host::composition::{Declaration, HostPart, Opened, Opening, Registration, RingCustody};
 use permguard_host::tasks::contracts::ContractRole;
 use permguard_host::streams::StreamVerifier;
 use permguard_server::App;
@@ -83,6 +83,11 @@ impl PlaneModule for FixturePlane {
 
     fn description(&self) -> &'static str {
         "fixture Plane"
+    }
+
+    /// The memberships its own task is granted in, and the reads of its stream.
+    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+        permguard_server::plane::memberships()
     }
 
     /// The section its listeners are read from, `fixturePlane:` in the file.
