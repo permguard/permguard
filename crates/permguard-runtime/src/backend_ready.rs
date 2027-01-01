@@ -227,17 +227,15 @@ mod tests {
         );
     }
 
-    /// A check that panics holds readiness once, and the next one is asked all the same: the
-    /// readiness is released when it answers.
+    /// A check that panics holds readiness, and the next one is asked all the same: the readiness
+    /// is released when it answers. Every check panics until the hold is seen, so that a test
+    /// slowed down does not miss it between two checks.
     #[tokio::test]
     async fn a_check_that_panics_is_asked_again() {
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counting = Arc::clone(&asked);
+        let seen = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&seen);
         let ready: Ready = Arc::new(move || {
-            assert!(
-                counting.fetch_add(1, Ordering::SeqCst) != 0,
-                "the first check panics"
-            );
+            assert!(asked.load(Ordering::SeqCst), "the check panics");
             Ok(())
         });
         let health = permguard_core::Health::new();
@@ -250,7 +248,11 @@ mod tests {
             TEST_BOUND,
         ));
         assert!(until_held(lifecycle, true).await, "the panic: held");
+        assert_eq!(
+            lifecycle.holds().get(HOLD).map(String::as_str),
+            Some("the check did not run to its end")
+        );
+        seen.store(true, Ordering::SeqCst);
         assert!(until_held(lifecycle, false).await, "asked again: released");
-        assert!(asked.load(Ordering::SeqCst) >= 2);
     }
 }
