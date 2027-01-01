@@ -21,6 +21,10 @@ const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/
 const CONTROL: &str =
     "permguard://cluster.local/global/local-region/platform/control-plane/billing";
 
+/// The Authority Plane's own trail, where its space's openings are written.
+const OWN_TRAIL: &str = "plane/authority";
+const DAY: u64 = 86_400;
+
 fn seq(epoch: u64, number: u64) -> SecuritySeq {
     SecuritySeq::new(epoch, number).expect("a number")
 }
@@ -108,6 +112,29 @@ struct Fixture<'a> {
     space: Space,
     /// The marker's store fails its next write, as a run stopped there leaves it.
     stops: &'a AtomicBool,
+    kept: Kept<'a>,
+}
+
+/// Puts back a day that was harmed.
+type PutBack = Box<dyn FnOnce()>;
+
+/// The space's own `security` trail as its backend keeps it, reached under the Host's engine.
+struct Kept<'a> {
+    /// An engine over the Host's trails whose clock stands at the time given, and which seals them.
+    at: &'a dyn Fn(u64) -> permguard_host::audit::Engine,
+    /// The last number the space took.
+    last: &'a dyn Fn() -> Option<SecuritySeq>,
+    /// Harms a day of the trail; what it answers puts the day back.
+    harm: &'a dyn Fn(&str, Harm) -> PutBack,
+}
+
+/// What a day of a trail suffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Harm {
+    /// Its bytes are others, which do not read.
+    Unread,
+    /// It is not there, and no anchor says retention took it.
+    Gone,
 }
 
 impl Fixture<'_> {
@@ -329,20 +356,7 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
     let audit = Arc::new(audit.expect("the trails"));
     let projection =
         Arc::clone(&audit) as Arc<dyn permguard_host::operations::mutation::Projection>;
-    let policy = permguard_host::keys::ring::Policy {
-        publish_ahead: std::time::Duration::from_secs(600),
-        rotate_every: std::time::Duration::from_secs(3_600),
-        retain: std::time::Duration::from_secs(7_200),
-    };
-    let ring = permguard_host::keys::ring::Ring::open(
-        &held,
-        permguard_host_core::rings::HOST_OPERATIONS,
-        permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
-        policy,
-        Arc::clone(&time),
-    );
-    let ring = Arc::new(ring.expect("the ring"));
-    ring.maintain_now().expect("a first key");
+    let ring = sealing_ring(&held);
     let engine = permguard_host::operations::mutation::Mutations::open(&held, projection, time)
         .expect("the journal");
     let store = VolumeRestore(&held);
@@ -363,6 +377,19 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
             remove_space: Arc::new(|_| panic!("a space removed")),
         })),
     };
+    let at = |time: u64| {
+        engine_at(host_id, &ring, time, |stamp, time| {
+            let registry = permguard_host::membership::registry();
+            permguard_host::audit::Engine::open(&held, registry, stamp, time, None)
+        })
+    };
+    let plane_id = space.plane_id();
+    let last = || engine.last_security_seq(&plane_id);
+    let trail = root
+        .join(space.directory())
+        .join("audit/trails/security")
+        .join(permguard_host::audit::trail::resource_digest(OWN_TRAIL));
+    let harm = |day: &str, harm: Harm| harm_on_a_volume(&trail, day, harm);
     scenario(Fixture {
         host: Restored {
             engine: &engine,
@@ -376,10 +403,147 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
         },
         space,
         stops: &stops,
+        kept: Kept {
+            at: &at,
+            last: &last,
+            harm: &harm,
+        },
     });
     drop(engine);
     drop(audit);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The ring of `held` that signs the seals of a Host's trails, with its first key.
+fn sealing_ring(held: &Volume) -> Arc<permguard_host::keys::ring::Ring> {
+    let hour = std::time::Duration::from_secs(3_600);
+    let ring = permguard_host::keys::ring::Ring::open(
+        held,
+        permguard_host_core::rings::HOST_OPERATIONS,
+        permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+        permguard_host::keys::ring::Policy {
+            publish_ahead: hour / 6,
+            rotate_every: hour,
+            retain: hour * 2,
+        },
+        Arc::new(permguard_host::time::TimeGuard::system(
+            std::time::Duration::from_secs(30),
+        )),
+    );
+    let ring = Arc::new(ring.expect("the ring"));
+    ring.maintain_now().expect("a first key");
+    ring
+}
+
+/// An engine of `host_id` at the time `at`, its trails opened with its stamp and its clock by `open`
+/// and sealed with `ring`.
+fn engine_at(
+    host_id: HostId,
+    ring: &Arc<permguard_host::keys::ring::Ring>,
+    at: u64,
+    open: impl FnOnce(
+        permguard_host::audit::Stamp,
+        Arc<permguard_host::time::TimeGuard>,
+    ) -> Result<permguard_host::audit::Engine, permguard_host::audit::Refused>,
+) -> permguard_host::audit::Engine {
+    let settings = permguard_host::audit::config_revision(std::iter::empty());
+    let stamp = permguard_host::audit::Stamp::draw(host_id, "test", settings).expect("a stamp");
+    let time = Arc::new(permguard_host::time::TimeGuard::fixed(at));
+    let engine = open(stamp, time).expect("the trails");
+    engine.seal_with(Arc::clone(ring) as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
+    engine
+}
+
+/// Harms `day` of the trail a volume keeps in `trail`.
+fn harm_on_a_volume(trail: &std::path::Path, day: &str, harm: Harm) -> PutBack {
+    let day = trail.join(day);
+    let whole = std::fs::read(&day).expect("the day reads");
+    match harm {
+        Harm::Unread => std::fs::write(&day, vec![0xff; whole.len()]).expect("damaged"),
+        Harm::Gone => std::fs::remove_file(&day).expect("removed"),
+    }
+    Box::new(move || std::fs::write(&day, &whole).expect("put back"))
+}
+
+/// Harms `day` of the trail of `space` in `connected`: its object in the bucket once a sweep settled
+/// it there, its rows until then.
+#[cfg(feature = "shared-backend")]
+fn harm_on_postgresql_and_s3(
+    connected: &permguard_host_postgres_s3::Connected,
+    space: PlaneId,
+    day: &str,
+    harm: Harm,
+) -> PutBack {
+    let (connected, day) = (connected.clone(), day.to_owned());
+    let digest = permguard_host::audit::trail::resource_digest(OWN_TRAIL);
+    let plane = space.as_bytes().to_vec();
+    let settled: bool = connected
+        .database
+        .write(|unit| {
+            unit.query_one(
+                "SELECT archived FROM permguard_audit_days
+                 WHERE plane_id = $1 AND class = 'security' AND digest = $2 AND day = $3",
+                &[&plane, &digest, &day],
+            )
+        })
+        .expect("the day is the trail's")
+        .get(0);
+    if settled {
+        let key = format!("{space}/audit/trails/security/{digest}/{day}");
+        let whole = connected
+            .bucket
+            .get(&key, 1 << 20)
+            .expect("asked")
+            .expect("its object");
+        connected.bucket.delete(&key).expect("deleted");
+        let put = move |bytes: &[u8]| {
+            let put = connected.bucket.put_new(&key, bytes).expect("put");
+            assert_eq!(put, permguard_s3::Put::Written);
+            connected.bucket.clone()
+        };
+        return match harm {
+            Harm::Gone => Box::new(move || {
+                put(&whole);
+            }),
+            Harm::Unread => {
+                let bucket = put(&vec![0xff; whole.len()]);
+                let key = format!("{space}/audit/trails/security/{digest}/{day}");
+                Box::new(move || {
+                    bucket.delete(&key).expect("deleted");
+                    put(&whole);
+                })
+            }
+        };
+    }
+    assert_eq!(harm, Harm::Unread, "a day is lost once a sweep settled it");
+    let records: Vec<(i64, Vec<u8>)> = connected
+        .database
+        .write(|unit| {
+            unit.query(
+                "SELECT seq, record FROM permguard_audit_records
+                 WHERE plane_id = $1 AND class = 'security' AND digest = $2 AND day = $3",
+                &[&plane, &digest, &day],
+            )
+        })
+        .expect("its records")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert!(!records.is_empty(), "a day of no record");
+    let keep = move |bytes: &dyn Fn(&[u8]) -> Vec<u8>| {
+        for (seq, record) in &records {
+            let changed = connected.database.write(|unit| {
+                unit.execute(
+                    "UPDATE permguard_audit_records SET record = $4
+                     WHERE plane_id = $1 AND class = 'security' AND digest = $2 AND seq = $3",
+                    &[&plane, &digest, seq, &bytes(record)],
+                )
+            });
+            assert_eq!(changed.expect("the record is changed"), 1);
+        }
+    };
+    keep(&|record| vec![0xff; record.len()]);
+    Box::new(move || keep(&|record| record.to_vec()))
 }
 
 /// Runs `scenario` on a Host restored on a PostgreSQL and an S3 server, when the run names both.
@@ -486,6 +650,30 @@ fn on_postgresql_and_s3(test: &str, scenario: impl FnOnce(Fixture<'_>)) {
         stops: &stops,
     };
     let stores = |space: Option<&Space>| shared_stores(&host, space.expect("a space's"));
+    // What seals the days an engine of another time writes: a ring kept apart, no seal being
+    // verified here.
+    let sealing = Volume::claim(&root.join("sealing"), AssuranceProfile::Development);
+    let sealing = sealing.expect("claimed");
+    let ring = sealing_ring(&sealing);
+    let at = |time: u64| {
+        engine_at(host.identity.host_id(), &ring, time, |stamp, time| {
+            permguard_host::audit::Engine::over(
+                permguard_host_postgres_s3::audit(&host.connected).0,
+                Vec::new(),
+                permguard_host::membership::registry(),
+                stamp,
+                time,
+                None,
+            )
+        })
+    };
+    let plane_id = space.plane_id();
+    let last = || {
+        let seqs = permguard_host_postgres_s3::restore::security_seqs(&host.connected);
+        seqs.expect("read").get(&plane_id).copied()
+    };
+    let harm =
+        |day: &str, harm: Harm| harm_on_postgresql_and_s3(&host.connected, plane_id, day, harm);
     scenario(Fixture {
         host: Restored {
             engine: host.mutations.as_ref(),
@@ -499,6 +687,11 @@ fn on_postgresql_and_s3(test: &str, scenario: impl FnOnce(Fixture<'_>)) {
         },
         space,
         stops: &stops,
+        kept: Kept {
+            at: &at,
+            last: &last,
+            harm: &harm,
+        },
     });
     drop(guard);
     let _ = std::fs::remove_dir_all(&root);
@@ -922,68 +1115,290 @@ fn sec_027_a_settlement_stopped_before_the_opening_record_is_run_again_on_postgr
     );
 }
 
-/// Restore and clone: a space whose own trail does not read stays awaiting, said so and changed in
-/// nothing, and is settled once the trail is back: the run goes on to the other spaces.
-#[test]
-fn sec_027_a_space_whose_own_trail_does_not_read_is_not_ready_alone() {
-    let tag = "unread-root";
-    let trails = std::env::temp_dir().join(format!("pg-settling-{tag}-{}", std::process::id()));
-    on_a_volume(tag, |mut fixture| {
-        fixture.stops.store(true, Ordering::SeqCst);
-        fixture.settle(holed(), Some(&accept())).expect("answered");
-        fixture
-            .host
-            .engine
-            .recover(&restore::Restores(fixture.host.marker_store))
-            .expect("recovered");
-        let day = day_holding(&trails, restore::AUDIT_RISK_ACCEPTED.as_bytes());
-        let whole = std::fs::read(&day).expect("read");
-        std::fs::write(&day, vec![0xff; whole.len()]).expect("damaged");
+/// What the space's own trail holds before the settlement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// Today, a mutation and no opening.
+    Mutation,
+    /// Two days ago, an opening, its day ended and sealed: in the bucket on `postgresql-s3`.
+    Ended,
+    /// The same after an opening retention deleted, which its anchor says.
+    Retained,
+}
 
-        let before = fixture.state();
-        let report = fixture.settle(holed(), Some(&accept())).expect("answered");
-        assert_eq!(report.state, codes::client::NOT_READY, "{report:?}");
-        let why = report.why.expect("why");
+/// Where an interrupted settlement left the space: what a run that is refused changes nothing of.
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    marker: Option<Marker>,
+    last: Option<SecuritySeq>,
+    applied: (Vec<String>, usize),
+}
+
+impl Fixture<'_> {
+    /// Writes `before`; answers the day its last record is in.
+    fn write(&self, before: Before) -> String {
+        use permguard_host::audit::trail::day_name;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time")
+            .as_secs();
+        let space = self.space.plane_id();
+        let opening = |ago: u64, epoch: u64| {
+            use permguard_core::audit::{AuditEvent, Fact, Subject};
+
+            let named = space.to_string();
+            let facts = [
+                ("plane_id", Fact::Text(&named)),
+                ("security_epoch", Fact::Uint(epoch)),
+                ("security_number", Fact::Uint(1)),
+                ("reason", Fact::Text("a disk was lost")),
+            ];
+            let event = AuditEvent::new(restore::AUDIT_RISK_ACCEPTED, Subject::System("restore"))
+                .in_space(*space.as_bytes())
+                .with_facts(&facts);
+            (self.kept.at)(now - ago * DAY)
+                .append(&event, None)
+                .expect("an opening");
+        };
+        let sweep = |retention: Option<u64>| {
+            let yesterday = (self.kept.at)(now - DAY);
+            if let Some(days) = retention {
+                yesterday.retain_security_for(std::time::Duration::from_secs(days * DAY));
+            }
+            yesterday.sweep().expect("swept");
+            let anchor = yesterday.anchor_bytes(permguard_host::audit::Class::Security, OWN_TRAIL);
+            assert_eq!(
+                anchor.expect("read").is_some(),
+                retention.is_some(),
+                "an anchor says what retention deleted"
+            );
+        };
+        match before {
+            Before::Mutation => {
+                let today = (self.kept.at)(now);
+                append_mutation(&today, space, OWN_TRAIL, 1, &revoked(1));
+                return day_name(now);
+            }
+            Before::Ended => {
+                opening(2, 1);
+                sweep(None);
+                assert_eq!(self.openings(), [1]);
+            }
+            Before::Retained => {
+                opening(10, 1);
+                opening(2, 2);
+                assert_eq!(self.openings(), [1, 2]);
+                sweep(Some(5));
+                assert_eq!(self.openings(), [2], "retention left the second");
+            }
+        }
+        day_name(now - 2 * DAY)
+    }
+
+    /// The epochs the records of the trail open, one a record.
+    fn openings(&self) -> Vec<u64> {
+        self.recorded(restore::AUDIT_RISK_ACCEPTED)
+            .iter()
+            .map(|(_, record)| uint(record, "security_epoch"))
+            .collect()
+    }
+
+    fn left(&self) -> Left {
+        Left {
+            marker: self.host.marker_store.load().expect("read"),
+            last: (self.kept.last)(),
+            applied: self.state(),
+        }
+    }
+
+    /// A settlement stopped before the marker, and what the next start finds of it: `keeps` openings
+    /// in the trail.
+    fn stopped(&mut self, keeps: usize) {
+        let before = self.openings().len();
+        self.stops.store(true, Ordering::SeqCst);
+        let stopped = self.settle(holed(), Some(&accept())).expect("answered");
+        assert_eq!(stopped.state, codes::client::NOT_READY, "{stopped:?}");
+        self.host
+            .engine
+            .recover(&restore::Restores(self.host.marker_store))
+            .expect("recovered");
+        assert_eq!(self.openings().len(), before + keeps, "what the stop left");
+    }
+
+    /// With `day` harmed the space stays awaiting, said so and changed in nothing; with it back the
+    /// settlement ends once, in the epoch after the last one the trail opens.
+    fn settles_once_it_reads(&mut self, day: &str, harm: Harm) {
+        let (left, openings) = (self.left(), self.openings());
+        let space = self.space.plane_id();
+        assert!(left.marker.as_ref().is_some_and(|held| held.awaits(space)));
+
+        let put_back = (self.kept.harm)(day, harm);
+        let refused = self.settle(holed(), Some(&accept())).expect("answered");
+        assert_eq!(refused.state, codes::client::NOT_READY, "{refused:?}");
+        let why = refused.why.expect("why");
         assert!(
             why.contains("the trail `security:plane/authority`"),
             "{why}"
         );
-        assert_eq!(fixture.state(), before);
-        assert_eq!(fixture.host.marker.awaiting.len(), 1, "still awaiting");
+        assert_eq!(self.left(), left, "changed in nothing");
+        assert_eq!(self.host.marker.awaiting.len(), 1, "still awaiting");
 
-        std::fs::write(&day, &whole).expect("put back");
-        let report = fixture.settle(holed(), Some(&accept())).expect("answered");
+        put_back();
+        assert_eq!(self.openings(), openings, "no epoch opened");
+        let report = self.settle(holed(), Some(&accept())).expect("answered");
         assert_eq!(report.state, "risk_accepted", "{report:?}");
-        assert_eq!(report.watermark.as_deref(), Some("2.1"));
+        assert_eq!(report.replayed, 2);
+        let epoch = openings.iter().max().map_or(1, |last| last + 1);
+        assert_eq!(report.watermark, Some(format!("{epoch}.1")));
+        assert_eq!(self.openings(), [openings, vec![epoch]].concat());
+        let settled = self.left();
+        assert!(
+            settled
+                .marker
+                .is_some_and(|held| !held.awaits(space) && held.settled(space).is_some())
+        );
+        assert_eq!(settled.last, Some(seq(epoch, 1)));
+        assert_eq!(settled.applied, (vec![host(3), host(5)], 0));
+        assert_eq!(self.next(), seq(epoch, 2));
+    }
+}
+
+/// Restore and clone: a settlement stopped before the marker is not run again while the space's own
+/// trail does not read, and ends once when it is back. A volume `keeps` the opening the stopped run
+/// wrote, which the next epoch is past; a transaction kept nothing, and the trail's other records
+/// are what does not read.
+fn a_stopped_settlement_waits_for_the_trail(
+    mut fixture: Fixture<'_>,
+    before: Before,
+    harm: Harm,
+    keeps: usize,
+) {
+    let day = fixture.write(before);
+    fixture.stopped(keeps);
+    fixture.settles_once_it_reads(&day, harm);
+}
+
+/// The same from a settlement that ended, its marker back as `restore run` left it: the epoch it
+/// opened is in the trail alone, on either backend.
+fn an_opening_committed_is_never_opened_again(mut fixture: Fixture<'_>) {
+    let day = fixture.write(Before::Mutation);
+    let report = fixture.settle(holed(), Some(&accept())).expect("settled");
+    assert_eq!(report.watermark.as_deref(), Some("1.1"), "{report:?}");
+    fixture.host.marker = awaiting(&fixture.space);
+    fixture
+        .host
+        .marker_store
+        .store(&fixture.host.marker)
+        .expect("the marker");
+    fixture.settles_once_it_reads(&day, Harm::Unread);
+}
+
+/// Restore and clone: a space whose own trail does not read stays awaiting, said so and changed in
+/// nothing, and is settled once the trail is back: the run goes on to the other spaces.
+#[test]
+fn sec_027_a_space_whose_own_trail_does_not_read_is_not_ready_alone() {
+    on_a_volume("unread", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Mutation, Harm::Unread, 1);
     });
 }
 
-/// The one day file of a trail under `directory` that holds `text`.
-fn day_holding(directory: &std::path::Path, text: &[u8]) -> PathBuf {
-    let mut found = Vec::new();
-    let mut left = vec![directory.to_path_buf()];
-    while let Some(path) = left.pop() {
-        if path.is_dir() {
-            let entries = std::fs::read_dir(&path).expect("listed");
-            left.extend(entries.map(|entry| entry.expect("an entry").path()));
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "cborseq")
-            && std::fs::read(&path)
-                .expect("read")
-                .windows(text.len())
-                .any(|held| held == text)
-        {
-            found.push(path);
-        }
-    }
-    assert_eq!(found.len(), 1, "{found:?}");
-    found.remove(0)
+#[cfg(feature = "shared-backend")]
+#[test]
+fn sec_027_a_space_whose_own_trail_does_not_read_is_not_ready_alone_on_postgresql_and_s3() {
+    on_postgresql_and_s3("unread on postgresql and s3", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Mutation, Harm::Unread, 0);
+    });
+}
+
+#[test]
+fn iso_015_an_epoch_a_settlement_opened_is_not_opened_again_while_its_trail_does_not_read() {
+    on_a_volume("committed", an_opening_committed_is_never_opened_again);
+}
+
+#[cfg(feature = "shared-backend")]
+#[test]
+fn iso_015_an_epoch_opened_is_not_opened_again_while_its_trail_does_not_read_on_postgresql_and_s3()
+{
+    on_postgresql_and_s3(
+        "committed on postgresql and s3",
+        an_opening_committed_is_never_opened_again,
+    );
+}
+
+/// A day that ended is in the bucket, its rows gone: the opening it holds is looked for there.
+#[cfg(feature = "shared-backend")]
+#[test]
+fn iso_015_a_stopped_settlement_waits_for_a_day_settled_in_the_bucket() {
+    on_postgresql_and_s3("ended on postgresql and s3", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Ended, Harm::Unread, 0);
+    });
+}
+
+/// What retention deleted is passed over, its anchor saying so, and never a day after it that does
+/// not read.
+#[test]
+fn iso_015_a_stopped_settlement_waits_for_a_day_past_what_retention_deleted() {
+    on_a_volume("retained", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Retained, Harm::Unread, 1);
+    });
+}
+
+#[cfg(feature = "shared-backend")]
+#[test]
+fn iso_015_a_stopped_settlement_waits_for_a_day_past_what_retention_deleted_on_postgresql_and_s3() {
+    on_postgresql_and_s3("retained on postgresql and s3", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Retained, Harm::Unread, 0);
+    });
+}
+
+/// An anchor says what retention deleted and no more: a day after it that is gone is lost.
+#[test]
+fn iso_015_a_day_gone_past_the_anchor_of_retention_is_lost_never_deleted() {
+    on_a_volume("gone", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Retained, Harm::Gone, 1);
+    });
+}
+
+#[cfg(feature = "shared-backend")]
+#[test]
+fn iso_015_a_day_gone_past_the_anchor_of_retention_is_lost_on_postgresql_and_s3() {
+    on_postgresql_and_s3("gone on postgresql and s3", |fixture| {
+        a_stopped_settlement_waits_for_the_trail(fixture, Before::Retained, Harm::Gone, 0);
+    });
 }
 
 #[test]
 fn an_epoch_opens_past_what_a_seal_covers_alone() {
     on_a_volume("epoch", the_epoch_opened_follows_no_number_nobody_verified);
+}
+
+/// Records `mutation` of `space` at 0.`number` in the trail of `resource`.
+fn append_mutation(
+    engine: &permguard_host::audit::Engine,
+    space: PlaneId,
+    resource: &str,
+    number: u64,
+    mutation: &AuditRecord,
+) {
+    use permguard_core::audit::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+
+    let mut facts = vec![
+        ("security_epoch", Fact::Uint(0)),
+        ("security_number", Fact::Uint(number)),
+    ];
+    for (name, value) in &mutation.facts {
+        if let FactValue::Text(text) = value {
+            facts.push((name, Fact::Text(text)));
+        }
+    }
+    let event = AuditEvent::new(&mutation.action, Subject::System("authority"))
+        .in_resource(resource)
+        .in_space(*space.as_bytes())
+        .in_operation(&[3; 16], AuditPhase::Intent)
+        .with_outcome(AuditOutcome::Ok)
+        .with_facts(&facts);
+    engine.append(&event, None).expect("recorded");
 }
 
 /// The Host of before the restore, its own trails sealed: what the Audit Plane keeps of it.
@@ -1004,20 +1419,7 @@ impl Shipped {
         let time = Arc::new(permguard_host::time::TimeGuard::system(
             std::time::Duration::from_secs(30),
         ));
-        let hour = std::time::Duration::from_secs(3_600);
-        let ring = permguard_host::keys::ring::Ring::open(
-            &held,
-            permguard_host_core::rings::HOST_OPERATIONS,
-            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
-            permguard_host::keys::ring::Policy {
-                publish_ahead: hour / 6,
-                rotate_every: hour,
-                retain: hour * 2,
-            },
-            Arc::clone(&time),
-        );
-        let ring = Arc::new(ring.expect("the ring"));
-        ring.maintain_now().expect("a first key");
+        let ring = sealing_ring(&held);
         let settings = permguard_host::audit::config_revision(std::iter::empty());
         let stamp = permguard_host::audit::Stamp::draw(fixture.host.host_id, "test", settings);
         let stamp = stamp.expect("a stamp");
@@ -1042,24 +1444,7 @@ impl Shipped {
 
     /// Records `mutation` at 0.`number` in the trail of `resource`, sealed.
     fn record(&self, resource: &str, number: u64, mutation: &AuditRecord) {
-        use permguard_core::audit::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
-
-        let mut facts = vec![
-            ("security_epoch", Fact::Uint(0)),
-            ("security_number", Fact::Uint(number)),
-        ];
-        for (name, value) in &mutation.facts {
-            if let FactValue::Text(text) = value {
-                facts.push((name, Fact::Text(text)));
-            }
-        }
-        let event = AuditEvent::new(&mutation.action, Subject::System("authority"))
-            .in_resource(resource)
-            .in_space(*self.space.as_bytes())
-            .in_operation(&[3; 16], AuditPhase::Intent)
-            .with_outcome(AuditOutcome::Ok)
-            .with_facts(&facts);
-        self.engine.append(&event, None).expect("recorded");
+        append_mutation(&self.engine, self.space, resource, number, mutation);
         self.engine.checkpoint_all().expect("sealed");
     }
 
