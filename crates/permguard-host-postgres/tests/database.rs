@@ -11,7 +11,7 @@
 use permguard_database::schema::{self, Origin};
 use permguard_database::{Migration, Mode, Schema};
 use permguard_host_postgres::database::{self, SCHEMA};
-use permguard_host_postgres::testing::server;
+use permguard_host_postgres::testing::{config, server};
 use permguard_postgres::Database;
 use permguard_postgres::testing::scratch_with;
 
@@ -146,4 +146,35 @@ fn a_database_of_this_build_is_taken() {
         again.iter().all(|(_, applied)| applied.is_empty()),
         "{again:?}"
     );
+}
+
+/// A schema that does not exist has no current schema to look the first releases' record up in: the
+/// statuses say it does not exist, and the start and the command what to do of it.
+#[test]
+fn a_schema_that_does_not_exist_is_told_as_one() {
+    let Some(server) = server("a_schema_that_does_not_exist_is_told_as_one") else {
+        return;
+    };
+    let missing = format!("missing_host_{}", std::process::id());
+    let database = Database::connect(config(&server, Some(missing), 1)).expect("connected");
+    let owners = [SCHEMA, NEW];
+
+    let statuses = database::statuses(&database, &owners).expect("read");
+    assert!(
+        statuses
+            .iter()
+            .all(|status| !status.exists && !status.set_up_otherwise),
+        "{statuses:?}"
+    );
+    for refused in [
+        database::check_all(&database, &owners, Mode::Auto).expect_err("at start, in development"),
+        database::check_all(&database, &owners, Mode::Manual).expect_err("at start"),
+        database::migrate_all(&database, &owners, Some("snap-1")).expect_err("by the command"),
+    ] {
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("the schema does not exist, or its role cannot use it"),
+            "{said}"
+        );
+    }
 }

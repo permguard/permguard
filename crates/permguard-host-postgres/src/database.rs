@@ -76,12 +76,14 @@ pub fn statuses(database: &Database, owners: &[Schema]) -> Result<Vec<Status>> {
 
 /// Whether the database keeps its versions where the releases up to 0.1.39 did, in a table of
 /// their own rather than by owner: `schema_migrations` then says nothing of its tables, which are
-/// there.
+/// there. A schema that does not exist, whose name the server answers as null, keeps nothing.
 fn keeps_the_first_record(database: &Database) -> Result<bool, DbError> {
     database.write(|unit| {
         Ok(unit
             .query_one(
-                "SELECT to_regclass(format('%I.permguard_schema', current_schema())) IS NOT NULL",
+                "SELECT EXISTS (SELECT 1 FROM pg_class \
+                 JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace \
+                 WHERE nspname = current_schema() AND relname = 'permguard_schema')",
                 &[],
             )?
             .get(0))

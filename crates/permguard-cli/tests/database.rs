@@ -405,6 +405,41 @@ fn a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql() {
     assert_eq!(after, status, "the command changed nothing");
 }
 
+/// A schema the configuration names and nobody created: `status` says it does not exist, exit 2, and
+/// `migrate` that the database's administrator creates it, exit 2.
+#[test]
+fn a_schema_nobody_created_is_told_as_one_on_postgresql() {
+    let Some(deployment) = Deployment::new(
+        "a_schema_nobody_created_is_told_as_one_on_postgresql",
+        SERVING_ALL,
+    ) else {
+        return;
+    };
+    let text = std::fs::read_to_string(&deployment.config).expect("the configuration");
+    let named = format!("schema: {}\n", deployment.schema.schema);
+    let absent = text.replace(
+        &named,
+        &format!("schema: {}_absent\n", deployment.schema.schema),
+    );
+    assert_ne!(text, absent);
+    std::fs::write(&deployment.config, absent).expect("the configuration writes");
+
+    let (code, status) = deployment.database(&["status"]);
+    assert_eq!(code, Some(2), "{status}");
+    assert_eq!(status["current"], false);
+    for owner in status["owners"].as_array().unwrap() {
+        assert_eq!(owner["exists"], false, "{owner}");
+        assert!(owner.get("set_up_otherwise").is_none(), "{owner}");
+    }
+    let migrated = deployment.run(None, &["database", "migrate", "--backup", "snap-1"]);
+    let said = stderr(&migrated);
+    assert_eq!(migrated.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("the schema does not exist, or its role cannot use it"),
+        "{said}"
+    );
+}
+
 /// `database migrate` names the backup taken before it, or says `--no-backup`: neither is a usage
 /// error, exit 64, and nothing is read.
 #[test]
