@@ -79,6 +79,7 @@ values="$(mktemp)"
 cat >"${values}" <<EOF
 developmentMode: true
 autogenerate: true
+authorityPlane: { enabled: false }
 controlPlane: { enabled: false }
 image: { registry: "", pullPolicy: Never, tag: "${image##*:}" }
 # The development partition's Platform Plane, served by this release; what it names is not

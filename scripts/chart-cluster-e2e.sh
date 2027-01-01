@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The chart as a partition (`req1-iam-community.md` Platform Plane, Memberships), on kind: the
-# Platform Plane, the Audit and the Inventory Plane, one Control Plane with the Authority Plane, and
+# Platform Plane, the Authority, the Audit and the Inventory Plane, one Control Plane, and
 # two Data Planes in two groups that join it at start, each Plane and each Host attested by an
 # authority this script mints (`scripts/chart-pki.sh`). Each step is named as it runs:
 #
@@ -23,16 +23,17 @@
 #
 # Every Host runs `development`: from `production` a credential's key is refused as a file a
 # Secret mounts, readable by the Pod's group, and is kept in an HSM or a KMS this cluster has none
-# of. The images are `permguard/{control-plane,data-plane,platform-plane,audit-plane,inventory-plane}:e2e`,
-# built from the lab image (`docker build -f lab/compose/Dockerfile -t permguard/lab:local .`), whose
-# all-in-one binary runs the shared Planes, each the one Plane its configuration names. The operator
-# acts from a pod of that image, where the addresses the Platform Plane publishes answer. Every
-# identity is proved by a certificate of the run's authority: Permguard keeps no secret of any. It
-# needs docker, kind, kubectl, helm, jq, openssl and curl. The cluster is deleted at the end unless
-# KEEP=1.
+# of. The images are `permguard/{authority,control,data,platform,audit,inventory}-plane:e2e`, built
+# from the lab image, `LAB_IMAGE`, `permguard/lab:e2e` unless stated
+# (`docker build -f lab/compose/Dockerfile -t permguard/lab:e2e .`), whose all-in-one binary runs the
+# shared Planes, each the one Plane its configuration names. The operator acts from a pod of that
+# image, where the addresses the Platform Plane publishes answer. Every identity is proved by a
+# certificate of the run's authority: Permguard keeps no secret of any. It needs docker, kind,
+# kubectl, helm, jq, openssl and curl. The cluster is deleted at the end unless KEEP=1.
 set -euo pipefail
 
 cluster="${CLUSTER:-permguard-cluster-e2e}"
+lab_image="${LAB_IMAGE:-permguard/lab:e2e}"
 namespace=pg
 release=pg
 partition=permguard://cluster.local/global/local-region/platform
@@ -74,14 +75,14 @@ cleanup() {
 trap cleanup EXIT
 
 step "images"
-for plane in control-plane data-plane; do
-    printf 'FROM permguard/lab:local\nUSER root\nRUN cp /usr/local/bin/permguard /usr/local/bin/permguard-cli && cp /usr/local/bin/permguard-%s /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${plane}" |
+for plane in authority-plane control-plane data-plane; do
+    printf 'FROM %s\nUSER root\nRUN cp /usr/local/bin/permguard /usr/local/bin/permguard-cli && cp /usr/local/bin/permguard-%s /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${lab_image}" "${plane}" |
         docker build -q -t "permguard/${plane}:e2e" - >/dev/null
     log "permguard/${plane}:e2e"
 done
 # The shared Planes, each the all-in-one binary running the one Plane its configuration names.
 for plane in platform-plane audit-plane inventory-plane; do
-    printf 'FROM permguard/lab:local\nUSER root\nRUN cp /usr/local/bin/permguard-all-in-one /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' |
+    printf 'FROM %s\nUSER root\nRUN cp /usr/local/bin/permguard-all-in-one /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' "${lab_image}" |
         docker build -q -t "permguard/${plane}:e2e" - >/dev/null
     log "permguard/${plane}:e2e"
 done
@@ -90,8 +91,8 @@ step "a disposable cluster, ${cluster}"
 export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
 kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
 kind create cluster --name "${cluster}" --wait 120s
-for image in permguard/control-plane:e2e permguard/data-plane:e2e permguard/platform-plane:e2e \
-    permguard/audit-plane:e2e permguard/inventory-plane:e2e permguard/lab:local; do
+for image in permguard/authority-plane:e2e permguard/control-plane:e2e permguard/data-plane:e2e \
+    permguard/platform-plane:e2e permguard/audit-plane:e2e permguard/inventory-plane:e2e "${lab_image}"; do
     kind load docker-image "${image}" --name "${cluster}"
 done
 kubectl create namespace "${namespace}"
@@ -104,7 +105,7 @@ attest() { # name, identifier, DNS name
     pki_secret "${namespace}" "$1" "${work}" "$1"
 }
 attest platform-plane "${platform}" "${release}-permguard-platform-plane"
-attest authority-plane "${partition}/authority-plane" "${release}-permguard-control-plane"
+attest authority-plane "${partition}/authority-plane" "${release}-permguard-authority-plane"
 attest control-plane "${control_plane}" "${release}-permguard-control-plane"
 attest audit-plane "${partition}/audit-plane/default" "${release}-permguard-audit-plane"
 attest inventory-plane "${partition}/inventory-plane/default" "${release}-permguard-inventory-plane"
@@ -161,7 +162,12 @@ persistence: { enabled: true, size: 128Mi }
 platform:
   identifier: ${platform}
   anchor: { secretName: platform-anchor }
-authorityPlane: { ${administrator_values} }
+authorityPlane:
+  repository: permguard/authority-plane
+  assurance: { profile: development }
+  # Its listener serves its credential, proved under the anchor.
+  credentials: $(shared authority-plane authority)
+  ${administrator_values}
 platformPlane:
   enabled: true
   repository: permguard/platform-plane
@@ -191,7 +197,7 @@ controlPlane:
   assurance: { profile: development }
   # Its public listener presents its credential: a client proves the Control Plane it names by it.
   tls: { secretName: control-plane }
-  credentials: { ${host_control}control: { secretName: control-plane }, authority: { secretName: authority-plane } }
+  credentials: { ${host_control}control: { secretName: control-plane } }
   hostListener: { enabled: true, tls: { secretName: public } }
   extraConfig:
     operations:
@@ -233,10 +239,11 @@ EOF
 }
 values >"${work}/values.yaml"
 
-step "the partition's Platform, Audit and Inventory Planes, and the Control Plane with the Authority Plane"
+step "the partition's Platform, Authority, Audit and Inventory Planes, and the Control Plane"
 helm install "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --wait --timeout 6m
 cp="${release}-permguard-control-plane"
-k rollout status "deployment/${cp}" --timeout 300s
+ap="${release}-permguard-authority-plane"
+for workload in "${ap}" "${cp}"; do k rollout status "deployment/${workload}" --timeout 300s; done
 
 forward() { # target, local port, remote port
     # A port another process holds would answer for this cluster: refused rather than reused.
@@ -264,35 +271,35 @@ step "the chart's bootstrap bundle applied offline: the run's authority, the clu
 k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${work}/bootstrap.yaml"
 grep -q "identity/administrator" "${work}/bootstrap.yaml" || fail "the bundle names no administrator"
 k create configmap bootstrap-bundle --from-file=bootstrap.yaml="${work}/bootstrap.yaml" >/dev/null
-k scale "deployment/${cp}" --replicas 0
-k wait --for=delete pod -l "app.kubernetes.io/component=control-plane" --timeout 180s >/dev/null
-# The pod the chart's notes describe: what the control plane's server container mounts, its
+k scale "deployment/${ap}" --replicas 0
+k wait --for=delete pod -l "app.kubernetes.io/component=authority-plane" --timeout 180s >/dev/null
+# The pod the chart's notes describe: what the Authority Plane's server container mounts, its
 # volume, its configuration, its credentials and the platform's anchor, and the bundle, with no
 # Service links as in the chart's pods; the command reads the Authority Plane's identifier from its
 # credential and `platform.anchor` from that configuration.
-overrides="$(k get "deployment/${cp}" -o json | jq -c --arg image "permguard/lab:local" '
+overrides="$(k get "deployment/${ap}" -o json | jq -c --arg image "${lab_image}" '
     .spec.template.spec as $pod
-    | ($pod.containers[] | select(.name == "control-plane")) as $server
+    | ($pod.containers[] | select(.name == "authority-plane")) as $server
     | {spec: {securityContext: $pod.securityContext, enableServiceLinks: $pod.enableServiceLinks,
         containers: [{name: "bootstrap", image: $image,
             command: ["permguard", "authority", "bootstrap", "--volume", "/var/lib/permguard/volume",
                 "--server-config", "/etc/permguard/config.yml", "--file", "/bundle/bootstrap.yaml"],
             volumeMounts: ($server.volumeMounts + [{name: "bundle", mountPath: "/bundle", readOnly: true}])}],
         volumes: ($pod.volumes + [{name: "bundle", configMap: {name: "bootstrap-bundle"}}])}}')"
-k run bootstrap --image "permguard/lab:local" --image-pull-policy Never --restart Never --overrides "${overrides}" >/dev/null
+k run bootstrap --image "${lab_image}" --image-pull-policy Never --restart Never --overrides "${overrides}" >/dev/null
 k wait --for=jsonpath='{.status.phase}'=Succeeded pod/bootstrap --timeout 180s >/dev/null ||
     fail "bootstrap did not apply the bundle: $(k logs pod/bootstrap 2>&1 | tail -5)"
 k delete pod/bootstrap configmap/bootstrap-bundle >/dev/null
-k scale "deployment/${cp}" --replicas 1
-k rollout status "deployment/${cp}" --timeout 300s
+k scale "deployment/${ap}" --replicas 1
+k rollout status "deployment/${ap}" --timeout 300s
 bootstrapped=true
 values >"${work}/values.yaml"
 log "the bundle applied: the source e2e, the cluster's identities admitting it, and the administrator"
 
 step "the operator: the administrator, by a certificate the run's authority issues, working from a pod of the cluster"
 pki_issue "${work}" administrator "URI:${administrator}" clientAuth
-k run operator --image permguard/lab:local --image-pull-policy Never --restart Never \
-    --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"permguard/lab:local","command":["sleep","7200"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
+k run operator --image "${lab_image}" --image-pull-policy Never --restart Never \
+    --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"'"${lab_image}"'","command":["sleep","7200"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
 k wait --for=condition=Ready pod/operator --timeout 180s >/dev/null
 k exec operator -- mkdir -p /tmp/work
 k cp "${work}/administrator.crt" operator:/tmp/work/administrator.pem >/dev/null
@@ -310,7 +317,7 @@ pg platform show | jq -e --arg a "${partition}/audit-plane/default" '.audit.iden
     fail "the Platform Plane does not name the release's Audit Plane"
 pg platform show | jq -e '.infrastructure.sources == [{"name": "e2e", "kind": "x509"}]' >/dev/null ||
     fail "the Platform Plane does not name the run's authority as the infrastructure's source"
-for component in control-plane audit-plane inventory-plane; do
+for component in authority-plane control-plane audit-plane inventory-plane; do
     k rollout status "deployment/${release}-permguard-${component}" --timeout 300s
 done
 log "the Platform Plane names the release's Authority, Audit and Inventory Planes; every Host is ready on its record"
@@ -320,7 +327,7 @@ pg authority whoami | jq -e --arg id "${administrator}" '.subject == $id' >/dev/
 log "the administrator is proved by the source e2e"
 
 step "each Host attested by its own host_id, issued once its identity is made"
-for component in control-plane platform-plane audit-plane inventory-plane; do
+for component in authority-plane control-plane platform-plane audit-plane inventory-plane; do
     host_id="$(host_id_of "deployment/${release}-permguard-${component}")"
     pki_issue "${work}" "host-${component}" "URI:${partition}/host/${host_id}" clientAuth
     pki_secret "${namespace}" "host-${component}" "${work}" "host-${component}"
@@ -332,7 +339,7 @@ values >"${work}/values.yaml"
 # rolled out, and the Authority Plane answering again, before anything is asked of it.
 settle() {
     local component
-    for component in platform-plane control-plane audit-plane inventory-plane; do
+    for component in platform-plane authority-plane control-plane audit-plane inventory-plane; do
         k rollout status "deployment/${release}-permguard-${component}" --timeout 300s >/dev/null
     done
     for _ in $(seq 60); do pg authority whoami >/dev/null 2>&1 && return; sleep 2; done

@@ -6,8 +6,8 @@
 
 # Only verified images start (TD-4): each Pod's `verify-image` init container checks the digest it
 # runs against the release's signed SLSA provenance. The deployment repository fills in the
-# verifier image and each component's digest — `controlPlane.digest`, `dataPlane.digest`, and
-# `dataPlane.drainController.digest` when the controller is on — from the release's
+# verifier image and each component's digest — `controlPlane.digest`, `authorityPlane.digest`,
+# `dataPlane.digest`, and `dataPlane.drainController.digest` when the controller is on — from the release's
 # `provenance-images.txt`, and creates the token Secret. No published image passes the defaults yet:
 # see `ops/container-verification.md` for the releases that can and the builder and tag they need.
 imageVerification:
@@ -29,7 +29,6 @@ controlPlane:
   credentials:
     host: { secretName: permguard-control-plane-host-credential, key: "pkcs11:control-plane-host" }
     control: { secretName: permguard-control-plane-credential, key: "pkcs11:control-plane" }
-    authority: { secretName: permguard-authority-plane-credential, key: "pkcs11:authority-plane" }
   # One on a volume, and not a compromise: see the note beside `controlPlane.replicaCount` in
   # values.yaml. The budget below and a fast restart are what availability means there; on
   # `storage.backend: postgresql-s3` the state is in what arbitrates and several replicas serve.
@@ -66,6 +65,39 @@ controlPlane:
       # the Plane signing ring, the commitment secret and the pseudonymisation key — comes from
       # the overlay that owns the cluster's secrets, never from this file; a group missing it
       # refuses to start rather than answer unrecorded.
+
+# The partition's Authority Plane, on a Host of its own. A release of a partition whose Authority
+# Plane another release runs sets `authorityPlane.enabled: false`.
+authorityPlane:
+  tls:
+    secretName: permguard-authority-plane-tls
+  # Both under `platform.anchor`, never an SVID: this Host is the partition's trust root.
+  credentials:
+    host: { secretName: permguard-authority-plane-host-credential, key: "pkcs11:authority-plane-host" }
+    authority: { secretName: permguard-authority-plane-credential, key: "pkcs11:authority-plane" }
+  # One on a volume. On `storage.backend: postgresql-s3`, in a schema and under a prefix of its own,
+  # two replicas issue tokens side by side.
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  podDisruptionBudget:
+    # As the control plane's: while its one replica is away no token is issued.
+    enabled: true
+    budget: maxUnavailable
+    value: 0
+  extraConfig:
+    operations:
+      # The ring its tokens are signed under, with the lifecycle the shipped configuration states.
+      # Without it no token is signed.
+      keys:
+        enabled: "true"
+        publish_ahead: 1h
+        rotate_every: 30d
+        retain: 365d
 
 dataPlane:
   # TLS from a `kubernetes.io/tls` Secret, as the control plane (WP-2.11).
@@ -131,7 +163,8 @@ dataPlane:
           permguard.com/group: serving
 
 persistence:
-  # The control plane's catalog, key ring and audit store live here. Each data plane replica keeps
+  # The control plane's catalog, key ring and audit store live here, and the Authority Plane's
+  # identities, signing keys and trail on a claim of its own. Each data plane replica keeps
   # its own volume, from its group's claim template. An uninstall leaves every claim in place.
   enabled: true
   size: 20Gi

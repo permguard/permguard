@@ -3,8 +3,9 @@ Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */}}
 {{- /* A workload whose replicas keep a claim each has its StatefulSet make them (`deployment.yaml`). */ -}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
-{{- if and $plane.enabled (include "permguard.persists" (dict "root" $ "plane" $plane)) (not (include "permguard.perReplica" (dict "root" $ "plane" $plane))) }}
+{{- range $label, $component := omit (include "permguard.workloads" . | fromJson) "allInOne" }}
+{{- $plane := get $.Values $label }}
+{{- if and (include "permguard.persists" (dict "root" $ "plane" $plane)) (not (include "permguard.perReplica" (dict "root" $ "plane" $plane))) }}
 {{ include "permguard.claim" (dict "root" $ "component" $component) }}
 ---
 {{- end }}

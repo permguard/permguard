@@ -3,8 +3,9 @@ Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */}}
 {{- if .Values.metrics.serviceMonitor.enabled }}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "data-plane" .Values.dataPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane "all-in-one" .Values.allInOne }}
-{{- if $plane.enabled }}
+{{- $components := values (include "permguard.workloads" . | fromJson) }}
+{{- if .Values.dataPlane.enabled }}{{ $components = append $components "data-plane" }}{{ end }}
+{{- range $component := $components | sortAlpha }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -27,6 +28,5 @@ spec:
     matchNames:
       - {{ $.Release.Namespace }}
 ---
-{{- end }}
 {{- end }}
 {{- end }}

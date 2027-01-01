@@ -17,8 +17,8 @@ This file renders nothing; it exists to be able to say no.
 {{- if and .Values.allInOne.enabled (or .Values.controlPlane.enabled .Values.dataPlane.enabled) }}
 {{- fail (printf "allInOne.enabled=true cannot be combined with controlPlane.enabled=%v / dataPlane.enabled=%v: the all-in-one IS both planes in one process. Deploy either the all-in-one (--set allInOne.enabled=true --set controlPlane.enabled=false --set dataPlane.enabled=false) or the standalone planes, never both." .Values.controlPlane.enabled .Values.dataPlane.enabled) }}
 {{- end }}
-{{- if not (or .Values.allInOne.enabled .Values.controlPlane.enabled .Values.dataPlane.enabled .Values.platformPlane.enabled .Values.auditPlane.enabled .Values.inventoryPlane.enabled) }}
-{{- fail "nothing is enabled: this values file deploys no plane at all. Enable the two standalone planes (the default), one of them, the partition's shared Planes, or the all-in-one — an install that installs nothing is a mistake, not a choice." }}
+{{- if not (or .Values.allInOne.enabled .Values.controlPlane.enabled .Values.dataPlane.enabled .Values.authorityPlane.enabled .Values.platformPlane.enabled .Values.auditPlane.enabled .Values.inventoryPlane.enabled) }}
+{{- fail "nothing is enabled: this values file deploys no plane at all. Enable the standalone planes, one of them, the partition's shared Planes, or the all-in-one — an install that installs nothing is a mistake, not a choice." }}
 {{- end }}
 {{- /*
 One Platform, Audit and Inventory Plane per partition (`req1-iam-community.md` Workload
@@ -103,6 +103,11 @@ anything else at start; said here, at render.
 {{- fail "the Platform Plane runs as one replica: its Host and its listener serve one credential, and every Host keeps the record it read, working while it is unreachable." }}
 {{- end }}
 {{- end }}
+{{- with .Values.authorityPlane.publicUrl }}
+{{- if not (hasPrefix "https://" (toString .)) }}
+{{- fail (printf "authorityPlane.publicUrl is %q: every token names it as its issuer, and the Authority Plane is reached over https only." .) }}
+{{- end }}
+{{- end }}
 {{- /*
 The infrastructure's sources (`req1-iam-community.md` The infrastructure's sources, Required):
 one or more, each with a name and a kind, `x509` or `spiffe` (the schema's), no name twice, never
@@ -178,10 +183,9 @@ WP-28.6): its replicas serve one catalog, one identity and one set of membership
 Service, its single jobs under leases, so it may run several and autoscale. An all-in-one runs a
 data plane, which stays on its volume, and stays at one.
 */ -}}
-{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $plane := get $.Values $label }}
 {{- include "permguard.checkWriters" (dict "root" $ "label" $label "plane" $plane) }}
-{{- end }}
 {{- end }}
 {{- /*
 What every Host declares alike says nothing of where one Host keeps its state: a backend, or a
@@ -200,8 +204,9 @@ who set it was asking for.
 */ -}}
 {{- if .Values.persistence.perReplica }}
 {{- $keeps := false }}
-{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if and $plane.enabled (include "permguard.persists" (dict "root" $ "plane" $plane)) }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $plane := get $.Values $label }}
+{{- if include "permguard.persists" (dict "root" $ "plane" $plane) }}
 {{- $keeps = true }}
 {{- end }}
 {{- end }}
@@ -420,8 +425,14 @@ Secret's, as the process requires from the `production` profile up; under `devel
 be the development credential the Host writes under `autogenerate`. A listener left with none of
 them would serve in the clear, refused here, at render, rather than shipped.
 */ -}}
-{{- range $component, $plane := dict "controlPlane" .Values.controlPlane "dataPlane" .Values.dataPlane "allInOne" .Values.allInOne "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
+{{- $listening := keys (omit (include "permguard.workloads" . | fromJson) "platformPlane") }}
+{{- if .Values.dataPlane.enabled }}{{ $listening = append $listening "dataPlane" }}{{ end }}
+{{- range $component := $listening | sortAlpha }}
+{{- $plane := get $.Values $component }}
+{{- /* The Authority Plane's listener serves its credential where its key is a file (`permguard.listenerTls`). */ -}}
+{{- $credential := ternary (dig "credentials" "authority" dict $plane) dict (eq $component "authorityPlane") }}
+{{- $elsewhere := ternary " This release runs the partition's Authority Plane: where another runs it, set authorityPlane.enabled=false." "" (eq $component "authorityPlane") }}
+{{- if not (and $credential.secretName (not $credential.key)) }}
 {{- if and $plane.tls.secretName $plane.tls.terminatedUpstream }}
 {{- fail (printf "%s.tls names a Secret to serve TLS with and says TLS is terminated upstream: state one of them." $component) }}
 {{- end }}
@@ -430,7 +441,7 @@ them would serve in the clear, refused here, at render, rather than shipped.
 {{- fail (printf "%s.tls says an ingress or a mesh sidecar terminates TLS in front of it and names no trusted proxy (%s.tls.trustedProxies, CIDR networks; [127.0.0.1/32, ::1/128] for a sidecar): every client would share the proxy's address, and outside developmentMode the process refuses to start." $component $component) }}
 {{- end }}
 {{- if not (or $plane.tls.secretName $plane.tls.terminatedUpstream) }}
-{{- fail (printf "%s serves its public listener on every interface and %s.tls states neither a Secret (%s.tls.secretName, a kubernetes.io/tls Secret) nor that an ingress or a mesh sidecar terminates TLS in front of it (%s.tls.terminatedUpstream=true): outside developmentMode the process refuses a public listener in the clear." $component $component $component $component) }}
+{{- fail (printf "%s serves its public listener on every interface and %s.tls states neither a Secret (%s.tls.secretName, a kubernetes.io/tls Secret) nor that an ingress or a mesh sidecar terminates TLS in front of it (%s.tls.terminatedUpstream=true): outside developmentMode the process refuses a public listener in the clear.%s" $component $component $component $component $elsewhere) }}
 {{- end }}
 {{- else if not (or $plane.tls.secretName $plane.tls.terminatedUpstream $.Values.autogenerate) }}
 {{- fail (printf "%s would serve its public listener in the clear: every Plane listener serves TLS, under developmentMode too. Name a kubernetes.io/tls Secret (%s.tls.secretName), say that an ingress or a mesh sidecar terminates TLS in front of it (%s.tls.terminatedUpstream=true), or set autogenerate=true to serve the development credential the Host writes." $component $component $component) }}
@@ -617,8 +628,8 @@ above). Dual control is in force by the `regulated` profile itself and has no va
       "host.identity" (get $env "PERMGUARD_KEYS_IDENTITY_CUSTODY" | default (toString (dig "rings" "host.identity" "custody" "" $keys)) | default $host)
       "host.operations" (get $env "PERMGUARD_KEYS_OPERATIONS_CUSTODY" | default (toString (dig "rings" "host.operations" "custody" "" $keys)) | default $host)
 }}
-{{- /* The access tokens' ring is opened only where the Authority Plane runs: a unit that runs a Control Plane. */ -}}
-{{- $authorityHost := has (toString $unit.kind) (list "controlPlane" "allInOne") }}
+{{- /* The access tokens' ring is opened only where the Authority Plane runs: its own workload, or the all-in-one that runs it. */ -}}
+{{- $authorityHost := or (eq (toString $unit.kind) "authorityPlane") (and (eq (toString $unit.kind) "allInOne") $.Values.authorityPlane.enabled) }}
 {{- if $authorityHost }}
 {{- $_ := set $rings "authority.tokens" (get $env "PERMGUARD_KEYS_TOKENS_CUSTODY" | default (toString (dig "rings" "authority.tokens" "custody" "" $keys)) | default $host) }}
 {{- end }}
@@ -740,9 +751,11 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- /*
 The Operations API (`admin`, TD-2): mutual TLS from a Secret, and one source for it.
 */ -}}
-{{- range $label, $plane := dict "controlPlane" .Values.controlPlane "dataPlane" .Values.dataPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- $listener := $plane.hostListener | default dict }}
-{{- if and $plane.enabled $listener.enabled (not ($listener.tls | default dict).secretName) }}
+{{- $hosts := keys (include "permguard.workloads" . | fromJson) }}
+{{- if .Values.dataPlane.enabled }}{{ $hosts = append $hosts "dataPlane" }}{{ end }}
+{{- range $label := $hosts | sortAlpha }}
+{{- $listener := (get $.Values $label).hostListener | default dict }}
+{{- if and $listener.enabled (not ($listener.tls | default dict).secretName) }}
 {{- fail (printf "%s.hostListener is enabled and names no tls.secretName: the Operations API (`admin`) serves mutual TLS only, from a kubernetes.io/tls Secret with ca.crt." $label) }}
 {{- end }}
 {{- end }}
@@ -759,7 +772,7 @@ The Operations API (`admin`, TD-2): mutual TLS from a Secret, and one source for
 An Operations API (`admin`) names no operators' certificates any more: callers present the Authority Plane's
 tokens, peer Hosts their membership's certificates.
 */ -}}
-{{- range $unit := list "controlPlane" "dataPlane" "allInOne" "platformPlane" "auditPlane" "inventoryPlane" }}
+{{- range $unit := list "controlPlane" "dataPlane" "allInOne" "authorityPlane" "platformPlane" "auditPlane" "inventoryPlane" }}
 {{- if (dig "hostListener" "allow" nil (get $.Values $unit)) }}
 {{- fail (printf "%s.hostListener.allow is gone: an operator presents the Authority Plane's token, not a certificate the listener names; remove it and give the operator an identity at the Authority Plane." $unit) }}
 {{- end }}
@@ -811,10 +824,9 @@ The drain controller (TD-2): what it reaches and what it needs.
 Where a workload keeps its state, a volume or the shared `postgresql-s3` store, and that an identity
 made offline outlives its Pod (`permguard.checkState`).
 */ -}}
-{{- range $label, $plane := dict "allInOne" .Values.allInOne "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $plane := get $.Values $label }}
 {{- include "permguard.checkState" (dict "root" $ "label" $label "plane" $plane) }}
-{{- end }}
 {{- end }}
 
 {{- /*
@@ -889,14 +901,14 @@ collector alone. An IPv6 host is left to the server, which reads it as an addres
 {{- /*
 The Authority Plane's egress proxy (`req4-egress-proxy-otlp-tls.md` Part 2): what its Host refuses
 at start (`egress_proxy.rs`, which checks `authorityPlane.egress.proxy` whole), refused here on the
-Host that runs it, the control plane's or the all-in-one's, as its configuration renders it,
+Host that runs it, its own workload's or the all-in-one's, as its configuration renders it,
 `extraConfig.authorityPlane.egress` over `authorityPlane.egress`. A setting blank is a setting not
 stated, as the server reads it. The server alone checks the URL's host and port, the form of each
 `bypass` entry and the ranges of `allow`.
 */ -}}
 {{- if .Values.authorityPlane.enabled }}
 {{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
-{{- if has (toString $unit.kind) (list "controlPlane" "allInOne") }}
+{{- if has (toString $unit.kind) (list "authorityPlane" "allInOne") }}
 {{- $label := $unit.label }}
 {{- $rendered := mergeOverwrite (include "permguard.authorityEgress" $ | fromYaml) (deepCopy (dig "authorityPlane" dict ($unit.extraConfig | default dict))) }}
 {{- $proxy := dig "egress" "proxy" dict $rendered }}
@@ -986,12 +998,10 @@ workload runs only verified images.
 {{- fail "imageVerification names no repository or signerWorkflow: the provenance is checked against both." }}
 {{- end }}
 {{- $components := dict }}
-{{- if .Values.controlPlane.enabled }}{{- $_ := set $components "controlPlane" .Values.controlPlane.digest }}{{- end }}
-{{- if .Values.dataPlane.enabled }}{{- $_ := set $components "dataPlane" .Values.dataPlane.digest }}{{- end }}
-{{- if .Values.allInOne.enabled }}{{- $_ := set $components "allInOne" .Values.allInOne.digest }}{{- end }}
-{{- range $values, $plane := dict "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}{{- $_ := set $components $values $plane.digest }}{{- end }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $_ := set $components $label (get $.Values $label).digest }}
 {{- end }}
+{{- if .Values.dataPlane.enabled }}{{- $_ := set $components "dataPlane" .Values.dataPlane.digest }}{{- end }}
 {{- if and .Values.dataPlane.enabled .Values.dataPlane.drainController.enabled }}{{- $_ := set $components "dataPlane.drainController" .Values.dataPlane.drainController.digest }}{{- end }}
 {{- /* The command line that makes a Host's identity offline, from `production`'s side (TS-10). */ -}}
 {{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
@@ -1013,11 +1023,9 @@ their own, each named by its host_id: in a group that keeps a volume each takes 
 ordinal; a group without one has no ordinal to take it by.
 */ -}}
 {{- $units := list }}
-{{- range $component, $plane := dict "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane "allInOne" .Values.allInOne }}
-{{- if $plane.enabled }}
-{{- $spaces := get (dict "controlPlane" (ternary (list "host" "control" "authority") (list "host" "control") $.Values.authorityPlane.enabled) "platformPlane" (list "host" "platform") "auditPlane" (list "host" "audit") "inventoryPlane" (list "host" "inventory") "allInOne" (ternary (list "host" "platform" "authority" "audit" "inventory" "control" "data") (list "host" "platform" "audit" "inventory" "control" "data") $.Values.authorityPlane.enabled)) $component }}
-{{- $units = append $units (dict "label" $component "credentials" ($plane.credentials | default dict) "spaces" $spaces "extraConfig" ($plane.extraConfig | default dict) "profile" (include "permguard.planeAssurance" $plane | fromJson).profile "stateful" false) }}
-{{- end }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $plane := get $.Values $label }}
+{{- $units = append $units (dict "label" $label "credentials" ($plane.credentials | default dict) "spaces" (include "permguard.spaces" (dict "root" $ "label" $label) | fromJson).spaces "extraConfig" ($plane.extraConfig | default dict) "profile" (include "permguard.planeAssurance" $plane | fromJson).profile "stateful" false) }}
 {{- end }}
 {{- if .Values.dataPlane.enabled }}
 {{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
@@ -1048,7 +1056,7 @@ ordinal; a group without one has no ordinal to take it by.
 {{- fail (printf "%s is %s, of kind %s, and platformPlane.infrastructure.sources names no source of that kind: a Host proves its operational traffic only by a credential of a source the platform names, and refuses to start on another. Give it %s, or name a %s source." $named (ternary "an SVID" "a certificate" $svid) $kind (ternary "a certificate of an x509 source" "an SVID of a spiffe source" $svid) $kind) }}
 {{- end }}
 {{- if not (or $a.secretName $inConfig $.Values.autogenerate) }}
-{{- fail (printf "%s states no credential: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s." $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) ) }}
+{{- fail (printf "%s states no credential: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s.%s" $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) (ternary " This release runs the partition's Authority Plane: where another runs it, set authorityPlane.enabled=false." "" (eq $unit.label "authorityPlane")) ) }}
 {{- end }}
 {{- if and $a.secretName (not $a.key) (ne (toString $unit.profile) "development") }}
 {{- fail (printf "%s takes its key from its Secret, a file the Pod's group reads, and %s runs the `%s` profile, which refuses a key others can read: name it in the Host's custody, %s.key: pkcs11:<label> or kms:<name>." $named $unit.label $unit.profile $named) }}

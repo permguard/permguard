@@ -4,17 +4,19 @@
 #
 # The drain controller on a real cluster (TD-2), on kind.
 #
-#   scripts/chart-reclaim-e2e.sh [data-plane image] [control-plane image] [cli image] [platform image]
+#   scripts/chart-reclaim-e2e.sh [data-plane image] [control-plane image] [cli image] [platform image] \
+#       [authority-plane image]
 #
-# Defaults `permguard/{data-plane,control-plane,cli,platform-plane}:e2e`, built from the
-# repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `permguard/lab:local`
-# (`lab/compose/Dockerfile`). The partition's Platform Plane, a control plane running the Authority
-# Plane, its credential signed by an authority this script mints (`scripts/chart-pki.sh`), and one
+# Defaults `permguard/{data-plane,control-plane,cli,platform-plane,authority-plane}:e2e`, built from
+# the repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `OPERATOR_IMAGE`, an
+# image of `lab/compose/Dockerfile`, `permguard/lab:e2e` unless stated. The partition's Platform
+# Plane, its Authority Plane and a control plane, each in a workload of its own, their credentials
+# signed by an authority this script mints (`scripts/chart-pki.sh`), and one
 # group of two replicas that keep evidence, each with its Operations API and its public listener
 # over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
 # as the workload `reclaim` of type `administration`. Every CLI call starts at the Platform Plane,
-# from a pod of the cluster: the address it publishes for the Authority Plane is the control
-# plane's Service. The group scales `2 → 1`, and each step is named as it runs:
+# from a pod of the cluster: the address it publishes for the Authority Plane is that of its
+# Service. The group scales `2 → 1`, and each step is named as it runs:
 #
 #   the chart's bootstrap bundle applied offline, as the chart's notes say: the run's authority,
 #     the infrastructure's source, and the administrator, proved by a certificate
@@ -36,7 +38,8 @@ data_plane="${1:-permguard/data-plane:e2e}"
 control_plane="${2:-permguard/control-plane:e2e}"
 cli="${3:-permguard/cli:e2e}"
 platform_image="${4:-permguard/platform-plane:e2e}"
-operator_image="${OPERATOR_IMAGE:-permguard/lab:local}"
+authority_plane="${5:-permguard/authority-plane:e2e}"
+operator_image="${OPERATOR_IMAGE:-permguard/lab:e2e}"
 partition=permguard://cluster.local/global/local-region/platform
 cluster="${CLUSTER:-permguard-reclaim}"
 namespace=permguard
@@ -71,12 +74,13 @@ export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
 echo "kubeconfig ${KUBECONFIG}"
 kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
 kind create cluster --name "${cluster}" --wait 120s
-for image in "${data_plane}" "${control_plane}" "${cli}" "${platform_image}" "${operator_image}"; do
+for image in "${data_plane}" "${control_plane}" "${cli}" "${platform_image}" \
+    "${authority_plane}" "${operator_image}"; do
     kind load docker-image "${image}" --name "${cluster}"
 done
 k create namespace "${namespace}" >/dev/null 2>&1 || kubectl create namespace "${namespace}"
 
-step "a private authority, the Platform and Authority Planes' credentials, the listeners' certificates"
+step "a private authority, the Planes' credentials, the listeners' certificates"
 pki="$(mktemp -d)"
 pki_init "${pki}"
 issue() { # name, subject (unused: the SANs say who), SANs, usage
@@ -85,8 +89,12 @@ issue() { # name, subject (unused: the SANs say who), SANs, usage
 }
 issue platform-plane "${release}-permguard-platform-plane" \
     "URI:${partition}/platform-plane,DNS:${release}-permguard-platform-plane" "serverAuth,clientAuth"
-issue authority-plane "${release}-permguard-control-plane" \
-    "URI:${partition}/authority-plane,DNS:${release}-permguard-control-plane" "serverAuth,clientAuth"
+issue authority-plane "${release}-permguard-authority-plane" \
+    "URI:${partition}/authority-plane,DNS:${release}-permguard-authority-plane" "serverAuth,clientAuth"
+# The Control Plane trusts, and is proved to, another Host: the authority its own volume would make
+# is known to no other.
+issue control-plane "${release}-permguard-control-plane" \
+    "URI:${partition}/control-plane/default,DNS:${release}-permguard-control-plane" "serverAuth,clientAuth"
 pki_anchor "${namespace}" platform-anchor "${pki}"
 issue control-plane-host "${release}-permguard-control-plane-host" \
     "DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-control-plane-host.${namespace}.svc,DNS:${release}-permguard-control-plane-host.${namespace}.svc.cluster.local" \
@@ -94,8 +102,8 @@ issue control-plane-host "${release}-permguard-control-plane-host" \
 issue data-plane-host "${workload}" \
     "DNS:*.${workload}-headless.${namespace}.svc.cluster.local,DNS:*.${workload}-headless" \
     "serverAuth,clientAuth"
-# The public listeners: the control plane's names its Authority Plane, reached here through a
-# port-forward on 127.0.0.1; the group's, which fetches the Authority Plane's keys and lists itself.
+# The public listeners: the control plane's, and the group's, which fetches the Authority Plane's
+# keys and lists itself.
 issue control-plane-tls "${release}-permguard-control-plane" \
     "DNS:${release}-permguard-control-plane,DNS:${release}-permguard-control-plane.${namespace}.svc,DNS:${release}-permguard-control-plane.${namespace}.svc.cluster.local,IP:127.0.0.1" \
     "serverAuth"
@@ -110,15 +118,19 @@ cat >"${values}" <<EOF
 developmentMode: true
 autogenerate: true
 image: { registry: "", pullPolicy: IfNotPresent, tag: e2e }
-# The control plane's volume outlives a stop: \`bootstrap\` applies the bundle to it offline.
+# The Authority Plane's volume outlives a stop: \`bootstrap\` applies the bundle to it offline.
 persistence: { enabled: true, size: 128Mi }
-# The development partition's Platform Plane, served by this release: it names the control plane's
-# Authority Plane; the Audit and Inventory Planes this run does not start.
+# The development partition's Platform Plane, served by this release: it names its
+# Authority Plane, and the Audit and Inventory Planes this run does not start.
 platform:
   identifier: ${partition}/platform-plane
   anchor: { secretName: platform-anchor }
 # The first administrator, proved by a certificate of the run's authority.
 authorityPlane:
+  repository: "${authority_plane%:*}"
+  assurance: { profile: development }
+  # Its listener serves this credential, proved under the anchor.
+  credentials: { authority: { secretName: authority-plane } }
   administrator: { name: administrator, source: e2e }
 platformPlane:
   enabled: true
@@ -137,8 +149,7 @@ controlPlane:
   repository: "${control_plane%:*}"
   identifier: ${partition}/control-plane/default
   assurance: { profile: development }
-  # Its Authority Plane's listener serves this credential, proved under the anchor.
-  credentials: { authority: { secretName: authority-plane } }
+  credentials: { control: { secretName: control-plane } }
   tls: { secretName: control-plane-tls }
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
 dataPlane:
@@ -167,30 +178,31 @@ dataPlane:
           audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
 EOF
 
-step "a control plane and a group of two replicas that keep evidence"
+step "an Authority Plane, a control plane and a group of two replicas that keep evidence"
 # The replicas keep evidence and this run gives them no membership, so they never record a decision
 # and hold their readiness, as they must (fail closed): the run waits for the Planes it acts through
 # to be ready, and for the replicas to run.
 helm install "${release}" charts/permguard --namespace "${namespace}" --values "${values}" --timeout 6m
 k rollout status "deployment/${release}-permguard-platform-plane" --timeout 300s
+k rollout status "deployment/${release}-permguard-authority-plane" --timeout 300s
 k rollout status "deployment/${release}-permguard-control-plane" --timeout 300s
 k wait --for=jsonpath='{.status.phase}'=Running "pod/${workload}-0" "pod/${workload}-1" --timeout 300s >/dev/null
 
 step "the chart's bootstrap bundle applied offline, as the chart's notes say"
 # The Authority Plane issues no token before \`bootstrap\` (SEC-061): the bundle the chart renders,
 # applied once on its volume, every replica stopped, from a pod that mounts it.
-cp="${release}-permguard-control-plane"
+ap="${release}-permguard-authority-plane"
 k get configmap "${release}-permguard-bootstrap" -o jsonpath='{.data.bootstrap\.yaml}' >"${pki}/bootstrap.yaml"
 k create configmap bootstrap-bundle --from-file=bootstrap.yaml="${pki}/bootstrap.yaml" >/dev/null
-k scale "deployment/${cp}" --replicas 0
-k wait --for=delete pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" --timeout 180s >/dev/null
-# The pod the chart's notes describe: what the control plane's server container mounts, its
+k scale "deployment/${ap}" --replicas 0
+k wait --for=delete pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=authority-plane" --timeout 180s >/dev/null
+# The pod the chart's notes describe: what the Authority Plane's server container mounts, its
 # volume, its configuration, its credentials and the platform's anchor, and the bundle, with no
 # Service links as in the chart's pods; the command reads the Authority Plane's identifier from its
 # credential and \`platform.anchor\` from that configuration.
-overrides="$(k get "deployment/${cp}" -o json | jq -c --arg image "${operator_image}" '
+overrides="$(k get "deployment/${ap}" -o json | jq -c --arg image "${operator_image}" '
     .spec.template.spec as $pod
-    | ($pod.containers[] | select(.name == "control-plane")) as $server
+    | ($pod.containers[] | select(.name == "authority-plane")) as $server
     | {spec: {securityContext: $pod.securityContext, enableServiceLinks: $pod.enableServiceLinks,
         containers: [{name: "bootstrap", image: $image,
             command: ["permguard", "authority", "bootstrap", "--volume", "/var/lib/permguard/volume",
@@ -201,13 +213,13 @@ k run bootstrap --image "${operator_image}" --image-pull-policy IfNotPresent --r
 k wait --for=jsonpath='{.status.phase}'=Succeeded pod/bootstrap --timeout 180s >/dev/null ||
     fail "bootstrap did not apply the bundle: $(k logs pod/bootstrap 2>&1 | tail -5)"
 k delete pod/bootstrap configmap/bootstrap-bundle >/dev/null
-k scale "deployment/${cp}" --replicas 1
-k rollout status "deployment/${cp}" --timeout 300s
+k scale "deployment/${ap}" --replicas 1
+k rollout status "deployment/${ap}" --timeout 300s
 echo "the bundle applied: the source e2e and the administrator"
 
 step "the workload reclaim of type administration, proved by its certificate, given the reads it needs"
 # The operator works from a pod of the cluster, where the address the Platform Plane publishes for
-# the Authority Plane, the control plane's Service, answers.
+# the Authority Plane, its Service, answers.
 pki_issue "${pki}" administrator "URI:${partition}/identity-pool/default/identity/administrator" clientAuth
 k run operator --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never \
     --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"'"${operator_image}"'","command":["sleep","3600"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null

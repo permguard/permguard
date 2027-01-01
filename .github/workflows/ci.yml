@@ -453,7 +453,7 @@ jobs:
           # From `production` every Host declares its storage, backups and objectives (TS-5), and every
           # render names the Platform Plane, the Control Plane's identifier and each credential.
           ids="--values charts/permguard/ci/identities.yaml"
-          tls="--values charts/permguard/ci/production-controls.yaml ${ids} --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
+          tls="--values charts/permguard/ci/production-controls.yaml ${ids} --set authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
           for values in \
             "${tls}" \
             "--values charts/permguard/values-production.yaml --values charts/permguard/ci/image-verification.yaml --values charts/permguard/ci/production-controls.yaml ${ids}" \
@@ -462,7 +462,7 @@ jobs:
             "${tls} --set dataPlane.replicaCount=1" \
             "${tls} --set metrics.serviceMonitor.enabled=true" \
             "${tls} --set image.registry=ghcr.io" \
-            "${ids} --set developmentMode=true,autogenerate=true,controlPlane.assurance.profile=development,dataPlane.groupDefaults.assurance.profile=development"; do
+            "${ids} --set developmentMode=true,autogenerate=true,authorityPlane.assurance.profile=development,controlPlane.assurance.profile=development,dataPlane.groupDefaults.assurance.profile=development"; do
             echo "helm template ${values}"
             # shellcheck disable=SC2086
             helm template permguard charts/permguard ${values} > /dev/null
@@ -475,7 +475,7 @@ jobs:
           # The TS-5 declarations and the identities in, so each shape below is refused for its own
           # reason.
           ids="--values charts/permguard/ci/identities.yaml"
-          tls="--values charts/permguard/ci/production-controls.yaml ${ids} --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
+          tls="--values charts/permguard/ci/production-controls.yaml ${ids} --set authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
           # A public listener secured by nothing, outside developmentMode, is refused at render
           # (WP-2.11), and so is one stating both ways at once.
           # shellcheck disable=SC2086
@@ -493,7 +493,7 @@ jobs:
             exit 1
           fi
           if helm template permguard charts/permguard ${tls} \
-               --set controlPlane.enabled=false --set dataPlane.enabled=false > /dev/null 2>&1; then
+               --set authorityPlane.enabled=false --set controlPlane.enabled=false --set dataPlane.enabled=false > /dev/null 2>&1; then
             echo "the chart rendered an install that installs nothing" >&2
             exit 1
           fi
@@ -524,7 +524,7 @@ jobs:
       # has no shell, so the step failed before it validated anything. A container that carries one
       # binary is the point of that image; expecting a shell inside it was the mistake.
       - name: render the chart for validation
-        run: helm template permguard charts/permguard --values charts/permguard/ci/production-controls.yaml --values charts/permguard/ci/identities.yaml --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.secretName=permguard-data-plane-tls > rendered.yaml
+        run: helm template permguard charts/permguard --values charts/permguard/ci/production-controls.yaml --values charts/permguard/ci/identities.yaml --set authorityPlane.tls.secretName=permguard-authority-plane-tls,controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.secretName=permguard-data-plane-tls > rendered.yaml
       - uses: docker://ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e # latest, 2026-08
         with:
           args: -strict -summary -ignore-missing-schemas /github/workspace/rendered.yaml

@@ -15,7 +15,7 @@ carries none, and the chart's all-in-one runs a Data Plane. Takes the workload's
 "true" or nothing.
 */}}
 {{- define "permguard.takesSharedStore" -}}
-{{- if has . (list "controlPlane" "auditPlane" "inventoryPlane") }}true{{ end -}}
+{{- if has . (list "authorityPlane" "controlPlane" "auditPlane" "inventoryPlane") }}true{{ end -}}
 {{- end -}}
 
 {{/*

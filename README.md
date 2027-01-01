@@ -832,21 +832,22 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 | `config.docker-*.yml`               | the container images, TLS and mutual TLS                                  |
 | `config.template.yml`               | every setting, documented                                                 |
 
-The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
+The Helm chart, `charts/permguard/`, deploys the Platform, Authority, Audit and Inventory Planes, the Control Plane and the Data Plane groups, or the all-in-one, each enabled on its own.
+Every workload runs one Plane on a Host of its own, with its own credentials, volume, Service and NetworkPolicy, but the all-in-one, whose one Host runs them all.
 One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's credentials are Secrets, or SVIDs from the SPIFFE Workload API.
 The Control, Audit and Inventory Plane are named by `controlPlane.name`, `auditPlane.name` and `inventoryPlane.name`, `default` as shipped.
 Left empty, a name is a UUID v7 the chart generates at the first install and keeps in the ConfigMap `<fullname>-names`, which every upgrade reads back and an uninstall leaves in place: no upgrade renames a Plane, and a name stated that is not the one kept is refused.
-A workload that runs the Platform Plane or the Authority Plane takes Secrets alone: the SVIDs of every other Host are mapped by what it publishes, so it starts from `platform.anchor` and never waits on itself.
+The workloads of the Platform Plane and of the Authority Plane take Secrets alone, and so does the all-in-one: the SVIDs of every other Host are mapped by what it publishes, so each starts from `platform.anchor` and never waits on itself.
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
-Each of the single workloads keeps its state on its own volume or, for the Control, Audit and Inventory Plane, in its `storage`, a PostgreSQL database and an S3 bucket, and the chart refuses at render what its server refuses of either at start.
+Each of the single workloads keeps its state on its own volume or, for the Authority, Control, Audit and Inventory Plane, in its `storage`, a PostgreSQL database and an S3 bucket, and the chart refuses at render what its server refuses of either at start.
 No upgrade, rollback or uninstall deletes a volume: each holds its Host's keys, its state and its trail.
 `kubectl get pvc --selector app.kubernetes.io/instance=<release>` lists what a release left, and `kubectl delete pvc` deletes it.
 The same release, installed again in its namespace, takes its volumes back, and a release of another name is refused them with the commands that hand them over.
-`authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
+`authorityPlane.enabled: false` runs no Authority Plane, in a workload of its own or in the all-in-one: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
 `tracing` exports every Host's traces over OTLP, `host.otel` of its configuration, and `authorityPlane.egress` names where the Authority Plane's trust fetcher may go, its `allow` list and its forward `proxy`; the chart refuses what each Host refuses of them at start.
 Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
-That is the Control Plane's signing ring, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
+That is the signing ring of the Authority and of the Control Plane, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
 Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.
 The all-in-one names each Plane at the port it listens on inside the Pod, and a token's DPoP proof names the URL the caller dials: forward each port to itself, or set `allInOne.ports`.
 

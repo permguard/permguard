@@ -22,24 +22,12 @@ break those or grow into an allow-everything.
 {{- $components := dict }}
 {{- $peers := dict }}
 {{- $listeners := dict }}
-{{- if .Values.controlPlane.enabled }}
-{{- $public := list .Values.controlPlane.ports.http .Values.controlPlane.ports.grpc }}
-{{- if .Values.authorityPlane.enabled }}
-{{- $public = append $public .Values.controlPlane.ports.authority }}
-{{- end }}
-{{- $_ := set $components "control-plane" (append $public .Values.controlPlane.ports.telemetry) }}
-{{- $_ := set $peers "control-plane" .Values.controlPlane.ports.peer }}
-{{- $_ := set $listeners "control-plane" .Values.controlPlane.hostListener }}
-{{- end }}
-{{- if .Values.platformPlane.enabled }}
-{{- $_ := set $components "platform-plane" (list .Values.platformPlane.ports.http .Values.platformPlane.ports.telemetry) }}
-{{- end }}
-{{- range $component, $plane := dict "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
-{{- $_ := set $components $component (list $plane.ports.http $plane.ports.grpc $plane.ports.telemetry) }}
+{{- range $label, $component := omit (include "permguard.workloads" . | fromJson) "allInOne" }}
+{{- $plane := get $.Values $label }}
+{{- /* The Platform Plane has one listener and no gRPC; it and the Authority Plane have no Peer API. */ -}}
+{{- $_ := set $components $component (compact (list $plane.ports.http $plane.ports.grpc $plane.ports.telemetry)) }}
 {{- $_ := set $peers $component $plane.ports.peer }}
 {{- $_ := set $listeners $component $plane.hostListener }}
-{{- end }}
 {{- end }}
 {{- if .Values.allInOne.enabled }}
 {{- $aio := .Values.allInOne.ports }}

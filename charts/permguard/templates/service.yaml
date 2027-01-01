@@ -10,8 +10,8 @@ exposes the Server Host operations surface to Prometheus and the kubelet. It is 
 NetworkPolicy, an ingress or a mesh can allow one without allowing the other: process discovery and
 metrics describe the inside of the process, and health tells an attacker when it is struggling.
 */}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
+{{- range $label, $component := omit (include "permguard.workloads" . | fromJson) "allInOne" }}
+{{- $plane := get $.Values $label }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -35,12 +35,6 @@ spec:
     - name: grpc
       port: {{ $plane.ports.grpc }}
       targetPort: grpc
-      protocol: TCP
-    {{- end }}
-    {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
-    - name: authority
-      port: {{ $plane.ports.authority }}
-      targetPort: authority
       protocol: TCP
     {{- end }}
     {{- with $plane.ports.peer }}
@@ -108,7 +102,6 @@ spec:
       targetPort: telemetry
       protocol: TCP
 ---
-{{- end }}
 {{- end }}
 {{- if .Values.allInOne.enabled }}
 apiVersion: v1
@@ -186,12 +179,13 @@ spec:
       targetPort: telemetry
 {{- end }}
 {{- /*
-The Operations API's Service (TD-2), for the control plane and the all-in-one: where operators,
+The Operations API's Service (TD-2), for every single workload that serves one: where operators,
 member Hosts and the drain controller reach the coordinator. TCP passes through: the peer proof
 stays on one end-to-end TLS connection, which nothing in between terminates.
 */ -}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "all-in-one" .Values.allInOne "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
-{{- if and $plane.enabled $plane.hostListener.enabled }}
+{{- range $label, $component := include "permguard.workloads" . | fromJson }}
+{{- $plane := get $.Values $label }}
+{{- if ($plane.hostListener | default dict).enabled }}
 ---
 apiVersion: v1
 kind: Service

@@ -286,6 +286,77 @@ with a message about metadata. Said here first, with what to do. A render that r
 {{- end -}}
 
 {{/*
+The single workloads this release runs, each Plane's own and the all-in-one: `{"<values key>":
+"<component>"}` as JSON, `component` what its objects are named after. The one list every template
+renders and checks them from; the Data Plane's groups are `permguard.dataPlaneGroups`.
+
+`authorityPlane.enabled` says beside the all-in-one whether that process runs the Authority Plane,
+so no workload of its own is rendered there.
+*/}}
+{{- define "permguard.workloads" -}}
+{{- include "permguard.refuseMoved" . -}}
+{{- $workloads := dict -}}
+{{- range $label, $component := dict "controlPlane" "control-plane" "authorityPlane" "authority-plane" "platformPlane" "platform-plane" "auditPlane" "audit-plane" "inventoryPlane" "inventory-plane" "allInOne" "all-in-one" -}}
+{{- if and (get $.Values $label).enabled (not (and (eq $label "authorityPlane") $.Values.allInOne.enabled)) -}}
+{{- $_ := set $workloads $label $component -}}
+{{- end -}}
+{{- end -}}
+{{- $workloads | toJson -}}
+{{- end -}}
+
+{{/*
+The spaces of a single workload, each proved by a credential of its own: its Host's, and that of
+each Plane it runs. Takes `(dict "root" $ "label" …)`, its values key; answers `{"spaces": […]}` as
+JSON.
+*/}}
+{{- define "permguard.spaces" -}}
+{{- $planes := list (trimSuffix "Plane" .label) -}}
+{{- if eq .label "allInOne" -}}
+{{- $planes = list "platform" "audit" "inventory" "control" "data" -}}
+{{- if .root.Values.authorityPlane.enabled -}}
+{{- $planes = list "platform" "authority" "audit" "inventory" "control" "data" -}}
+{{- end -}}
+{{- end -}}
+{{- dict "spaces" (prepend $planes "host") | toJson -}}
+{{- end -}}
+
+{{/*
+What the values of 0.4.4 said in Control's place, now that the Authority Plane is a workload of its
+own: each refused with the value that takes its place, never read there. First the values of 0.4.4
+kept whole by `helm upgrade --reuse-values`, which hold neither this chart's defaults nor a value
+anybody can move.
+*/}}
+{{- define "permguard.refuseMoved" -}}
+{{- if not (hasKey .Values.authorityPlane "ports") -}}
+{{- fail "authorityPlane states none of this chart's defaults: `helm upgrade --reuse-values` keeps the values of the chart before. Upgrade with --reset-then-reuse-values, or with the release's own values file." -}}
+{{- end -}}
+{{- $control := .Values.controlPlane -}}
+{{- $why := "the Authority Plane runs in a workload of its own, not in the Control Plane's" -}}
+{{- $credential := dig "credentials" "authority" dict $control | default dict -}}
+{{- if or $credential.secretName $credential.key -}}
+{{- fail (printf "controlPlane.credentials.authority is now authorityPlane.credentials.authority: %s. Move it there, and give that workload's Host a credential too, authorityPlane.credentials.host." $why) -}}
+{{- end -}}
+{{- if get $control.ports "authority" -}}
+{{- fail (printf "controlPlane.ports.authority is now authorityPlane.ports.http and authorityPlane.ports.grpc: %s." $why) -}}
+{{- end -}}
+{{- if dig "custody" "tokens" "" ($control.assurance | default dict) -}}
+{{- fail (printf "controlPlane.assurance.custody.tokens is now authorityPlane.assurance.custody.tokens: %s, and the ring `authority.tokens` is kept there." $why) -}}
+{{- end -}}
+{{- $extra := $control.extraConfig | default dict -}}
+{{- if hasKey $extra "authorityPlane" -}}
+{{- fail (printf "controlPlane.extraConfig.authorityPlane is now authorityPlane.extraConfig.authorityPlane: %s." $why) -}}
+{{- end -}}
+{{- if dig "operations" "keys" "rings" "authority.tokens" "" $extra -}}
+{{- fail (printf "controlPlane.extraConfig.operations.keys.rings names `authority.tokens`, which is now of authorityPlane.extraConfig.operations.keys.rings: %s." $why) -}}
+{{- end -}}
+{{- range $e := ($control.extraEnv | default list) -}}
+{{- if or (hasPrefix "PERMGUARD_AUTHORITY_" (toString $e.name)) (eq (toString $e.name) "PERMGUARD_KEYS_TOKENS_CUSTODY") -}}
+{{- fail (printf "controlPlane.extraEnv sets %s, which is now of authorityPlane.extraEnv: %s." $e.name $why) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Where a component tells the world to reach it.
 
 A pod binds `0.0.0.0` — it has to, or it answers only itself — and `0.0.0.0` is not an address
@@ -304,9 +375,9 @@ controls must not decide what this deployment publishes about itself.
 {{- if $plane.publicUrl -}}
 {{ $plane.publicUrl | trimSuffix "/" }}
 {{- else -}}
-{{- /* The Platform Plane's listener serves its credential; any other the TLS its values render. */ -}}
+{{- /* The Platform and Authority Planes are reached over https only; any other as the TLS its values render. */ -}}
 {{- $tls := include "permguard.listenerTls" (dict "root" $root "tls" $plane.tls "kind" $component) | fromYaml -}}
-{{ include "permguard.listenerScheme" (dict "tls" $tls "credential" (eq $component "platform-plane")) }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
+{{ include "permguard.listenerScheme" (dict "tls" $tls "credential" (has $component (list "platform-plane" "authority-plane"))) }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
 {{- end -}}
 {{- end -}}
 
@@ -400,7 +471,7 @@ Whether a unit's Host makes its identity offline, before its first start: every 
 */}}
 {{/*
 The `storage` section of a Host's configuration on the `postgresql-s3` backend (iteration 03,
-WP-28.1), from `controlPlane.storage`: the values stated, under the configuration's own names;
+WP-28.1), from the workload's `storage`: the values stated, under the configuration's own names;
 nothing on `files`. Takes the plane's `storage`.
 */}}
 {{- define "permguard.storageConfig" -}}
@@ -482,7 +553,7 @@ is verified first, by its own `verify-cli` (TD-4).
 {{- end }}
 
 {{/*
-The Authority Plane's listener (`2-security/8`): REST and gRPC on one port, under `tls` when given,
+The all-in-one's Authority Plane's listener (`2-security/8`): REST and gRPC on one port, under `tls` when given,
 published as `publicUrl`, the URL every token names as its issuer, so discovery leads a client to
 the Service rather than to the pod's `0.0.0.0`.
 */}}
@@ -497,14 +568,15 @@ the Service rather than to the pod's `0.0.0.0`.
 {{- end -}}
 
 {{/*
-What every token of the Authority Plane this release runs names as its issuer: the control plane's,
-or the all-in-one's, Service on its authority port, the URL the Platform Plane publishes for it.
+What every token of the Authority Plane this release runs names as its issuer, and the Platform Plane
+publishes for it: its workload's Service or its `publicUrl`, or the all-in-one's Service on its
+authority port.
 */}}
 {{- define "permguard.authorityUrl" -}}
 {{- if .Values.allInOne.enabled -}}
 {{ include "permguard.serviceUrl" (dict "root" . "name" "all-in-one" "port" .Values.allInOne.ports.authority) }}
 {{- else -}}
-{{ include "permguard.serviceUrl" (dict "root" . "name" "control-plane" "port" .Values.controlPlane.ports.authority) }}
+{{ include "permguard.publicUrl" (dict "root" . "component" "authority-plane" "plane" .Values.authorityPlane) }}
 {{- end -}}
 {{- end -}}
 
@@ -682,13 +754,14 @@ What a development rendering, `developmentMode` with `autogenerate`, composes fo
 fresh install publishes, mirrors and records decisions, each as the Docker all-in-one sets it
 (`crates/permguard-all-in-one/config.docker-tls.yml`):
 
-| Kind           | Composed                                                                                 |
-| -------------- | ---------------------------------------------------------------------------------------- |
-| `controlPlane` | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
-| `dataPlane`    | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
-| `allInOne`     | the ring, the in-process mirror of its own Control Plane, the decision log on its volume |
+| Kind             | Composed                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| `controlPlane`   | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
+| `authorityPlane` | the ring its tokens are signed under, `operations.keys`                                  |
+| `dataPlane`      | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
+| `allInOne`       | the ring, the in-process mirror of its own Control Plane, the decision log on its volume |
 
-Without the ring a Control Plane serves no git-like store, so no workspace adds it as a remote or
+Without the ring an Authority Plane signs no token and a Control Plane serves no git-like store, so no workspace adds it as a remote or
 publishes to it; without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
 by pseudonyms, `operations.audit.pseudonym` under a key of the `directory` secret store, which the
 first start writes under `autogenerate`, and a Host refuses a log without them: a group gets them
@@ -718,6 +791,8 @@ development. A unit's `extraConfig` is merged over it.
 {{- $config := dict -}}
 {{- if eq .kind "controlPlane" -}}
 {{- $config = dict "operations" (dict "keys" $ring) "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
+{{- else if eq .kind "authorityPlane" -}}
+{{- $config = dict "operations" (dict "keys" $ring) -}}
 {{- else if eq .kind "dataPlane" -}}
 {{- $config = dict "dataPlane" (dict "mirrors" $mirrors) -}}
 {{- if .records -}}
@@ -767,21 +842,22 @@ Whether this release runs the partition's Platform Plane: its own workload, or t
 {{- end -}}
 
 {{/*
-Whether this release runs Permguard's Authority Plane (`authorityPlane.enabled`): beside the
-control plane, or in the all-in-one. Otherwise the partition's is the one `platformPlane.authority`
+Whether this release runs Permguard's Authority Plane (`authorityPlane.enabled`): in a workload of
+its own, or in the all-in-one. Otherwise the partition's is the one `platformPlane.authority`
 names, of another release or of another product.
 */}}
 {{- define "permguard.runsAuthority" -}}
-{{- if and .Values.authorityPlane.enabled (or .Values.allInOne.enabled .Values.controlPlane.enabled) }}true{{ end -}}
+{{- include "permguard.refuseMoved" . -}}
+{{- if .Values.authorityPlane.enabled }}true{{ end -}}
 {{- end -}}
 
 {{/*
-Whether the Authority Plane this release runs keeps its state in the shared `postgresql-s3` store,
-beside a split Control Plane on that backend, rather than on its workload's volume: then
+Whether the Authority Plane this release runs keeps its state in a `postgresql-s3` store of its own,
+`authorityPlane.storage`, rather than on its workload's volume: then
 `authority bootstrap` is given no `--volume`.
 */}}
 {{- define "permguard.authorityShared" -}}
-{{- if and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3") }}true{{ end -}}
+{{- if and (not .Values.allInOne.enabled) (eq (toString (dig "backend" "files" (.Values.authorityPlane.storage | default dict))) "postgresql-s3") }}true{{ end -}}
 {{- end -}}
 
 {{/*

@@ -115,7 +115,7 @@ install() { # namespace, image, extra helm arguments...
     kubectl --namespace "${namespace}" create secret generic gh-token --from-file=token="${token_file}" >/dev/null
     kubectl --namespace "${namespace}" create secret generic platform-anchor --from-literal=ca.crt=placeholder >/dev/null
     helm install pg charts/permguard --namespace "${namespace}" \
-        --set developmentMode=true,autogenerate=true,controlPlane.enabled=false \
+        --set developmentMode=true,autogenerate=true,authorityPlane.enabled=false,controlPlane.enabled=false \
         --set platform.url=https://platform.example:11443,platform.anchor.secretName=platform-anchor \
         --set platform.identifier=permguard://acme.com/global/eu-west-1/platform/platform-plane \
         --set image.registry= \

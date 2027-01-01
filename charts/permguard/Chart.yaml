@@ -4,8 +4,8 @@
 apiVersion: v2
 name: permguard
 description: >-
-  Permguard, as a cluster runs it: the control plane and the data plane as separate deployments, or
-  the all-in-one runtime as a single one.
+  Permguard, as a cluster runs it: each Plane as a deployment of its own, or the all-in-one runtime
+  as a single one.
 type: application
 # The chart's own version. Bumped when the templates change, independently of what they deploy.
 version: 0.4.4

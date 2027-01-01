@@ -36,27 +36,34 @@ Its decisions are recorded only on a volume that persists: set `persistence.enab
 {{- else -}}
 The planes, each with a service of its own:
 {{ if .Values.controlPlane.enabled }}
-  control  {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}  (Peer API {{ .Values.controlPlane.ports.peer }}, {{ include "permguard.controlPlaneIdentifier" . }})
+  control   {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}  (Peer API {{ .Values.controlPlane.ports.peer }}, {{ include "permguard.controlPlaneIdentifier" . }})
+{{- end }}
+{{- if .Values.authorityPlane.enabled }}
+  authority {{ include "permguard.authorityUrl" . | trimPrefix "https://" }}
 {{- end }}
 {{- if .Values.platformPlane.enabled }}
-  platform {{ include "permguard.fullname" . }}-platform-plane:{{ .Values.platformPlane.ports.http }}
+  platform  {{ include "permguard.fullname" . }}-platform-plane:{{ .Values.platformPlane.ports.http }}
 {{- end }}
 {{- range $kind, $plane := dict "audit" .Values.auditPlane "inventory" .Values.inventoryPlane }}
 {{- if $plane.enabled }}
-  {{ printf "%-8s" $kind }} {{ include "permguard.fullname" $ }}-{{ $kind }}-plane:{{ $plane.ports.http }}  (Peer API {{ $plane.ports.peer }}, {{ (get (include "permguard.platformNames" $ | fromJson) $kind).identifier }})
+  {{ printf "%-9s" $kind }} {{ include "permguard.fullname" $ }}-{{ $kind }}-plane:{{ $plane.ports.http }}  (Peer API {{ $plane.ports.peer }}, {{ (get (include "permguard.platformNames" $ | fromJson) $kind).identifier }})
 {{- end }}
 {{- end }}
 {{- $groups := list }}
 {{- if .Values.dataPlane.enabled }}
 {{- $groups = (include "permguard.dataPlaneGroups" . | fromJson).groups }}
 {{- range $groups }}
-  data     {{ .base }}:{{ $.Values.dataPlane.ports.http }}  (group {{ .name }}, {{ .selector }}, {{ .assurance.profile }})
+  data      {{ .base }}:{{ $.Values.dataPlane.ports.http }}  (group {{ .name }}, {{ .selector }}, {{ .assurance.profile }})
 {{- end }}
 {{- end }}
 
 Reach them from your machine, and ask them what they are:
-
+{{ if .Values.controlPlane.enabled }}
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "permguard.fullname" . }}-control-plane {{ .Values.controlPlane.ports.http }}:{{ .Values.controlPlane.ports.http }} &
+{{- end }}
+{{- if .Values.authorityPlane.enabled }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "permguard.fullname" . }}-authority-plane {{ .Values.authorityPlane.ports.http }}:{{ .Values.authorityPlane.ports.http }} &
+{{- end }}
 {{- with $groups }}
   kubectl --namespace {{ $.Release.Namespace }} port-forward svc/{{ (first .).base }} {{ $.Values.dataPlane.ports.http }}:{{ $.Values.dataPlane.ports.http }} &
 {{- end }}
@@ -72,7 +79,7 @@ once for every replica under the prefix.
 {{- end }}
 
 {{- if include "permguard.runsAuthority" . }}
-{{- $component := ternary "all-in-one" "control-plane" .Values.allInOne.enabled }}
+{{- $component := ternary "all-in-one" "authority-plane" .Values.allInOne.enabled }}
 {{- $shared := include "permguard.authorityShared" . }}
 
 The Authority Plane runs in the {{ $component }} workload and makes no identity at its first start{{ if .Values.autogenerate }}, but
@@ -112,13 +119,17 @@ a Host whose credential is of a kind none of them has refuses to start.
 
 The Server Host operations surface has a service of its own and is never part of the public plane
 service. It answers process discovery, liveness, readiness, version and metrics on
-{{ if .Values.allInOne.enabled }}{{ .Values.allInOne.ports.telemetry }}{{ else }}{{ .Values.controlPlane.ports.telemetry }}{{ end }}; metrics are under `/metrics`.
+its `telemetry` port, {{ if .Values.allInOne.enabled }}{{ .Values.allInOne.ports.telemetry }}{{ else }}5443 unless stated{{ end }}; metrics are under `/metrics`.
+{{- $fleeting := list }}
+{{- range $unit := (include "permguard.configUnits" . | fromJson).units }}
+{{- if not (or $unit.persists (eq $unit.backend "postgresql-s3") (eq $unit.kind "dataPlane")) }}{{ $fleeting = append $fleeting $unit.label }}{{ end }}
+{{- end }}
+{{- with $fleeting }}
 
-{{ if and (not .Values.persistence.enabled) (or .Values.controlPlane.enabled .Values.allInOne.enabled) }}
-NOTE: persistence is off, so the control plane keeps its keys and its audit trail in an emptyDir. A restart
-      mints new signing keys{{ if .Values.autogenerate }} — `autogenerate` is on{{ end }}, which is
-      fine for a test environment and wrong for anything issuing tokens somebody else verifies. Set
-      `persistence.enabled=true` for a real installation.
+NOTE: persistence is off for {{ join ", " . }}: each keeps its keys, its state and its trail in an emptyDir,
+      and a restart loses them and mints new signing keys. That is fine for a test environment and wrong
+      for anything issuing tokens somebody else verifies. Set `persistence.enabled=true` for a real
+      installation.
 {{- end }}
 
 
@@ -142,4 +153,8 @@ NOTE: `developmentMode` is on. Do not run this in production.
 
 NOTE: `autogenerate` is on: a plane that finds no certificate authority or signing key will mint its
       own. In a cluster that material should come from something that manages it.
+{{- if not .Values.allInOne.enabled }}
+      Each workload trusts only the authority it minted, so these Planes do not prove themselves to
+      each other: give each its `credentials` from one PKI, or run the all-in-one.
+{{- end }}
 {{- end }}

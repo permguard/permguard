@@ -19,6 +19,9 @@ controlPlane:
   credentials:
     host: { secretName: control-plane-host, key: "pkcs11:control-plane-host" }
     control: { secretName: control-plane, key: "pkcs11:control-plane" }
+authorityPlane:
+  credentials:
+    host: { secretName: authority-plane-host, key: "pkcs11:authority-plane-host" }
     authority: { secretName: authority-plane, key: "pkcs11:authority-plane" }
 dataPlane:
   credentials:

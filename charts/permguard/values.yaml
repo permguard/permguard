@@ -3,10 +3,10 @@
 
 # What this chart deploys, and how.
 #
-# The defaults deploy the two planes separately, which is how they are meant to run: they scale for
-# different reasons — the data plane with request volume, the control plane with administration — and
-# a single deployment can only be sized for one of them. Set `allInOne.enabled` and turn the two off
-# to run the single-process runtime instead, which is what a small installation or a test environment
+# The defaults deploy the Control, Authority and Data Planes, each in a workload of its own, which is
+# how they are meant to run: they scale for different reasons — the data plane with request volume,
+# the control plane with administration — and each keeps its keys and its state on a Host of its own.
+# Set `allInOne.enabled` and turn the Control and Data Planes off to run the single-process runtime instead, which is what a small installation or a test environment
 # wants.
 
 # Where the images come from — registry *and* namespace, because the two registries do not agree on
@@ -32,8 +32,8 @@ image:
 # the tag — the policy the release itself applies (`scripts/verify-provenance.sh`). An image that
 # fails it never starts, so its Pod never becomes Ready.
 #
-# On, each enabled component names its image by digest (`controlPlane.digest`, `dataPlane.digest`,
-# `allInOne.digest`, `dataPlane.drainController.digest`): a tag resolved later by the kubelet is not
+# On, each enabled component names its image by digest (`controlPlane.digest`,
+# `authorityPlane.digest`, `dataPlane.digest`, `allInOne.digest`, `dataPlane.drainController.digest`): a tag resolved later by the kubelet is not
 # what was verified. A `regulated` workload refuses to render without it; `values-production.yaml`
 # turns it on.
 imageVerification:
@@ -135,12 +135,10 @@ controlPlane:
   # partition and region of `platform.identifier` and `name`. What the data plane groups of this
   # release follow (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
-  # Its Host's, its own and the Authority Plane's, when `authorityPlane.enabled` (see `platform`
-  # above).
+  # Its Host's and its own (see `platform` above).
   credentials:
     host: { secretName: "", key: "" }
     control: { secretName: "", key: "" }
-    authority: { secretName: "", key: "" }
   # One on a volume. A control plane's catalog, refs and key ring on files have a single
   # maintaining process, so two replicas either fight over one volume or diverge behind one
   # Service; `templates/checks.yaml` refuses more. On `storage.backend: postgresql-s3` the state is
@@ -159,7 +157,8 @@ controlPlane:
     witness: ""
   # Where this Host keeps its state (iteration 03, WP-28.1). `files`, the default: its volume,
   # `persistence` below. `postgresql-s3`: a PostgreSQL database and an S3 bucket, and no volume,
-  # so `persistence` stays off. Above `development` the `identity` init container makes the
+  # so `persistence` stays off. The schema and the prefix are this Host's alone: another workload on
+  # the same database or bucket takes its own, and the chart refuses two Hosts on one. Above `development` the `identity` init container makes the
   # identity in the database before the first start, as on a volume. The `*Ref` values name secrets the Host's
   # secret store resolves, so a secret store is required (`extraConfig.operations.secrets`, mounted
   # through `extraVolumes`). No key is kept in the `development` custody, the default under the
@@ -198,8 +197,6 @@ controlPlane:
     http: 6443
     grpc: 6443
     telemetry: 5443
-    # The Authority Plane's listener, REST and gRPC on one port, under the public listener's TLS.
-    authority: 8443
     # The Host's Peer API (`req1-iam-community.md` APIs): where the data planes that follow this
     # Control Plane join it, register their keys and run their task sessions, each connection
     # showing the Control Plane's credential.
@@ -421,7 +418,7 @@ dataPlane:
     # The serving floor of every replica (`development`, `production`, `regulated`), rendered into
     # its Host configuration, checked at Bootstrap and published by discovery. `custody` says where
     # the Host's private keys are held: `provider` (`development`, `file`, `pkcs11`, `kms`), the
-    # `identity`, `operations` and, on a Control Plane, `tokens` (`authority.tokens`) rings when they
+    # `identity`, `operations` and, on the Authority Plane, `tokens` (`authority.tokens`) rings when they
     # differ, and the `pkcs11` (`module`, `tokenLabel`, `pinRef`) or `kms` (`address`, `mount`,
     # `tokenRef`, `ca`) references. `regulated` keeps `host.identity`, `host.operations`,
     # `authority.tokens` and, through `provider`, `control.attest` and `data.attest` in `pkcs11` or
@@ -700,9 +697,17 @@ allInOne:
 # telemetry on `5443`.
 
 # The partition's Authority Plane (`req1-iam-community.md` Authority Plane; An Authority Plane of
-# another product): Permguard's, run by this release beside the control plane or in the
+# another product): Permguard's, run by this release in a workload of its own or in the
 # all-in-one, or another product's, which no Host of this release runs.
-#   enabled: whether this release runs Permguard's Authority Plane. `false` points the partition
+#
+# The workload is the Authority Plane's alone: its Host's identity, its volume or its database
+# schema, its image, its Service, `<release>-authority-plane`, and its NetworkPolicy are its own, and
+# it takes the values the Audit Plane below takes. Nothing of it is taken from `controlPlane`, where
+# 0.4.4 ran it: a value left there is refused with the one that takes its place.
+#   enabled: whether this release runs Permguard's Authority Plane, on by default: one per
+#     partition, so a second release of the partition, one of Data Planes alone for one, turns it
+#     off. Beside `allInOne.enabled` it says whether the all-in-one runs it, and no workload of its
+#     own is rendered. `false` points the partition
 #     at the one `platformPlane.authority` names, its `url` stated: every Host takes its tokens
 #     there, and the bootstrap bundle, `<release>-bootstrap`, is what it imports.
 #   administrator: the bootstrap bundle's first administrator, a person of the platform of type
@@ -716,7 +721,7 @@ allInOne:
 #     written by the chart: the administrator's, when no infrastructure source proves people.
 #   egress: where the Authority Plane's trust fetcher, which reads the Identity Sources' bundles,
 #     CRLs, discovery documents and JWKS, may go (`req4-egress-proxy-otlp-tls.md` Part 2), rendered
-#     as `authorityPlane.egress` of the configuration of the Host that runs it, the control plane's
+#     as `authorityPlane.egress` of the configuration of the Host that runs it, its own workload's
 #     or the all-in-one's. A unit's `extraConfig` is merged over it.
 #     allow: the ranges beyond the public network the fetcher may reach, `10.20.0.0/16` or one
 #       address; an address that is not public unicast and not listed is refused.
@@ -736,8 +741,42 @@ allInOne:
 #         a Host that cannot resolve external names; with `proxy` the proxy's own allow list judges a
 #         name, and `bypass` takes names and suffixes only.
 #     `templates/checks.yaml` refuses what the Authority Plane refuses at start.
+#   credentials: its Host's and its own, each a certificate under `platform.anchor`, never an SVID
+#     (see `platform` above). Above `development` the keys are in the Host's custody and the
+#     listener serves `tls.secretName`; where `credentials.authority` has its key file, under
+#     `development`, the listener serves that one.
+#   publicUrl: where callers reach it, `https://…`, the issuer every token names and the address the
+#     Platform Plane publishes; empty, its Service. It is the Authority Plane's name to every token
+#     already issued: a change of it is a change of issuer.
+#   storage: `files`, one replica, or `postgresql-s3`, two or more replicas over one database, each
+#     issuing tokens, stated whole as `controlPlane.storage`, in a schema and under a prefix of its
+#     own.
+#   extraConfig: merged as for the control plane, and where its signing keys are stated above
+#     `development` (`operations.keys`, with their lifecycle): without them it signs no token.
 authorityPlane:
   enabled: true
+  repository: authority-plane
+  digest: ""
+  replicaCount: 1
+  assurance:
+    profile: production
+    addedControls: []
+    custody: {}
+  identity:
+    witness: ""
+  credentials:
+    host: { secretName: "", key: "" }
+    authority: { secretName: "", key: "" }
+  storage:
+    backend: files
+    postgresql: { host: "", port: 5432, database: "", user: "", passwordRef: "", schema: "", ca: "" }
+    s3: { endpoint: "", region: "", bucket: "", prefix: "", accessKey: "", secretRef: "", encryption: "", ca: "" }
+  # REST and gRPC on one port. No Peer API: no Host dials one on the Authority Plane's.
+  ports:
+    http: 8443
+    grpc: 8443
+    telemetry: 5443
+  publicUrl: ""
   administrator:
     name: ""
     subject: ""
@@ -752,6 +791,34 @@ authorityPlane:
       passwordRef: ""
       bypass: []
       resolve: ""
+  # The public listener's TLS, as the control plane's.
+  tls:
+    secretName: ""
+    terminatedUpstream: false
+    trustedProxies: []
+  hostListener:
+    enabled: false
+    port: 5444
+    tls:
+      secretName: ""
+  service:
+    type: ClusterIP
+    annotations: {}
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  podDisruptionBudget:
+    enabled: true
+    budget: minAvailable
+    value: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraConfig: {}
+  extraEnv: []
 
 # The Platform Plane: it names, from its configuration, the partition's Authority, Audit and
 # Inventory Plane and publishes them read only, `GET /.well-known/permguard-platform` and
@@ -805,9 +872,8 @@ platformPlane:
   # What it names. Each identifier empty is `<org>/<partition>/<region>/platform` of
   # `platform.identifier`, the kind and, for an instance, its name: `…/platform/authority-plane`,
   # `…/platform/audit-plane/<auditPlane.name>`, `…/platform/inventory-plane/<inventoryPlane.name>`;
-  # each address empty is this release's Service of that Plane (the
-  # control plane's or the all-in-one's Authority Plane, the Audit and Inventory Planes below),
-  # else required. `peer` is where Hosts ship and report, the Plane's Peer API; `url` where readers
+  # each address empty is this release's Service of that Plane (`authorityPlane.publicUrl` when
+  # stated), else required. `peer` is where Hosts ship and report, the Plane's Peer API; `url` where readers
   # read; `history` the Audit or Inventory Planes before the current one, newest first,
   # `{ identifier, url }` each, read only: a change of Audit or Inventory Plane moves the one
   # before, unchanged, to its head (Changing the Audit Plane).
@@ -992,8 +1058,9 @@ securityContext:
   capabilities:
     drop: ["ALL"]
 
-# Where every single workload, the Control, Platform, Audit and Inventory Plane and the all-in-one,
-# keeps its keys, its state and its trail: one claim each. A Control, Audit or Inventory Plane on
+# Where every single workload, the Control, Platform, Authority, Audit and Inventory Plane and the
+# all-in-one, keeps its keys, its state and its trail: one claim each. A Control, Authority, Audit or
+# Inventory Plane on
 # `storage.backend: postgresql-s3` keeps none, and states `persistence: { enabled: false }`. From
 # `production` a workload keeps one or the other, since the identity its Host makes offline must
 # outlive its Pod, and the chart refuses an `emptyDir` there. Data plane groups state their own
@@ -1125,15 +1192,18 @@ tracing:
 #
 # `autogenerate` on means a plane will mint its own certificate authority and signing keys when it
 # finds none. That is exactly right on a laptop and exactly wrong in a cluster, where the material
-# should come from something that manages it.
+# should come from something that manages it. Each Host mints its own authority, and trusts it alone:
+# the Planes prove themselves to each other under `autogenerate` in the all-in-one, one Host; separate
+# workloads take credentials of one PKI (`credentials`, with `platform.anchor`), `autogenerate` or not.
 #
 # Both on, the chart composes what the Docker all-in-one composes
 # (`crates/permguard-all-in-one/config.docker-tls.yml`), so a fresh install publishes, mirrors and
 # records decisions with no other value:
 #
-# - the Control Plane's and the all-in-one's signing ring, `operations.keys` (`publish_ahead: 5m`,
-#   `rotate_every: 1h`, `retain: 1d`): without it a Control Plane serves no git-like store, and a
-#   workspace can neither `remote add` it nor publish a ledger;
+# - the Control Plane's, the Authority Plane's and the all-in-one's signing ring, `operations.keys`
+#   (`publish_ahead: 5m`, `rotate_every: 1h`, `retain: 1d`): without it a Control Plane serves no
+#   git-like store, and a workspace can neither `remote add` it nor publish a ledger, and an
+#   Authority Plane signs no token;
 # - the Data Plane's mirror, `dataPlane.mirrors` (`interval: 15s`): the all-in-one's of its own
 #   Control Plane, in-process, and each group's of its memberships' `policy.mirror` tasks; without
 #   it a Data Plane serves no ledger;

@@ -957,7 +957,8 @@
                   "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
                   "pattern": "^((pkcs11|kms):.+)?$"
                 }
-              }
+              },
+              "description": "Moved: the Authority Plane runs in a workload of its own, and its credential is `authorityPlane.credentials.authority`. Stated here it is refused."
             }
           }
         }
@@ -1087,7 +1088,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Whether this release runs Permguard's Authority Plane, beside the control plane or in the all-in-one."
+          "description": "Whether this release runs Permguard's Authority Plane, in a workload of its own, or in the all-in-one beside `allInOne.enabled`. One per partition."
         },
         "administrator": {
           "type": "object",
@@ -1177,6 +1178,291 @@
               }
             }
           }
+        },
+        "repository": {
+          "type": "string",
+          "description": "The image's name under `image.registry`."
+        },
+        "digest": {
+          "type": "string",
+          "description": "The image's digest, `sha256:<hex>`."
+        },
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "One on a volume; several on `storage.backend: postgresql-s3`."
+        },
+        "assurance": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The serving floor of its Host, as `controlPlane.assurance`.",
+          "properties": {
+            "profile": {
+              "type": "string"
+            },
+            "addedControls": {
+              "type": "array"
+            },
+            "custody": {
+              "type": "object"
+            }
+          }
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Its Host's identity, made offline from `production`.",
+          "properties": {
+            "witness": {
+              "type": "string",
+              "description": "The witness the `identity` container printed."
+            }
+          }
+        },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Its Host's credential and its own, each a certificate under `platform.anchor`.",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "authority": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Where its Host keeps its state: its volume, or a database schema and a bucket prefix no other Host uses.",
+          "properties": {
+            "backend": {
+              "type": "string",
+              "description": "`files` or `postgresql-s3`."
+            },
+            "postgresql": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "database": {
+                  "type": "string"
+                },
+                "user": {
+                  "type": "string"
+                },
+                "passwordRef": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "string"
+                },
+                "ca": {
+                  "type": "string"
+                }
+              }
+            },
+            "s3": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "endpoint": {
+                  "type": "string"
+                },
+                "region": {
+                  "type": "string"
+                },
+                "bucket": {
+                  "type": "string"
+                },
+                "prefix": {
+                  "type": "string"
+                },
+                "accessKey": {
+                  "type": "string"
+                },
+                "secretRef": {
+                  "type": "string"
+                },
+                "encryption": {
+                  "type": "string"
+                },
+                "ca": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "ports": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "REST and gRPC on one port by default, and the Host's operations surface.",
+          "properties": {
+            "http": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "grpc": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "telemetry": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "publicUrl": {
+          "type": "string",
+          "description": "Where callers reach it, over https: the issuer every token names. Empty: its Service."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The public listener's TLS, as `controlPlane.tls`.",
+          "properties": {
+            "secretName": {
+              "type": "string"
+            },
+            "terminatedUpstream": {
+              "type": "boolean"
+            },
+            "trustedProxies": {
+              "type": "array"
+            }
+          }
+        },
+        "hostListener": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Operations API (`admin`), as `controlPlane.hostListener`.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string"
+                }
+              }
+            },
+            "allow": {
+              "description": "Gone: refused when stated."
+            }
+          }
+        },
+        "persistence": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Overrides `persistence.enabled` for this workload.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "object"
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        },
+        "podDisruptionBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "budget": {
+              "type": "string"
+            },
+            "value": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            }
+          }
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "topologySpreadConstraints": {
+          "type": "array"
+        },
+        "extraVolumes": {
+          "type": "array"
+        },
+        "extraVolumeMounts": {
+          "type": "array"
+        },
+        "extraConfig": {
+          "type": "object",
+          "description": "Merged into the generated configuration."
+        },
+        "extraEnv": {
+          "type": "array"
         }
       }
     },

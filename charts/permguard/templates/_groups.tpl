@@ -357,7 +357,7 @@ permguard.com/group: {{ .group.name }}
 {{- end -}}
 
 {{/*
-The assurance values of the control plane or the all-in-one, resolved as a group's are: `{"profile",
+The assurance values of a single workload, resolved as a group's are: `{"profile",
 "addedControls", "custody"}` as JSON.
 */}}
 {{- define "permguard.planeAssurance" -}}
@@ -369,7 +369,7 @@ The assurance values of the control plane or the all-in-one, resolved as a group
 Every Host this release configures, for the checks a configuration answers whatever its Plane:
 `{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "backend", "assurance", "tls", "hostListener"}]}`
 as JSON.
-`kind` is `controlPlane`, `allInOne`, `platformPlane`, `auditPlane`, `inventoryPlane` or
+`kind` is a key of `permguard.workloads` or
 `dataPlane`; a data plane group's `label` is
 `dataPlane.groups[<name>]` and its configuration and environment are the merged ones. A unit's
 `extraConfig` is what its ConfigMap renders under the chart's own sections: what a development
@@ -378,8 +378,8 @@ rendering composes (`permguard.developmentConfig`), its values' `extraConfig` ov
 {{- define "permguard.configUnits" -}}
 {{- $root := . -}}
 {{- $units := list -}}
-{{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane -}}
-{{- if $plane.enabled -}}
+{{- range $kind, $component := include "permguard.workloads" . | fromJson -}}
+{{- $plane := get $root.Values $kind -}}
 {{- $persists := not (empty (include "permguard.persists" (dict "root" $root "plane" $plane))) -}}
 {{- $development := include "permguard.developmentConfig" (dict "root" $root "kind" $kind "persists" $persists) | fromYaml -}}
 {{- $units = append $units (dict
@@ -394,7 +394,6 @@ rendering composes (`permguard.developmentConfig`), its values' `extraConfig` ov
       "tls" ($plane.tls | default dict)
       "hostListener" ($plane.hostListener | default dict)
 ) -}}
-{{- end -}}
 {{- end -}}
 {{- if .Values.dataPlane.enabled -}}
 {{- range $g := (include "permguard.dataPlaneGroups" $root | fromJson).groups -}}

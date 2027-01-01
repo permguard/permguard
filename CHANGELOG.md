@@ -46,6 +46,18 @@ is cut.
   The template carried the chart's version among its labels, and Kubernetes refuses an update of it, so an upgrade to another version failed for every Data Plane group that keeps a volume and for `persistence.perReplica`, with `updates to statefulset spec for fields other than … are forbidden`.
   A new StatefulSet's names no version, and one that runs keeps the labels it was made with.
   A tool that renders the chart without the cluster, as `helm template` does, cannot read them: for a release made by 0.4.4 or earlier delete the StatefulSet once with `kubectl delete statefulset <name> --cascade=orphan`, which leaves its Pods and its claims, and apply the new one.
+- **The Helm chart gives the Authority Plane a workload of its own.**
+  Before, it ran in the Control Plane's Pod, under that Host's identity and on its volume.
+  `authorityPlane` has its own credentials, `authorityPlane.credentials.host` and `.authority`, its own TLS, storage, volume, Service, `<fullname>-authority-plane`, NetworkPolicy and disruption budget, and the image `authority-plane`.
+  `authorityPlane.enabled`, true by default, now runs a workload, so a release of Data Planes alone that read nothing of it gains one: where the partition's Authority Plane runs elsewhere, set it false.
+  The address every token names as its issuer moves with it: `authorityPlane.publicUrl` states it, for an issuer that outlives a Service's name.
+  What the values said in the Control Plane's place is refused by its name, with where it goes: `controlPlane.credentials.authority`, `controlPlane.ports.authority`, `controlPlane.assurance.custody.tokens`, `controlPlane.extraConfig.authorityPlane`, the ring `authority.tokens` of `controlPlane.extraConfig.operations.keys.rings`, and `PERMGUARD_AUTHORITY_*` and `PERMGUARD_KEYS_TOKENS_CUSTODY` in `controlPlane.extraEnv`.
+  `helm upgrade --reuse-values` holds none of the new defaults and is refused: upgrade with `--reset-then-reuse-values`, or with the release's own values file.
+  The Authority Plane signs under its own Host's keys: outside development state them in `authorityPlane.extraConfig.operations.keys`, as `values-production.yaml` does, or it signs no token.
+  An autoscaled Control Plane no longer scales the Authority Plane with it: on `storage.backend: postgresql-s3` state `authorityPlane.replicaCount`.
+- **The Helm chart's Control Plane may take an SVID.**
+  It no longer runs the partition's Authority Plane, so its Host and itself may be proved by the SPIFFE Workload API, and where every source of the infrastructure is `spiffe` they must be, or an `x509` source is named.
+  Nothing else asks for SPIFFE.
 - **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
   Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**

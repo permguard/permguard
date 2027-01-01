@@ -2,12 +2,11 @@
 Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
-{{- if $plane.enabled }}
+{{- range $label, $component := omit (include "permguard.workloads" . | fromJson) "allInOne" }}
+{{- $plane := get $.Values $label }}
 {{- $tls := $plane.tls | default dict }}
 {{- $hostListener := $plane.hostListener | default dict }}
-{{- $spaces := get (dict "control-plane" (ternary (list "host" "control" "authority") (list "host" "control") $.Values.authorityPlane.enabled) "platform-plane" (list "host" "platform") "audit-plane" (list "host" "audit") "inventory-plane" (list "host" "inventory")) $component }}
-{{- $credentials := dict "credentials" $plane.credentials "spaces" $spaces }}
+{{- $credentials := dict "credentials" $plane.credentials "spaces" (include "permguard.spaces" (dict "root" $ "label" $label) | fromJson).spaces }}
 {{- $perReplica := include "permguard.perReplica" (dict "root" $ "plane" $plane) }}
 apiVersion: apps/v1
 kind: {{ include "permguard.workloadKind" (dict "root" $ "plane" $plane) }}
@@ -137,11 +136,6 @@ spec:
             - name: telemetry
               containerPort: {{ $plane.ports.telemetry }}
               protocol: TCP
-            {{- if and (eq $component "control-plane") $.Values.authorityPlane.enabled }}
-            - name: authority
-              containerPort: {{ $plane.ports.authority }}
-              protocol: TCP
-            {{- end }}
             {{- with $plane.ports.peer }}
             - name: peer
               containerPort: {{ . }}
@@ -271,7 +265,6 @@ spec:
   {{- end }}
 ---
 {{- end }}
-{{- end }}
 {{- if .Values.allInOne.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -314,7 +307,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
       {{- $image := dict "root" . "repository" .Values.allInOne.repository "digest" .Values.allInOne.digest }}
-      {{- $credentials := dict "credentials" .Values.allInOne.credentials "spaces" (ternary (list "host" "platform" "authority" "audit" "inventory" "control" "data") (list "host" "platform" "audit" "inventory" "control" "data") .Values.authorityPlane.enabled) }}
+      {{- $credentials := dict "credentials" .Values.allInOne.credentials "spaces" (include "permguard.spaces" (dict "root" . "label" "allInOne") | fromJson).spaces }}
       {{- $persists := include "permguard.persists" (dict "root" . "plane" .Values.allInOne) }}
       {{- $provisions := include "permguard.provisionsIdentity" (dict "assurance" .Values.allInOne.assurance) }}
       {{- if or $persists $provisions .Values.imageVerification.enabled }}
