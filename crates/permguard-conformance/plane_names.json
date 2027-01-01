@@ -1143,9 +1143,9 @@
       "names": {
         "control attest": 1,
         "control plane": 1,
-        "mirror": 19,
+        "mirror": 5,
         "mirrors": 3,
-        "policy mirror": 4
+        "policy mirror": 1
       }
     },
     {

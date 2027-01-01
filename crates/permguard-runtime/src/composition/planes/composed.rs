@@ -10,7 +10,6 @@ use permguard_core::KeyManager;
 use permguard_host::composition::{Backend, Host, MirrorTasks, SpaceMembers, SpaceSide};
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::Side;
-use permguard_host::membership::contracts::POLICY_MIRROR;
 use permguard_host::membership::task::Deferred;
 
 use super::super::capabilities::Capabilities;
@@ -81,7 +80,7 @@ pub(super) fn composed(
         let keys = Arc::clone(ring) as Arc<dyn KeyManager>;
         host = host.ring(permguard_host::composition::HOST_OPERATIONS, keys);
     }
-    let local_mirror = local_mirror(identified, capabilities, &prepared.memberships);
+    let beside = beside(identified, capabilities, &prepared.memberships);
     host = host.authority_trust(Arc::clone(&prepared.context.authority.trust));
     if let Backend::Volume(volume) = storage.backend.open() {
         host = host.volume(volume);
@@ -110,7 +109,7 @@ pub(super) fn composed(
             identified,
             capabilities,
             prepared,
-            local_mirror.as_ref(),
+            beside.as_ref(),
         );
         host = host.space_members(side.space.plane_id(), members);
     }
@@ -133,35 +132,41 @@ pub(super) fn composed(
     Ok(host.build())
 }
 
-/// A Host running both Planes mirrors its own Control Plane through a local task beside
-/// its memberships' (WP-7.7): no configured URL, its own `control.attest` the pinned set.
-///
-/// Answered with the ring it verifies under, and the slot that serves its task.
-fn local_mirror(
+/// The one Control Plane of this Host, as a Data Plane beside it follows it: through a local task,
+/// beside those of its memberships (WP-7.7), with no configured URL.
+struct Beside {
+    /// What the copies verify under: the Control Plane's own `control.attest`, the pinned set.
+    attest: Arc<Ring>,
+    /// The slot its Plane fills with what serves the task.
+    task: Arc<Deferred>,
+}
+
+/// The Control Plane a Data Plane of this Host copies from beside it; `None` when none does.
+fn beside(
     identified: &Identified,
     capabilities: &Capabilities,
     memberships: &Served,
-) -> Option<(Arc<Ring>, Arc<Deferred>)> {
-    let (sides, rings) = (&capabilities.memberships.sides, &capabilities.rings);
-    let both_planes_mirror = sides.coordinating().next().is_some()
-        && sides.following().any(|side| keeps_copies(identified, side));
-    let local_mirror = both_planes_mirror
-        .then(|| rings.kept(POLICY_MIRROR.ring))
-        .flatten();
-    if both_planes_mirror && local_mirror.is_none() {
+) -> Option<Beside> {
+    let served_locally = &permguard_host::membership::contracts::POLICY_MIRROR;
+    let sides = &capabilities.memberships.sides;
+    if sides.coordinating().next().is_none()
+        || !sides.following().any(|side| keeps_copies(identified, side))
+    {
+        return None;
+    }
+    let Some(attest) = capabilities.rings.kept(served_locally.ring) else {
         tracing::warn!(
             event.name = "sync.local_unavailable",
             component = "server",
             "this process hosts both Planes and mirrors, but its Control Plane signs under no \
              `control.attest` ring: its own ledgers cannot be verified, so it does not mirror them"
         );
-    }
-    // The slot of the one Control Plane of a Host serves the local task of a Host running
-    // both Planes (WP-7.7).
-    let local_mirror_slot = memberships
+        return None;
+    };
+    let task = memberships
         .task_slots
-        .of_the_only_space((POLICY_MIRROR.task_type, POLICY_MIRROR.version));
-    local_mirror.zip(local_mirror_slot)
+        .of_the_only_space((served_locally.task_type, served_locally.version))?;
+    Some(Beside { attest, task })
 }
 
 /// Whether the Plane of `side`'s space mirrors what its Control Plane publishes, as its own
@@ -181,7 +186,7 @@ fn members(
     identified: &Identified,
     capabilities: &Capabilities,
     prepared: &Prepared<'_>,
-    local_mirror: Option<&(Arc<Ring>, Arc<Deferred>)>,
+    beside: Option<&Beside>,
 ) -> SpaceMembers {
     let plane_id = side.space.plane_id();
     let own = prepared.memberships.api.as_ref().map(|api| {
@@ -221,15 +226,16 @@ fn members(
         });
     } else {
         let tasks = own.map(|own| own as Arc<dyn MirrorTasks>);
-        members.mirror_tasks = match local_mirror.filter(|_| keeps_copies(identified, side)) {
-            Some((attest, slot)) => Some(Arc::new(
-                permguard_host::membership::local::LocalMirrors::new(
+        members.mirror_tasks = match beside.filter(|_| keeps_copies(identified, side)) {
+            Some(beside) => Some(
+                Arc::new(permguard_host::membership::local::LocalMirrors::new(
                     tasks,
                     identified.identity.host_id(),
-                    Arc::clone(slot) as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                    Arc::clone(attest),
-                ),
-            ) as Arc<dyn MirrorTasks>),
+                    Arc::clone(&beside.task)
+                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                    Arc::clone(&beside.attest),
+                )) as Arc<dyn MirrorTasks>,
+            ),
             None => tasks,
         };
         members.import_receipts = capabilities.slots.import_receipts.get(&plane_id).cloned();
@@ -244,11 +250,11 @@ mod tests {
     use permguard_core::config::SETTING_MIRRORS_ENABLED;
     use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
     use permguard_host::composition::{CONTROL_ATTEST, Declaration, Registration, RingCustody};
+    use permguard_host::membership::contracts::POLICY_MIRROR;
     use permguard_host::membership::local::LOCAL_TASK;
     use permguard_host::membership::record::ContractRole;
 
     use super::super::super::testing::TestHost;
-    use super::*;
 
     fn control() -> Declaration {
         Declaration::new("control")
